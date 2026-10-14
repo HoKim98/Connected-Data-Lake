@@ -130,13 +130,15 @@ pub(crate) fn dequant_main() -> Result<MainSfrImage, String> {
     m.set_i32(0x30, 32)?;
     m.set_u16(0x54, 4)?;
     m.set_u32(0x108, ROW_SRAM as u32)?;
-    m.set_u8(0x10c, 16)?;
-    m.set_u8(0x10d, 16)?;
-    m.set_i32(0x120, 16)?;
+    // The VRU casts two FP32 flits into one 32-byte BF16 packet (cast
+    // `0x26`), as the supplied dequantization Main 0x22598 commits.
+    m.set_u8(0x10c, 32)?;
+    m.set_u8(0x10d, 32)?;
+    m.set_i32(0x120, 32)?;
     for offset in 0x140..0x160 {
         m.set_u8(offset, 0xff)?;
     }
-    m.set_u16(0x1c2, 0x0016)?;
+    m.set_u16(0x1c2, 0x0026)?;
     m.set_u32(0x230, 0x2111)?; // zero/sign tags; also set after LOADSFR
     // Furiosa EDF Main 0x18130: magnitude bits + exponent delta,
     // zero preservation, unsigned clipping, then sign restoration.

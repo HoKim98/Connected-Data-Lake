@@ -1,2 +1,288 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+\newenvironment{erbullets}{\itemize}{\enditemize}%
+\newenvironment{erletters}{\enumerate}{\endenumerate}%
+
+\section{Work and Queue Error Handling}\label{sec:er-work}
+
+For serious error conditions, such as a Stopped outcome, the work memory of the work holds a stopped body.
+Upon such a condition, the caller reserves a second work memory for that work.
+The Stopped outcome ends every step of the stopped body.
+At the end of the image, the heap of the guest takes the stopped work memory back.
+The caller then starts the work in the second work memory to continue with operation.
+
+For serious error conditions of the life cycle operations, the caller ends the entire image.
+Section~\ref{sec:ar-image-end} describes that Image End.
+The caller also ends the entire image upon zero completions of a Drop or a Free operation.
+After that end, the caller loads the image a second time, as Section~\ref{sec:ar-loading} describes.
+
+Every other instruction error keeps the work memory intact.
+The queue of works also stays intact.
+The caller and the Machine thus continue to process works.
+The guest decides on a retry of an operator instruction with an error status.
+Section~\ref{sec:ds-status} defines each error status of the operator status word.
+Every engine of a Machine writes the status of the portable body for the same descriptor.
+A retry over the same descriptor thus answers the same status.
+
+\section{Image and Data Error Handling}\label{sec:er-image}
+
+If the loader reads an image outside the image format, then the load ends with an image error.
+Section~\ref{sec:ds-image} defines the image format.
+The image error names the error and the place of the error in the image.
+That place holds the byte offset of the error.
+For an error within a function, the place also names the function and the instruction.
+
+If a read error occurs during the loading of an image, then the loader stops the load there.
+Such read errors include a format identifier of another format and a reserved section kind.
+A reserved opcode value makes a read error as well.
+The same holds for an image of the PolyASM target with zero ports at the width of the Machine.
+The caller discards every record of an image whose load ends with such an error.
+
+If an error occurs during the writing of an image, then the compiler ends the build there.
+Figure~\ref{fig:eo-export-outcomes} lists such errors of the export attribute.
+Each build ending at an error writes zero images.
+
+A direct publication of a guest ends the build at the compiler.
+The header and the work table hold the two places of entry of an image.
+At the loader, a record published outside those places ends the load.
+Section~\ref{sec:eo-export-single} describes both ends.
+Every publication of a guest thus goes through the export attribute at both stages.
+
+The Target specifications describe the error handling specific to each target.
+
+\section{Memory Error Handling}\label{sec:er-memory}
+
+For linear memory, errors such as a load outside the guarded bound stop the running record.
+A store through a base of zero stops the running record as well.
+Recovery from these serious errors takes the intervention of the caller.
+
+A guard error occurs when the guest hands the Machine an address beyond the guarded bound.
+When this occurs, the Machine stops the guest at the place of the load or the store.
+Section~\ref{sec:ar-invocation-end} describes that stop.
+The poll of the work then answers the Stopped outcome.
+An operator run beyond the lent memory answers the Memory Bounds Exceeded status.
+Figure~\ref{fig:ds-sv} defines that status.
+A packet load beyond packet storage ends the guest program with the result zero.
+Section~\ref{sec:ar-packet-memory} describes that packet load.
+
+\section{Internal Machine Error Handling}\label{sec:er-internal}
+
+If a Machine level error occurs within a record, then the Machine stops the record.
+An error of device memory serves as an example of such an error.
+The poll of the work then answers the Stopped outcome.
+The stores of that record put partial contents into linear memory.
+Such contents serve error reporting alone.
+Next, the caller starts the work a second time or reports the error to higher-level software.
+
+A Machine with zero spellings for a place of a record stops the guest at that place.
+That Machine hands the guest the Spelling Gap code of Figure~\ref{fig:ar-stop-reasons}.
+
+\section{Machine Fatal Status Condition}\label{sec:er-fatal}
+
+A Machine with a serious error condition answers zero poll outcomes for the works of an image.
+Polylogy then takes the device of that Machine out of the availability.
+This shows the caller a serious error condition on the device.
+When this condition occurs, the caller ends the image and then loads the image a second time.
+
+The fatal status condition reaches the caller through the availability alone.
+That condition wakes zero works.
+Upon repeated Stopped outcomes on a Machine, the caller reads the availability of the device.
+The caller learns of a more serious error on the device from that availability.
+
+Upon a fatal status condition of a device, the caller ends the image on that device.
+
+If the next load meets the same condition, then the caller loads the image on the other devices.
+The Placement places each record on the Machines of those devices.
+Section~\ref{sec:to-placement} describes the Placement and the availability.
+
+An Image End releases each device program the warm-up loads onto the device.
+The next load compiles and loads each such device program within the warm-up.
+Each device program then stays resident on the device.
+
+\section{Communication Loss Handling}\label{sec:er-loss}
+
+If communication with a Machine ends, then the live works on that Machine answer zero outcomes.
+Section~\ref{sec:ar-live} defines the live works.
+A caller recovering from the loss reaches the same image through another Machine.
+The caller also recovers through the lost Machine upon regaining communication.
+Every such recovery follows the procedures and requirements in this section.
+Service contents name the files and the sockets behind the service calls of a guest.
+These procedures keep linear memory and the service contents intact.
+
+Caller recovery from communication loss with a Machine consists of three functional components:
+
+\begin{erbullets}
+\item Section~\ref{sec:er-loss-detect} describes the caller determination of communication loss.
+\item The end of Machine processing of the live works follows in Section~\ref{sec:er-loss-end}.
+\item Section~\ref{sec:er-retry} describes the caller retry of live works after the loss.
+\end{erbullets}
+
+These functional components interact.
+The caller detects the loss before the caller determines the end of Machine processing.
+A retry of a live work writing linear memory or service contents waits for that end.
+Section~\ref{sec:er-loss-end} describes that end.
+A retry ahead of that end corrupts linear memory or repeats a change of service contents.
+
+\subsection{Caller Communication Loss with a Machine}\label{sec:er-loss-detect}
+
+A caller determines a loss upon these events:
+
+\begin{erbullets}
+\item The caller receives zero poll outcomes within the span of the settings.
+\item Polylogy takes the device of the Machine out of the availability.
+\item The Machine reports the loss of the device, as the Polytime Base Specification defines.
+\end{erbullets}
+
+A Machine detects a loss of communication at a separate moment from the caller.
+As Section~\ref{sec:er-loss-end} explains, the Machine takes more time to stop processing records.
+
+\subsection{End of Machine Processing of Live Works}\label{sec:er-loss-end}
+
+This section describes how a caller determines the end of Machine processing of a live work.
+When a caller detects a loss, the live works of that Machine answer zero poll outcomes.
+Section~\ref{sec:ar-live} defines the live works.
+
+A service call of a work, such as the eDMA write call, starts an operation outside the Machine.
+Such an operation continues after the loss of the Machine issuing the call.
+The caller then tracks that operation through the runtime environment serving the ring.
+Section~\ref{ch:system-instruction-set} defines the service calls.
+
+Section~\ref{sec:ar-image-end} describes the return of each device to Polylogy.
+A caller losing a Machine takes these steps to determine the end of Machine processing:
+
+\begin{steps}
+\item Return each device of the Machine to Polylogy.
+\item Wait for a report of the loss from the Machine or Polylogy, or for two spans of the settings.
+\item Wait an implementation specific span for the Machine to stop processing records.
+\end{steps}
+
+The two spans of step 2 start at the last poll outcome from the Machine.
+The settings of the runtime environment name every span of these steps.
+Steps 2 and 3 hold for a Machine stopping each record within the span of the third step.
+The sum of both waits covers the time from the last poll outcome to the end of processing.
+
+\subsection{Work Retry After Communication Loss}\label{sec:er-retry}
+
+After a loss of communication with a Machine, the live works on it answer zero poll outcomes.
+Section~\ref{sec:ar-live} defines the live works.
+The caller reaches the same image through another Machine or through the regained Machine.
+Through that Machine, the caller recovers from the loss by retrying live works.
+Each such retry follows the procedures and requirements in this section.
+These procedures keep linear memory and service contents intact, such as the bytes of a file.
+
+For work retry, every live work takes a single category of three.
+The three categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior of the work and from the writes of the work.
+Section~\ref{sec:er-retry-idempotent} defines the idempotent works.
+Each category and the retry requirements of each category follow in Section~\ref{sec:er-retry-categories}.
+
+\subsubsection{Idempotent Works}\label{sec:er-retry-idempotent}
+
+Machine processing of an idempotent work leaves the same contents in linear memory on each run.
+That work also answers the same results on each run with zero intervening works.
+Each work changes ancillary counts of the Machine, such as instruction counts.
+These ancillary changes keep the work idempotent.
+The results of the work include the Ready outcome with the answer in the work memory.
+Those results also include each change to linear memory and to service contents.
+
+For example, the idempotent works include a work answering a sum over linear memory.
+That work answers the same sum with the Ready outcome on each run.
+Similarly, a work writing a fixed value to a fixed address writes the same value on each run.
+The idempotent works include that work as well.
+
+A repeat-sensitive work makes a second change on each repeat of the work.
+A work appending bytes to a file through the eDMA write call serves as an example.
+Each repeat of that work appends the bytes a second time.
+A work adding 1 to a counter in linear memory gives a second example.
+Each repeat of that work adds 1 to the counter a second time.
+
+\subsubsection{Work Retry Categories and Requirements}\label{sec:er-retry-categories}
+
+For work retry, each live work takes a single category of three:
+
+\begin{erbullets}
+\item \textbf{Immediate Retry}: the live work stays idempotent and writes the work memory alone.
+The caller retries such a work with zero restrictions.
+A work reading linear memory and answering a sum serves as an example.
+Section~\ref{sec:er-retry-immediate} defines this category.
+\item \textbf{Delayed Retry}: the live work stays idempotent and writes linear memory or service contents.
+Each retry and each report of a retry wait for the end of Machine processing of the work.
+A work writing a fixed value to a fixed address serves as an example.
+Section~\ref{sec:er-retry-delayed} defines this category.
+\item \textbf{Caller-Decided Retry}: the live work makes a second change on each repeat.
+An idempotent work changing the behavior of other works also takes this category.
+The recovery from such a work follows the progress of the Machine in that work.
+Section~\ref{sec:er-retry-caller} defines this category.
+\end{erbullets}
+
+Sections~\ref{sec:er-retry-immediate},~\ref{sec:er-retry-delayed}, and~\ref{sec:er-retry-caller} define each work retry category.
+The same sections describe the caller requirements and restrictions on retries of live works.
+Those requirements keep linear memory and service contents intact under a retry.
+
+\paragraph{Immediate Retry Works}\label{sec:er-retry-immediate}
+
+A live work takes the Immediate Retry category if that work:
+
+\begin{erletters}
+\item Stays idempotent, as Section~\ref{sec:er-retry-idempotent} defines.
+\item Writes the work memory of the work alone, beside ancillary counts.
+\end{erletters}
+
+For an Immediate Retry work, each store of the work reaches the work memory of the work alone.
+A store outside the work memory takes the work out of this category.
+
+At the choice of the caller, the caller retries an Immediate Retry work directly after the loss.
+That retry comes ahead of the end of Machine processing of the work.
+
+At the choice of the caller, the rules of the two other categories also apply to such a work.
+
+\paragraph{Delayed Retry Works}\label{sec:er-retry-delayed}
+
+A live work takes the Delayed Retry category if that work:
+
+\begin{erletters}
+\item Stays idempotent, as Section~\ref{sec:er-retry-idempotent} defines.
+\item Writes linear memory outside the work memory, or writes service contents.
+\end{erletters}
+
+The caller handles a Delayed Retry work as a work with ordering requirements toward other works.
+Higher-level software sets those ordering requirements.
+Section~\ref{sec:ar-ordering} describes the ordering requirements of instructions.
+For each such work, the caller reports the outcome to higher-level software at a fixed moment.
+That moment comes at the end of Machine processing of the work and of each retry of the work.
+The rule covers the errors of communication loss as well.
+A database or a model server serves as an example of higher-level software.
+A report ahead of that end lets a store of the first run land after a store of the retry.
+That store of the first run then corrupts linear memory.
+
+The caller meets this reporting rule by delaying the start of each retry of a Delayed Retry work.
+Each retry waits for the end of Machine processing of the first run and of each retry ahead of it.
+That delay lets the caller report each completion upon the poll outcome of the work.
+
+At the choice of the caller, the Caller-Decided Retry rules also apply to such a work.
+
+Every caller follows the requirements of this section for Delayed Retry works.
+These requirements keep linear memory intact.
+
+\paragraph{Caller-Decided Retry Works}\label{sec:er-retry-caller}
+
+A live work takes this category on either condition:
+
+\begin{erletters}
+\item The work makes a second change to linear memory or service contents on each repeat.
+\item The changes of the work alter the behavior of other works and of other callers.
+\end{erletters}
+
+The caller retries such a work after higher-level software picks a retry as the recovery.
+The results of a retry of such a work depend on the progress of the first run.
+Higher-level software, such as a database or a model server, decides on the recovery action.
+That software knows the progress of the live work and sets the ordering of works.
+Section~\ref{sec:ar-ordering} describes the ordering requirements of instructions.
+
+The caller handles such a work as a work under the ordering requirements of higher-level software.
+For each such work, the caller reports the outcome to higher-level software at a fixed moment.
+That moment comes at the end of Machine processing of the work and of each retry of the work.
+The rule covers the errors of communication loss as well.
+A report ahead of that end corrupts linear memory or repeats a change of service contents.
+
+Every caller follows the requirements of this section for Caller-Decided Retry works.
+These requirements keep linear memory and service contents intact.

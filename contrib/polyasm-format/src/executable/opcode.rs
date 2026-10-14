@@ -2444,6 +2444,78 @@ pub macro opcode_registry {
                     => float(FloatAccess {
                         direction: Write, family: Offset, address_bytes: 8,
                         width: Eight, order: ByteOrder::Little });
+                VectorLoadX128O64 = 4938 => AddressOffsetLoad
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX128O64 = 4939 => AddressOffsetStore
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: Sixteen,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorLoadX256O64 = 4940 => AddressOffsetLoad
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: ThirtyTwo,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX256O64 = 4941 => AddressOffsetStore
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: ThirtyTwo,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorLoadX512O64 = 4942 => AddressOffsetLoad
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Read,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: SixtyFour,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
+                VectorStoreX512O64 = 4943 => AddressOffsetStore
+                    => [Vector Integer]
+                    => Some(Signed)
+                    => vector(Packing {
+                        direction: Write,
+                        family: Offset,
+                        address_bytes: 8,
+                        width: SixtyFour,
+                        lane: One,
+                        lane_register_bytes: 1,
+                        signed: false,
+                    });
                 MemoryCopy = 5120 => CountedCopy => [Integer Integer Integer] => None
                     => copies(CopyRun { extent: Counted, disjoint: true });
                 MemoryMove = 5121 => CountedCopy => [Integer Integer Integer] => None

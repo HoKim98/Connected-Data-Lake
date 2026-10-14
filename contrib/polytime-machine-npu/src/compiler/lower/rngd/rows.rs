@@ -33,7 +33,8 @@ use crate::consts::compiler::lower::rngd::rows::{
     AGAIN, AREA_HEADER, BARRIER, BATCH_CELLS, BATCH_COMMANDS, CHAIN_LOOKAHEAD,
     CHAIN_ROWS, COHERENT, ENGINE_PROGRAMS, ENTRY_FRAME, GATE, GROUP_BLOCK,
     GROUP_GLOBAL, GROUP_LINEAR, GROUP_VALUE, GROUP_WORD, GROUP_ZERO, JUMP,
-    LOAD_RUN, LOAD_TAG, MARK, POLL_LIMIT, SETTLED, SKIP, STALL_RECORD, STALLED,
+    LOAD_RUN, LOAD_TAG, MAIN_END, MAIN_SFR, MAIN_SHIFT, MARK, OPCODE_EXEC,
+    OPCODE_LOAD, OPCODE_SET, POLL_LIMIT, SETTLED, SKIP, STALL_RECORD, STALLED,
     UNPATCHED, WINDOW_BYTES, WINDOW_LIMIT,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::rows::{
@@ -453,6 +454,7 @@ pub(crate) fn programs() -> Vec<(&'static str, Program)> {
     let mut programs: Vec<(&'static str, Program)> = Vec::new();
     programs.extend_from_slice(ENGINE_PROGRAMS);
     programs.extend_from_slice(super::dma::PROGRAMS);
+    programs.extend_from_slice(super::dpe::TRANSPOSE_PROGRAMS);
     programs.extend_from_slice(super::vector::PROGRAMS);
     programs.extend_from_slice(super::reduce::PROGRAMS);
     programs.extend_from_slice(super::dpe::PROGRAMS);
@@ -692,6 +694,89 @@ pub(crate) struct Compiled {
     lands: Vec<(usize, u32)>,
     /// Per step: the bytes it writes, by base (`low..high`).
     written: Vec<Vec<(Base, i64, i64)>>,
+}
+
+/// Whether two lists of spans share a byte.
+fn overlaps(held: &[(Base, i64, i64)], spans: &[(Base, i64, i64)]) -> bool {
+    spans.iter().any(|&(base, first, end)| {
+        held.iter()
+            .any(|&(own, low, high)| own == base && first < high && low < end)
+    })
+}
+
+/// The `MapUnary` row that alone reads the bytes step `index` writes: the
+/// first later step touching those bytes, with every row between them apart
+/// from both its input and its output, so its work moves into step `index`.
+fn activation(
+    steps: &[Step],
+    reads: &[Vec<(Base, i64, i64)>],
+    kept: &[(Base, i64, i64)],
+    index: usize,
+) -> Option<usize> {
+    let held = written(&steps[index]);
+    let at = (index + 1..steps.len()).find(|&at| {
+        overlaps(&held, &reads[at]) || overlaps(&held, &written(&steps[at]))
+    })?;
+    let Step::Row(unary) = &steps[at] else {
+        return None;
+    };
+    let out = written(&steps[at]);
+    let apart = steps[index + 1..at].iter().zip(&reads[index + 1..at]).all(
+        |(step, spans)| {
+            matches!(step, Step::Row(_))
+                && !overlaps(&out, spans)
+                && !overlaps(&out, &written(step))
+        },
+    );
+    (unary.row == Opcode::MapUnary
+        && apart
+        && !overlaps(&out, kept)
+        && !read_later(steps, reads, kept, index, at))
+    .then_some(at)
+}
+
+/// Whether a step after `index` other than `reader`, a step of another
+/// cluster or a loop pass reads bytes step `index` writes before a later
+/// step rewrites them.
+fn read_later(
+    steps: &[Step],
+    reads: &[Vec<(Base, i64, i64)>],
+    kept: &[(Base, i64, i64)],
+    index: usize,
+    reader: usize,
+) -> bool {
+    let mut held = written(&steps[index]);
+    if steps.iter().any(|step| matches!(step, Step::Again { .. }))
+        || held
+            .iter()
+            .any(|&(base, low, _)| base != Base::Linear || low == i64::MIN)
+        || overlaps(&held, kept)
+    {
+        return true;
+    }
+    for (at, step) in steps.iter().enumerate().skip(index + 1) {
+        if at != reader && overlaps(&held, &reads[at]) {
+            return true;
+        }
+        for (base, first, end) in written(step) {
+            held = held
+                .into_iter()
+                .flat_map(|(own, low, high)| {
+                    if own != base || end <= low || high <= first {
+                        return vec![(own, low, high)];
+                    }
+                    [(own, low, first.min(high)), (own, end.max(low), high)]
+                        .into_iter()
+                        .filter(|&(_, from, to)| from < to)
+                        .collect()
+                })
+                .collect();
+        }
+        if held.is_empty() {
+            return false;
+        }
+    }
+    false
 }
 
 /// The bytes `step` writes, by base: an indexed or unknown span covers its
@@ -1001,6 +1086,148 @@ fn chained_order(steps: &[Step]) -> Vec<Step> {
     steps
 }
 
+/// What a command does to a Main context: loads its whole image, sets some
+/// of its bytes, or runs it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MainUse {
+    Load,
+    Set,
+    Exec,
+}
+
+/// The Main context `command` loads, sets or runs, and how.
+fn main_use(command: &Command) -> Option<(MainUse, u64)> {
+    let context = |sfr: u64| {
+        (MAIN_SFR..MAIN_END)
+            .contains(&sfr)
+            .then(|| (sfr - MAIN_SFR) >> MAIN_SHIFT)
+    };
+    match command.word >> 25 {
+        OPCODE_LOAD => {
+            let sfr = command.cells.first()?.bits >> 32 & 0xff_ffff;
+            let kind = if sfr & ((1 << MAIN_SHIFT) - 1) == 0 {
+                MainUse::Load
+            } else {
+                MainUse::Set
+            };
+            context(sfr).map(|main| (kind, main))
+        }
+        OPCODE_SET => {
+            let cell = command.cells.get(1)?;
+            (cell.at == Address::zero(0))
+                .then(|| context(cell.bits & 0xffff_ffff))
+                .flatten()
+                .map(|main| (MainUse::Set, main))
+        }
+        OPCODE_EXEC if command.word >> 24 & 1 == 0 => {
+            Some((MainUse::Exec, u64::from(command.word >> 16 & 0xff)))
+        }
+        _ => None,
+    }
+}
+
+/// `command` on Main context `main` in place of the one it names.
+fn retarget(command: &mut Command, main: u64) {
+    let moved = |sfr: u64| {
+        MAIN_SFR + (main << MAIN_SHIFT) + (sfr & ((1 << MAIN_SHIFT) - 1))
+    };
+    match command.word >> 25 {
+        OPCODE_LOAD => {
+            let cell = &mut command.cells[0];
+            let sfr = moved(cell.bits >> 32 & 0xff_ffff);
+            cell.bits = cell.bits & !(0xff_ffff << 32) | sfr << 32;
+        }
+        OPCODE_SET => {
+            let cell = &mut command.cells[1];
+            let sfr = moved(cell.bits & 0xffff_ffff);
+            cell.bits = cell.bits & !0xffff_ffff | sfr;
+        }
+        _ => {
+            command.word = command.word & !(0xff << 16) | (main as u32) << 16;
+        }
+    }
+}
+
+/// The Main contexts in turn, as the supplied tasks hold them (EXEC words
+/// `0x2000xxxx` and `0x2001xxxx` alternate): each Main image a step loads
+/// goes to the context the latest EXEC leaves, the image's SETSFR fields
+/// and EXEC words follow it, and inside a step the WAIT after an EXEC moves
+/// past the next image's LOADSFR and SETSFR to stand right before the next
+/// EXEC, so that image loads while the EXEC runs. A step that names Main
+/// context 1 itself keeps its contexts; a stage where a step sets or runs
+/// an image an earlier step loaded keeps every context.
+fn alternate(compiled: &mut Compiled) {
+    let wait = crate::compiler::isa::TucCommand::wait(false, 0, 0).0;
+    let firsts = compiled
+        .steps
+        .iter()
+        .map(|&(_, _, first)| first)
+        .collect::<Vec<_>>();
+    let mut commands = compiled.commands.clone();
+    // The context of the latest EXEC.
+    let mut latest = 1;
+    for (step, &start) in firsts.iter().enumerate() {
+        let end = firsts.get(step + 1).copied().unwrap_or(commands.len());
+        let uses = commands[start..end]
+            .iter()
+            .map(main_use)
+            .collect::<Vec<_>>();
+        if uses.iter().flatten().any(|&(_, main)| main != 0) {
+            if let Some(&(_, main)) = uses
+                .iter()
+                .flatten()
+                .rfind(|(kind, _)| *kind == MainUse::Exec)
+            {
+                latest = main;
+            }
+            continue;
+        }
+        let mut placed = None;
+        for (offset, held) in uses.iter().enumerate() {
+            let Some((kind, _)) = *held else {
+                continue;
+            };
+            let main = match (kind, placed) {
+                (MainUse::Load, _) => 1 - latest,
+                (_, Some(main)) => main,
+                (_, None) => return,
+            };
+            placed = Some(main);
+            retarget(&mut commands[start + offset], main);
+            if kind == MainUse::Exec {
+                latest = main;
+            }
+        }
+        for at in start..end {
+            let Some((MainUse::Exec, running)) = main_use(&commands[at]) else {
+                continue;
+            };
+            if commands.get(at + 1).is_none_or(|held| held.word != wait) {
+                continue;
+            }
+            let mut next = at + 2;
+            while next < end
+                && matches!(
+                    main_use(&commands[next]),
+                    Some((MainUse::Load | MainUse::Set, main)) if main != running
+                )
+            {
+                next += 1;
+            }
+            if next > at + 2
+                && next < end
+                && matches!(
+                    main_use(&commands[next]),
+                    Some((MainUse::Exec, main)) if main != running
+                )
+            {
+                commands[at + 1..next].rotate_left(1);
+            }
+        }
+    }
+    compiled.commands = commands;
+}
+
 pub(crate) fn compile(
     steps: &[Step],
     pes: u8,
@@ -1038,6 +1265,8 @@ pub(crate) fn compile_kept(
     // Rows the vector chain of a step ahead of them took: each compiles to
     // an empty unit of its own.
     let mut chained = 0_usize;
+    // Rows a `Gemm` ahead of them took into its DPE pass.
+    let mut absorbed = Vec::<usize>::new();
     for (index, step) in steps.iter().enumerate() {
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
@@ -1055,14 +1284,22 @@ pub(crate) fn compile_kept(
         if chained > 0 {
             chained -= 1;
             taken = Some(("vector chain", fresh(&mut compiled)));
+        } else if absorbed.contains(&index) {
+            taken = Some(("dpe gemm activated", fresh(&mut compiled)));
         } else if let Step::Row(_) = step {
+            // A chain ends ahead of a row a `Gemm` took.
+            let bound = absorbed
+                .iter()
+                .filter(|&&at| at > index)
+                .min()
+                .map_or(CHAIN_ROWS, |&at| CHAIN_ROWS.min(at - index));
             let forms = steps[index..]
                 .iter()
                 .map_while(|held| match held {
                     Step::Row(form) => Some(form.clone()),
                     _ => None,
                 })
-                .take(CHAIN_ROWS)
+                .take(bound)
                 .collect::<Vec<_>>();
             // The longest chain whose kernel the units hold.
             let mut length = super::vector::chain_length(&forms);
@@ -1109,6 +1346,27 @@ pub(crate) fn compile_kept(
                     compiled.constants = unit.pool;
                     length -= 1;
                 }
+            }
+        }
+        // A `Gemm` whose FP32 Y one later `MapUnary` row alone reads before a
+        // later step rewrites those bytes, the rows between them apart from
+        // both, takes that row into its DPE pass (`dpe::activated_program`).
+        if taken.is_none()
+            && let Step::Row(form) = step
+            && form.row == Opcode::Gemm
+            && let Some(at) = activation(steps, &reads, kept, index)
+            && let Step::Row(next) = &steps[at]
+        {
+            let mut unit = fresh(&mut compiled);
+            let mark = unit.pool.len();
+            if let Ok(true) =
+                super::dpe::activated_program(form, next, &mut unit)
+            {
+                taken = Some(("dpe gemm activated", unit));
+                absorbed.push(at);
+            } else {
+                unit.pool.truncate(mark);
+                compiled.constants = unit.pool;
             }
         }
         match step {
@@ -1231,7 +1489,10 @@ pub(crate) fn compile_kept(
         compiled.steps.push((name, label, first));
     }
     match missing.split_first() {
-        None => Ok(compiled),
+        None => {
+            alternate(&mut compiled);
+            Ok(compiled)
+        }
         Some(((step, reason), rest)) => Err((
             *step,
             rest.iter().fold(reason.clone(), |all, (step, reason)| {
@@ -1354,15 +1615,19 @@ impl Compiled {
     /// The window of a segmented text: `least` bytes, or the widest step's
     /// blocks.
     fn window(&self, least: u64) -> Result<u64, String> {
-        let mut widest = 0_u64;
+        let (mut widest, mut at) = (0_u64, 0);
         for step in 0..self.step_blocks.len() {
-            widest = widest
-                .max(window_layout(&self.blocks, self.block_range(step)).1);
+            let span = window_layout(&self.blocks, self.block_range(step)).1;
+            if span > widest {
+                (widest, at) = (span, step);
+            }
         }
         let window = least.max(widest).next_multiple_of(LOAD_RUN);
         if window > WINDOW_LIMIT {
+            let (name, label, _) = &self.steps[at];
             return Err(format!(
-                "one step's blocks span {widest} bytes, past the window's {WINDOW_LIMIT}"
+                "step {at} ({name}: {label}) blocks span {widest} bytes, past \
+                 the window's {WINDOW_LIMIT}"
             ));
         }
         Ok(window)

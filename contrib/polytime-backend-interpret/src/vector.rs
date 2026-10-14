@@ -194,6 +194,10 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
         Opcode::VectorSplat8X128 => (Operation::Splat, Opcode::VectorLoadX128),
         Opcode::VectorLoadX128 => (Operation::Load, Opcode::VectorLoadX128),
         Opcode::VectorStoreX128 => (Operation::Store, Opcode::VectorLoadX128),
+        Opcode::VectorLoadX128O64 => (Operation::Load, Opcode::VectorLoadX128),
+        Opcode::VectorStoreX128O64 => {
+            (Operation::Store, Opcode::VectorLoadX128)
+        }
         Opcode::VectorCompareEq8X128 => {
             (Operation::CompareEqualBytes, Opcode::VectorLoadX128)
         }
@@ -235,6 +239,10 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
         Opcode::VectorSplat8X256 => (Operation::Splat, Opcode::VectorLoadX256),
         Opcode::VectorLoadX256 => (Operation::Load, Opcode::VectorLoadX256),
         Opcode::VectorStoreX256 => (Operation::Store, Opcode::VectorLoadX256),
+        Opcode::VectorLoadX256O64 => (Operation::Load, Opcode::VectorLoadX256),
+        Opcode::VectorStoreX256O64 => {
+            (Operation::Store, Opcode::VectorLoadX256)
+        }
         Opcode::VectorCompareEq8X256 => {
             (Operation::CompareEqualBytes, Opcode::VectorLoadX256)
         }
@@ -261,6 +269,10 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
         Opcode::VectorSplat8X512 => (Operation::Splat, Opcode::VectorLoadX512),
         Opcode::VectorLoadX512 => (Operation::Load, Opcode::VectorLoadX512),
         Opcode::VectorStoreX512 => (Operation::Store, Opcode::VectorLoadX512),
+        Opcode::VectorLoadX512O64 => (Operation::Load, Opcode::VectorLoadX512),
+        Opcode::VectorStoreX512O64 => {
+            (Operation::Store, Opcode::VectorLoadX512)
+        }
         Opcode::VectorCompareEq8X512 => {
             (Operation::CompareEqualBytes, Opcode::VectorLoadX512)
         }

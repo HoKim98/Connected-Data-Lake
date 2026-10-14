@@ -8,13 +8,11 @@
 //! The linker and the instruction decoder live in `polytime-core`, because
 //! every stage that reads a `.poly` needs them and only a machine needs these.
 
-pub mod hostcall;
+pub(crate) mod hostcall;
 pub mod memory;
 pub mod stepped;
 
-pub use self::{
-    hostcall::{call_host, supports_host},
-    stepped::{
-        Linear, Stepped, SteppedMachine, Window, Windowing, guest_pages, window,
-    },
+pub(crate) use self::hostcall::{call_host, supports_host};
+pub use self::stepped::{
+    Linear, Stepped, SteppedMachine, Window, Windowing, guest_pages, window,
 };

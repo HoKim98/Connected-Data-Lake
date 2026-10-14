@@ -168,7 +168,7 @@ pub trait PortableHost {
 /// The direction is stated here once. Every buffer this module hands a host
 /// asks this, so a transfer is read-only or writable on every path alike.
 #[inline]
-pub const fn transfer_writes_guest(operation: Syscall) -> bool {
+pub(crate) const fn transfer_writes_guest(operation: Syscall) -> bool {
     matches!(operation, Syscall::EdmaRead | Syscall::EpipeReceive)
 }
 

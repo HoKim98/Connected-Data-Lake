@@ -1,2 +1,1644 @@
-\chapter{Row Operation Set}
-\label{ch:row-operation-set}
+\chapter{Row Operation Set}\label{ch:row-operation-set}
+\def\rowsnoteone{\textsuperscript{1}}%
+\def\rowsnotetwo{\textsuperscript{2}}%
+
+A row operation names the commands that a single row of PolyASM IR becomes on the card.
+Figure~\ref{fig:row-opcodes} lists the row operations that this Machine defines for the rows of PolyASM IR\@.
+The following sections provide the definition of each operation.
+Section~\ref{sec:arch-command-support} names the required commands of the Tensor Unit Controller.
+
+The PolyASM Base Specification defines each operand slot of a row, with each attribute word of the row.
+That specification also defines the status word of each row for every Machine.
+This section defines the commands that carry the meaning of each row on the card.
+
+The first core submits the commands of a row once the driver starts the group of the cluster.
+Ahead of that submission, the warm-up loads the stage of the row, as Section~\ref{sec:arch-stage-initialization} describes.
+
+Section~\ref{sec:ds-tuc-format} defines the command word with the operand cells common to all commands.
+The descriptors and the images common to all rows follow in Section~\ref{sec:ds-layouts}.
+This section defines the fields of those images and descriptors for each row operation.
+
+The Combined Tag column of Figure~\ref{fig:row-opcodes} holds the tag of each row in decimal form.
+The two Tag by Field columns hold the Tag Space and the Row Number, the two fields of that tag.
+The column named Units lists the units of the card that run the commands of each row.
+
+\begin{spectable}{Opcodes for Row Operations}{|C{44bp}|C{44bp}|C{70bp}|C{50bp}|C{145.28bp}|C{50bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Tag by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{15:12} & \spechd{11:00} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Tag Space} & \spechd{Row Number} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Units\rowsnoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Tag\rowsnotetwo}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Operation}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:row-opcodes}
+
+0001b & 1088 & Dot Product, Vector, Transfer & 5184 & General Matrix Multiply. &\ref{sec:row-gemm}\tabularnewline\cline{1-6}
+
+0001b & 1089 & Dot Product, Vector, Transfer & 5185 & Grouped General Matrix Multiply. &\ref{sec:row-grouped}\tabularnewline\cline{1-6}
+
+0001b & 1090 & Dot Product, Vector, Transfer & 5186 & Convolution. &\ref{sec:row-convolution}\tabularnewline\cline{1-6}
+
+0001b & 1091 & Vector, Transfer & 5187 & Pooling. &\ref{sec:row-pooling}\tabularnewline\cline{1-6}
+
+0001b & 1092 & Vector, Transfer & 5188 & Map Single. &\ref{sec:row-single}\tabularnewline\cline{1-6}
+
+0001b & 1093 & Vector, Transfer & 5189 & Map Binary. &\ref{sec:row-binary}\tabularnewline\cline{1-6}
+
+0001b & 1094 & Vector, Transfer & 5190 & Select. &\ref{sec:row-select}\tabularnewline\cline{1-6}
+
+0001b & 1095 & Vector, Transfer & 5191 & Gated. &\ref{sec:row-gated}\tabularnewline\cline{1-6}
+
+0001b & 1096 & Vector, Transfer & 5192 & Normalize. &\ref{sec:row-normalize}\tabularnewline\cline{1-6}
+
+0001b & 1097 & Vector, Transfer & 5193 & Normalized Exponential. &\ref{sec:row-exponential}\tabularnewline\cline{1-6}
+
+0001b & 1098 & Vector, Transfer & 5194 & Reduce. &\ref{sec:row-reduce}\tabularnewline\cline{1-6}
+
+0001b & 1099 & Vector, Transfer & 5195 & Top K Selection. &\ref{sec:row-top}\tabularnewline\cline{1-6}
+
+0001b & 1100 & Vector, Transfer & 5196 & Scan. &\ref{sec:row-scan}\tabularnewline\cline{1-6}
+
+0001b & 1101 & Vector, Transfer & 5197 & Rotate. &\ref{sec:row-rotate}\tabularnewline\cline{1-6}
+
+0001b & 1102 & Transfer & 5198 & Gather. &\ref{sec:row-gather}\tabularnewline\cline{1-6}
+
+0001b & 1103 & Transfer & 5199 & Scatter. &\ref{sec:row-scatter}\tabularnewline\cline{1-6}
+
+0001b & 1104 & Transfer, Vector, Dot Product & 5200 & Convert. &\ref{sec:row-convert}\tabularnewline\cline{1-6}
+
+0001b & 1105 & Transfer & 5201 & Fill. &\ref{sec:row-fill}\tabularnewline\cline{1-6}
+
+0001b & 1106 & Dot Product, Vector, Transfer & 5202 & Attend. &\ref{sec:row-attend}\tabularnewline\cline{1-6}
+
+0001b & 1107 & Vector, Transfer & 5203 & Map Ternary. &\ref{sec:row-ternary}\tabularnewline\cline{1-6}
+
+0001b & 1108 & Vector, Transfer & 5204 & Quantize. &\ref{sec:row-quantize}\tabularnewline\cline{1-6}
+
+0001b & 1109 & Vector, Transfer & 5205 & Compact. &\ref{sec:row-compact}\tabularnewline\cline{1-6}
+
+\specnotes{6}{%
+\item Dot Product names the dot product engines.
+Vector names the vector units.
+Transfer names the direct memory access engines.
+\item The opcode registry of PolyASM assigns each tag of this figure to a row of PolyASM IR\@.}
+\end{spectable}
+
+Figure~\ref{fig:row-commands} lists the commands of the Tensor Unit Controller that the row operations use.
+The figure also names the parts of each command with a match in the official task.
+The Interrupt command stays outside every row operation.
+
+\begin{spectable}{Row Operations \textendash{} Commands Used}{|L{100bp}|D{165bp}|D{170.68bp}|}{\spechd{Command} & \spechd{Use within a Row Operation} & \spechd{Match with the Official Task}}\label{fig:row-commands}
+
+Load Registers & Places each Main image and each Sub image in the configuration registers. & The image bytes, the register address, and the context of each load.\tabularnewline\cline{1-3}
+
+Set Register & Writes a single register of a loaded image, such as the fetch base of a panel. & The register address, the value, and the place of each write in the command order.\tabularnewline\cline{1-3}
+
+Set Register Immediate & Writes a register value of 19 bits from the command word. & The register address with the value of each write.\tabularnewline\cline{1-3}
+
+Start & Runs the units of the unit mask on the images of a context. & The unit mask, the context, and the Main field of each Start word.\tabularnewline\cline{1-3}
+
+Wait & Holds the ring for a named start identifier, or for a named transfer tag. & The selector of each Wait with the place of that Wait in the command order.\tabularnewline\cline{1-3}
+
+Direct Memory Access & Moves each tensor across card memory, local memory, and slice memory. & The mode, the limits, the strides, and the operand slots of each descriptor.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The official model binary of the card vendor carries an official task for each operation.
+Each row operation runs the command composition of the official task for the same operation.
+That composition covers the following parts of each row:
+
+\begin{archbullets}
+\item The units of each command, with the opcode and the unit mask of each Start command.
+
+\item The context of each Start command, with the two contexts of the Main image in turn.
+
+\item The field values of each image, with the routes of the vector unit and the floating-point units.
+
+\item The tensor program of the row, with the tiling over the slices and the accumulation of each sum.
+
+\item The structure of each direct memory access descriptor, with the mode, the limits, and the strides.
+
+\item The command order within the row.
+\end{archbullets}
+
+A row with an official task on the units of the card runs on the same units through the same commands.
+The core of a processing element runs zero compute programs for a row.
+That core resolves the fields that each call names and submits the batches of the stage.
+Each function with a matching unit on the card runs through commands of the card.
+
+The lowering of each row follows the operation kind, the shape, and the numeric format of the row.
+That lowering holds zero model names and zero branches for a single model.
+Any model, a synthetic model included, reaches the card through the same row operations.
+The tiling of a row follows the extents of the row and the slices of the cluster.
+
+Each row operation ends with a Wait command for each start identifier and each transfer tag of the row.
+A row that reads the result of a row ahead stands behind the Wait command of that result.
+Section~\ref{sec:arch-ordering} defines the command order across the units.
+
+Figure~\ref{fig:row-start-forms} defines the forms of the Start command for the row operations.
+Section~\ref{sec:arch-mask} defines each bit of the unit mask.
+
+\begin{spectable}{Start Command \textendash{} Forms of the Row Operations}{|L{100bp}|C{70bp}|D{265.68bp}|}{\spechd{Form} & \spechd{Unit Mask Bits} & \spechd{Description}}\label{fig:row-start-forms}
+
+Register Load & 00, 06, 08 & The Sub image fills the tensor register file in the second context.\tabularnewline\cline{1-3}
+
+Register File Load & 00, 06, 09 & The Sub image fills the vector register file from slice memory.\tabularnewline\cline{1-3}
+
+Product & 00, 01, 02, 05 & The dot product engines multiply the fetched stream with the tensor register file.
+The commit writes the sums into slice memory.\tabularnewline\cline{1-3}
+
+Product with Epilogue & 00, 01, 02, 03, 05 & The vector unit takes the sums of the dot product engines ahead of the commit.\tabularnewline\cline{1-3}
+
+Product with Route & 00, 01, 02, 04, 05 & The tensor route moves the sums of the dot product engines across the slices.\tabularnewline\cline{1-3}
+
+Vector & 00, 01, 03, 05 & The vector unit runs the vector part of the Main image over the fetched stream.\tabularnewline\cline{1-3}
+
+Statistic & 00, 01, 03, 09 & The vector unit folds the fetched stream into rows of the vector register file.
+The Start writes zero bytes of slice memory.\tabularnewline\cline{1-3}
+
+Regrouping & 00, 01, 05 & The fetch with the commit moves a tensor across the slices with zero arithmetic.\tabularnewline\cline{1-3}
+
+Route & 00, 01, 04, 05 & The tensor route moves the fetched stream across the slices ahead of the commit.\tabularnewline\cline{1-3}
+
+Combined & 00 to 05 & The dot product engines, the vector unit, and the tensor route run within a single Start.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\section{Attend operation}\label{sec:row-attend}
+
+The Attend operation runs the Attend row of PolyASM IR on the dot product engines and the vector units.
+The row computes the score of each query with each key and scales each score.
+The vector units then apply the visibility of each score and the normalized exponential function.
+A second product takes the probabilities with the values and writes the output of the row.
+A single command sequence carries every part of the row within the stage.
+
+This operation reads operand slots 0 to 7 and attribute words 0 to 3 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-attend-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Attend \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-attend-commands}
+
+1 & Direct Memory Access & The queries, the keys, and the values move into slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of each product and each vector pass enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A register load Start fills the tensor register file with the queries.\tabularnewline\cline{1-3}
+
+4 & Start & A product Start with a vector epilogue computes and scales each score.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start keeps each visible score and hides every other score.\tabularnewline\cline{1-3}
+
+6 & Start & A statistic Start folds the largest score of each row.\tabularnewline\cline{1-3}
+
+7 & Start & A statistic Start sums the exponential values of each row.\tabularnewline\cline{1-3}
+
+8 & Start & A vector Start divides each exponential value by the sum of the row.\tabularnewline\cline{1-3}
+
+9 & Start & A register load Start fills the tensor register file for the second product.\tabularnewline\cline{1-3}
+
+10 & Start & A product Start multiplies the probabilities with the values.\tabularnewline\cline{1-3}
+
+11 & Direct Memory Access & The output rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+12 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Attention requirements}\label{sec:row-attend-requirements}
+
+Each query head reads the key head of the group of that query head.
+The value head of the same group serves the second product.
+The keys of each position come from the cache of the row through the gather index of the row.
+The Start commands of the row take the two contexts of the Main image in turn, as the official task does.
+A Wait command for a start identifier stands ahead of each Start that reads the result of that identifier.
+
+The Scale word of the row enters the scalar register of the epilogue.
+The product unit of the reduction route multiplies each score by that scalar.
+The commit narrows each scaled score once into the 16-bit brain floating-point format.
+
+The Mask operand of the row sets the visibility of each score through the logic units.
+A mask element of 1 keeps the score, and a mask element of 0 selects the lowest finite 32-bit value.
+A row with zero mask operands keeps every score of the row.
+The Causal word and the Window word hide the keys beyond the bounds of each query in the same pass.
+A sink adds the exponential value of the sink minus the largest score to the sum of each row.
+
+The reduction unit starts the largest score of each row from a seed under every finite value.
+The fused multiply add unit subtracts the largest score, and the exponential unit raises each difference.
+The function unit divides each exponential value by the sum of the row.
+The commit casts each probability into the 16-bit brain floating-point format.
+The second product sums the products of the probabilities with the values in 32-bit floating-point form.
+For a single query, the second product takes the vector epilogue with the group accumulator.
+That product spans a group of 16 slices, as the official task does.
+
+An Attend row whose key heads divide over the clusters runs whole key heads on each cluster.
+Each cluster then takes the query heads of the groups of those key heads.
+
+\subsection{Operation Completion}\label{sec:row-attend-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-attend-written} defines those operands upon completion.
+
+\begin{spectable}{Attend \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-attend-written}
+
+Output & Each element holds the sum of the products of the probabilities with the values for that query.
+The commit narrows each sum once into the output format.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The scores and the probabilities of the row live in slice memory for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The cache of the keys keeps every byte through the row, and the cache of the values does as well.
+Every query of the row writes a single row of the output for each query head.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Compact operation}\label{sec:row-compact}
+
+The Compact operation runs the Compact row of PolyASM IR on the vector units.
+The row writes the elements that a mask selects, in the walk order of the input.
+The row also writes the count of the selected elements.
+The compaction field of the vector route packs the selected elements of each slice.
+Transfers then place the packed runs of the slices in slice order.
+
+This operation reads operand slots 0 to 3 and attribute words 0 to 1 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-compact-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Compact \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-compact-commands}
+
+1 & Direct Memory Access & Transfers place the values with the mask in slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the selection and of the count enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start packs the elements that the mask selects.\tabularnewline\cline{1-3}
+
+4 & Start & A statistic Start counts the selected elements of each slice.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start writes the offset of each slice with the total count.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & The packed run of each slice moves to the offset of that slice.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Selection requirements}\label{sec:row-compact-requirements}
+
+The walk of the row spans the extents of the mask, or the extents of the input where the mask broadcasts.
+A mask element that differs from 0 selects the element at the same position.
+The Selection word of the row names the form of each written element.
+The Values form writes the selected element itself.
+With the Coordinates form, the row writes a row of coordinates for each selected element.
+The Positions form writes the position of each selected element in row-major order.
+The output holds the selected elements up to the outermost extent of the output.
+The Count operand holds the count of every selected element of the walk.
+
+The selection runs as vector Starts over the runs of slice memory.
+The compaction field of each vector Start keeps the selected lanes of each flit.
+Each slice packs the selected elements of the runs of that slice.
+The count of each slice sets the offset of the packed run of that slice.
+A gate of the batch table resolves the destination of each transfer from those offsets.
+Section~\ref{sec:arch-stages} describes the gates of the batch table.
+
+\subsection{Operation Completion}\label{sec:row-compact-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-compact-written} defines those operands upon completion.
+
+\begin{spectable}{Compact \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-compact-written}
+
+Output & The selected elements in walk order, up to the outermost extent of the output.\tabularnewline\cline{1-2}
+
+Count & The count of the selected elements of the walk.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The count of each slice lives in the vector register file for the life of the row.
+The packed runs of the slices reach card memory through the transfers of the row.
+A row of the same stage that reads the output stands behind the Wait command of those transfers.
+The elements of the output beyond the count keep the bytes that the output held ahead of the row.
+A row that reads the Count operand reads the count through a gate of the batch table.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Convert operation}\label{sec:row-convert}
+
+The Convert operation runs the Convert row of PolyASM IR on the units that the form of the row names.
+A Convert row of a single numeric format runs on the direct memory access engines alone.
+A conversion across numeric formats runs on the vector units.
+An element transpose of 16-bit brain values runs on the dot product engines.
+A move of a tensor across the slices runs as a regrouping Start.
+
+This operation reads operand slots 0 to 3 and attribute word 0 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-convert-commands} defines the command sequence of each form of the operation.
+
+\begin{spectable}{Convert \textendash{} Command Sequence}{|L{100bp}|L{80bp}|D{255.68bp}|}{\spechd{Form} & \spechd{Units} & \spechd{Commands}}\label{fig:row-convert-commands}
+
+Copy & Transfer & Direct Memory Access commands walk the output with the strides of the input.
+A Wait command follows each tag of the walk.\tabularnewline\cline{1-3}
+
+Conversion & Vector, Transfer & Transfers place the input in slice memory, and a vector Start converts each element.
+Transfers move the result into card memory.\tabularnewline\cline{1-3}
+
+Element Transpose & Dot Product, Transfer & A register load Start fills the tensor register file with a selection matrix.
+Each product Start writes a transposed block of the input.\tabularnewline\cline{1-3}
+
+Regrouping & Vector, Transfer & A regrouping Start moves the tensor across the slices for the reading row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Walk requirements}\label{sec:row-convert-requirements}
+
+The walk of the copy form drops each axis of a single element.
+The walk merges two axes that continue densely on both sides of the transfer.
+The innermost common run of the two sides serves as the fragment of each descriptor.
+A fragment holds up to 8,192 bytes.
+An input stride of 0 repeats the same address, and a broadcast thus takes zero copies.
+A reversed axis takes the inline byte offsets of the Source Offset mode.
+Each transfer of 16,384 bytes or more splits over the engines of the group, as Section~\ref{sec:arch-fused-transfers} describes.
+
+A conversion across numeric formats reads each element through the conversion field of the fetch.
+The commit conversion then narrows each value into the output format.
+The commit follows the Rounding field of the output operand.
+An element transpose of 128 elements or more takes a product with a selection matrix.
+Each sum of that product holds a single product with 1, and each element lands as stored.
+A smaller transpose takes a fragment of a direct memory access descriptor for each element.
+
+\subsection{Operation Completion}\label{sec:row-convert-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-convert-written} defines those operands upon completion.
+
+\begin{spectable}{Convert \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-convert-written}
+
+Output & Each element holds the input element at the same position in the output format.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The copy form writes each byte of the output through the transfers of the row.
+The conversion form and the element transpose form stage the result in slice memory first.
+The transfers of those forms then move the result into card memory.
+A row of the same stage that reads the output stands behind the Wait command of the last transfer.
+An input that shares zero bytes with the output keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Convolution operation}\label{sec:row-convolution}
+
+The Convolution operation runs the Convolution row of PolyASM IR on the dot product engines.
+Each output channel sums the products of a kernel with the patch rows of the input.
+A kernel of extent 1 on each spatial axis reads the channels of each position as the rows of a product.
+A transfer with the strides of the window gathers the patch rows of every other kernel.
+The vector units add the bias of each output channel in the epilogue of the product.
+
+This operation reads operand slots 0 to 3 and attribute words 0 to 12 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-convolution-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Convolution \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-convolution-commands}
+
+1 & Direct Memory Access & Transfers gather the patch rows of each batch point.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Sub image with the Main images of the product enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A register load Start fills the tensor register file with the patch rows.\tabularnewline\cline{1-3}
+
+4 & Start & A product Start with a vector epilogue sums each window and adds the bias.\tabularnewline\cline{1-3}
+
+5 & Direct Memory Access & The output rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+6 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Window requirements}\label{sec:row-convolution-requirements}
+
+The patch rows of a batch point hold the window of each output position over the channels of the group.
+The depth of each product equals the channel count of the group times the kernel extents.
+That depth and the output positions take whole flits of the fetch.
+A kernel of extent 1 on each spatial axis reads the input channels as the rows of the product.
+An identity product then writes the transposed rows of the input, as the General Matrix Multiply operation does.
+Patches with a stride equal to the kernel and zero padding take a single transfer for each batch point.
+Each sum follows the accumulation rules of Section~\ref{sec:row-gemm-requirements}.
+The commit narrows each sum once into the output format.
+
+\subsection{Operation Completion}\label{sec:row-convolution-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-convolution-written} defines those operands upon completion.
+
+\begin{spectable}{Convolution \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-convolution-written}
+
+Output & Each element holds the narrowed window sum for the image, the channel, and the position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The patch rows of the row live in slice memory for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The input, the weights, and the bias keep every byte through the row.
+Each output position of each image holds a single element for each output channel.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Fill operation}\label{sec:row-fill}
+
+The Fill operation runs the Fill row of PolyASM IR on the direct memory access engines.
+A Constant form writes the same element into each position of the output.
+With the Sequence form, the row writes the Start value plus the position times the Step.
+The stage holds the pattern of the row as a constant, and transfers copy the pattern over the output.
+
+This operation reads operand slot 0 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-fill-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Fill \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-fill-commands}
+
+1 & Direct Memory Access & Transfers copy the pattern of the stage over each run of the output.\tabularnewline\cline{1-3}
+
+2 & Wait & The ring holds for each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Pattern requirements}\label{sec:row-fill-requirements}
+
+The pattern of a Constant form holds 4,096 bytes of the element of the row.
+Each fragment of the transfers reads the same pattern.
+Each axis of the output keeps the stride of that axis in the destination shape.
+The pattern of a Sequence form holds the elements of the sequence for the whole output.
+The compilation of the stage writes each pattern into the constants of the stage.
+An allocation that the rows of the stage write in full ahead of each read takes zero Fill commands.
+The transfers of the row split over the engines of the group, as Section~\ref{sec:arch-fused-transfers} describes.
+
+\subsection{Operation Completion}\label{sec:row-fill-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-fill-written} defines those operands upon completion.
+
+\begin{spectable}{Fill \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-fill-written}
+
+Output & Each element holds the Start value, or the element of the sequence at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The transfers of the row write each byte of the output in card memory.
+The pattern of the row keeps every byte in the constants of the stage through every call.
+A row of the same stage that reads the output stands behind the Wait command of the last transfer.
+The row reads zero operands, and the row thus waits for zero results of the rows ahead.
+Every call of the stage writes the same bytes into the output of the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Gated operation}\label{sec:row-gated}
+
+The Gated operation runs the Gated row of PolyASM IR on the vector units.
+The row applies the activation of the row to a gate and multiplies the result by the up element.
+A vector Start reads the gate with the up element as runs of a single stream in turn.
+The function unit computes the activation, and the product units multiply the two operands.
+A gate that a matrix product writes takes the activation within the epilogue of that product.
+
+This operation reads operand slots 0 to 2 and attribute words 0 to 5 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-gated-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Gated \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-gated-commands}
+
+1 & Direct Memory Access & Transfers place the gate with the up elements in slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main image of the row enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start reads 16 flits of each operand in turn and writes each product.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The result moves from slice memory into card memory.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Activation requirements}\label{sec:row-gated-requirements}
+
+The first run of each pair writes the vector register file, and the second run reads that file.
+The clip units hold the gate under the Gate Ceiling of the row.
+The same units hold each up element within the Up Floor and the Up Ceiling of the row.
+The fused multiply add unit scales the gate by the Swish Scale ahead of the logistic function.
+For the Swish activation, the function unit computes the logistic function of the scaled gate.
+The first product unit then multiplies the gate by that logistic value.
+The fused multiply add unit adds the Up Offset to the bounded up element.
+The second product unit multiplies the activated gate by that up element.
+The commit casts each product into the output format.
+
+Each activation of the row takes the function unit mode of the official task for that activation.
+A Gated row that reads the output of a General Matrix Multiply row joins the epilogue of that product.
+The product Start then carries the activation in the vector part of the Main image.
+The official task of the card runs the same activation within the same epilogue.
+
+\subsection{Operation Completion}\label{sec:row-gated-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-gated-written} defines those operands upon completion.
+
+\begin{spectable}{Gated \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-gated-written}
+
+Output & Each element holds the activated gate times the up element at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The vector register file holds each run of the pair for the life of the pass.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A Gated row within the epilogue of a product writes the output through the commit of that product.
+The gate and the up elements keep every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Gather operation}\label{sec:row-gather}
+
+The Gather operation runs the Gather row of PolyASM IR on the direct memory access engines.
+The row reads the rows of a table at the indices of an index operand.
+Each transfer of the row takes the Source Offset mode of the direct memory access descriptor.
+The inline index entries of each descriptor place up to 32 rows through a single transfer.
+
+This operation reads operand slots 0 to 3 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-gather-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Gather \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-gather-commands}
+
+1 & Direct Memory Access & The Index operand moves into a block of local memory.\tabularnewline\cline{1-3}
+
+2 & Direct Memory Access & Three bytes of each index move into a lookup descriptor.\tabularnewline\cline{1-3}
+
+3 & Direct Memory Access & Each lookup descriptor reads the offset of each index.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The take descriptors move the rows of the table.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Index requirements}\label{sec:row-gather-requirements}
+
+An index value becomes the byte offset of the indexed row through transfers alone.
+The steps of Figure~\ref{fig:row-gather-commands} carry that conversion:
+
+\begin{steps}
+\item A transfer stages the index tensor in a block of local memory.
+
+\item A transfer shifts three bytes of each index into bytes 3:1 of an entry of a lookup descriptor.
+Byte 0 of that entry holds 0, and the entry thus holds the index times 256.
+
+\item Each lookup descriptor reads the offset of each index from the scale table, a constant of the stage.
+Each row of the scale table holds the index of that row times the row stride of the table.
+
+\item The take descriptors move the rows of the table at those offsets.
+\end{steps}
+
+Each step waits for the transfer tags of the step ahead of it.
+The index values stay below 8,388,608 for the shift of three bytes.
+An index that the call holds at entry, such as a cache position, takes direct transfers alone.
+The stage entry scales that index into the address of the table.
+An index that a unit of the stage holds runs the copy into the index entries, then the take.
+Each index of a row with the Fault policy names a row within the table.
+A regrouping Start in each context places the gathered rows across the slices for the reading row.
+The official task places the rows of a table with the same Start commands.
+
+\subsection{Operation Completion}\label{sec:row-gather-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-gather-written} defines those operands upon completion.
+
+\begin{spectable}{Gather \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-gather-written}
+
+Output & Each row holds the row of the table at the index of that row.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The lookup descriptors of the row live in local memory for the life of the row.
+The take descriptors write each row of the output in card memory.
+A row of the same stage that reads the output stands behind the Wait command of the last take.
+The table keeps every byte through the row.
+Figure~\ref{fig:row-gather-status} defines the status values specific to the Gather operation.
+
+\begin{specvalues}{Gather \textendash{} Operation Specific Status Values}\label{fig:row-gather-status}
+
+1 & \textbf{Guard Miss:} an index that the stage entry scales stands outside the guard of that index.
+The Runtime takes the call back from the stage.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{General Matrix Multiply operation}\label{sec:row-gemm}
+
+The General Matrix Multiply operation runs that row of PolyASM IR on the dot product engines.
+The row computes the product of two matrices at each batch position and writes the output matrix.
+The vector units apply the product scale, the bias, and the output scale in the epilogue of the product.
+The vector units also write a matrix with block scales as 16-bit brain values ahead of the product.
+
+This operation reads operand slots 0 to 7 and attribute words 0 to 1 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-gemm-commands} defines the command sequence of the operation.
+
+\begin{spectable}{General Matrix Multiply \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-gemm-commands}
+
+1 & Direct Memory Access & The weight tiles move into slice memory, a run for each slice.\tabularnewline\cline{1-3}
+
+2 & Direct Memory Access & The rows of the left matrix move into slice memory.\tabularnewline\cline{1-3}
+
+3 & Load Registers & The Sub image with the Main images of the product enters both contexts.\tabularnewline\cline{1-3}
+
+4 & Start & A register load Start fills the tensor register file with the left rows.\tabularnewline\cline{1-3}
+
+5 & Start & A statistic Start in the second context fills the vector register file with the bias.\tabularnewline\cline{1-3}
+
+6 & Start & A product Start with a vector epilogue streams the weights of a panel.\tabularnewline\cline{1-3}
+
+7 & Set Register & The other context takes the fetch base of the next panel of channels.\tabularnewline\cline{1-3}
+
+8 & Start & The next product Start takes the other context for the next panel.\tabularnewline\cline{1-3}
+
+9 & Direct Memory Access & The output rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+10 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Product requirements}\label{sec:row-gemm-requirements}
+
+The tensor register file of each slice holds eight rows of the left matrix for each product.
+The weights stream from slice memory through the fetch of the Main image.
+In card memory, the weights rest in tiles, with a contiguous run for each slice.
+The depth axis splits over a group of slices.
+Each slice sums the products of the part of that slice.
+The group accumulator of the vector route adds the partial sums of the group in slice order.
+The Start commands of the row take the two contexts of the Main image in turn across the panels.
+A Set Register command writes the fetch base of each context for each panel.
+A second Set Register command writes the commit base of that context for the same panel.
+
+Each dot product engine sums the products of the part of each slice in 32-bit floating-point form.
+The engine narrows the sum of each group of consecutive products once into 32-bit form.
+The engine then adds those sums along the depth axis in ascending position.
+The commit narrows each result once into the output format, with ties to even.
+
+The epilogue of the product takes the following steps of the vector route:
+
+\begin{archbullets}
+\item The first product unit multiplies each sum by the product scale of the row.
+
+\item The clip sum unit adds the bias from the vector register file.
+
+\item An output scale that differs from 0 takes the fused multiply add unit.
+That unit adds the scaled output element to each sum.
+
+\item A residual operand that the row reads as the bias joins each sum within the same commit.
+\end{archbullets}
+
+A left matrix of 32-bit or 8-bit floating-point elements takes a vector Start ahead of the product.
+That vector Start writes the matrix as 16-bit brain values in slice memory.
+A right matrix of 4-bit block codes takes the decoding passes of Section~\ref{sec:row-grouped-requirements}.
+A right matrix with a unit stride along the channels takes an identity product ahead of the product.
+That identity product writes the transposed matrix into slice memory.
+Batch axes that the right matrix broadcasts join the rows of the left matrix.
+Every other batch position runs as a separate product.
+A row of a single depth column runs on the vector units as a product of two broadcast operands.
+A stage over two clusters splits the row along a batch axis, the channels, or the output rows.
+A product with a wide output takes the combined form of the Start command, as the official task does.
+
+\subsection{Operation Completion}\label{sec:row-gemm-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-gemm-written} defines those operands upon completion.
+
+\begin{spectable}{General Matrix Multiply \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-gemm-written}
+
+Output & Each element holds the narrowed result for the row and the column of that element.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The partial sums of the slices live in the vector route for the life of each product Start.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The weights keep every byte in card memory through every call of the stage.
+A residual operand that the row reads as the bias keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Grouped General Matrix Multiply operation}\label{sec:row-grouped}
+
+The Grouped General Matrix Multiply operation runs that row on the dot product engines.
+The row routes each token row to a set of weight groups and multiplies the row by each routed group.
+The vector units add the bias of each group, apply the route weight, and sum the slots of each token.
+Weights of 4-bit block codes reach slice memory through the decoding passes of the vector units.
+
+This operation reads operand slots 0 to 7 and attribute word 0 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-grouped-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Grouped General Matrix Multiply \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-grouped-commands}
+
+1 & Direct Memory Access & The token rows move from card memory into slice memory.\tabularnewline\cline{1-3}
+
+2 & Direct Memory Access & The weights of each routed group move into slice memory.\tabularnewline\cline{1-3}
+
+3 & Load Registers & The Main images of each pass enter both contexts.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start in the second context expands the shared exponents.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start in the first context shifts the codes into place.\tabularnewline\cline{1-3}
+
+6 & Start & A regrouping Start in the second context moves the shifted codes across the slices.\tabularnewline\cline{1-3}
+
+7 & Start & A vector Start in the second context writes the decoded weights.\tabularnewline\cline{1-3}
+
+8 & Start & A product Start with the tensor route computes the product of each slot.\tabularnewline\cline{1-3}
+
+9 & Start & A vector Start combines the slots of each token.\tabularnewline\cline{1-3}
+
+10 & Direct Memory Access & The output rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+11 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Route requirements}\label{sec:row-grouped-requirements}
+
+The route holds the group indices of each token at an invocation word of the call.
+The stage entry writes the address of the weights of each routed group into an indexed field.
+Section~\ref{sec:ds-relocation} defines the indexed fields of a stage.
+Each product of a token with a route slot writes a row of 32-bit floating-point sums.
+The vector Start of step 9 adds the group bias and applies the route weight of each slot.
+The Combined form sums the weighted products of the slots of each token in slot order.
+The Per Slot form writes the weighted product of each slot to a row for that slot.
+
+Steps 4 to 7 of Figure~\ref{fig:row-grouped-commands} run for weights of 4-bit block codes alone.
+Each block of 32 codes takes the 8-bit shared exponent of that block.
+A Set Register command writes the bases of each context for each block of the weights.
+The vector register file holds the rows of the exponents for the decoding pass.
+The decoding pass casts each value into the 16-bit brain floating-point format.
+The commit of that pass writes 32 bytes of each packet.
+The official task of the card runs the same passes in the same contexts.
+
+\subsection{Operation Completion}\label{sec:row-grouped-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-grouped-written} defines those operands upon completion.
+
+\begin{spectable}{Grouped General Matrix Multiply \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-grouped-written}
+
+Output & Each element holds the narrowed sum or the narrowed slot product for the token and the column.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The decoded weights of the routed groups live in slice memory for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The block codes keep every byte in card memory through every call, with the shared exponents.
+Each call reads the route of that call and moves the weights of the routed groups alone.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Map Binary operation}\label{sec:row-binary}
+
+The Map Binary operation runs the Map Binary row of PolyASM IR on the vector units.
+The row applies a single binary operation to each pair of elements at the same position.
+The second element of each pair comes from a second run, a scalar register, or the Constant word.
+Figure~\ref{fig:row-single-units} names the unit of each operation.
+
+This operation reads operand slots 0 to 3 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-binary-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Map Binary \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-binary-commands}
+
+1 & Direct Memory Access & Each input moves into slice memory, a block for each slice.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main image of the row enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start reads 16 flits of each input in turn and writes each result.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The result moves from slice memory into card memory.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Operand requirements}\label{sec:row-binary-requirements}
+
+The walk of the row follows the element order of the output.
+The walk drops each axis of extent 1 and sorts the axes by the strides of the output.
+Two adjacent axes that every operand continues densely merge into a single axis.
+The walk splits into equal blocks over the slices of the group.
+A transfer for each operand and each processing element moves the operand into slice memory.
+An input with a stride of 0 repeats the element across the block with zero copies.
+
+The first run of each pair of 16 flits writes the vector register file.
+The second run reads that file, and the vector part combines the two runs.
+An input of a single element enters a scalar register of the Main image.
+A Set Register command or a transfer places the value of a call scalar in that register.
+A chain of up to 16 rows of element operations over a single index space runs as a single vector Start.
+That chain reads each outside operand a single time.
+
+\subsection{Operation Completion}\label{sec:row-binary-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-binary-written} defines those operands upon completion.
+
+\begin{spectable}{Map Binary \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-binary-written}
+
+Output & Each element holds the narrowed result of the operation for the pair at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The vector register file holds the first run of each pair for the life of the pass.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A chain of element rows writes the output of the last row of the chain alone.
+The inputs of the row keep every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Map Single operation}\label{sec:row-single}
+
+The Map Single operation runs the Map Single row of PolyASM IR on the vector units.
+The row applies a single operation to each element of the input.
+The floating-point route of the Main image chains the units that the operation names.
+Figure~\ref{fig:row-single-units} names the unit of each group of operations.
+
+This operation reads operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-single-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Map Single \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-single-commands}
+
+1 & Direct Memory Access & The input moves into slice memory, a block for each slice.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main image of the row enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start runs the operation over each run of the input.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The result moves from slice memory into card memory.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:row-single-units} names the units of the vector part for the element operations.
+
+\begin{spectable}{Vector Unit \textendash{} Units of the Element Operations}{|L{120bp}|D{315.68bp}|}{\spechd{Unit} & \spechd{Operations}}\label{fig:row-single-units}
+
+Fused Multiply Add Unit & Sums with a second run or a scalar.
+Products with a second run or a scalar.
+The Affine operation.\tabularnewline\cline{1-2}
+
+Function Unit & Division, the square root, the hyperbolic tangent, and the logistic function.
+The error function, the natural logarithm, the sine, and the cosine.\tabularnewline\cline{1-2}
+
+Exponential Unit & The exponential function.\tabularnewline\cline{1-2}
+
+Product Units & The first product and the second product of a chain of operations.\tabularnewline\cline{1-2}
+
+Clip Units & The Clamp operation, with the larger element and the smaller element of each pair.\tabularnewline\cline{1-2}
+
+Logic Units & Conjunction, disjunction, exclusive disjunction, and the shifts of integer codes.\tabularnewline\cline{1-2}
+
+Fixed-Point Units & The integer sum, the integer product, and the integer shift.\tabularnewline\cline{1-2}
+
+Branch Unit & Comparisons, with the choice of each lane by the tag of a comparison.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Element Operation requirements}\label{sec:row-single-requirements}
+
+Each operation of the row runs on the units of Figure~\ref{fig:row-single-units}.
+A composite operation chains two or more units through the floating-point route.
+The Swish operation chains the logistic function of the function unit with a product unit.
+The Gaussian error linear units chain the error function or the hyperbolic tangent with product units.
+The fetch conversion widens each input element into 32-bit floating-point form.
+The commit conversion narrows each result once into the output format.
+
+The two scalars of the row enter the scalar registers of the Main image.
+Each function of the function unit takes the mode of the official task for that function.
+The walk of the row follows the rules of Section~\ref{sec:row-binary-requirements}.
+A chain of up to 16 rows of element operations over a single index space runs as a single vector Start.
+
+\subsection{Operation Completion}\label{sec:row-single-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-single-written} defines those operands upon completion.
+
+\begin{spectable}{Map Single \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-single-written}
+
+Output & Each element holds the narrowed result of the operation for the input element at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The vector part of the Main image holds the scalars of the row for the life of the pass.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A chain of element rows writes the output of the last row of the chain alone.
+The input of the row keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Map Ternary operation}\label{sec:row-ternary}
+
+The Map Ternary operation runs the Map Ternary row of PolyASM IR on the vector units.
+The row applies a single operation to each triple of elements at the same position.
+The fused multiply add unit computes the sum of a product with a third element, with a single narrowing.
+The clip units hold an element within two bounds for the Clamp operation.
+
+This operation reads operand slots 0 to 4 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-ternary-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Map Ternary \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-ternary-commands}
+
+1 & Direct Memory Access & The three inputs move into slice memory, a block for each slice.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the row enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start combines the first two inputs into the vector register file.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start combines that result with the third input.\tabularnewline\cline{1-3}
+
+5 & Direct Memory Access & The result moves from slice memory into card memory.\tabularnewline\cline{1-3}
+
+6 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Triple requirements}\label{sec:row-ternary-requirements}
+
+The Fused Multiply Add operation computes the product of the first two elements plus the third.
+The fused multiply add unit narrows that result a single time.
+The Scaled Product Add operation scales the first element by the Value word of the row.
+That operation multiplies the scaled element by the second element and adds the third.
+The Scaled Quotient Add operation divides the scaled first element by the second element.
+The function unit runs that division, and the fused multiply add unit adds the third element.
+The Linear Interpolation operation scales the span from the first element to the second by the third.
+The Clamp operation holds the first element within the bounds of the second and third elements.
+
+Each input with a stride of 0 repeats the element across the block with zero copies.
+The walk of the row follows the rules of Section~\ref{sec:row-binary-requirements}.
+The commit conversion narrows each result once into the output format.
+
+\subsection{Operation Completion}\label{sec:row-ternary-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-ternary-written} defines those operands upon completion.
+
+\begin{spectable}{Map Ternary \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-ternary-written}
+
+Output & Each element holds the narrowed result of the operation for the triple at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The vector register file holds the result of the first pass for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The three inputs of the row keep every byte through the row.
+Each element of the output takes a single narrowing from the 32-bit result of the units.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Normalize operation}\label{sec:row-normalize}
+
+The Normalize operation runs the Normalize row of PolyASM IR on the vector units.
+The row divides each row of the input by a deviation of that row and applies a gain and a shift.
+A first vector pass computes the statistic of each row across a group of slices.
+A statistic Start then writes the inverse deviation of each row into the vector register file.
+A last vector pass multiplies each element by the gain and by the inverse deviation.
+
+This operation reads operand slots 0 to 4 and attribute words 0 to 3 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-normalize-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Normalize \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-normalize-commands}
+
+1 & Direct Memory Access & Transfers place the rows of the input with the gain in slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the three passes enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start computes the mean square of each row over the group.\tabularnewline\cline{1-3}
+
+4 & Start & A statistic Start writes the reciprocal of each root into the register file.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start scales each element by the gain and the inverse deviation.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & The normalized rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Statistic requirements}\label{sec:row-normalize-requirements}
+
+A group of a power of 2 slices holds the rows of each pass.
+Each slice of the group holds an equal share of the columns of each row.
+The first product unit squares each element of the share of each slice.
+The reduction unit sums the squares, and the group accumulator adds the shares of the group.
+The divider divides each sum by the width of the row.
+The clip sum unit adds the Epsilon of the row divided by the group size on each slice.
+The group sum thus adds the Epsilon a single time to each mean.
+
+The function unit takes the square root of each mean in the mode of the official task.
+The divider then writes the reciprocal of each root into the vector register file.
+The first product unit multiplies each element by the gain.
+The second product unit multiplies the result by the inverse deviation of the row.
+The fused multiply add unit adds the shift of the row for a row with a Shift operand.
+The commit casts each result into the output format.
+
+The root-mean-square kind runs the passes of Figure~\ref{fig:row-normalize-commands}.
+The Layer kind with the Group kind also computes the mean of each row and centers each element.
+A Residual operand joins the input ahead of the first pass, and the sum returns to card memory first.
+
+\subsection{Operation Completion}\label{sec:row-normalize-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-normalize-written} defines those operands upon completion.
+
+\begin{spectable}{Normalize \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-normalize-written}
+
+Output & Each element holds the normalized element times the gain, plus the shift of the row.\tabularnewline\cline{1-2}
+
+Residual & Each element holds the sum of the input with the residual at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The inverse deviation of each row lives in the vector register file for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A row that reads the Residual operand reads the sum of the input with the residual.
+The gain and the shift keep every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Normalized Exponential operation}\label{sec:row-exponential}
+
+The Normalized Exponential operation runs that row of PolyASM IR on the vector units.
+The row writes the normalized exponential function of each row of the input.
+Two statistic Starts fold the largest element and the sum of the exponential values of each row.
+A vector Start then divides each exponential value by the sum of the row.
+
+This operation reads operand slots 0 to 3 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-exponential-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Normalized Exponential \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-exponential-commands}
+
+1 & Direct Memory Access & Transfers place the rows of the input with the mask in slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the three passes enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A statistic Start scales each element and folds the largest element of each row.\tabularnewline\cline{1-3}
+
+4 & Start & A statistic Start sums the exponential values of the differences.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start divides each exponential value by the sum of the row.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & The rows of the result move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Exponential requirements}\label{sec:row-exponential-requirements}
+
+The reduction unit starts the largest element of each row from a seed under every finite value.
+The first product unit applies the Scale of the row ahead of that fold.
+The fused multiply add unit subtracts the largest element from each element.
+The exponential unit raises each difference, and the reduction unit sums the results of each row.
+The function unit divides each exponential value by the sum of the row.
+The commit casts each result into the output format.
+
+A truth mask selects the lowest finite 32-bit value for each element that the mask hides.
+A Sink operand adds the exponential value of the sink minus the largest element to each sum.
+A Soft Cap of the row bends each scaled element through the logistic function ahead of the first fold.
+The Logarithm word subtracts the logarithm of each sum from each difference.
+
+\subsection{Operation Completion}\label{sec:row-exponential-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-exponential-written} defines those operands upon completion.
+
+\begin{spectable}{Normalized Exponential \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-exponential-written}
+
+Output & Each element holds the exponential value of the element over the sum of the row.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The largest element and the sum of each row live in the vector register file for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+Each hidden element of the output holds the value 0 in the output format.
+The input and the mask keep every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Pooling operation}\label{sec:row-pooling}
+
+The Pooling operation runs the Pooling row of PolyASM IR on the vector units.
+The row folds a window over 1 to 3 spatial axes into each output element.
+Transfers with the strides of the window gather the window positions of each output position.
+A statistic Start folds each window, and a vector Start writes each result.
+
+This operation reads operand slots 0 to 1 and attribute words 0 to 13 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-pooling-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Pooling \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-pooling-commands}
+
+1 & Direct Memory Access & Transfers gather the window positions of each output position.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the fold and of the result enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A statistic Start folds each window into the vector register file.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start divides each sum by the count of the window and writes each result.\tabularnewline\cline{1-3}
+
+5 & Direct Memory Access & The output rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+6 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Window Fold requirements}\label{sec:row-pooling-requirements}
+
+The upper bound unit of the reduction route folds the largest element of each window.
+The sum unit of the reduction route folds the sum of each window for the two average folds.
+The Average fold divides each sum by the count of the window positions within the input.
+The Average with Padding fold divides each sum by the product of the kernel extents.
+A window position outside the input takes the padding value of the fetch.
+The commit narrows each result once into the output format.
+
+\subsection{Operation Completion}\label{sec:row-pooling-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-pooling-written} defines those operands upon completion.
+
+\begin{spectable}{Pooling \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-pooling-written}
+
+Output & Each element holds the narrowed fold of the window for the image, the channel, and the position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The fold of each window lives in the vector register file for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The input of the row keeps every byte through the row.
+Each output position of each image holds a single element for each channel.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Quantize operation}\label{sec:row-quantize}
+
+The Quantize operation runs the Quantize row of PolyASM IR on the vector units.
+The row writes the code of each element of an input under the scale of the block of that element.
+A statistic Start folds the bound of each block, and a vector Start writes the scale of each block.
+A second vector Start divides each element by the scale of the block and writes each code.
+
+This operation reads operand slots 0 to 4 and attribute words 0 to 3 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-quantize-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Quantize \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-quantize-commands}
+
+1 & Direct Memory Access & The blocks of the input move from card memory into slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the three passes enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A statistic Start folds the bounds of each block into the vector register file.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start writes the scale of each block with the zero point of the block.\tabularnewline\cline{1-3}
+
+5 & Start & A vector Start scales each element, adds the zero point, and writes each code.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & Transfers move the codes with the scales into card memory.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Scaling requirements}\label{sec:row-quantize-requirements}
+
+The Scaling word of the row names the rule of the scale of each block.
+The Largest Absolute Value rule folds the largest absolute value of each block in the upper bound unit.
+The Range rule folds the smallest value and the largest value of each block.
+The Shared Exponent rule takes the exponent of the largest absolute value of each block.
+The divider computes the scale of each block, and the commit encodes that scale first.
+The codes of each block read that encoded scale back, and the codes thus agree with the stored scales.
+The float to fixed conversion takes the nearest code with ties to even and saturates the code.
+A float output encoding narrows each scaled value once and saturates at the bounds of that encoding.
+
+\subsection{Operation Completion}\label{sec:row-quantize-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-quantize-written} defines those operands upon completion.
+
+\begin{spectable}{Quantize \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-quantize-written}
+
+Codes & Each element holds the saturated code of the scaled input element plus the zero point.\tabularnewline\cline{1-2}
+
+Scales & Each element holds the encoded scale of a block that the row computes.\tabularnewline\cline{1-2}
+
+Zero Points & Each element holds the zero point of a block for the Range rule.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The bounds of each block live in the vector register file for the life of the row.
+The codes and the scales reach card memory through the last transfers of the row.
+A row of the same stage that reads the codes stands behind the Wait command of those transfers.
+A row that reads the scales takes the scales as stored, and those scales keep every byte.
+The input of the row keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Reduce operation}\label{sec:row-reduce}
+
+The Reduce operation runs the Reduce row of PolyASM IR on the vector units.
+The row folds the elements of each row of the input over the reduced axes.
+A statistic Start folds the share of each slice, and the group accumulator folds the shares of the group.
+The compaction field keeps the final value of each row, eight rows to a row of the register file.
+
+This operation reads operand slots 0 to 1 and attribute words 0 to 1 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-reduce-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Reduce \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-reduce-commands}
+
+1 & Direct Memory Access & The rows of the input move from card memory into slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the fold and of the result enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A statistic Start folds each row over the group of slices.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start writes the folded value of each row in the output format.\tabularnewline\cline{1-3}
+
+5 & Direct Memory Access & The folded values move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+6 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Fold requirements}\label{sec:row-reduce-requirements}
+
+The reduction unit folds the four lanes of each unit in the sequence of the official task.
+The group accumulator adds the units of each row in row sequence.
+The Sum fold with the Mean fold takes the sum unit of the reduction route.
+The upper bound unit serves the Largest fold, and the lower bound unit serves the Smallest fold.
+The Sum of Squares fold squares each element in the first product unit ahead of the sum.
+The Product fold takes the product unit of the reduction route.
+The Any fold of truth values takes the integer upper bound unit.
+Reduction code 7 takes the integer lower bound unit over the truth values.
+
+The two index folds find the extreme of each row first.
+The branch unit then writes a sentinel over each element that differs from the extreme.
+The column labels of the row join the sentinel run.
+The integer lower bound unit then keeps the first position of the extreme.
+A row over 4,096 elements folds each span first, then the extremes of the spans.
+The fold of the logarithm of the summed exponential terms follows the Normalized Exponential passes.
+
+\subsection{Operation Completion}\label{sec:row-reduce-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-reduce-written} defines those operands upon completion.
+
+\begin{spectable}{Reduce \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-reduce-written}
+
+Output & Each element holds the fold of the reduced axes of the input for that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The folded value of each row lives in the vector register file up to the last vector Start.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A row that reads an index fold reads the position through a gate of the batch table.
+The input of the row keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Rotate operation}\label{sec:row-rotate}
+
+The Rotate operation runs the Rotate row of PolyASM IR on the vector units.
+The row rotates each pair of elements of a row by the angle of the position of that row.
+The Cosine Table with the Sine Table of the row holds the cosine and the sine of each position.
+Route Starts in both contexts place the rotated pairs across the slices, as the official task does.
+
+This operation reads operand slots 0 to 4 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-rotate-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Rotate \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-rotate-commands}
+
+1 & Direct Memory Access & The rows move into slice memory with a copy of each row in swapped halves.\tabularnewline\cline{1-3}
+
+2 & Direct Memory Access & Transfers place the cosine run with the signed sine run in slice memory.\tabularnewline\cline{1-3}
+
+3 & Load Registers & The Main images of the products and of the route enter both contexts.\tabularnewline\cline{1-3}
+
+4 & Start & A vector Start sums the cosine product of each row with the sine product of the copy.\tabularnewline\cline{1-3}
+
+5 & Start & A route Start places the rotated pairs across the slices.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & The rotated rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Pair requirements}\label{sec:row-rotate-requirements}
+
+The Split Half layout pairs each element of the first half of a row with the element of the second half.
+The swapped copy of each row holds the second half first and the first half second.
+For the first half, the sine run holds the opposite of the sine.
+For the second half, the sine run holds the sine itself.
+The Interleaved layout pairs each element with the adjacent element of the row.
+Each rotated element equals the sum of the two products of that element.
+The columns of a row beyond the Rotary Width copy into the output as stored.
+The positions of the row come from an invocation word of the call or from a row of the stage.
+
+\subsection{Operation Completion}\label{sec:row-rotate-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-rotate-written} defines those operands upon completion.
+
+\begin{spectable}{Rotate \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-rotate-written}
+
+Output & Each element holds the rotated element of the pair at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The swapped copy of each row lives in slice memory for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+An input that shares zero bytes with the output keeps every byte through the row.
+The two tables of the row keep every byte through every call of the stage.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Scan operation}\label{sec:row-scan}
+
+The Scan operation runs the Scan row of PolyASM IR on the vector units.
+The row writes the running fold of each row of the input along the scanned axis.
+Each pass of the operation doubles the reach of the running fold of each element.
+A transfer copies each row from a distance of the pass, and a vector Start combines the two runs.
+
+This operation reads operand slots 0 to 5 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-scan-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Scan \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-scan-commands}
+
+1 & Direct Memory Access & The rows move into slots behind a span of the identity element.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main image of the combination enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Direct Memory Access & For each pass, a transfer copies each row from the distance of that pass.\tabularnewline\cline{1-3}
+
+4 & Start & For each pass, a vector Start combines each row with the copied row.\tabularnewline\cline{1-3}
+
+5 & Direct Memory Access & The scanned rows move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+6 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Pass requirements}\label{sec:row-scan-requirements}
+
+Each slot of slice memory holds a row within a single block of 2,048 bytes.
+The span of the identity element ahead of each row holds the identity of the running fold.
+The first pass copies each row from a single element back, and each pass doubles that distance.
+The vector Start of each pass reads the two runs in turn and combines each pair of elements.
+The Reverse word copies each row from the elements ahead of each element.
+A row that exceeds a slot moves into the lanes of the flits by fragments of a single word.
+The Sum, Product, Largest, and Smallest folds take the matching unit of the vector route.
+The Recurrence fold reads the Decay operand with the Readout operand in each pass.
+
+\subsection{Operation Completion}\label{sec:row-scan-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-scan-written} defines those operands upon completion.
+
+\begin{spectable}{Scan \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-scan-written}
+
+Output & Each element holds the running fold of the row up to that element.\tabularnewline\cline{1-2}
+
+Carry & Each element holds the last value of the running fold of that row.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The copied rows of each pass live in slice memory for the life of the row.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+A Carry operand with a reading role sets the starting value of each row ahead of the first pass.
+The input of the row keeps every byte through the row.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Scatter operation}\label{sec:row-scatter}
+
+The Scatter operation runs the Scatter row of PolyASM IR on the direct memory access engines.
+The row writes the rows of a source into a table at the indices of an index operand.
+Each transfer of the row takes the Destination Offset mode of the direct memory access descriptor.
+The index entries of each descriptor place up to 32 rows through a single transfer.
+
+This operation reads operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-scatter-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Scatter \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-scatter-commands}
+
+1 & Direct Memory Access & The Index operand moves into a block of local memory.\tabularnewline\cline{1-3}
+
+2 & Direct Memory Access & Three bytes of each index move into a lookup descriptor.\tabularnewline\cline{1-3}
+
+3 & Direct Memory Access & Each lookup descriptor reads the offset of each index.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The put descriptors move the rows of the source into the table.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Combine requirements}\label{sec:row-scatter-requirements}
+
+The index steps of the Scatter operation follow Section~\ref{sec:row-gather-requirements}.
+The put descriptors take the offsets of the indices on the destination side of each transfer.
+The Assign mode writes each source row over the table row at the index.
+For the Add mode or the Largest mode, transfers read the indexed table rows into slice memory first.
+A vector Start then combines each table row with the source row, and the put descriptors write the result.
+A Scatter of a single index that the call holds at entry runs as a single transfer at that index.
+A key and value cache write of a call follows that form at the position of the call.
+
+\subsection{Operation Completion}\label{sec:row-scatter-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-scatter-written} defines those operands upon completion.
+
+\begin{spectable}{Scatter \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-scatter-written}
+
+Table & Each indexed row holds the source row of that index under the combine mode of the row.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The rows of the table at every other index keep every byte through the row.
+A row of the same stage that reads the table stands behind the Wait command of the last put.
+The source of the row keeps every byte through the row.
+Figure~\ref{fig:row-scatter-status} defines the status values specific to the Scatter operation.
+
+\begin{specvalues}{Scatter \textendash{} Operation Specific Status Values}\label{fig:row-scatter-status}
+
+1 & \textbf{Guard Miss:} an index that the stage entry scales stands outside the guard of that index.
+The Runtime takes the call back from the stage.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{Select operation}\label{sec:row-select}
+
+The Select operation runs the Select row of PolyASM IR on the vector units.
+The row writes the First Choice or the Second Choice at each position by the Condition at that position.
+The branch unit compares each condition element with 0 and writes a tag for each lane.
+The vector route then takes each lane from the run that the tag names.
+
+This operation reads operand slots 0 to 3 of the descriptor, and the row carries zero attribute words.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-select-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Select \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-select-commands}
+
+1 & Direct Memory Access & Transfers place the condition with the two choices in slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main image of the row enters both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & A vector Start compares each condition and takes each lane from the tagged run.\tabularnewline\cline{1-3}
+
+4 & Direct Memory Access & The result moves from slice memory into card memory.\tabularnewline\cline{1-3}
+
+5 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Condition requirements}\label{sec:row-select-requirements}
+
+A condition element that differs from 0 takes the First Choice at that position.
+Each condition element of 0 takes the Second Choice at that position.
+The branch unit reads the condition in the encoding of the Condition operand.
+A choice of a single element enters a scalar register of the Main image.
+The walk of the row follows the rules of Section~\ref{sec:row-binary-requirements}.
+The commit conversion narrows each picked value into the output format.
+
+\subsection{Operation Completion}\label{sec:row-select-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-select-written} defines those operands upon completion.
+
+\begin{spectable}{Select \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-select-written}
+
+Output & Each element holds the choice of the condition at that position.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The tag of each lane lives in the branch unit for the life of the pass.
+The output of the row reaches card memory through the last transfer of the row.
+A row of the same stage that reads the output stands behind the Wait command of that transfer.
+The condition and the two choices keep every byte through the row.
+Each element of the output takes a single narrowing from the picked value.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.
+
+% ---------------------------------------------------------------------------
+\section{Top K Selection operation}\label{sec:row-top}
+
+The Top K Selection operation runs the Top K Selection row of PolyASM IR on the vector units.
+The row writes the K largest elements of each row with the positions of those elements.
+Each pass folds the largest element of each row and finds the first position of that element.
+A vector Start then removes that element from the row for the next pass.
+
+This operation reads operand slots 0 to 2 and attribute words 0 to 2 of the descriptor.
+The PolyASM Base Specification defines those fields.
+Figure~\ref{fig:row-top-commands} defines the command sequence of the operation.
+
+\begin{spectable}{Top K Selection \textendash{} Command Sequence}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:row-top-commands}
+
+1 & Direct Memory Access & The rows of the input move from card memory into slice memory.\tabularnewline\cline{1-3}
+
+2 & Load Registers & The Main images of the passes enter both contexts.\tabularnewline\cline{1-3}
+
+3 & Start & For each pass, a statistic Start folds the largest element of each row.\tabularnewline\cline{1-3}
+
+4 & Start & For each pass, a statistic Start folds the first position of that element.\tabularnewline\cline{1-3}
+
+5 & Start & For each pass, a vector Start writes the lowest value at that position.\tabularnewline\cline{1-3}
+
+6 & Direct Memory Access & Transfers move the selected values with the indices into card memory.\tabularnewline\cline{1-3}
+
+7 & Wait & The ring holds for each start identifier and each transfer tag of the row.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Pass requirements}\label{sec:row-top-requirements}
+
+The row runs K passes, and each pass writes a single value and a single position of each row.
+The first position of the largest element follows the index folds of the Reduce operation.
+The vector Start of each pass writes the lowest value of the input encoding at that position.
+Equal elements thus reach the output in the sequence of the positions of those elements.
+The values of each row stand in descending sequence, from the first pass to the last pass.
+The Largest word set to 0 selects the smallest elements through the same passes.
+
+\subsection{Operation Completion}\label{sec:row-top-completion}
+
+Upon completion of this operation, the head index passes the last Wait command of the row.
+Each operand with a writing role then holds the result of the row.
+Figure~\ref{fig:row-top-written} defines those operands upon completion.
+
+\begin{spectable}{Top K Selection \textendash{} Written Operands}{|L{100bp}|D{335.68bp}|}{\spechd{Operand} & \spechd{Contents}}\label{fig:row-top-written}
+
+Values & The K selected elements of each row in descending sequence.\tabularnewline\cline{1-2}
+
+Indices & The position of each selected element within the row.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The working copy of each row lives in slice memory for the life of the row.
+The values and the indices reach card memory through the last transfers of the row.
+A row of the same stage that reads the indices stands behind the Wait command of those transfers.
+The input of the row keeps every byte through the row.
+Each row of the output holds K values and K indices.
+The task status of the stage reports the completion of the row, as Figure~\ref{fig:ds-tsv} defines.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from a Ring Stall status.

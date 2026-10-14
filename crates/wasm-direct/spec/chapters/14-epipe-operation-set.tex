@@ -1,1 +1,968 @@
-\chapter{ePipe Operation Set}\label{ch:epipe-operation-set}
+\chapter{Element Graph Operation Set}\label{ch:epipe-operation-set}
+An element graph operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:eg-ops} lists the element graph operations of each eDMA kind.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+An element graph carries a stream of buffers from each source element to each sink element.
+Each element takes buffers from the elements before it.
+Each element hands buffers to the elements after it.
+The element graph module of a local runtime serves the element graph operations.
+Section~\ref{sec:arch-modules} describes the modules of a local runtime.
+A runtime with element graphs starts that module upon each boot of the eDMA module.
+A graph text names the elements of a graph and the links of the elements.
+Section~\ref{sec:cs-pipe-text} defines the grammar of a graph text.
+The Pipe command runs a graph text with zero guests, as Section~\ref{sec:cs-pipe} defines.
+
+A guest submits element graph operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments of each operation.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+The layouts of the graph, the buffer queues, and the rings hold 64-bit fields on both ports.
+
+The element graph module processes each element graph operation as a separate entity.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+Within a graph, the module orders the buffers of each link, as Section~\ref{sec:eg-ordering} describes.
+
+Figure~\ref{fig:eg-ops} defines all element graph operations.
+
+\begin{spectable}{Element Graph Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on Element Graphs}\label{fig:eg-ops}}\tabularnewline\cline{1-5}
+
+Graph Spawn & Both Directions & Status Alone & An element graph on the local runtime beside the guest. &\ref{sec:eg-spawn}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Both Directions: the runtime reads regions of the guest memory and writes buffers of the guest.}
+\end{spectable}
+
+Every eDMA kind hands each element graph operation to the element graph module of the local runtime.
+The module serves each operation with the same fields and the same completions for every eDMA kind.
+Each element of a graph reaches the node through the operation sets of the active eDMA kind.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+The runtime maps the error code of each kernel call to an error kind, as Section~\ref{sec:ds-status} describes.
+
+Before the runtime serves an element graph operation, each Machine of the guest writes back the ranges.
+Figure~\ref{fig:off-ranges} defines those ranges, and Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+\section{Graph Spawn operation}\label{sec:eg-spawn}
+The Graph Spawn operation starts an element graph with elements of a guest and elements of the runtime.
+The graph text of the operation names the elements of the runtime.
+Each Call element of the graph text stands for an element of the guest.
+The Graph Layout of the operation names the buffer queues of each element of the guest.
+The runtime runs the elements of the graph text as a work of the local runtime.
+The guest runs the elements of the guest on the thread of the guest.
+The two sides exchange buffers through a pair of element rings, as Section~\ref{sec:eg-exchange} describes.
+
+The runtime registers each buffer queue of the Buffer Queue Table as a buffer queue of the graph.
+The runtime then builds each element of the graph text in the sequence of the text.
+Each element takes the buffer queues from the element before it.
+Each source element of the runtime takes the last buffer queue of the table for the output.
+The bytes of each buffer thus stay in the memory of the guest for both sides of the graph.
+Section~\ref{sec:eg-buffer-table} defines the Buffer Queue Table.
+
+The Graph Spawn operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Graph Spawn – Operation Arguments}\label{fig:eg-spawn-args}
+
+15:08 & \textbf{Graph Text Address:} this field specifies the guest address of the graph text.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Graph Text Length:} this field specifies the count of bytes of the graph text.
+The operations of the guest pass this field as a 64-bit argument on both ports.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Buffer Queue Table Address:} this field specifies the guest address of the Buffer Queue Table.
+Section~\ref{sec:eg-buffer-table} defines the Buffer Queue Table.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Buffer Queue Count:} this field specifies the count of entries of the Buffer Queue Table.
+The operations of the guest pass this field as a 64-bit argument on both ports.
+\tabularnewline\cline{1-2}
+
+47:40 & \textbf{Graph Layout Address:} this field specifies the guest address of the Graph Layout.
+Section~\ref{sec:eg-layout} defines the Graph Layout.
+\tabularnewline\cline{1-2}
+
+55:48 & \textbf{Submission Ring Address:} this field specifies the guest address of the submission ring.
+The guest places the entries of the elements of the guest on this ring.
+Section~\ref{sec:ds-ring} defines the format of a guest ring.
+\tabularnewline\cline{1-2}
+
+63:56 & \textbf{Completion Ring Address:} this field specifies the guest address of the completion ring.
+The runtime posts the entries for the elements of the guest on this ring.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each entry of both rings follows the Element Ring Entry Format of Figure~\ref{fig:ds-element-entry}.
+The runtime maps the graph text, the table, the layout, and both rings into the runtime address space.
+That mapping comes before each read or write of those regions.
+The runtime maps the base of each buffer queue of the table likewise.
+
+\subsection{Graph Text requirements}\label{sec:eg-text}
+The graph text holds text in the 8-bit Unicode Transformation Format.
+The text follows the grammar of Section~\ref{sec:cs-pipe-text}.
+Each element of the text names an element kind from the interpreter of the module.
+The Call element kind names an element of the guest.
+Section~\ref{sec:eg-builtin} lists the element kinds of the default interpreter.
+
+Each Call element takes a single Identifier argument.
+The Identifier names a node of the Graph Layout by the index of the node in the Node List.
+The Identifier holds a number below the Node Count.
+The Call element takes the sink queues of the element before it for the sources of the node.
+The count of those buffer queues equals or exceeds the count of sources of the node.
+The Call element then gives the sink queues of the node to the element after it.
+
+The runtime links each element of the text to the next element of the text.
+The last element of the text links to zero elements.
+The first element of the text starts the graph as an entry element.
+Each element after an element with zero sink queues starts the graph as an entry element as well.
+A link from an element with zero sink queues carries the end of the stream alone.
+
+\subsection{Buffer Queue Table}\label{sec:eg-buffer-table}
+The Buffer Queue Table holds the guest address of each buffer queue header of the graph.
+Each entry spans 8 bytes, and the table holds Buffer Queue Count entries.
+The index of an entry in the table names the buffer queue within the graph.
+Each edge of the Graph Layout names a buffer queue through that index.
+
+Every buffer queue holds a set of chunks of a fixed size.
+A chunk holds a single buffer, with a reference count for the holders of the chunk.
+The runtime and the guest share the header, the reference counts, and the chunks of each buffer queue.
+Each side takes a chunk with a zero reference count for each buffer.
+The side hands the buffer to the other side by the index of the chunk.
+Figure~\ref{fig:eg-queue-header} defines the header of a buffer queue.
+
+\begin{specbytes}{Buffer Queue Header Format}\label{fig:eg-queue-header}
+
+07:00 & \textbf{Filled Count:} this field holds the count of chunks with a holder.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Tail:} this field holds the index of the first chunk for the next search for a free chunk.
+The field counts chunks and wraps at the Chunk Count.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Chunk Size:} this field specifies the count of bytes of each chunk.
+The count holds a power of two.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Chunk Count:} this field specifies the count of chunks of the buffer queue.
+The count holds a power of two.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Base Address:} this field specifies the guest address of the first reference count.
+The address aligns to the Chunk Size, raised to 8 bytes for smaller chunk sizes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The region of a buffer queue starts at the Base Address.
+The region holds a reference count of 8 bytes for each chunk, in the sequence of the chunks.
+The chunks follow the last reference count.
+Chunk $i$ starts at the Base Address plus 8 times the Chunk Count plus $i$ times the Chunk Size.
+
+To take a free chunk, a side reads the reference counts in the sequence of the chunks from the Tail.
+The side takes the first chunk with a zero reference count.
+The side sets the Tail to the next chunk and adds 1 to the Filled Count.
+With zero free chunks, the side waits for the release of a chunk by another holder.
+Each buffer replica adds 1 to the reference count of the chunk.
+A release of a replica takes 1 from the reference count.
+The release to a zero reference count frees the chunk and takes 1 from the Filled Count.
+
+The sending side keeps the reference of each sent buffer in the chunk.
+The receiving side takes that reference over through the Buffer Index of the entry.
+Section~\ref{sec:eg-exchange} describes the entries of the exchange.
+
+\subsection{Graph Layout}\label{sec:eg-layout}
+The Graph Layout names the source and sink buffer queues of each element of the guest.
+Each element of the guest holds a node of the layout.
+Figure~\ref{fig:eg-layout} defines the Graph Layout.
+
+\begin{specbytes}{Graph Layout Format}\label{fig:eg-layout}
+
+07:00 & \textbf{Edge List Address:} this field specifies the guest address of the Edge List.
+Each entry of the Edge List spans 8 bytes.
+Each entry names a buffer queue by the index of the buffer queue in the Buffer Queue Table.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Edge Count:} this field specifies the count of entries of the Edge List.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Node List Address:} this field specifies the guest address of the Node List.
+Each entry of the Node List follows the format of Figure~\ref{fig:eg-node}.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Node Count:} this field specifies the count of entries of the Node List.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbytes}{Node Entry Format}\label{fig:eg-node}
+
+07:00 & \textbf{Offset:} this field specifies the index of the first source edge of the node.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Source End:} this field specifies the index after the last source edge of the node.
+The sink edges of the node start at this index.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Sink End:} this field specifies the index after the last sink edge of the node.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The source edges of a node span the entries from the Offset through the entry before the Source End.
+The sink edges of a node span the entries from the Source End through the entry before the Sink End.
+The Offset of each node stays at or below the Source End.
+The Source End stays at or below the Sink End.
+The Sink End stays at or below the Edge Count.
+Every edge holds an index below the Buffer Queue Count.
+The runtime reads the whole layout at the start of the operation.
+The runtime keeps a copy of the layout for the graph.
+
+Figure~\ref{fig:eg-layout-example} shows the Node List of a Graph Layout with two nodes.
+The layout of that example names two buffer queues.
+The first node produces buffers into the first buffer queue.
+The second node takes those buffers and hands each output buffer on through the second buffer queue.
+The Edge List of that example names the first buffer queue twice and then the second buffer queue.
+
+\begin{specbytes}{Graph Layout Example – Node List}\label{fig:eg-layout-example}
+
+07:00 & \textbf{Offset of Node 0:} this field holds 0, the index of the first edge.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Source End of Node 0:} this field holds 0, so the first node holds zero source edges.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Sink End of Node 0:} this field holds 1, so the first edge names the sink queue of the node.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Offset of Node 1:} this field holds 1, so the second edge starts the source edges.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Source End of Node 1:} this field holds 2, so the second edge names the source queue.
+\tabularnewline\cline{1-2}
+
+47:40 & \textbf{Sink End of Node 1:} this field holds 3, so the third edge names the sink queue.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The graph text of that example joins two Call elements.
+The first Call element names the first node, and the second Call element names the second node.
+
+\subsection{Operation Completion}\label{sec:eg-spawn-completion}
+Upon completion of the setup of the graph, the runtime answers with the work identifier of the graph.
+The guest holds a work stream on that work, as Section~\ref{sec:ds-stream} describes.
+The graph work then runs the elements of the runtime.
+The guest runs the elements of the guest.
+If the setup completes with an error, then the runtime posts the error into the return slot.
+The runtime then answers the submission with a zero work identifier.
+
+Upon completion of the element graph, the graph work fills the return slot of the operation.
+The completion indicates the status for the Graph Spawn operation.
+A graph with a result writes 1 to the Ready Mark and posts zero items.
+A graph with an error writes 3 to the Ready Mark together with the error kind.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Section~\ref{sec:eg-graph-completion} defines the completion of a graph.
+
+The graph completes with each error kind from each operation of the elements of the runtime.
+Figure~\ref{fig:eg-spawn-err} defines the error kinds specific to the Graph Spawn operation.
+
+\begin{specvalues}{Graph Spawn – Operation Specific Error Kinds}\label{fig:eg-spawn-err}
+
+15 & \textbf{Encoding Error:} the graph text holds bytes outside the 8-bit Unicode Transformation Format.
+An element argument with a value outside the form of the argument gives the same error kind.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the graph text departs from the grammar of Section~\ref{sec:cs-pipe-text}.
+A graph text with a reference to an element gives the same error kind.
+A Buffer Queue Count beyond the address width of the runtime gives the same error kind as well.
+A node with a range outside the rules of Section~\ref{sec:eg-layout} gives this error kind.
+An edge with an index at or beyond the Buffer Queue Count gives this error kind as well.
+An element with more sources over the sink queues of the element before it gives this error kind.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Entities:} the graph text names a kind outside the element kinds of the interpreter.
+A Call element with an Identifier at or beyond the Node Count gives the same error kind.
+A guest entry with a Handler Identifier at or beyond the Node Count gives the same error kind as well.
+A guest entry with an Index outside the sink edges of the node gives this error kind.
+An entry with a Buffer Index for a free chunk gives this error kind as well.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the tables of the graph require memory beyond the free memory of the node.
+Each buffer at the limit count of replicas gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Element Ring Exchange}\label{sec:eg-exchange}
+This section describes the exchange of buffers of the elements of the runtime and of the guest.
+The exchange runs on the two element rings of the Graph Spawn operation.
+Each entry follows the Element Ring Entry Format of Figure~\ref{fig:ds-element-entry}.
+The Handler Identifier of each entry names a node of the Graph Layout.
+
+The guest acts as the producer of the submission ring and as the consumer of the completion ring.
+The runtime acts as the consumer of the submission ring and as the producer of the completion ring.
+Section~\ref{sec:ds-ring} defines the head counter and the tail counter of each ring.
+Figure~\ref{fig:eg-entry-kinds} defines the entries of each ring.
+
+\begin{spectable}{Element Ring Entry Kinds}{|L{110bp}|C{80bp}|D{245.68bp}|}{\spechd{Ring} & \spechd{Buffer Size} & \spechd{Description}}\label{fig:eg-entry-kinds}
+
+Completion Ring & 1 or more & The runtime hands the buffer to the guest element of the Handler Identifier.
+The Index names the buffer queue of the buffer in the Buffer Queue Table.
+The Buffer Index names the chunk of the buffer.{} \tabularnewline\cline{1-3}
+
+Completion Ring & 0 & The runtime asks the guest for a poll of the element named by the Handler Identifier.
+Each element of the guest reads this entry as the end of the stream of the sources.{} \tabularnewline\cline{1-3}
+
+Submission Ring & 1 or more & The guest element of the Handler Identifier hands the buffer to the runtime.
+The Index names the sink of the node, and every guest element names the first sink.
+The Buffer Index names the chunk of the buffer.{} \tabularnewline\cline{1-3}
+
+Submission Ring & 0 & The guest element named by the Handler Identifier marks the end of the output.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Call element of a node posts an entry on the completion ring for each taken buffer.
+At the start of the graph, the Call element of each entry element posts an entry with zero buffers.
+That entry asks for the first poll of the element of the guest.
+Each Call element at the end of the stream of the sources posts an entry with zero buffers as well.
+Each Call element holds a single buffer at a time.
+The next buffer for a Call element waits in the graph until the Call element posts the first buffer.
+
+The guest takes each entry of the completion ring and feeds the buffer of the entry to the element.
+The guest then polls that element.
+For each output buffer of an element, the guest places an entry with the buffer on the submission ring.
+At the end of the output of an element, the guest places an entry with zero buffers on that ring.
+After each set of submissions, the guest wakes the graph work.
+
+The graph work takes each entry of the submission ring upon each poll of the graph work.
+For each buffer entry, the graph work reads the buffer queue of the sink edge from the Index.
+The graph work then hands the buffer to each element after the Call element of the node.
+For each entry with zero buffers, the graph work wakes each element after the Call element.
+Each element of the runtime reads such a wake as the end of the stream of that source.
+
+With zero free entries on the completion ring, the runtime keeps each next entry in a graph queue.
+The runtime places the queued entries on the completion ring upon the next poll of the graph work.
+With zero free entries on the submission ring, the guest stops the polls of the elements of the guest.
+The guest resumes those polls after the runtime takes entries from the ring.
+Each guest element with a held buffer leaves the entry of the next buffer pending.
+The guest offers the pending entry to the element first upon the next poll of the guest.
+
+Figure~\ref{fig:eg-exchange-flow} shows a ladder diagram of the exchange for the example of Figure~\ref{fig:eg-layout-example}.
+Node 0 produces two buffers, and node 1 takes each buffer.
+The diagram starts after the answer to the Graph Spawn operation.
+
+\def\wdegexchangeflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {LAST BUFFER OF NODE 0};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Zero-Buffer Entry, Node 0};
+    \node at (222.47, 35.85) {Buffer Entry, Node 0};
+    \node at (222.47, 64.72) {Buffer Entry, Node 1};
+    \node at (222.47, 85.10) {Buffer Entry, Node 0};
+    \node at (222.47, 145.86) {Buffer Entry, Node 1};
+    \node at (222.47, 165.44) {Zero-Buffer Entry, Node 0};
+    \node at (222.47, 213.66) {Zero-Buffer Entry, Node 1};
+    \node at (222.47, 233.96) {Zero-Buffer Entry, Node 1};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Buffer taken};
+    \node at (45.89, 102.97) {from sink queue};
+    \node[anchor=base east, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (121.89, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GUEST};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {End of stream};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Element Ring Exchange Flow\label{fig:eg-exchange-flow}}
+\wdegexchangeflow%
+\end{specdrawing}
+
+The Call element of the first node starts the graph with an entry with zero buffers.
+The element of the first node answers with the first buffer of the element.
+The runtime hands that buffer to the Call element of the second node.
+After the last buffer, the element of the first node marks the end of the output of the element.
+The Call element of the second node then posts an entry with zero buffers.
+The element of the second node then marks the end of the output of the element.
+The graph work completes after that last entry, as Section~\ref{sec:eg-graph-completion} describes.
+
+\section{Element Processing}\label{sec:eg-processing}
+This section describes the processing of the elements of a graph by the graph work and by the guest.
+The graph work processes the elements of the runtime.
+The guest processes the elements of the guest with the same rules.
+
+\subsection{Element Ordering Requirements}\label{sec:eg-ordering}
+Each link of a graph carries the buffers of the element before it in the sequence of the output.
+Each element takes the buffers of each source in that sequence.
+The graph processes the buffers of two links in an order specific to the implementation.
+For an order of the buffers of two links, a guest orders those buffers within an element of the guest.
+
+\subsection{Element Arbitration}\label{sec:eg-arbitration}
+The graph work keeps a run queue of the elements of the graph.
+At the start of the graph, the run queue holds each entry element in the sequence of the graph text.
+Upon each poll of the graph work, the graph work polls the queued elements in the sequence of the queue.
+Every poll of the graph work polls each element of the run queue once.
+A fed element enters the run queue at the end of the queue, as a woken element does.
+An element enters the run queue once, and each next wake keeps the single place of the element.
+Each element entering the run queue within a poll waits for the next poll of the graph work.
+Figure~\ref{fig:eg-arbitration} shows the arbitration of the elements of a graph.
+
+\def\wdegarbitration{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85, \y) rectangle (222.96, \y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x, \y) -- (\x, \y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (113.49, 16.83) {A};
+    \node at (113.49, 48.50) {B};
+    \node at (113.49, 80.18) {C};
+    \node at (113.49, 111.85) {D};
+  \end{scope}
+  \node[specnode] (rr) at (334.66, 61.00) {RR};
+  \draw[specarb] (222.96, 13.60) -- (312.00, 45.80);
+  \draw[specarb] (222.96, 44.28) -- (307.80, 55.40);
+  \draw[specarb] (222.96, 75.96) -- (307.80, 66.00);
+  \draw[specarb] (222.96, 107.63) -- (311.60, 75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20, 12.80).. controls (262.50, 14.00) and (252.00, 72.00).. (281.40, 107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Element Arbitration\label{fig:eg-arbitration}}
+\wdegarbitration%
+\end{specdrawing}
+
+In Figure~\ref{fig:eg-arbitration}, the letters A to D name four elements of a graph.
+The letters follow the sequence of the graph text.
+Each element holds the buffers of the sources of the element in the input slots of the element.
+The graph work treats every element with equal priority.
+
+The graph work keeps a wake handle for each element.
+Each wake handle places the element back on the run queue.
+Each element with a wait for an event of the node holds the wake handle of the element until that event.
+
+\subsection{Element Results}\label{sec:eg-results}
+An element answers each poll with a pending answer or with a result.
+A pending element leaves the run queue until a wake of the element.
+Figure~\ref{fig:eg-results} defines the results of an element.
+
+\begin{spectable}{Element Result Values}{|L{90bp}|D{356.48bp}|}{\spechd{Result} & \spechd{Description}}\label{fig:eg-results}
+
+Ready & The element hands the output buffer to each element after the element.
+For each link with a buffer queue, the graph work makes a replica of the buffer for the element of the link.
+The graph work then places each element after the element on the run queue.{} \tabularnewline\cline{1-2}
+
+Fuse & The element marks the end of the output of the element.
+The graph work wakes each element after the element with zero buffers.{} \tabularnewline\cline{1-2}
+
+Consumed & The element took the buffers of the input slots and holds zero output buffers for that poll.
+The element enters the run queue upon the next wake of the element.{} \tabularnewline\cline{1-2}
+
+Stop & The element ends the graph.
+The graph completes with success at that result.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each element completing a poll with an error ends the graph with that error.
+The graph work records that error through tracing, as Section~\ref{sec:arch-tracing} describes.
+
+Each element takes each buffer of a source through a feed of the element.
+Each feed answers Continue or Retry.
+Continue indicates a held buffer.
+Retry indicates full input slots for that source.
+The graph work then keeps the buffer in the deferred link queue of the graph.
+The graph work also suspends the element before the fed element.
+The next poll of the graph work feeds each deferred buffer first, before the polls of the run queue.
+After a feed with the Continue answer, the graph work places the suspended element back on the run queue.
+
+\subsection{Element Input Slots}\label{sec:eg-slots}
+Every built-in element holds two input slots for each source.
+A feed places the buffer into the first free slot of the source.
+The feed to a source with two held buffers answers Retry.
+
+The first poll of a built-in element initializes the element from the arguments of the element.
+Each poll of the element then hands the first slot of each source to the element.
+The second slot of each source then moves into the first slot.
+Each source with zero held buffers hands zero buffers to the element.
+The element reads zero buffers as the end of the stream of that source.
+After a result, each element with a held buffer in a first slot places the element back on the run queue.
+
+\subsection{Graph Completion}\label{sec:eg-graph-completion}
+A graph completes with success at the end of a poll of the graph work with zero queued elements.
+That poll of the graph work posts zero entries on the completion ring.
+A graph completes with success at each Stop result as well.
+A graph completes with an error at the first error of an element.
+An error of the exchange completes the graph with that error as well.
+The graph work then fills the return slot of the Graph Spawn operation.
+Section~\ref{sec:eg-spawn-completion} defines the values of that return slot.
+
+After the completion of a graph, the local runtime drops the graph.
+That drop releases the buffers of each element and the replicas of each buffer.
+The drop also closes each file and each device of the elements of the runtime.
+The drop releases each chunk of the buffer queues of the guest with a reference of the runtime.
+The guest keeps the memory of the Buffer Queue Table, of the Graph Layout, and of both rings.
+The guest keeps that memory until the completion of the graph.
+After the completion, the guest drops the elements of the guest.
+The guest then releases the memory of the buffer queues and of both rings.
+
+The Pipe command runs a graph with zero Call elements on the main task of the runtime.
+The completion of that graph completes the Pipe command, as Section~\ref{sec:cs-pipe-completion} defines.
+A Call element within the graph text of the Pipe command ends the graph with the Zero Entities kind.
+
+\section{Built-In Elements}\label{sec:eg-builtin}
+This section describes the elements of the default element graph interpreter.
+A runtime build carries the elements of the target of the build.
+Figure~\ref{fig:eg-builtin} defines all built-in elements.
+
+A caller hands a custom element graph interpreter to a local runtime through the build of the runtime.
+Each interpreter offers each element builder of the caller.
+A builder with the name of a registered builder takes the place of the registered builder.
+Section~\ref{sec:arch-modules} describes the custom interpreters.
+
+\begin{spectable}{Built-In Elements}{|L{96bp}|L{110bp}|L{164.88bp}|C{54bp}|}{\spechd{Element} & \spechd{Queues} & \spechd{Description} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Elements of Guests}\label{fig:eg-builtin}}\tabularnewline\cline{1-4}
+
+Call & Node sources and node sinks & Stands for a node of the Graph Layout. &\ref{sec:eg-call}\tabularnewline\cline{1-4}
+\multicolumn{4}{|c|}{\textbf{Elements on Descriptors and Files}}\tabularnewline\cline{1-4}
+
+Descriptor Source & Sink & Reads chunks from a file descriptor. &\ref{sec:eg-fd-source}\tabularnewline\cline{1-4}
+
+Descriptor Sink & Source & Writes each buffer to a file descriptor. &\ref{sec:eg-fd-sink}\tabularnewline\cline{1-4}
+
+File Source & Sink & Reads chunks from a file. &\ref{sec:eg-file-source}\tabularnewline\cline{1-4}
+
+File Sink & Source & Writes each buffer into a file. &\ref{sec:eg-file-sink}\tabularnewline\cline{1-4}
+\multicolumn{4}{|c|}{\textbf{Elements on Buffers}}\tabularnewline\cline{1-4}
+
+Copy & Source and sink & Copies each buffer into a chunk of the sink queue. &\ref{sec:eg-copy}\tabularnewline\cline{1-4}
+
+Line Filter & Source and sink & Hands on each line with a match of a pattern. &\ref{sec:eg-line-filter}\tabularnewline\cline{1-4}
+
+Separator & Source and sink & Joins a separator to each buffer. &\ref{sec:eg-separator}\tabularnewline\cline{1-4}
+
+Stream Sum & Source and sink & Writes the 256-bit sum of the stream. &\ref{sec:eg-sum}\tabularnewline\cline{1-4}
+
+Pass & Zero queues & Marks the end of the output at the first poll. &\ref{sec:eg-pass}\tabularnewline\cline{1-4}
+\multicolumn{4}{|c|}{\textbf{Elements on NVMe Devices}}\tabularnewline\cline{1-4}
+
+NVMe Source & Sink & Reads the logical blocks of an NVMe device. &\ref{sec:eg-nvme-source}\tabularnewline\cline{1-4}
+
+NVMe Command & Source and sink & Submits the commands of each buffer to an NVMe device. &\ref{sec:eg-nvme-command}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+An argument of an element joins a key to a value in the graph text.
+Every size argument holds a count of bytes as a number or as a number with a unit of bytes.
+An element with a source hands the output buffers through the buffer queue of that source.
+A source element takes the last buffer queue of the graph for the output.
+With zero buffer queues in the graph, a source element creates a buffer queue for the element.
+The section of each source element defines the size of that buffer queue.
+An element with zero sink queues gives zero buffer queues to the next element.
+Every element completes the graph with the error kinds of the operations of the element.
+
+\subsection{Call element}\label{sec:eg-call}
+The Call element stands for a node of the Graph Layout of a Graph Spawn operation.
+Section~\ref{sec:eg-text} defines the Identifier argument of the Call element.
+Each Call element belongs to a graph of the Graph Spawn operation.
+Section~\ref{sec:eg-exchange} describes the entries of the Call element.
+
+\subsection{Element Streams}\label{sec:eg-streams}
+Each built-in element also runs outside a graph as a stream of buffers.
+An element stream takes a stream for each source of the element.
+The element stream yields each output buffer of the element.
+Each stream of byte chunks enters an element stream through a buffer queue of the stream.
+That buffer queue holds 32 chunks.
+Each chunk spans the next power of two at or beyond both the largest chunk and the page size.
+The element stream polls the element with the next buffer of each source.
+A Ready result yields the buffer.
+A Consumed result leads to the next poll of the element.
+A Fuse result or a Stop result ends the stream.
+An error ends the stream with that error.
+
+\subsection{Descriptor Source element}\label{sec:eg-fd-source}
+The Descriptor Source element reads chunks from a file descriptor of the runtime process.
+Each chunk enters a buffer of the sink queue of the element.
+Figure~\ref{fig:eg-fd-source-args} defines the arguments of the element.
+
+\begin{spectable}{Descriptor Source – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-fd-source-args}
+
+Descriptor & 0 & Names the file descriptor to read.
+The default names the standard input of the runtime process.{} \tabularnewline\cline{1-3}
+
+Chunk Size & 4,096 bytes & Names the count of bytes of each read.
+The value 0 selects the capacity of the pipe of the descriptor.
+The value 0 sets the Immediate Return argument as well.{} \tabularnewline\cline{1-3}
+
+Immediate Return & Cleared & Selects reads with a return upon the bytes ready at each read.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+With zero buffer queues in the graph, the element creates a buffer queue of 32 chunks of the Chunk Size.
+A read takes up to the Chunk Size, within the chunk size of the buffer queue.
+The element reads through the Pipe Read operation, as Section~\ref{sec:pp-read} defines.
+The Immediate Return argument sets the Partial Transfer bit of each read.
+A read of 1 byte or more completes the poll with a Ready result.
+Each read of zero bytes closes the source and completes the poll with a Fuse result.
+Every poll after the close completes with a Consumed result.
+
+\subsection{Descriptor Sink element}\label{sec:eg-fd-sink}
+The Descriptor Sink element writes each buffer of the source to a file descriptor of the runtime process.
+Figure~\ref{fig:eg-fd-sink-args} defines the argument of the element.
+
+\begin{spectable}{Descriptor Sink – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-fd-sink-args}
+
+Descriptor & 1 & Names the file descriptor to write.
+The default names the standard output of the runtime process.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element writes each buffer whole through the Pipe Write operation, as Section~\ref{sec:pp-write} defines.
+A buffer of zero bytes completes the poll with a Consumed result.
+Each write of zero bytes closes the sink.
+The end of the stream of the source closes the sink as well.
+Every poll after the close completes with a Stop result.
+
+\subsection{File Source element}\label{sec:eg-file-source}
+The File Source element reads chunks from a file of the node.
+Figure~\ref{fig:eg-file-source-args} defines the arguments of the element.
+
+\begin{spectable}{File Source – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-file-source-args}
+
+Path & Required & Names the file to read.{} \tabularnewline\cline{1-3}
+
+Chunk Size & 4,096 bytes & Names the count of bytes of each read.
+The value 0 selects the pipe size limit of the node.{} \tabularnewline\cline{1-3}
+
+Size & 0 & Names the count of bytes to read from the start of the file.
+The value 0 selects the size of the file.
+Each Size beyond the size of the file selects the size of the file as well.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element opens the file for reads alone through the File Open operation.
+Section~\ref{sec:fs-open} defines the File Open operation.
+With zero buffer queues in the graph, the element creates a buffer queue of 4 chunks of the Chunk Size.
+Each read starts at the offset after the bytes of the reads before the read.
+A read takes up to the Chunk Size, within the chunk size of the buffer queue and the remaining bytes.
+A read of 1 byte or more completes the poll with a Ready result.
+Each read of zero bytes closes the file and completes the poll with a Fuse result.
+After the read of Size bytes, the next poll closes the file and completes with a Fuse result as well.
+Every poll after the close completes with a Consumed result.
+
+\subsection{File Sink element}\label{sec:eg-file-sink}
+The File Sink element writes each buffer of the source into a file of the node.
+Figure~\ref{fig:eg-file-sink-args} defines the arguments of the element.
+
+\begin{spectable}{File Sink – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-file-sink-args}
+
+Path & Required & Names the file to write.{} \tabularnewline\cline{1-3}
+
+Create & Set & Selects the creation of the file.
+With this argument cleared, the element opens a file of the node for writes alone.{} \tabularnewline\cline{1-3}
+
+Make Directories & Cleared & Selects the creation of the parent directories of the file, for a set Create argument.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element writes the bytes of each buffer at the offset after the bytes of the writes before.
+The element repeats the write steps of each buffer until the file takes every byte of the buffer.
+Each write step of zero bytes closes the file.
+That step ends the graph with the Zero-Byte Write kind.
+A buffer of zero bytes completes the poll with a Consumed result.
+The end of the stream of the source closes the file.
+Every poll after the close completes with a Stop result.
+
+\subsection{Copy element}\label{sec:eg-copy}
+The Copy element copies each buffer of the source into a chunk of the sink queue.
+The element takes zero arguments.
+The element writes into the buffer queue of the source of the element.
+Each copy completes the poll with a Ready result.
+The end of the stream of the source completes the poll with a Fuse result.
+
+\subsection{Line Filter element}\label{sec:eg-line-filter}
+The Line Filter element hands on each line of the source with a match of a pattern.
+Figure~\ref{fig:eg-line-filter-args} defines the argument of the element.
+
+\begin{spectable}{Line Filter – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-line-filter-args}
+
+Pattern & Zero bytes & Names a regular expression.
+Each line with a match of the expression matches the pattern.
+A pattern of zero bytes matches every line.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element joins the bytes of each buffer to the remaining bytes of the buffers before.
+Each line ends with a line feed byte.
+The element hands on each whole line with a match in a buffer of the sink queue.
+That buffer holds the line with zero line feed bytes.
+The element keeps the bytes after the last line feed byte for the next buffer.
+An output buffer completes a poll with a Ready result.
+Each poll with zero output buffers completes with a Consumed result.
+After the end of the stream of the source, the element hands on the remaining output buffers.
+The element then completes the next poll with a Fuse result.
+A pattern outside the grammar of regular expressions ends the graph with the Other kind.
+
+\subsection{Separator element}\label{sec:eg-separator}
+The Separator element joins a separator to each buffer of the source.
+Figure~\ref{fig:eg-separator-args} defines the arguments of the element.
+
+\begin{spectable}{Separator – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-separator-args}
+
+Separator & Line feed & Names the bytes of the separator.{} \tabularnewline\cline{1-3}
+
+Suffix & Note 1 & Selects the separator after each buffer.
+With this argument cleared, the separator comes before each buffer after the first buffer.{} \tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The default sets the Suffix argument for a separator of a single line feed byte.}
+\end{spectable}
+
+With the Suffix argument set, the element appends the separator to each buffer.
+For each buffer with a replica in the graph, the element first copies the buffer into a free chunk.
+With the Suffix argument cleared, the element hands on the first buffer with zero changes.
+For each next buffer, the element writes the separator into a chunk of the sink queue.
+The bytes of the buffer follow the separator in that chunk.
+Every buffer completes a poll with a Ready result.
+The end of the stream of the source completes the poll with a Fuse result.
+
+\subsection{Stream Sum element}\label{sec:eg-sum}
+The Stream Sum element computes the 256-bit sum of the source stream.
+The Federal Information Processing Standard 180 defines that sum.
+Figure~\ref{fig:eg-sum-args} defines the argument of the element.
+
+\begin{spectable}{Stream Sum – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-sum-args}
+
+Known Sum & Zero bytes & Names the sum of the stream in 64 hexadecimal characters.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element adds the bytes of each buffer to the sum and completes the poll with a Consumed result.
+After the end of the stream of the source, the element writes the sum into a chunk of the sink queue.
+That chunk holds the sum in 64 lowercase hexadecimal characters.
+That buffer completes the poll with a Ready result.
+For a Known Sum argument, the element compares the computed sum with the Known Sum.
+Each computed sum outside the Known Sum ends the graph with the Other kind.
+
+\subsection{Pass element}\label{sec:eg-pass}
+The Pass element holds zero sources and zero sinks.
+The element takes zero arguments.
+Each poll of the element completes with a Fuse result.
+
+\subsection{NVMe Source element}\label{sec:eg-nvme-source}
+The NVMe Source element reads the logical blocks of an NVMe device into the chunks of the sink queue.
+Figure~\ref{fig:eg-nvme-source-args} defines the arguments of the element.
+
+\begin{spectable}{NVMe Source – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-nvme-source-args}
+
+Bus Address & Required & Names the bus address of the device on the PCIe bus.{} \tabularnewline\cline{1-3}
+
+Chunk Size & 4,096 bytes & Names the count of bytes of each chunk of the sink queue.{} \tabularnewline\cline{1-3}
+
+Queue Size & 1,024 & Names the count of entries of each queue of the queue pair.
+Each value below 1,024 selects 1,024 entries.{} \tabularnewline\cline{1-3}
+
+Count & Note 1 & Names the count of chunks to read.
+The value holds a positive count.{} \tabularnewline\cline{1-3}
+
+Storage Identifier & 1 & Names the identifier of the storage area of the device to read.{} \tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The default reads chunks up to the first zero byte of the storage area.}
+\end{spectable}
+
+With zero buffer queues in the graph, the element creates a buffer queue for direct memory access.
+That buffer queue holds Queue Size chunks of the Chunk Size.
+The element opens the device, initializes the controller, and creates a queue pair of Queue Size entries.
+The element attaches the sink queue to the device for direct memory access.
+Section~\ref{sec:arch-devices} describes the devices of a node.
+
+Every poll reads a chunk of logical blocks through a Read command of the device.
+The chunk takes the count of whole logical blocks within the chunk.
+The first logical block of each chunk follows the last logical block of the chunk before.
+A chunk completes the poll with a Ready result.
+After Count chunks, the next poll deletes the queue pair and completes with a Fuse result.
+Each chunk with a zero byte ends at that byte.
+The next poll then completes with a Fuse result as well.
+A chunk over 65,535 logical blocks ends the graph with the Parameter Range Error kind.
+Each Queue Size beyond 65,535 ends the graph with the Parameter Range Error kind as well.
+
+\subsection{NVMe Command element}\label{sec:eg-nvme-command}
+The NVMe Command element submits the submission queue entries of each source buffer to an NVMe device.
+The element hands on the completion queue entries in buffers of the sink queue.
+Figure~\ref{fig:eg-nvme-command-args} defines the arguments of the element.
+
+\begin{spectable}{NVMe Command – Arguments}{|L{100bp}|C{80bp}|D{255.68bp}|}{\spechd{Argument} & \spechd{Default} & \spechd{Description}}\label{fig:eg-nvme-command-args}
+
+Buffer & Required & Names a guest slice for the data of the commands.
+Section~\ref{sec:ds-slice} defines a guest slice.{} \tabularnewline\cline{1-3}
+
+Bus Address & Required & Names the bus address of the device on the PCIe bus.{} \tabularnewline\cline{1-3}
+
+Queue Size & 1,024 & Names the count of entries of each queue of the queue pair.
+The element raises the value to the next power of two.
+Each value below 1,024 selects 1,024 entries.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The element opens the device, initializes the controller, and creates a queue pair of Queue Size entries.
+The element attaches the Buffer region to the device for direct memory access.
+Each buffer of the source holds a sequence of submission queue entries of 64 bytes each.
+The element places the entries of each buffer on the submission queue.
+The element then rings the doorbell of the submission queue.
+The count of commands with a pending completion stays at or below the Queue Size.
+
+Each poll gathers the posted completion queue entries into a chunk of the sink queue.
+A completion queue entry takes 16 bytes of the chunk.
+With Queue Size commands with a pending completion, the poll waits for the first completion.
+A chunk with completion queue entries completes the poll with a Ready result.
+Each poll with zero gathered entries completes with a Consumed result.
+The end of the stream of the source with zero pending completions deletes the queue pair.
+The element then completes the poll with a Fuse result.
+
+The element takes completion queue entries with the Successful Completion status alone.
+The runtime ends the runtime process upon each completion queue entry with another status.
+Buffers with a length outside the multiples of 64 bytes end the graph with the Other kind.
+Each buffer with more entries over the free entries of the queue ends the graph with the Other kind.
+A Queue Size beyond 32,768 ends the graph with the Parameter Range Error kind.
+
+\section{Shared Buffer Queues}\label{sec:eg-shared}
+A shared buffer queue resides in a region of memory with mappings in two processes or more.
+Each process maps the region at an address of the process.
+The header of the buffer queue starts at byte 0 of the region.
+After the header, the region holds the reference counts, followed by the chunks.
+The Base Address holds the offset of the first reference count from the end of the header.
+Each process derives the addresses of the buffer queue from the mapping of the process.
+The processes exchange buffers by the index of the chunk, with zero copies of the bytes.
+Figure~\ref{fig:eg-shared} shows the format of a shared region.
+
+\def\wdegshared{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Buffer Queue Header};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Reference Counts and Chunks};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (148.63, 13.89) {39};
+    \node at (166.48, 13.89) {40};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Shared Region of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Shared Region Format\label{fig:eg-shared}}
+\wdegshared%
+\end{specdrawing}
+
+The creating process formats the region with these steps:
+
+\begin{steps}
+\item The process places the header at byte 0 of the region.
+The start of the region meets the alignment of the header.
+\item The process selects the largest power of two of chunks within the bytes after the header.
+That count equals or exceeds the queue size of the process.
+\item The process writes the Chunk Size, the Chunk Count, and the offset of the first reference count.
+\item The process clears the Filled Count, the Tail, and each reference count to zero.
+\end{steps}
+
+After these steps, the region holds a buffer queue with zero held chunks.
+An attaching process reads the header of the region with zero changes to the header.
+The attaching process takes the buffer queue with a Chunk Size equal to the chunk size of the process.
+The Chunk Count holds a power of two at or beyond the queue size of the attaching process.
+The buffer queue fits within the mapping of the attaching process.
+Both processes order the creation before the attachment through a ready flag of the processes.
+
+Every process changes the Filled Count, the Tail, and the reference counts with ordered atomic operations.
+A buffer of a shared buffer queue thus reaches the other process with every written byte.
+
+A region start outside the alignment of the header ends the creation with the Parameter Range Error kind.
+Each region below the size of the header gives the same error kind.
+A chunk size outside the powers of two gives the same error kind as well.
+Each Chunk Count below the queue size of the process gives the Parameter Range Error kind.
+A region with room for zero chunks ends the creation with the Encoding Error kind.
+Each header geometry outside the mapping of the attaching process ends the attachment with that kind.
+
+\section{Element Graph Procedures}\label{sec:eg-procedures}
+This section describes the procedures of a guest for the element graphs of the guest.
+The procedures join the Graph Spawn operation with the element rings of the graph.
+Each guest carries these procedures, and a guest reaches each procedure through a single call.
+
+\subsection{Guest Graph Setup}\label{sec:eg-setup}
+This section describes the procedure for the start of an element graph with elements of the guest.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest builds each element of the guest from an element builder of the guest.
+Each build creates the buffer queues of the element or links the buffer queues of the element before.
+\item The guest builds the Graph Layout with a node for each element of the guest.
+The nodes follow the sequence of the elements.
+\item The guest builds the Buffer Queue Table with the header address of each buffer queue.
+\item The guest sets up both element rings of the graph.
+The capacity of each ring holds a power of two.
+\item The guest writes the graph text with a Call element for each node.
+\item The guest submits a Graph Spawn operation with the regions of the steps before.
+\item The guest takes the answer to the submission.
+\begin{steps}
+\item If the answer holds a zero work identifier, then the procedure ends with the error of the return slot.
+\item For each other answer, the guest holds a work stream on the work of the answer.
+\end{steps}
+\end{steps}
+
+After these steps, the graph runs on the local runtime.
+The guest serves the elements of the guest.
+The count of nodes of the Graph Layout equals the count of elements of the guest.
+Section~\ref{sec:eg-service} describes the service of those elements.
+
+\subsection{Guest Graph Service}\label{sec:eg-service}
+This section describes the procedure for the service of the guest elements of a running graph.
+The guest repeats these steps upon each poll of the graph handle:
+
+\begin{steps}
+\item The guest reads the work stream of the graph.
+\begin{steps}
+\item If the stream holds an error, then the procedure ends with that error.
+\item If the stream holds the close of the work, then the procedure ends with success.
+\end{steps}
+\item The guest offers the pending entry of the step before to the element of that entry.
+\item The guest takes each entry of the completion ring.
+The guest feeds the buffer of each entry to the element of the entry.
+The guest then places that element on the run queue of the guest.
+Each feed with the Retry answer keeps the entry pending and ends this step.
+\item The guest polls each element of the run queue, up to the last free entry of the submission ring.
+\begin{steps}
+\item A Ready result places an entry with the buffer for the first sink on the submission ring.
+\item With a Fuse result, the guest places an entry with zero buffers on the submission ring.
+\item Each Consumed result places zero entries on the submission ring.
+\item A Stop result ends the procedure with success.
+\item An error ends the procedure with that error.
+\end{steps}
+\item If the guest placed entries on the submission ring, then the guest wakes the graph work.
+\end{steps}
+
+Each guest with zero elements of the guest waits on the work stream of the graph alone.
+The procedure ends upon the completion of the graph, as Section~\ref{sec:eg-graph-completion} describes.

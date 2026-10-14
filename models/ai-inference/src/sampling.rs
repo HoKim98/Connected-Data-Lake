@@ -1,10 +1,9 @@
-//! 원문 별칭: PARAMS=furiosa_llm/sampling_params.py (SDK 2026.3.0 NPU 패치본).
-//! NATIVE3=같은 SDK의 furiosa/llm_native.cpython-312-x86_64-linux-gnu.so 가상주소.
-//! 원문의 BF16 logits→FP32 exp·16-lane 합→BF16 확률 경계를 CPU에서 따른다.
-//! SplitMix64·표·heap은 Rust 어댑터다. NPU 명령의 동등성은 모델의 stage 결과에 둔다.
-//! 아래 수식의 기능 동일과 모델 전체의 출력·성능 동등성은 각각 판정한다.
-//! run 3787633의 GPT 생성에서는 이 확률·heap 본체가 호스트 CPU에 남고,
-//! Linear/Packed::project의 7개 stage가 RNGD PE 0–7의 텐서 명령을 실행한다.
+//! Source coordinates of the line notes: PARAMS =
+//! furiosa_llm/sampling_params.py of the SDK 2026.3.0, NATIVE3 = a virtual
+//! address of the same SDK's furiosa/llm_native.cpython-312-x86_64-linux-gnu
+//! .so, the official host sampler. The host CPU follows its BF16 logits to
+//! FP32 exp, 16-lane sum and BF16 probability boundaries; the SplitMix64
+//! draws, the tables and the heap are Rust state of the same policy.
 
 //! Token probability reporting over the selected model logit row, and the
 //! draw of a sampled token.
@@ -236,10 +235,10 @@ pub struct Sample {
 /// Rounds `value` to the nearest BF16, ties to even.
 fn rounded_bf16(value: f32) -> f32 {
     // 원문 NATIVE3:0x290243b-0x2902463의 RNE(+0x7fff+상위비트 parity).
-    // CPU: 유한 FP32의 BF16 반올림 수식 기능 동일.
+    // CPU: 공식 host sampler와 같은 유한 FP32의 BF16 RNE 수식.
     let raw = value.to_bits();
     // 원문 NATIVE3:0x290243b-0x2902463의 RNE(+0x7fff+상위비트 parity).
-    // CPU: 유한 FP32의 BF16 반올림 수식 기능 동일.
+    // CPU: 공식 host sampler와 같은 유한 FP32의 BF16 RNE 수식.
     f32::from_bits(raw.wrapping_add(0x7fff + ((raw >> 16) & 1)) & 0xffff0000)
 }
 
@@ -380,11 +379,11 @@ impl Bf16Table {
         count: usize,
         selection_extent: usize,
     ) -> Option<Sample> {
-        // 원문 PARAMS:27,119-121,367의 greedy 정책; 확률 계산은 NATIVE3:0x290243b-0x2902733.
-        // CPU: 선택 정책과 BF16 확률 보고.
+        // PARAMS:121 Zero means greedy sampling.; NATIVE3:0x290243b-0x2902733
+        // CPU: the greedy policy and the BF16 probability report.
         self.rank(logits, selected, count, selection_extent)?;
-        // 원문 PARAMS:27,119-121,367의 greedy 정책; 확률 계산은 NATIVE3:0x290243b-0x2902733.
-        // CPU: 선택 정책과 BF16 확률 보고.
+        // PARAMS:121 Zero means greedy sampling.; NATIVE3:0x290243b-0x2902733
+        // CPU: the greedy policy and the BF16 probability report.
         self.take()
     }
 
@@ -495,8 +494,8 @@ impl Bf16Table {
         count: usize,
         maximum: f32,
     ) -> Option<()> {
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         let count = count.min(logits.len());
         let Self {
             values,
@@ -508,57 +507,57 @@ impl Bf16Table {
         // One mark byte per pattern the logits hold; the pattern list comes
         // from the marked blocks, and the scan leaves every mark at zero.
         for &bits in logits {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             seen[usize::from(bits)] = 1;
         }
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         for (block_index, block) in
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             seen.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate()
         {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             if block.iter().fold(0, |any, &mark| any | mark) == 0 {
                 continue;
             }
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for (offset, mark) in block.iter_mut().enumerate() {
                 if *mark != 0 {
                     *mark = 0;
-                    // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                    // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                     used.push(
-                        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                         u16::try_from(block_index * BLOCK + offset).ok()?,
                     );
                 }
             }
         }
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         for &bits in used.iter() {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             values[usize::from(bits)] =
                 // 원문 NATIVE3:0x290243b-0x2902475 앞의 FP32 exp(x-max).
-                // CPU: lane 합에는 FP32 exp, 확률 분자에는 아래 BF16 RNE 결과를 쓴다.
+                // CPU: FP32 exp to the lane sum, its BF16 RNE to the numerator.
                 exp(f32::from_bits(u32::from(bits) << 16) - maximum).to_bits();
         }
         let mut partial = [0.0_f32; LANES];
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         let (chunks, remainder) = logits.as_chunks::<LANES>();
         for chunk in chunks {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for (lane, &bits) in partial.iter_mut().zip(chunk) {
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 *lane += f32::from_bits(values[usize::from(bits)]);
             }
         }
@@ -568,127 +567,127 @@ impl Bf16Table {
         }
         let mut tail = 0.0_f32;
         for &bits in remainder {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             tail += f32::from_bits(values[usize::from(bits)]);
         }
         sum += tail;
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         if !sum.is_finite() || sum <= 0.0 {
             return None;
         }
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         for &bits in used.iter() {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             let value = &mut values[usize::from(bits)];
-            // 원문 NATIVE3:0x290243b-0x2902463,0x290268f-0x2902733의 두 BF16 저장.
-            // CPU: BF16_RNE(BF16_RNE(exp)/FP32_sum) 수식 기능 동일; 전체 출력은 별도 비교.
+            // NATIVE3:0x290243b-0x2902463, 0x290268f-0x2902733 (BF16 stores)
+            // CPU: BF16_RNE(BF16_RNE(exp) / FP32_sum), as NATIVE3's formula.
             *value = rounded_bf16(rounded_bf16(f32::from_bits(*value)) / sum)
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 .to_bits();
         }
         let values = &*values;
         let logprob =
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             ln(f32::from_bits(values[usize::from(*logits.get(selected)?)]));
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         heap.clear();
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         heap.extend(
             logits[..count]
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 .iter()
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 .enumerate()
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 .map(|(index, &bits)| (index, values[usize::from(bits)])),
         );
         if count > 0 {
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for parent in (0..=count / 2).rev() {
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 sift_min(heap, parent);
             }
             // A probability grows with the ordered key of its pattern or
             // stays equal: every value of a block whose keys stay at or below
             // the key of the heap minimum stays at or below that minimum, and
             // the element scan runs in the other blocks.
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             let (blocks, remainder) = logits[count..].as_chunks::<BLOCK>();
             let mut start = count;
             for block in blocks {
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 let floor = ordered_bf16(logits[heap[0].0]);
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 if block.iter().fold(false, |any, &bits| {
-                    // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                    // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                     any | (ordered_bf16(bits) > floor)
                 }) {
-                    // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                    // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                     for (offset, &bits) in block.iter().enumerate() {
-                        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                         let value = values[usize::from(bits)];
                         if value > heap[0].1 {
-                            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                             heap[0] = (start + offset, value);
-                            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                             sift_min(heap, 0);
                         }
                     }
                 }
                 start += BLOCK;
             }
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for (offset, &bits) in remainder.iter().enumerate() {
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 let value = values[usize::from(bits)];
                 if value > heap[0].1 {
-                    // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                    // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                     heap[0] = (start + offset, value);
-                    // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                    // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                     sift_min(heap, 0);
                 }
             }
-            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-            // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for end in (1..count).rev() {
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 heap.swap(0, end);
-                // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-                // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
                 sift_min(&mut heap[..end], 0);
             }
         }
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         *ranked = Some((selected, logprob, count));
-        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149-155의 logprobs.
-        // CPU: FP32 exp·16-lane sum·두 BF16 RNE 저장 경계.
+        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         Some(())
     }
 }

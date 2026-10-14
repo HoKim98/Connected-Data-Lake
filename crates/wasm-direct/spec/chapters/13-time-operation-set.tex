@@ -1,1 +1,393 @@
 \chapter{Time Operation Set}\label{ch:time-operation-set}
+A time operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:tm-ops} lists the time operations that each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+The monotonic clock of the node measures the duration of each operation of this operation set.
+The clock operation set reads the wall clock of the node.
+Section~\ref{ch:clock-operation-set} defines those operations.
+A change of the wall clock leaves the end of each pending time operation in place.
+
+A guest submits time operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all time operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the operations of this set return zero bytes of value.
+The figures of this section show the 64-bit port.
+On the 32-bit port, the Return Slot Address spans 4 bytes.
+The Operation Arguments field starts at byte 08 on both ports.
+
+The eDMA processes each operation of this set as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+To order two operations, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+The time operation set defines zero atomic operations.
+Section~\ref{sec:arch-atomic} assigns that definition to each operation set.
+
+Figure~\ref{fig:tm-ops} defines all time operations.
+
+\begin{spectable}{Time Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on Durations}\label{fig:tm-ops}}\tabularnewline\cline{1-5}
+
+Sleep & Zero Transfers & Status Alone & The submitting work resumes after the duration. &\ref{sec:tm-sleep}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.}
+\end{spectable}
+
+A duration names a span of the monotonic clock of the node in seconds and nanoseconds.
+The Sleep operation holds the submitting work of a guest up to the end of the duration of the operation.
+On the ring kind and on the task kind, the other works of the thread run through that duration.
+The blocking kind holds the thread through the duration.
+Section~\ref{sec:tm-timers} describes the timer of each eDMA kind.
+
+Figure~\ref{fig:tm-errors} defines the error kinds of all operations of this set.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{Time Operations – Generic Error Kinds}\label{fig:tm-errors}
+25 & \textbf{Other:} the module of the operation ended with a panic within the submission.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the runtime build carries zero built-in modules of the time operation set.
+Every operation of this set on such a runtime completes with this kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every eDMA kind serves the operations of this set with the same fields and the same completions.
+Figure~\ref{fig:tm-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – Time Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:tm-kinds}
+
+Sleep & A timeout entry of the kernel ring interface, within the work of the operation. & A sleep call of the kernel, within the submission. & A timer of the asynchronous library, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The blocking kind submits the Sleep operation with the Poll Once option.
+Figure~\ref{fig:ds-options} defines that option.
+The sleep call completes in that poll, and the runtime answers the submission with a zero work identifier.
+The return slot then holds the completion, as Figure~\ref{fig:ds-answer} defines.
+The other works of the thread run after the completion of the operation.
+Section~\ref{sec:arch-arbitration} describes the arbitration of the works of each thread.
+
+The ring kind submits the Sleep operation with both option bits at `0', as the task kind does.
+The runtime spawns a work for the operation and answers the submission with the identifier of that work.
+At the end of the duration, the spawned work writes the return slot and wakes the submitting work.
+The other works of the thread run through the duration.
+
+Each Machine of the guest writes back the return slot of the Sleep operation.
+That write back comes before the runtime serves the operation.
+Figure~\ref{fig:off-ranges} defines those ranges.
+Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+\section{Sleep operation}\label{sec:tm-sleep}
+The Sleep operation completes at the end of the duration of the arguments of the operation.
+Two fields of the Operation Arguments name the duration.
+The runtime starts the timer of the operation at the processing of the operation.
+The timer expires when the duration has elapsed after the start of the timer.
+Upon that expiry, the runtime posts the completion of the operation.
+The operation moves zero bytes of the guest memory.
+
+The submitting work waits on the operation up to the end of the duration.
+On the ring kind and on the task kind, each poll of the submitting work answers Pending in that span.
+Figure~\ref{fig:ds-poll} defines the Pending value.
+On the ring kind and on the task kind, the other works of the thread run through the duration.
+On the blocking kind, the sleep call holds the thread up to the end of the duration.
+
+A duration of zero ends at the start of the timer.
+The operation then completes at the first expiry pass of the timer of the eDMA kind.
+
+If a signal of the node interrupts the sleep call of the blocking kind, then the operation completes with an error.
+That error carries the Interrupted kind.
+The completion carries zero records of the part of the duration after the signal.
+The guest then submits a Sleep operation for that part, as Section~\ref{sec:tm-sleep-procedure} describes.
+The timers of the ring kind and of the task kind run through each signal of the node.
+
+The Sleep operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Sleep – Operation Arguments}\label{fig:tm-sleep-args}
+15:08 & \textbf{Seconds:} this field specifies the whole seconds of the duration.
+The field holds a 64-bit count with bit 63 at `0'.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Nanoseconds:} this field specifies the fraction of a second of the duration in nanoseconds.
+The field holds a 32-bit count from 0 to 999,999,999.
+\tabularnewline\cline{1-2}
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The two fields hold two separate counts.
+The duration equals the Seconds count plus the Nanoseconds count divided by 1,000,000,000.
+The clock operation set uses the Timestamp format of Figure~\ref{fig:ds-timestamp}, as the file operation set does.
+Figure~\ref{fig:tm-layout} shows the layout of the two fields.
+
+\def\wdtmlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 22.10);
+  \fill[specshade] (70.56, 11.06) rectangle (182.94, 21.38);
+  \fill[specshade] (183.66, 11.06) rectangle (409.14, 21.38);
+  \draw[line width=0.72bp] (70.20, 10.70) -- (409.50, 10.70);
+  \draw[line width=0.72bp] (70.20, 21.74) -- (409.50, 21.74);
+  \draw[line width=0.72bp] (70.20, 0.00) -- (70.20, 21.74);
+  \draw[line width=0.72bp] (183.30, 0.00) -- (183.30, 21.74);
+  \draw[line width=0.72bp] (409.50, 0.00) -- (409.50, 21.74);
+  \begin{scope}[nodes={anchor=base west}]
+    \node at (73.00, 8.40) {95};
+    \node at (186.16, 8.40) {63};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base east}]
+    \node at (180.46, 8.40) {64};
+    \node at (406.70, 8.40) {0};
+  \end{scope}
+  \node at (126.75, 19.42) {Nanoseconds};
+  \node at (296.40, 19.42) {Seconds};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Sleep – Duration Layout\label{fig:tm-layout}}
+\wdtmlayout%
+\end{specdrawing}
+
+A guest holds each field within the range of Figure~\ref{fig:tm-sleep-args}.
+A field outside the range produces results specific to the eDMA kind.
+The blocking kind completes such an operation with the Parameter Range Error kind.
+
+Example:
+\begin{itemize}
+\item Seconds equals 1, with Nanoseconds equal to 500,000,000.
+\end{itemize}
+
+\begin{spectable}{Sleep Example – Seconds}{|C{145.22bp}|C{145.22bp}|C{145.22bp}|}{\spechd{Bytes} & \spechd{08} & \spechd{15 to 09}}\label{fig:tm-example-seconds}
+\textbf{Value} & 1 & 0
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Seconds field of that example spans the bytes of Figure~\ref{fig:tm-example-seconds}.
+
+\begin{spectable}{Sleep Example – Nanoseconds}{|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|}{\spechd{Bytes} & \spechd{16} & \spechd{17} & \spechd{18} & \spechd{19} & \spechd{23 to 20}}\label{fig:tm-example-ns}
+\textbf{Value} & 0 & 101 & 205 & 29 & R
+\tabularnewline\cline{1-6}
+\end{spectable}
+
+Figure~\ref{fig:tm-example-ns} shows the bytes of the Nanoseconds field.
+The bytes 15 to 09 and the reserved bytes each hold zero.
+The example names a duration of 1.5 seconds.
+
+Upon completion of the Sleep operation, the runtime fills the return slot.
+The completion indicates the status for the Sleep operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:tm-sleep-err} defines the error kinds specific to the Sleep operation.
+
+\begin{specvalues}{Sleep – Operation Specific Error Kinds}\label{fig:tm-sleep-err}
+14 & \textbf{Interrupted:} a signal interrupted the sleep call.
+The sleep call belongs to the blocking kind.
+The guest repeats the request for the part of the duration after the signal.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} a field departs from the range.
+The blocking kind completes with this kind for a Seconds count with bit 63 at `1'.
+A Nanoseconds count of 1,000,000,000 or more gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Sleep Timers}\label{sec:tm-timers}
+This section describes the timer of each eDMA kind.
+Each eDMA kind starts a timer for each Sleep operation.
+The timer counts the duration on the monotonic clock of the node.
+The work of the operation resumes at the end of the duration or after that end.
+Each eDMA kind raises each duration up to the granularity of the timer of the eDMA kind.
+Figure~\ref{fig:tm-timers} defines the timer and the granularity of each eDMA kind.
+
+\begin{spectable}{Service Kinds – Sleep Timers}{|L{92bp}|L{180bp}|D{163.68bp}|}{\spechd{Kind} & \spechd{Timer} & \spechd{Granularity}}\label{fig:tm-timers}
+
+Ring Kind & A timeout entry of the kernel ring interface, on the high-resolution timer of the kernel. & The resolution of the high-resolution timer of the kernel.{} \tabularnewline\cline{1-3}
+
+Blocking Kind & A sleep call of the kernel, on the high-resolution timer of the kernel. & The resolution of the high-resolution timer of the kernel.{} \tabularnewline\cline{1-3}
+
+Task Kind & A timer of the asynchronous library, on the timer wheel of the library. & 1 millisecond.
+The timer expires at the first tick of the wheel at the end of the duration or after that end.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The end of each Sleep operation thus stands at the end of the duration or after that end, on every eDMA kind.
+A guest keeps the same shape for every eDMA kind.
+
+\subsection{Sleep Cancel}\label{sec:tm-cancel}
+A guest cancels a pending Sleep operation through a drop of the request.
+Section~\ref{sec:ds-ready-mark} defines the drop of a request.
+The drop cancels the work of the operation, and the return slot receives zero completions.
+The cancel takes two forms:
+
+\begin{itemize}
+\item An immediate cancel ends the timer at the drop.
+
+\item A deferred cancel runs the timer to the end with zero writes.
+\end{itemize}
+
+Figure~\ref{fig:tm-cancel} defines the form of each eDMA kind.
+
+\begin{spectable}{Service Kinds – Sleep Cancel Actions}{|L{92bp}|L{100bp}|D{243.68bp}|}{\spechd{Kind} & \spechd{Form} & \spechd{Action}}\label{fig:tm-cancel}
+
+Ring Kind & Immediate cancel & The runtime submits a cancel entry for the timeout entry.
+The kernel completes the timeout entry with the cancel code, and the runtime releases the entry.{} \tabularnewline\cline{1-3}
+
+Blocking Kind & Zero cancels & The operation completes within the submission, before each drop of the request.{} \tabularnewline\cline{1-3}
+
+Task Kind & Deferred cancel & The task of the timer runs to the end of the duration.
+The end of the task writes zero bytes to the return slot.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Sleep Example}\label{sec:tm-example}
+Figure~\ref{fig:tm-example} shows an example of the values of the Ready Mark for a single Sleep operation.
+The guest runs on the ring kind and sleeps for 500,000,000 nanoseconds.
+The Seconds field holds 0, and the Nanoseconds field holds 500,000,000.
+This example shows a Sleep operation that runs to the end of the duration.
+
+\begin{spectable}{Sleep Example}{|C{35.4bp}|D{320.28bp}|C{80bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Condition} & \spechd{Ready Mark}}\label{fig:tm-example}
+0 & The guest clears the return slot and submits the operation.
+& 0, Pending
+\tabularnewline\cline{1-3}
+1 & The runtime spawns the work of the operation and answers with the identifier of the work.
+& 0, Pending
+\tabularnewline\cline{1-3}
+2 & The other works of the thread run, and the submitting work answers each poll with Pending.
+& 0, Pending
+\tabularnewline\cline{1-3}
+3 & The kernel completes the timeout entry at the end of the duration.
+& 0, Pending
+\tabularnewline\cline{1-3}
+4 & The work of the operation writes the return slot and wakes the submitting work.
+& 2, Value Posted
+\tabularnewline\cline{1-3}
+5 & The guest takes the completion.
+& 1, Closed
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 0, the guest clears the Ready Mark of the return slot to 0 and submits the request.
+
+At step 1, the runtime answers the submission with the work identifier of the operation.
+The work of the operation submits a single timeout entry for 500,000,000 nanoseconds.
+
+At step 2, the arbitration of the thread polls the other works of the thread.
+Section~\ref{sec:arch-arbitration} describes the arbitration.
+
+At step 3, the kernel posts the completion of the timeout entry with the code of an expired timer.
+
+At step 4, the runtime writes 2 to the Ready Mark and wakes the submitting work.
+The return slot holds zero bytes of value.
+
+At the final step, the guest writes 1 to the Ready Mark.
+
+\section{Time Procedures}\label{sec:tm-procedures}
+This section describes the procedures a guest follows for the waits of the guest.
+The procedures sleep through a span of time, limit the time of another operation, and poll a condition.
+The procedures join the Sleep operation with operations of other operation sets.
+Each guest carries the Duration Sleep procedure.
+A guest reaches that procedure through a single call.
+
+\subsection{Duration Sleep}\label{sec:tm-sleep-procedure}
+This section describes the procedure for sleeping through a span of time.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest splits the span into whole seconds and the nanoseconds of the fraction.
+\begin{steps}
+\item The seconds go into the Seconds field.
+\item The nanoseconds of the fraction go into the Nanoseconds field.
+\end{steps}
+\item The guest clears the Ready Mark of the return slot to 0 and submits a Sleep operation.
+\item If the answer holds a zero work identifier, then the guest takes the completion from the return slot.
+\item For each other answer, the guest waits on the work of the answer for the completion.
+\end{steps}
+
+After these steps, the submitting work resumes at the end of the span or after that end.
+The split holds the Nanoseconds field below 1,000,000,000.
+On the Interrupted kind, the guest repeats these steps for the part of the span after the signal.
+The guest measures that part through the clock operation set.
+
+\subsection{Operation Time Limit}\label{sec:tm-limit}
+This section describes the procedure for a time limit on another operation.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits the operation under the limit.
+\item The guest submits a Sleep operation with the time limit as the duration.
+\item The guest waits on both works for the first completion.
+\begin{steps}
+\item If the operation under the limit completes first, then the guest takes that completion and drops the Sleep operation.
+\item If the Sleep operation completes first, then the guest drops the operation under the limit.
+\end{steps}
+\end{steps}
+
+After these steps, the guest holds the completion of a single operation of the two.
+Each drop cancels the work of the dropped operation.
+Section~\ref{sec:tm-cancel} describes that cancel for the Sleep operation.
+On the blocking kind, the Sleep operation holds the thread for the whole time limit.
+An operation under the limit thus completes first when the operation completes within the submission.
+Section~\ref{sec:sk-message-exchange} applies this procedure to a message socket.
+
+\subsection{Periodic Poll}\label{sec:tm-poll}
+This section describes the procedure for polling a condition at a fixed interval.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest reads the condition through an operation with zero waits, such as the Process Status operation.
+\item If the condition holds the awaited value, then the procedure ends.
+\item The guest submits a Sleep operation with the interval as the duration.
+\item After the completion of the Sleep operation, the guest repeats these steps from step 1.
+\end{steps}
+
+After these steps, the guest holds the awaited value of the condition.
+On the ring kind and on the task kind, each Sleep operation of the procedure keeps the other works of the thread running.
+Figure~\ref{fig:tm-flow} shows a ladder diagram that describes this flow for a process.
+The figure shows the flow on the ring kind and on the task kind.
+
+\def\wdtmflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {SLEEP PENDING};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Process Status};
+    \node at (222.47, 35.85) {Running};
+    \node at (222.47, 64.72) {Sleep};
+    \node at (222.47, 85.10) {Work Identifier};
+    \node at (222.47, 145.86) {Process Status};
+    \node at (222.47, 165.44) {Running};
+    \node at (222.47, 213.66) {Process Status};
+    \node at (222.47, 233.96) {Exit Code};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (66.42, 90.96) {Duration};
+    \node at (54.89, 102.97) {timer started};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {Each interval};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Sleep Poll Flow\label{fig:tm-flow}}
+\wdtmflow%
+\end{specdrawing}
+
+The guest first reads the condition of the process through the Process Status operation.
+Next, the guest sleeps for the interval through the Sleep operation.
+The guest then repeats both steps up to the end of the program.
+Section~\ref{sec:pr-status} defines the Process Status operation.

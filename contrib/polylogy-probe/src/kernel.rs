@@ -1,9 +1,10 @@
 //! Kernel state the availability report reads: loaded modules, file locks
-//! and their holders, and VFIO group use.
+//! and their holders, the kernel users of block devices, and VFIO group use.
 
 use alloc::{
     collections::BTreeMap,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 
@@ -12,7 +13,10 @@ use wasm_direct_core::{
     builtins, error::ErrorKind, fd::IntoRawFd, fs::FileOptions, path::PathBuf,
 };
 
-use crate::sysfs;
+use crate::{
+    consts::kernel::{BLOCK, DEVICE_CHAIN},
+    sysfs,
+};
 
 /// One loaded module from `/proc/modules`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +142,97 @@ pub async fn holders(path: &str, locks: &[Lock]) -> Vec<i64> {
     pids.sort_unstable();
     pids.dedup();
     pids
+}
+
+/// One kernel user of a block device of a PCI function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockUse {
+    /// The PCI function the device sits under.
+    pub bdf: String,
+    /// The block device name under `/sys/class/block`.
+    pub device: String,
+    /// The mount point of a file system on the device, `swap` for a swap
+    /// area, or the block device stacked on it.
+    pub user: String,
+}
+
+/// The PCI function one block device sits under: the first `PCI_SLOT_NAME`
+/// its `device` links lead to.
+async fn function(dir: &str) -> Option<String> {
+    let mut path = String::from(dir);
+    for _ in 0..DEVICE_CHAIN {
+        path = sysfs::join(&path, "device");
+        let uevent = sysfs::text(&sysfs::join(&path, "uevent")).await?;
+        if let Some(bdf) = sysfs::pairs(&uevent).remove("PCI_SLOT_NAME") {
+            return Some(bdf);
+        }
+    }
+    None
+}
+
+/// Reads the kernel users of the block devices of every PCI function: the
+/// mounts of `/proc/self/mountinfo`, the swap areas of `/proc/swaps` and the
+/// devices under `holders`, for each disk and each of its partitions.
+pub async fn block_uses() -> Vec<BlockUse> {
+    let mountinfo = sysfs::proc_text("/proc/self/mountinfo")
+        .await
+        .unwrap_or_default();
+    let mounts: Vec<(&str, &str)> = mountinfo
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let ids = fields.nth(2)?;
+            let point = fields.nth(1)?;
+            Some((ids, point))
+        })
+        .collect();
+    let swaps = sysfs::proc_text("/proc/swaps").await.unwrap_or_default();
+    // The first line names the columns.
+    let swaps: Vec<&str> = swaps
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next()?.rsplit('/').next())
+        .collect();
+    let names = sysfs::names(BLOCK).await;
+    let mut out = Vec::new();
+    for name in &names {
+        let dir = sysfs::join(BLOCK, name);
+        // A partition comes in through its disk, and a virtual device leads
+        // to no PCI function.
+        let Some(bdf) = function(&dir).await else {
+            continue;
+        };
+        let mut devices = vec![name.clone()];
+        devices.extend(
+            sysfs::names(&dir)
+                .await
+                .into_iter()
+                .filter(|entry| names.contains(entry)),
+        );
+        for device in devices {
+            let dir = sysfs::join(BLOCK, &device);
+            let ids = sysfs::text(&sysfs::join(&dir, "dev"))
+                .await
+                .unwrap_or_default();
+            let mut users: Vec<String> = mounts
+                .iter()
+                .filter(|(mounted, _)| *mounted == ids)
+                .map(|(_, point)| (*point).to_string())
+                .collect();
+            if swaps.contains(&device.as_str()) {
+                users.push(String::from("swap"));
+            }
+            users.extend(sysfs::names(&sysfs::join(&dir, "holders")).await);
+            for user in users {
+                out.push(BlockUse {
+                    bdf: bdf.clone(),
+                    device: device.clone(),
+                    user,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The command name of one process.

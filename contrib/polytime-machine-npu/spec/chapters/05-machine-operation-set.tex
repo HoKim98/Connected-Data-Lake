@@ -1,2 +1,1091 @@
-\chapter{Machine Operation Set}
-\label{ch:machine-operation-set}
+\chapter{Machine Operation Set}\label{ch:machine-operation-set}
+
+\newenvironment{mosbullets}{\itemize}{\enditemize}%
+\newenvironment{mosletters}{\enumerate}{\endenumerate}%
+\def\mosnoteone{\textsuperscript{1}}%
+\def\mosnotetwo{\textsuperscript{2}}%
+\def\mosnotethree{\textsuperscript{3}}%
+\def\mosnotefour{\textsuperscript{4}}%
+
+The Machine Operation Set defines the operations that a caller issues to this Machine.
+Section~\ref{sec:mos-properties} describes the properties of this Machine.
+The operations that read a program follow in Section~\ref{sec:mos-common}.
+Section~\ref{sec:mos-emission} describes the emission operations of this Machine.
+The environment operations of this Machine follow in Section~\ref{sec:mos-environment}.
+Section~\ref{sec:mos-opcodes} describes the operations of each PolyASM opcode on the card.
+The operations specific to the card follow in Section~\ref{sec:mos-specific}.
+
+The Polytime Base Specification defines the fields common to every Machine operation.
+This section defines the operation specific fields and the answer of each operation.
+A caller reaches each operation through the Machine role and the Runtime alone.
+Each operation names zero parts of the card, and the guest names zero parts of the card as well.
+
+Every Machine operation completes at every fill level of the command rings of the card.
+For example, the Upper Bound operation completes beside a full command ring.
+
+This Machine stands as the target of the card within Polytime.
+A Frontend carries PolyASM IR all the way to the commands of the card.
+The Backend defines the ahead-of-time form of those commands.
+For each record of the card, the Placement chooses this Machine.
+Each row of such a record becomes commands of the Tensor Unit Controller.
+The commands of each stage form a single static schedule.
+A core of the card submits the batches of that schedule and waits for each batch.
+
+The Machine role holds three interfaces.
+The program operations read the records of a program with the warm entries of those records.
+Emission operations direct a record step by step, and this Machine takes each record whole.
+The environment operations serve the running guest and write zero instructions.
+Each observe operation of the environment reports an event of a stepped run to this Machine.
+
+Figure~\ref{fig:mos-operations} defines every operation of this Machine.
+The Polytime Base Specification defines the required operations of the role with the optional ones.
+The following subsections define each operation.
+
+\begin{spectable}{Interfaces for Machine Operations}{|C{62bp}|C{46bp}|C{46bp}|L{210.08bp}|C{50bp}|}{\spechd{Interface} & \spechd{Data Transfer\mosnotethree} & \spechd{Record Field\mosnotetwo} & \spechd{Operation\mosnoteone} & \spechd{Reference\mosnotefour}}\label{fig:mos-operations}
+
+Program & 01b & Used & Warmed Entry. &\ref{sec:mos-warmed}\tabularnewline\cline{1-5}
+
+Program & 10b & Used & Region. &\ref{sec:mos-region}\tabularnewline\cline{1-5}
+
+Program & 00b & Used & Upper Bound. &\ref{sec:mos-upper}\tabularnewline\cline{1-5}
+
+Emission & 00b & Used & Open. &\ref{sec:mos-open}\tabularnewline\cline{1-5}
+
+Emission & 00b & Reserved & Close. &\ref{sec:mos-open}\tabularnewline\cline{1-5}
+
+Emission & 10b & Reserved & Select. &\ref{sec:mos-select}\tabularnewline\cline{1-5}
+
+Emission & 11b & Reserved & Finish. &\ref{sec:mos-select}\tabularnewline\cline{1-5}
+
+Emission & 01b & Reserved & Emit. &\ref{sec:mos-emit}\tabularnewline\cline{1-5}
+
+Emission & 00b & Reserved & Label. &\ref{sec:mos-emit}\tabularnewline\cline{1-5}
+
+Emission & 00b & Used & Foreign Call. &\ref{sec:mos-foreign}\tabularnewline\cline{1-5}
+
+Emission & 00b & Reserved & Guard Stop. &\ref{sec:mos-foreign}\tabularnewline\cline{1-5}
+
+Environment & 10b & Reserved & Capabilities. &\ref{sec:mos-capabilities}\tabularnewline\cline{1-5}
+
+Environment & 10b & Reserved & Linear Memory. &\ref{sec:mos-memory}\tabularnewline\cline{1-5}
+
+Environment & 10b & Reserved & Read At. &\ref{sec:mos-memory}\tabularnewline\cline{1-5}
+
+Environment & 11b & Reserved & Write At. &\ref{sec:mos-memory}\tabularnewline\cline{1-5}
+
+Environment & 11b & Reserved & Registers. &\ref{sec:mos-registers}\tabularnewline\cline{1-5}
+
+Environment & 11b & Reserved & Floating Registers. &\ref{sec:mos-registers}\tabularnewline\cline{1-5}
+
+Environment & 00b & Used & Enter. &\ref{sec:mos-enter}\tabularnewline\cline{1-5}
+
+Environment & 11b & Reserved & Call. &\ref{sec:mos-enter}\tabularnewline\cline{1-5}
+
+Observe & 00b & Used & Stepped. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Observe & 00b & Used & Entered. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Observe & 00b & Reserved & Returned. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Observe & 01b & Reserved & Read. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Observe & 00b & Reserved & Written. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Observe & 01b & Reserved & Hosted. &\ref{sec:mos-observe}\tabularnewline\cline{1-5}
+
+Serving & 10b & Used & Bound Call Steps. &\ref{sec:mos-bound}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Operation names outside this figure stay reserved.
+\item An operation with the word Used in this column names a record of the program in the Record field.
+\item 00b = zero data transfer, 01b = caller to Machine, 10b = Machine to caller, 11b = both ways.
+\item Program names the operations that read a program. Observe names the observe operations of the environment.}
+\end{spectable}
+
+\section{Machine Properties}\label{sec:mos-properties}
+
+A property serves as an attribute of this Machine for each role that reads the Machine.
+Each property carries read access alone.
+A reader takes the properties of this Machine through the Capabilities operation.
+Every reserved bit within a property holds 0 for every reader.
+The properties describe the core of each processing element of the card.
+That core runs on a bare ground, with the memory windows of each call from the Runtime.
+
+Figure~\ref{fig:mos-property-map} describes the property map of this Machine.
+Fields 0 to 18 form the capabilities, and fields 19 to 21 form the Machine constants.
+The Value column holds the value of each field for this Machine.
+The Polytime Base Specification defines the meaning of each field.
+
+\begin{spectable}{Machine Property Definition}{|C{38.04bp}|C{52bp}|L{110bp}|D{224.84bp}|}{\spechd{Field} & \spechd{Value Kind} & \spechd{Name} & \spechd{Value}}\label{fig:mos-property-map}
+
+0 & Code & Context. & Run to End: a body keeps the core up to the end of the body.\tabularnewline\cline{1-4}
+
+1 & Code & Instruction Set. & The 64-bit Arm architecture.\tabularnewline\cline{1-4}
+
+2 & Code & Ground. & Bare: zero kernels stand beneath the core.\tabularnewline\cline{1-4}
+
+3 & Count & Pointer Width. & 64 bits.\tabularnewline\cline{1-4}
+
+4 & Count & Page Size. & 4,096 bytes.\tabularnewline\cline{1-4}
+
+5 & Count & Word Size. & 8 bytes.\tabularnewline\cline{1-4}
+
+6 & Code & Byte Order. & Low Byte First.\tabularnewline\cline{1-4}
+
+7 & Code & Memory Ordering. & Relaxed.\tabularnewline\cline{1-4}
+
+8 & Bit Set & Instruction Families. & Seven families, as Figure~\ref{fig:mos-families} defines.\tabularnewline\cline{1-4}
+
+9 & Record & Cache. & A coherent cache, as Figure~\ref{fig:mos-cache} defines.\tabularnewline\cline{1-4}
+
+10 & Count & Inline Copy Limit. & 64 bytes.\tabularnewline\cline{1-4}
+
+11 & Count & Held Registers. & 29 registers.\tabularnewline\cline{1-4}
+
+12 & Record & Register Banks. & A floating bank of 32 registers, with zero vector banks.\tabularnewline\cline{1-4}
+
+13 & Record & Timing. & Zero timing values.\tabularnewline\cline{1-4}
+
+14 & Record & Design. & Zero design values.\tabularnewline\cline{1-4}
+
+15 & Record & Memory Windows. & Zero fixed windows.\tabularnewline\cline{1-4}
+
+16 & Flag & Heap. & 0, with the guest within the memory of the caller.\tabularnewline\cline{1-4}
+
+17 & Bit Set & Demands. & Zero demanded attributes.\tabularnewline\cline{1-4}
+
+18 & Role List & Required Plugins. & A list of 0 roles.\tabularnewline\cline{1-4}
+
+19 & Count & Register Count. & 32 registers.\tabularnewline\cline{1-4}
+
+20 & Unit & Instruction Unit. & A byte of the stage set of a record.\tabularnewline\cline{1-4}
+
+21 & Flag & Whole Record. & 1, with each record as a single region.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The integer file of the core holds the 32 registers of the register set of PolyASM\@.
+A body on that core holds 29 of those registers before a spill.
+Each register of the floating bank holds 64 bits, and the core holds zero vector banks.
+The memory of each call comes from the mapping of the Runtime, and the caller sizes each window.
+Figure~\ref{fig:mos-families} defines the instruction families of this Machine.
+
+\begin{spectable}{Field 8 \textendash{} Instruction Families}{|C{45.48bp}|C{25.68bp}|C{56bp}|D{297.72bp}|}{\spechd{Bits} & \spechd{Type} & \spechd{Value} & \spechd{Description}}\label{fig:mos-families}
+
+15:09 & Read & 0b & Reserved\tabularnewline\cline{1-4}
+
+08 & Read & 1b & \textbf{Atomic:} if this bit holds 1, then the core spells atomic access to memory.\tabularnewline\cline{1-4}
+
+07 & Read & 1b & \textbf{Floating:} if this bit holds 1, then the core spells floating steps.\tabularnewline\cline{1-4}
+
+06 & Read & 1b & \textbf{Integer Divide:} if this bit holds 1, then a single instruction spells an integer division.\tabularnewline\cline{1-4}
+
+05 & Read & 1b & \textbf{Fold Immediate:} if this bit holds 1, then each arithmetic step carries a constant operand.\tabularnewline\cline{1-4}
+
+04 & Read & 1b & \textbf{Fused Branch:} if this bit holds 1, then a comparison fuses with a branch into a single step.\tabularnewline\cline{1-4}
+
+03 & Read & 1b & \textbf{Vector Bit Mask:} if this bit holds 1, then a single step reads a lane mask out of a vector.\tabularnewline\cline{1-4}
+
+02 & Read & 0b & \textbf{Vector 512:} if this bit holds 1, then a single instruction spells a 512-bit vector step.\tabularnewline\cline{1-4}
+
+01 & Read & 0b & \textbf{Vector 256:} if this bit holds 1, then a single instruction spells a 256-bit vector step.\tabularnewline\cline{1-4}
+
+00 & Read & 1b & \textbf{Vector 128:} if this bit holds 1, then a single instruction spells a 128-bit vector step.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Figure~\ref{fig:mos-cache} defines the cache of the core.
+
+\begin{spectable}{Field 9 \textendash{} Cache}{|C{45.48bp}|C{25.68bp}|C{56bp}|D{297.72bp}|}{\spechd{Field} & \spechd{Type} & \spechd{Value} & \spechd{Description}}\label{fig:mos-cache}
+
+1 & Read & 64 & \textbf{Line Size:} this field indicates the count of bytes in a cache line.\tabularnewline\cline{1-4}
+
+2 & Read & 65,536 & \textbf{First Level Size:} this field indicates the count of bytes in the first cache level.\tabularnewline\cline{1-4}
+
+3 & Read & 16,777,216 & \textbf{Last Level Size:} this field indicates the count of bytes in the last cache level.\tabularnewline\cline{1-4}
+
+4 & Read & 1b & \textbf{Coherent:} if this bit holds 1, then every reader takes a store to a line with zero flushes.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Machine Settings}\label{sec:mos-settings}
+
+A setting serves as a field of this Machine for a caller to fill ahead of the first operation.
+The caller fills each setting over the reset value of the setting.
+A caller hands the settings to this Machine beside the availability of the node.
+This Machine reads each setting at the first operation and keeps the value for the life of the Machine.
+Every run of the process reads the settings of the first Machine to serve.
+Figure~\ref{fig:mos-settings} defines each setting of this Machine.
+The Reset column holds the value of each setting ahead of a statement by the caller.
+
+\begin{spectable}{Machine Settings}{|L{110bp}|C{50bp}|D{275.68bp}|}{\spechd{Setting} & \spechd{Reset} & \spechd{Description}}\label{fig:mos-settings}
+
+Source Image. & Zero bytes. & The PolyASM image of the guest for this Machine to serve.\tabularnewline\cline{1-3}
+
+Stage Root. & Process root. & The root of the file store for the stage sets.
+A value of zero characters names the root of the process.\tabularnewline\cline{1-3}
+
+Stage Directory. & Fixed. & The directory of the stage sets under the root.
+Each record holds a directory of the record under that directory.\tabularnewline\cline{1-3}
+
+Stage Width. & 1 & The count of processing elements of each stage.\tabularnewline\cline{1-3}
+
+Held Outputs. & 1 & If this setting holds 1, then the outputs of a call stay on the card up to a node access.\tabularnewline\cline{1-3}
+
+Linear Protocol. & 0 & If this setting holds 1, then each bound call hands every argument register to this Machine.
+The same call hands the guest stack pointer as well.\tabularnewline\cline{1-3}
+
+Deployment Wait. & 0 & If this setting holds 1, then each boundary of a work waits for the deployment to serve.\tabularnewline\cline{1-3}
+
+Foreign Call Steps. & Zero steps. & The call steps of the guest for another Machine to serve.
+The caller record and the call counter name each step.\tabularnewline\cline{1-3}
+
+Profile Share. & 100 & A stored profile ranks a candidate by this share of the outermost time.
+The value 100 names a part in 100.\tabularnewline\cline{1-3}
+
+Observe Directory. & The working directory. & The directory of the captures of each stepped instance of the warm-up.\tabularnewline\cline{1-3}
+
+Serving Records. & 0 & Five settings that name the records of the serving for each call.\tabularnewline\cline{1-3}
+
+Sealed Pages. & 1 & If this setting holds 1, then a sealed page stays sealed across each epoch with a clean page.\tabularnewline\cline{1-3}
+
+Own Pages. & 1 & If this setting holds 1, then each port of 65,536 bytes or more takes guest pages of the port.\tabularnewline\cline{1-3}
+
+Whole Outputs. & 1 & If this setting holds 1, then each output of a call in full stays on the card in full.\tabularnewline\cline{1-3}
+
+Opened Pages. & 1 & If this setting holds 1, then each input reads the pages from the node after the last call.\tabularnewline\cline{1-3}
+
+Eager Reads. & 1 & If this setting holds 1, then each output for the following guest step returns with the call.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Card Cost}\label{sec:mos-cost}
+
+The Placement weighs each card by the cost of a call on the card.
+Polylogy reports the route from the node to each card in the topology graph of the node.
+That route starts at the node vertex beside the memory node of the calling thread.
+The route ends at the vertex of the card.
+For each call, the route scores the efficiency of the card as the time on the node over the time on the card.
+Three parts make up the time on the card:
+
+\begin{mosbullets}
+\item The device time of the stages of the call.
+\item The transfer time of the inputs and the outputs of the call.
+\item The launch time of the stage tasks of the call.
+\end{mosbullets}
+
+Polylogy folds each timed transfer into the calibration class of the transfer.
+The clock rate and the power limit of a card shape the device time in the calibration.
+The link of a card to the node shapes the transfer time of the card.
+The Placement weighs those costs for each record ahead of the warm-up.
+With equal costs, the Placement takes the card with a loaded driver and a free cluster.
+Polylogy grants each card from the availability of the node, with zero fixed card addresses.
+Every card of the node serves records at every clock and over every link.
+The guest names zero cards and keeps a single form for every card of the node.
+
+\section{Common Machine Operations}\label{sec:mos-common}
+
+This section describes the Machine operations that read a program.
+The Runtime and a Backend issue these operations for each record of the card.
+Each record reaches this Machine as a unit, and this Machine reads every step of the record together.
+The Whole Record field of this Machine thus holds 1.
+
+Figure~\ref{fig:mos-flow} shows the sequence of the program operations for a single record.
+The warm-up hands each entry into the record to this Machine through the Warmed Entry operation.
+This Machine keeps each traced call as a bucket of the record.
+The Backend then takes the record through the Region operation.
+In the target direction, the Frontend carries the buckets of the record to the stage set of the record.
+The Region operation answers the bytes of that stage set.
+After the warm-up, each bound call of the record enters the resident stages on the card.
+
+\def\mosdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {STAGES RESIDENT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Warmed Entry Operation};
+    \node at (222.47,35.85) {Bucket Kept};
+    \node at (222.47,64.72) {Region Operation};
+    \node at (222.47,85.10) {Stage Set Bytes};
+    \node at (222.47,145.86) {Bound Call};
+    \node at (222.47,165.44) {Answer of the Call};
+    \node at (222.47,213.66) {Bound Call};
+    \node at (222.47,233.96) {Answer of the Call};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Stage set of};
+    \node at (45.89,102.97) {the Frontend};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (83.18,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MACHINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each call};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Program Operation Flow\label{fig:mos-flow}}
+\mosdrawflow%
+\end{specdrawing}
+
+Each program operation names zero allocators.
+Every answer of a program operation goes into a range from the caller.
+The operation then answers the length of that answer.
+The program operations stand beside the emission operations of Section~\ref{sec:mos-emission}.
+A Backend directs each record of this Machine through the program operations alone.
+
+\subsection{Warmed Entry operation}\label{sec:mos-warmed}
+
+The Warmed Entry operation hands this Machine a single entry into a record of a stepped warm-up.
+The Runtime issues this operation before the Backend directs the record at this Machine.
+The stage set of each record follows the shapes of the calls of the record.
+This operation hands those shapes to this Machine.
+
+A warm-up steps every work of the guest a single time before the stages of the card compile.
+Each entry into a record of the card reaches this Machine through this operation.
+This Machine traces the entry over the lifted records of the program.
+The trace names the argument words of the call and the guest bytes of the call.
+Each traced call becomes a bucket of the record.
+The buckets of a record reach the stage set of the record at the Region operation.
+The Warmed Entry operation uses the five fields of Figure~\ref{fig:mos-warmed-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Warmed Entry \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-warmed-fields}
+
+1 & \textbf{Program:} this field specifies the program of the record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Record:} this field specifies the ordinal of the entered record.\tabularnewline\cline{1-2}
+
+3 & \textbf{Registers:} this field specifies the integer argument registers as the record enters.\tabularnewline\cline{1-2}
+
+4 & \textbf{Stack:} this field specifies the guest stack pointer at the entry of the record.\tabularnewline\cline{1-2}
+
+5 & \textbf{Linear Memory:} this field specifies the linear memory of the guest as the record enters.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Call Protocols}\label{sec:mos-protocols}
+
+Each record enters the card through a single call protocol.
+The lifted record names the protocol of each record of the program.
+Figure~\ref{fig:mos-protocols} defines both protocols.
+
+\begin{spectable}{Warmed Entry \textendash{} Call Protocols}{|L{80bp}|D{366.48bp}|}{\spechd{Protocol} & \spechd{Description}}\label{fig:mos-protocols}
+
+Argument Array. & The first argument register holds the guest address of an array of words.
+This Machine reads up to 48 words of 64 bits from that address in the linear memory.\tabularnewline\cline{1-2}
+
+Argument Registers. & The integer argument registers carry the arguments of the call.
+The guest stack pointer names the stack arguments of the call.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A record with an argument outside both protocols stops the operation with status 36.
+
+\subsubsection{Bucket Requirements}\label{sec:mos-buckets}
+
+This Machine keys each bucket with the argument words of the call and the traced values.
+A call with the key of a held bucket adds zero buckets to the record.
+A call with a key outside the held buckets adds a bucket to the record.
+That added bucket clears the stage set of the record.
+The Region operation after that bucket covers every bucket of the record together.
+
+Each bucket holds the argument words of the call and the trace of the call.
+The trace names the bytes of each argument word in the argument registers and in the array words.
+That trace also names the fields of each structure in the reach of the call.
+The bucket also holds the guest bytes of the call for the admission of the stage.
+Those bytes cover each read and each write of the call.
+Section~\ref{sec:mos-deployment} defines the admission.
+
+The buckets of a record follow the calls of the guest alone.
+A model of the guest holds zero lists of buckets and zero shapes for the card.
+Each shape of a bucket comes from a traced call of the warm-up.
+A guest with a single call shape holds a single bucket for each record.
+
+\subsubsection{Operation Completion}\label{sec:mos-warmed-completion}
+
+Upon completion of the Warmed Entry operation, this Machine holds the bucket of the entry.
+This Machine answers zero values beyond the status of the operation.
+Figure~\ref{fig:mos-warmed-status} defines the status values specific to the Warmed Entry operation.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each status value.
+Each status value leaves the held buckets of the record as the buckets stand.
+A call outside every served bucket runs on the Machine the Placement chooses for the call.
+
+\begin{specvalues}{Warmed Entry \textendash{} Operation Specific Status Values}\label{fig:mos-warmed-status}
+
+15 & \textbf{Words Outside Memory:} the argument words of the call name bytes beyond the linear memory.\tabularnewline\cline{1-2}
+
+17 & \textbf{Zero Argument Array:} an Argument Array call enters with zero argument registers.\tabularnewline\cline{1-2}
+
+36 & \textbf{Trace Stop:} the trace of the entry stops, or the record takes an argument outside both protocols.\tabularnewline\cline{1-2}
+
+36 & \textbf{Store Outside Reach:} this Machine reaches zero file stores for the stage sets.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Region operation}\label{sec:mos-region}
+
+The Region operation selects the bytes of a complete record.
+This Machine reports the Whole Record field at 1 and takes each record through this operation.
+This Machine reads every bucket of the record together.
+The Backend hands the record over as a single region and keeps the bytes of the operation.
+The default answer of the Machine role selects the steps of the record in turn.
+This Machine replaces that default and answers the record as a unit.
+
+At the first question on a record, the Frontend carries the buckets of the record to a stage set.
+The stage set takes the ahead-of-time form of the Backend.
+Every question after the first reads the same stage set.
+The stage set holds a stage for each called record and each bucket.
+Each stage holds a single static schedule of commands of the card.
+The files of each stage go into the file store of the Runtime.
+The bytes of the stage set then go into the room from the caller.
+The Region operation uses the three fields of Figure~\ref{fig:mos-region-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Region \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-region-fields}
+
+1 & \textbf{Room:} this field specifies the bytes for the stage set of the record.
+The Upper Bound operation sizes the room.\tabularnewline\cline{1-2}
+
+2 & \textbf{Program:} this field specifies the program of the record.\tabularnewline\cline{1-2}
+
+3 & \textbf{Record:} this field specifies the ordinal of the record.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Stage Command Requirements}\label{sec:mos-lowering}
+
+Every row of a stage becomes commands of the Tensor Unit Controller.
+A Start command runs the dot product engines and the vector units of the row on the images of the row.
+The Load Registers command places each image in the configuration registers of the units.
+A Set Register command writes a single register of an image in place.
+Each tensor of the row moves through a Direct Memory Access command and a descriptor.
+A Wait command follows the work of each start identifier and each transfer tag.
+Section~\ref{ch:tuc-command-set} defines each command of the Tensor Unit Controller.
+
+The commands of each row equal the commands of the official task of the card for the same operation.
+That equality covers the following parts of the commands.
+
+\begin{mosbullets}
+\item The units of each command.
+\item The opcode of each command.
+\item The Start word of each command.
+\item The field values of each image.
+\item The routes of each image.
+\item The tiling and the accumulation of the tensor program of the row.
+\item The structure of each direct memory access descriptor.
+\item The sequence of the commands within the row.
+\end{mosbullets}
+
+The target direction of the Frontend follows the operation and the shape of each row.
+The numeric format of the row steers the same direction.
+That direction holds zero model names and zero branches for a single model.
+Each function with a matching unit on the card runs through commands of the card.
+A core of the card runs zero compute programs.
+That core submits the batches of the schedule and waits for each batch.
+Section~\ref{ch:row-operation-set} defines the commands of each row.
+The stages of a record follow in Section~\ref{ch:stage-operation-set}.
+
+\subsubsection{Stage Set Requirements}\label{sec:mos-stage-set}
+
+The stage set of a record holds a stage for each called record and each bucket of the record.
+Each stage holds the text of the stage with the memory blocks of the stage.
+The same stage holds the public tensors of the stage, with the node copies for those tensors.
+The text of a stage holds the images, the descriptors, the batch table, and the relocation groups.
+The relocation groups name each field for a call to resolve, such as the address of a tensor.
+The constant block of a stage holds the constants of the stage in the layout of the card.
+Each constant of the block lands on each card of the stage at the place of the card.
+
+Each stage set stays in the file store of the Runtime across runs of the process.
+A deployment of the same stage plans reads the stored stage set, with zero lowering.
+Every other deployment writes the stage set into the same directory of the file store.
+The record of the deployment lands at the end, after every file of the stage set.
+A run of the process over the same image thus reads the stored stages of the same plans.
+The file store keys each stage set by the image, with the derived stage plans.
+
+\subsubsection{Operation Completion}\label{sec:mos-region-completion}
+
+Upon completion of the Region operation, this Machine answers the count of bytes of the stage set.
+The count stays at or below the answer of the Upper Bound operation for the same record.
+Figure~\ref{fig:mos-region-answer} defines the answer of the Region operation.
+The Backend keeps the bytes of the answer as the form of the record on the card.
+Each status value leaves the stage sets of the other records as the stage sets stand.
+
+\begin{spectable}{Region \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-region-answer}
+
+1 & \textbf{Bytes Written:} this field indicates the count of bytes of the stage set of the record.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:mos-region-status} defines the status values specific to the Region operation.
+
+\begin{specvalues}{Region \textendash{} Operation Specific Status Values}\label{fig:mos-region-status}
+
+26 & \textbf{Room Exhausted:} the stage set of the record needs bytes beyond the room from the caller.\tabularnewline\cline{1-2}
+
+36 & \textbf{Zero Traced Calls:} the record holds zero traced calls of the warm-up.\tabularnewline\cline{1-2}
+
+36 & \textbf{Target Direction Stop:} the target direction of the Frontend stops for a bucket of the record.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Upper Bound operation}\label{sec:mos-upper}
+
+The Upper Bound operation answers the largest count of bytes for a single record.
+The caller lends a room of that count for the Region operation of the record.
+This Machine thus names the room for the stage set of the record.
+The caller sizes each room from that answer alone.
+For this Machine, the bound equals the count of bytes of the stage set of the record.
+The first question on the record yields that stage set.
+The Region operation then writes the bound in bytes.
+The bound of a record with a stopped target direction equals 0 bytes.
+The caller then lends zero bytes, and the Region operation of that record stops.
+The Upper Bound operation uses the Program and Record fields.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Upper Bound \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-upper-fields}
+
+1 & \textbf{Program:} this field specifies the program of the record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Record:} this field specifies the ordinal of the record to size.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Upper Bound operation, this Machine answers the bound.
+The Upper Bound operation completes for every record.
+Figure~\ref{fig:mos-upper-answer} defines the answer of the Upper Bound operation.
+
+\begin{spectable}{Upper Bound \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-upper-answer}
+
+1 & \textbf{Bound:} this field indicates the count of bytes of the stage set of the record.
+A value of 0 indicates a record with a stopped target direction.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Emission Operations}\label{sec:mos-emission}
+
+This section describes the emission operations of this Machine.
+A Backend of the stepping form directs a record through these operations, with a call per step.
+This Machine takes each record as a unit through the Region operation.
+The emission operations of this Machine thus keep the open record of a walk alone.
+Every step directive stops with the Outside Supported Set status value.
+The Finish operation writes the bytes of the selection of the Region operation.
+
+Each emission operation names zero allocators.
+Every answer of an emission operation goes into a slice of the caller.
+The operation then answers the length of that answer.
+The emission interface stands beside the environment interface.
+This Machine holds both interfaces, and a stepping Backend reaches the environment interface alone.
+Such a Backend holds zero means to emit.
+
+\subsection{Open and Close operations}\label{sec:mos-open}
+
+The Open operation opens a record for emission.
+A Backend issues the Open operation before the first directive of a record.
+The Close operation closes the record of the last Open operation.
+After the Close operation, this Machine holds zero open records.
+This Machine holds a single open record at a time.
+An ahead-of-time Backend opens every record ahead of entry.
+The Open operation uses the Record field, and every other operation specific field stays reserved.
+All operation specific fields of the Close operation stay reserved.
+
+\begin{spectable}{Open \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-open-fields}
+
+1 & \textbf{Record:} this field specifies the ordinal of the record to open.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Open operation, this Machine holds the record open for emission.
+Upon completion of the Close operation, this Machine answers the length of the closed record.
+The Region operation writes every byte of a record of this Machine.
+The Close operation thus answers a length of 0 bytes.
+Figure~\ref{fig:mos-close-answer} defines the answer of the Close operation.
+
+\begin{spectable}{Close \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-close-answer}
+
+1 & \textbf{Length:} this field indicates the count of bytes of the Close operation.
+This Machine answers a value of 0.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:mos-open-status} defines the status values specific to the Open and Close operations.
+
+\begin{specvalues}{Open and Close \textendash{} Operation Specific Status Values}\label{fig:mos-open-status}
+
+17 & \textbf{Record Open:} an Open operation arrives with a record open for emission.\tabularnewline\cline{1-2}
+
+17 & \textbf{Zero Open Records:} a Close operation arrives with zero records open for emission.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Select and Finish operations}\label{sec:mos-select}
+
+The Select operation selects the instruction units of a single step.
+This Machine selects each record as a unit and selects zero single steps.
+For every step, the Select operation stops with the Outside Supported Set status value.
+The Finish operation writes the bytes of a selection and answers the count of bytes.
+For this Machine, each instruction unit holds a byte of the stage set of a record.
+The Finish operation copies those bytes into the bytes from the caller.
+The Select operation uses the Room and Step fields.
+The Finish operation uses the Units and Bytes fields.
+
+\begin{spectable}{Finish \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-finish-fields}
+
+1 & \textbf{Units:} this field specifies the bytes of the stage set from the Region operation.\tabularnewline\cline{1-2}
+
+2 & \textbf{Bytes:} this field specifies the bytes for this Machine to write the selection into.
+The caller lends those bytes.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Finish operation, this Machine answers the count of bytes written.
+The count equals the count of units of the selection.
+Figure~\ref{fig:mos-finish-answer} defines the answer of the Finish operation.
+
+\begin{spectable}{Finish \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-finish-answer}
+
+1 & \textbf{Bytes Written:} this field indicates the count of bytes of the selection.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:mos-select-status} defines the status values specific to the Select and Finish operations.
+
+\begin{specvalues}{Select and Finish \textendash{} Operation Specific Status Values}\label{fig:mos-select-status}
+
+26 & \textbf{Bytes Exhausted:} the selection holds bytes beyond the count from the caller.\tabularnewline\cline{1-2}
+
+36 & \textbf{Single Step Selection:} a Select operation names a single step of a record.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Emit and Label operations}\label{sec:mos-emit}
+
+The Emit operation spells a single step of PolyASM IR as instructions of the target.
+Each opcode of PolyASM names a single Emit operation of the Machine role.
+This Machine takes each record as a unit, and every Emit operation of a row stops.
+The stop carries the Outside Supported Set status value and names the row of the step.
+The operator rows keep the default answer of the Machine role.
+That default enters the portable body of the row with the address of the descriptor of the row.
+Each operator row of a record reaches the card through the stage set of the Region operation.
+Section~\ref{sec:mos-opcodes} defines the operation of each opcode on the card.
+
+The Label operation marks the target step of a transfer.
+A Backend issues the Label operation right before each target step of a jump or a branch.
+This Machine completes each Label operation with zero work.
+The Emit and Label operations use the Step field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Emit and Label \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-emit-fields}
+
+1 & \textbf{Step:} this field specifies the step to spell with the opcode and the operands of the step.
+For the Label operation, the field specifies the index of the marked step.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Label operation, this Machine answers zero values beyond the status.
+Figure~\ref{fig:mos-emit-status} defines the status values specific to the Emit operation.
+
+\begin{specvalues}{Emit \textendash{} Operation Specific Status Values}\label{fig:mos-emit-status}
+
+36 & \textbf{Row Outside Directives:} this Machine takes records as units and spells zero single rows.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Foreign Call and Guard Stop operations}\label{sec:mos-foreign}
+
+The Foreign Call operation spells a handshake with a record on another Machine.
+A stage of the card enters each record through the command schedule of the stage.
+This Machine thus stops each Foreign Call operation with the Outside Supported Set status value.
+The Guard Stop operation spells a closed place from a guard of a Plugin.
+A stage of the card answers each guard stop through the Runtime of the card.
+This Machine thus stops each Guard Stop operation with the same status value.
+
+The Foreign Call operation uses the Record and Placement fields.
+The Guard Stop operation uses the Reason and Place fields.
+Every other operation specific field stays reserved.
+A Backend on a step by step walk of a record of this Machine meets these stops at the first step.
+Such a walk ends, and the Backend hands the record over through the Region operation.
+
+\begin{spectable}{Foreign Call and Guard Stop \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-foreign-fields}
+
+1 & \textbf{Record:} this field specifies the ordinal of the record of the call.\tabularnewline\cline{1-2}
+
+2 & \textbf{Placement:} this field specifies the Machine of the record from the Placement.\tabularnewline\cline{1-2}
+
+3 & \textbf{Reason:} this field specifies the stop reason for the guest.\tabularnewline\cline{1-2}
+
+4 & \textbf{Place:} this field specifies the place of the closed step within the guest program.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:mos-foreign-status} defines the status values specific to these operations.
+
+\begin{specvalues}{Foreign Call and Guard Stop \textendash{} Operation Specific Status Values}\label{fig:mos-foreign-status}
+
+36 & \textbf{Schedule Entry:} a stage enters the record through the command schedule of the stage.\tabularnewline\cline{1-2}
+
+36 & \textbf{Runtime Stop:} the Runtime of the card answers the guard stop.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Environment Operations}\label{sec:mos-environment}
+
+This section describes the environment operations of this Machine.
+The environment holds the running data of a guest.
+That data covers the guest memory with the guest registers.
+The same data covers each entry into a record with each outgoing call.
+The emission operations of Section~\ref{sec:mos-emission} write instructions.
+These operations serve a running guest and write zero instructions.
+
+This Machine serves the guest as the guest runs on the node.
+Each bound call of the guest runs on the card through the serving of Section~\ref{sec:mos-bound}.
+The environment operations bring the bytes of the card back to the guest at each node access.
+The same operations mark the boundaries of each work for the warm-up.
+Every other environment operation of this Machine answers the default of the Machine role.
+
+\subsection{Capabilities operation}\label{sec:mos-capabilities}
+
+This operation answers the capabilities of this Machine.
+Fields 0 to 18 of Figure~\ref{fig:mos-property-map} form the answer.
+A Backend reads the target from this answer to spell each step.
+A Placement on the weighing of a card reads the same answer.
+All operation specific fields stay reserved.
+The operation reads zero records and writes zero bytes.
+The Runtime issues the operation at any point after the caller lends this Machine.
+The answer stays fixed for the life of this Machine.
+
+The answer describes the offer of the card to a Placement.
+That offer names the cores of the processing elements, with the 64-bit Arm architecture.
+The cores stand on a bare ground, and the Runtime maps the memory of each call.
+The Placement reads that offer with the cost of Section~\ref{sec:mos-cost}.
+
+Upon completion of the Capabilities operation, this Machine answers the capabilities.
+Every field of the answer travels as a value.
+Figure~\ref{fig:mos-capabilities-answer} defines the answer of the Capabilities operation.
+
+\begin{spectable}{Capabilities \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-capabilities-answer}
+
+1 & \textbf{Capabilities:} this field indicates the properties of fields 0 to 18 of this Machine.
+Section~\ref{sec:mos-properties} defines each property.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Guest Memory operations}\label{sec:mos-memory}
+
+The guest memory operations lend the bytes of the guest to the node.
+The Linear Memory operation lends the linear memory of the guest from address 0 upward.
+This Machine answers a linear memory of 0 bytes, and the guest memory stays with the stages.
+The Read At operation answers the bytes at a guest address, wherever those bytes live.
+The Write At operation answers the same bytes, open to writes.
+
+The outputs of a call stay on the card up to a node access, as the Held Outputs setting defines.
+A guest page with bytes of an output on the card takes zero node access.
+A node access to that page brings the bytes of the card back to the guest and opens the page.
+The node then repeats the access on the opened page.
+The Read At operation brings the bytes of the card back on the range before the node reads the range.
+The Write At operation brings the same bytes back and opens the pages of the range.
+The node then writes the range.
+The Read At and Write At operations use the Address and Length fields.
+
+\begin{spectable}{Read At and Write At \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-read-at-fields}
+
+1 & \textbf{Address:} this field specifies the guest address at the start of the range.
+The field spans 64 bits.\tabularnewline\cline{1-2}
+
+2 & \textbf{Length:} this field specifies the count of bytes of the range from the address.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A range from guest address 0 with the largest length names the memory at the end of a work.
+For that range, this Machine brings every byte of the card back to the guest.
+The resident guest of the work then releases the card.
+
+Upon completion of the Read At operation, this Machine answers the bytes of the range.
+Upon completion of the Write At operation, this Machine answers the same bytes, open to writes.
+Each answer stays within the guest mapping of the last call of this Machine.
+An answer of zero bytes indicates a range outside the guest memory of this Machine.
+Figure~\ref{fig:mos-read-at-answer} defines the answer of both operations.
+
+\begin{spectable}{Read At and Write At \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-read-at-answer}
+
+1 & \textbf{Bytes:} this field indicates the guest bytes of the range.
+An answer of zero bytes indicates a range outside the guest memory of this Machine.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Register File operations}\label{sec:mos-registers}
+
+The Register File operations lend the register files of the guest.
+Of those operations, the operation named Registers lends the integer register file.
+The Floating Registers operation lends the floating register file.
+The Vector Registers operation lends the vector register file of a Machine with a vector bank.
+PolyASM names three banks, and the opcode of each step names the bank of each operand slot.
+
+This Machine holds an integer file of 32 registers and a floating file of 32 registers.
+Each register of both files holds a word of 64 bits.
+This Machine holds zero vector banks and answers zero vector files.
+All operation specific fields stay reserved.
+The register files hold the arguments of a record as the guest enters the record on the node.
+A stage of the card reads the argument words of a call from the bound call step.
+
+Upon completion of a Register File operation, this Machine answers the file of the bank.
+Figure~\ref{fig:mos-registers-answer} defines the answer of the Register File operations.
+
+\begin{spectable}{Register File \textendash{} Completion Fields}{|L{100bp}|D{346.48bp}|}{\spechd{Operation} & \spechd{Answer}}\label{fig:mos-registers-answer}
+
+Registers. & The integer file for reads and writes, with 32 registers of 64 bits.\tabularnewline\cline{1-2}
+
+Floating Registers. & The floating file for reads and writes, with 32 registers of 64 bits.\tabularnewline\cline{1-2}
+
+Vector Registers. & Zero files, the default answer of the Machine role.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Enter and Call operations}\label{sec:mos-enter}
+
+The Enter operation enters a record and answers the status of the record.
+This Machine runs each record of the card as a stage through the Runtime.
+This Machine thus stops each Enter operation with the Outside Supported Set status value.
+The Call operation answers an outgoing call of a guest.
+This Machine reaches each outgoing call of the node through the Runtime of the card.
+This Machine thus stops each Call operation with the same status value.
+
+The Enter operation uses the Record field.
+The Call operation uses the Ordinal, Arguments, and Answers fields.
+Every other operation specific field stays reserved.
+A bound call reaches the card through the serving of Section~\ref{sec:mos-bound}.
+The Offload operation and the Runtime Work operation answer the defaults of the Machine role.
+The Packet operation answers zero contexts for every address, the default of the role.
+
+Figure~\ref{fig:mos-enter-status} defines the status values specific to the Enter and Call operations.
+
+\begin{specvalues}{Enter and Call \textendash{} Operation Specific Status Values}\label{fig:mos-enter-status}
+
+36 & \textbf{Stage Record:} this Machine runs the record as a stage of the card.\tabularnewline\cline{1-2}
+
+36 & \textbf{Runtime Call:} this Machine reaches the outgoing call through the Runtime of the card.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Observe operations}\label{sec:mos-observe}
+
+The observe operations report each event of a stepped run to this Machine.
+The stepping loop calls each observe operation at the matching event.
+This Machine reads the events at the boundaries of each work of the guest.
+The warm-up ranks, traces, and deploys the stages of the card at the boundaries of a work.
+This Machine also answers the observer of each warm-up.
+Each stepped instance of a warm-up writes the captures of the instance into the observe directory.
+Figure~\ref{fig:mos-observe} defines the answer of this Machine to each observe operation.
+
+\begin{spectable}{Observe Operations}{|L{70bp}|L{110bp}|D{255.68bp}|}{\spechd{Operation} & \spechd{Fields Used} & \spechd{Answer of this Machine}}\label{fig:mos-observe}
+
+Stepped. & Record, Step Index. & An operator row of the node joins the open call of the row.\tabularnewline\cline{1-3}
+
+Entered. & Record. & This Machine keeps the Machine as the Machine stands.\tabularnewline\cline{1-3}
+
+Returned. & Zero fields. & A work answers.
+The first answer after the candidate calls ranks the candidates.
+The first answer after the traced buckets ends the warm-up and starts the deployment.\tabularnewline\cline{1-3}
+
+Hosted. & Ordinal, Arguments. & The guest makes an outgoing call.
+A file read of the warm-up names the file of the constants of the stages.
+A close of a file drops the descriptor of the file.\tabularnewline\cline{1-3}
+
+Read. & Address, Bytes. & This Machine keeps the Machine as the Machine stands.\tabularnewline\cline{1-3}
+
+Written. & Address, Length. & This Machine keeps the Machine as the Machine stands.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Upon completion of an observe operation, this Machine holds the event.
+The operation answers zero values and completes for every event.
+The Returned event marks the boundaries of each work for the warm-up.
+
+\section{PolyASM Opcode Operations}\label{sec:mos-opcodes}
+
+This section describes the operations of each PolyASM opcode on the card.
+Each opcode names a single Emit operation of the Machine role.
+This Machine takes each record as a unit through the Region operation.
+In the target direction, the Frontend carries each row of the record to the commands of the card.
+A row of the record thus reaches the card as commands of the Tensor Unit Controller.
+The scalar steps of a record stay with the core of the processing element.
+That core resolves the fields of the schedule for each call and submits the batches.
+
+The opcodes divide into the following two groups.
+
+\begin{mosletters}
+\item The operator rows of tensor operations.
+\item The scalar steps of addresses and control.
+\end{mosletters}
+
+Section~\ref{sec:mos-op-rows} describes the operator rows.
+The scalar steps follow in Section~\ref{sec:mos-op-scalar}.
+
+\subsection{Operator Rows}\label{sec:mos-op-rows}
+
+Each operator row carries an operation on tensors and takes a single unit program on the card.
+Figure~\ref{fig:mos-row-commands} defines the units of each operator row with the commands of the row.
+The bits of the Start command name the parts of the Main image to run.
+Section~\ref{ch:architecture} defines each bit of the unit mask of the Start command.
+
+\begin{spectable}{Operator Rows \textendash{} Units and Commands}{|L{90bp}|L{90bp}|C{72bp}|D{172.88bp}|}{\spechd{Row} & \spechd{Units} & \spechd{Start Bits} & \spechd{Commands of the Row}}\label{fig:mos-row-commands}
+
+Matrix product. & Dot product engines. & 00, 01, 02, 05 & A product Start runs the row.\tabularnewline\cline{1-4}
+
+Product with an epilogue. & Dot product engines and vector units. & 00, 01, 02, 03, 05 & The vector part adds the bias and the scale.\tabularnewline\cline{1-4}
+
+Attention. & Dot product engines and vector units. & 00, 01, 02, 05 & Product Starts compute the scores and the values.\tabularnewline\cline{1-4}
+
+Element function. & Vector units. & 00, 01, 03, 05 & A vector Start runs the function.\tabularnewline\cline{1-4}
+
+Reduction. & Vector units. & 00, 01, 03, 05 & A vector Start folds each row.\tabularnewline\cline{1-4}
+
+Route. & Network of the slices. & 00, 01, 04, 05 & A route Start moves tensors across the slices.\tabularnewline\cline{1-4}
+
+Copy, gather, scatter. & Direct memory access engines. & Reserved & A Direct Memory Access command moves each tensor.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A register load Start fills the tensor register file ahead of each product Start.
+That Start carries bits 00, 06, and 08 in the second context.
+For an attention, vector Starts compute the normalized exponential function of the scores.
+A Load Registers command places each Main image and each Sub image ahead of the Start command.
+For a grouped product, a Set Register command writes the fetch base of each context for each pair of rows.
+Each row ends with a Wait command on the start identifier of the row.
+The commands of each row equal the commands of the official task for the same operation.
+
+\subsection{Scalar Steps}\label{sec:mos-op-scalar}
+
+Each scalar step of a record names an Emit operation with a stop on this Machine.
+The core of the first processing element resolves each field of the schedule for a call.
+Such a field holds a tensor address.
+Such a field also holds a value from a row of the same stage.
+A gate in the batch table resolves a field with a value from a row of the same stage.
+The gate drains the ring, reads the value, and writes the field ahead of the batch of the field.
+The core runs zero compute programs and zero loops over data.
+
+The scalar steps of a guest stay in the guest on the node.
+Each bound call of the guest hands the argument words of the call to the stage.
+A guest step on an output of the card reads the bytes through the Read At operation.
+Section~\ref{sec:mos-memory} defines the Read At operation.
+The commands of the card thus carry every operation of the stage on the card.
+The guest keeps the same form for every card of the node and for every node.
+
+\section{Card Specific Operations}\label{sec:mos-specific}
+
+This section describes the operations of this Machine for the bound call steps of a guest.
+A caller opens the serving of this Machine through the bound call steps of the source image.
+Each bound call enters the resident entry of the Machine.
+The warm-up traces each call, and the deployment places the stages of each bucket on the card.
+Every served call then runs on the card.
+
+The serving meets the driver of Polytime through three command sets.
+The management commands start the groups of processing elements on each card.
+The PE queue commands carry the stage tasks of each call to the first core of a cluster.
+The channel commands carry the images and the constants of each stage.
+The same commands carry the tensors of each call.
+Section~\ref{ch:management-command-set} defines the management commands.
+The PE queue commands follow in Section~\ref{ch:pe-queue-command-set}.
+Section~\ref{ch:channel-command-set} defines the channel commands.
+
+\subsection{Bound Call Steps}\label{sec:mos-bound}
+
+The serving of this Machine opens over the source image and answers the bound call steps.
+Every record of a direct call serves as a root of the image.
+A root with a closure of repeated work in lifted loops forms a candidate.
+A root with an operator row in the closure also stands as a candidate.
+Each candidate passes the static portability scan of the lifted records first.
+A placement marker orders the candidate of the marker first and selects that candidate alone.
+The warm-up profile ranks every other candidate by inclusive cost.
+
+The serving binds every call step of each candidate.
+Each bound call enters the resident entry with the argument registers and the guest stack pointer.
+During the warm-up, the guest steps each bound call, and this Machine traces the call.
+After the deployment serves, each call of a served bucket runs on the card.
+Figure~\ref{fig:mos-bound-fields} defines the fields of a bound call step.
+
+\begin{spectable}{Bound Call Steps \textendash{} Step Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-bound-fields}
+
+1 & \textbf{Caller Record:} this field indicates the ordinal of the record of the call.\tabularnewline\cline{1-2}
+
+2 & \textbf{Call Counter:} this field indicates the program counter of the call step in the caller record.\tabularnewline\cline{1-2}
+
+3 & \textbf{Called Record:} this field indicates the ordinal of the record the call enters.\tabularnewline\cline{1-2}
+
+4 & \textbf{Entry Context:} this field indicates the argument registers with the guest stack pointer.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Foreign Call Steps setting names the call steps of another Machine.
+The serving binds zero such steps.
+Every other step of a candidate enters the resident entry of this Machine.
+
+\subsection{Stage Deployment}\label{sec:mos-deployment}
+
+This section describes the warm-up and the deployment of the stages of a guest.
+The serving takes these steps:
+
+\begin{steps}
+\item The first work of the warm-up ranks the candidates by the inclusive time of each candidate.
+
+\item The warm-up traces the first call of each bucket of each selected candidate.
+
+\item At the end of the first work with a traced bucket, the bucket plans land in the file store.
+
+\item The deployment derives the stages and forms a stage for each called record and each bucket.
+
+\item Polylogy plans the deployment over the namespace of the node and holds the groups of the plan.
+
+\item The driver loads every stage a single time for each group of the plan.
+
+\item The admission runs each captured call of a bucket on the card.
+
+\item The deployment serves each bound call of each admitted bucket.
+\end{steps}
+
+At the end of these steps, every stage stays resident on the card for each call after the warm-up.
+Each stage compiles a single time and loads a single time, both within the warm-up.
+The admission matches the bits of each stage with the official serving of the same model.
+A stage with every captured call complete on the card serves the bucket of the stage.
+A call outside the served buckets runs on the Machine the Placement chooses for the call.
+
+Each held group of the plan opens a session of the driver for each card of the group.
+The card of a session comes from the management index of the granted function.
+The processing elements of a session form the lowest free clusters for the shape of the group.
+Every session keeps the held group.
+The cards return to Polylogy when every session of the group closes.
+
+\subsection{Resident Calls}\label{sec:mos-resident}
+
+This section describes the run of a bound call on the resident stages of the card.
+For each call, the serving takes these steps:
+
+\begin{steps}
+\item The serving writes the argument words of the call into the frame of the stage task.
+
+\item The node posts the stage task to the PE queue of the cluster.
+
+\item The first core resolves the fields of the schedule for the call.
+
+\item The first core submits the batches of the schedule and waits for each batch.
+
+\item The first core posts the completion of the task to the completion queue of the cluster.
+
+\item The serving answers the call to the guest.
+\end{steps}
+
+The outputs of the call stay on the card up to a node access, as Section~\ref{sec:mos-memory} defines.
+Each input of the call from the call before stays on the card.
+The serving moves each other input to the card through the channels of the driver.
+The run of a resident stage matches the run of the same stage through the driver, part by part.
+Section~\ref{ch:stage-operation-set} defines the stage operations of the warm-up.

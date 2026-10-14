@@ -23,7 +23,12 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["unwind"]
-std = ["byte-unit/std", "serde/std", "wasm-direct-core/std"]
+std = [
+    "byte-unit/std",
+    "serde/std",
+    "wasm-direct-core/epipe-full",
+    "wasm-direct-core/std",
+]
 debug-counter = ["wasm-direct-core/debug-counter"]
 unwind = ["wasm-direct-core/unwind"]
 
@@ -31,7 +36,6 @@ unwind = ["wasm-direct-core/unwind"]
 wasm-direct-core = { workspace = true, features = [
     "builtins-epipe",
     "builtins-pipe",
-    "epipe-full",
     "epipe-parser",
     "macros",
 ] }

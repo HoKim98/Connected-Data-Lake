@@ -1,2 +1,1523 @@
-\chapter{Graph Operation Set}
-\label{ch:graph-operation-set}
+\chapter{Graph Operation Set}\label{ch:graph-operation-set}
+This operation set defines the operations a holder submits to the graph of a node.
+Section~\ref{sec:gos-common} describes the graph operations common to all node kinds.
+The Kind Fields of each vertex kind follow in Section~\ref{sec:gos-vertex-kinds}.
+Section~\ref{sec:gos-edge-kinds} defines the Kind Fields of each edge kind with the rules of each line.
+The graph operations specific to the works of the graph image follow in Section~\ref{sec:gos-works}.
+
+Section~\ref{ch:data-structures} defines the graph format with the fields common to every vertex.
+That section also defines the fields common to every edge of the graph.
+This section defines the parameters and the answer of each graph operation.
+
+Each graph operation reads a graph and changes zero devices of that graph.
+For example, a Path operation over a graph with held devices leaves the lease of each device intact.
+
+\newenvironment{gositems}{\itemize}{\enditemize}%
+\newenvironment{gosletters}{\enumerate}{\endenumerate}%
+\newenvironment{gossteps}{\steps}{\endsteps}%
+\newcommand{\gosnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:gos-operations} defines all graph operations.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Graph Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\gosnote{1} & \spechd{Data Transfer}\gosnote{2} & \spechd{Inputs}\gosnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\gosnote{4}}
+\multicolumn{6}{|c|}{\textbf{Common Operations}\label{fig:gos-operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Graph and Gateways & Graph: joins the graph of this machine with the graph of each peer gateway. &\ref{sec:gos-graph}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Graph & Merge: joins a list of fragments into a single graph. &\ref{sec:gos-merge}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Hop List & Path: answers the way from a vertex to another, with the line of each hop. &\ref{sec:gos-path}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Drawing & Render: answers the drawing of a graph in a single format. &\ref{sec:gos-render}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Domain Text & Domain: answers the domain trees of a graph as indented text. &\ref{sec:gos-domain}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 6 & Placement Record & Place: the placement of a demand over a graph, with the rankings of each count. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Group List & Plan: the groups of a step over each class with a runtime target. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-6}
+
+Library & 11b & 1 & Vertex List & Select: the vertices a selector names. &\ref{ch:namespace-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Fragment & Walk: the fragment of this machine, with the summary of that fragment. &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the node.
+10b names a transfer from the node to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item Section~\ref{sec:gos-common} holds the operations common to all node kinds.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+Figure~\ref{fig:gos-works} lists the works of the graph image.
+Each work reads a single request and writes a single answer, as Section~\ref{sec:gos-works} describes.
+The Reference column names the section defining the request fields and the answer of each work.
+
+\begin{spectable}{Graph Image Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:gos-works}
+
+Merge & A list of fragments, in merge order. & The merged graph, in the graph format. &\ref{sec:gos-merge}\tabularnewline\cline{1-4}
+
+Place & The graph, the class, and the demand.
+The calibration, the counts to rank, and the offload calls. & The free and held devices, the count range, the placement, and the rankings of each count. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Plan & The graph, the classes, and the calibration.
+The plan demand and the cost table. & The summary of the graph, with the plan of the step. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Domain & A graph. & The domain trees of the graph as indented text. &\ref{sec:gos-domain}\tabularnewline\cline{1-4}
+
+Path & The graph, the first selector, and the last selector. & The hops with the line of each hop, with the path as text. &\ref{sec:gos-path}\tabularnewline\cline{1-4}
+
+Render & The graph and the format. & The drawing of the graph as a single string. &\ref{sec:gos-render}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A holder submits the Path operation, the Render operation, and the Domain operation over a graph.
+That graph comes from the Graph operation, from the Merge operation, or from a fragment file.
+Each of these three operations reads the graph of the request and walks zero machines.
+
+\section{Common Graph Operations}\label{sec:gos-common}
+This section describes the graph operations common to all node kinds.
+
+The graph holds the topology of every node as a single global topology namespace.
+Polylogy reads the network, the PCIe tree, and the memory domains of every node into the graph.
+A caller asks the graph for devices by condition, as Section~\ref{ch:namespace-operation-set} describes.
+The graph follows the physical topology of the network and names the network path to each machine.
+Each vertex of the graph carries a realm, and each edge carries a line.
+A solid line marks each link that a node observes.
+A dotted line marks each segment with a physical link outside the observation of every node.
+A vertex in the foreign realm, such as a node on the internet, takes a dotted outline as well.
+
+The Graph operation builds the graph of a node, and the Merge operation joins fragments into a graph.
+The Path operation, the Render operation, and the Domain operation read a graph.
+The library form and the image form of Polylogy carry the common operations alike.
+A guest build and a processor build of Polylogy answer each common operation with the same text.
+
+\subsection{Graph operation}\label{sec:gos-graph}
+The Graph operation answers the graph of this machine, joined with the graph of each peer gateway.
+The answer also names the gateway serving each machine vertex of that graph.
+The ledger of the node continues to grant leases during this operation.
+
+The Graph operation takes three parameters, the scope, the network walk flag, and the open group flag.
+Every other parameter stays reserved.
+Figure~\ref{fig:gos-graph-par} defines the parameters.
+
+\begin{spectable}{Graph \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gos-graph-par}
+
+1 & \textbf{Scope:} this parameter specifies the reach of the graph.
+\begin{specsubvalues}[Definition][70bp]
+Local & The graph holds this machine alone.
+\tabularnewline\cline{1-2}
+Cluster & The graph joins the graph of each peer gateway of the settings.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this parameter takes the Cluster value.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Network Walk:} if this flag holds true, then the graph adds the fragment of the network walk.
+The network walk reads the switches in the scopes of the settings.
+Section~\ref{ch:discovery-operation-set} describes the network walk.
+A request with zero text for this flag clears the flag.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Open Group Reading:} if this flag holds true, then the walk opens each busy translation group.
+That open reads the holder of the group.
+If this flag holds false, then the walk reads the files of the kernel alone.
+A request with zero text for this flag clears the flag.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Graph Join requirements}\label{sec:gos-graph-join}
+This section describes the procedure for building the graph of a Graph operation.
+The node takes the following steps:
+
+\begin{gossteps}
+\item The node walks this machine and reads the availability of each device.
+\item Each device of a class takes the mark of that class through the class match.
+\item If the Network Walk flag holds true, then the node merges the fragment of the network walk.
+\item The node joins each guest machine to the virtual machine of that guest.
+\item The node sorts the graph, as Section~\ref{sec:gos-merge-order} describes.
+\item The node records this machine as the server of each machine vertex of the graph.
+\item If the scope names the cluster value, then the node joins each peer graph in the steps below.
+\begin{gossteps}
+\item The node asks the Graph route of each peer gateway for the graph with the local scope.
+\item That request carries both flags of the operation.
+\item The node records the peer gateway as the server of each machine vertex of the peer graph.
+A machine vertex with a server on record keeps that server.
+\item The node merges the peer graph, as Section~\ref{sec:gos-merge-vertex} describes.
+\item A peer gateway with an error joins the peer answers with that error.
+\end{gossteps}
+\item With the cluster scope, the node then joins each router to the machine of the router address.
+\item With the cluster scope, the node joins each guest machine and sorts the graph a second time.
+\item The node then counts each vertex kind and each edge kind.
+\end{gossteps}
+
+At the end of this procedure, the node holds a single graph of every machine within reach.
+
+Figure~\ref{fig:gos-join-flow} shows the join of the peer graphs as a ladder diagram.
+The node opens a connection to a peer gateway and asks that gateway for the local graph.
+The peer answers the graph, and the node records the machines of that peer.
+The node merges that graph and asks every other peer gateway likewise.
+
+\def\gosdrawjoin{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PEER GRAPH MERGED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Connect};
+    \node at (222.47,35.85) {Connection Open};
+    \node at (222.47,64.72) {Graph Request};
+    \node at (222.47,85.10) {Peer Graph};
+    \node at (222.47,145.86) {Graph Request};
+    \node at (222.47,165.44) {Peer Graph};
+    \node at (222.47,213.66) {Graph Request};
+    \node at (222.47,233.96) {Peer Graph};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (55.42,90.96) {Served machines};
+    \node at (78.89,102.97) {on record};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (97.18,270.61) {NODE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {PEER GATEWAYS};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Other Peer};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Peer Graph Join Flow\label{fig:gos-join-flow}}
+\gosdrawjoin%
+\end{specdrawing}
+
+The band of the figure marks the merge of the first peer graph.
+The brace on the right covers the requests to the other peer gateways, in settings order.
+The dots of the figure stand for the request to every other peer gateway.
+A peer gateway answers the graph of the local scope alone.
+A peer graph thus holds the machines that the peer walks, with zero machines of other peers.
+
+\subsubsection{Operation Completion}\label{sec:gos-graph-completion}
+Upon completion of the Graph operation, the node posts an answer to the holder.
+The answer indicates the status for the Graph operation.
+Figure~\ref{fig:gos-graph-answer} defines the parts of the answer.
+
+\begin{spectable}{Graph Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gos-graph-answer}
+
+1 & \textbf{Graph:} this part holds the joined graph.
+Section~\ref{ch:data-structures} defines the graph format.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Summary:} this part holds the counts of the graph.
+Figure~\ref{fig:gos-summary} defines the counts.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine Gateways:} this part maps each machine vertex to the peer gateway serving that machine.
+This machine maps to a gateway name of zero bytes.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Peer Answers:} this part holds an entry for each peer gateway of the settings.
+Each entry names the gateway and the machines of that gateway.
+A peer gateway with an error carries that error in the entry of that gateway.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Graph Operation \textendash{} Summary}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gos-summary}
+
+1 & \textbf{Vertices:} this field specifies the count of vertices of the graph.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Edges:} this field specifies the count of edges of the graph.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Vertex Kinds:} this field maps each vertex kind in the graph to the count of vertices with that kind.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Edge Kinds:} this field maps each edge kind in the graph to the count of edges with that kind.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:gos-graph-status} defines the operation specific status values of the Graph operation.
+
+\begin{spectable}{Graph \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gos-graph-status}
+
+Configuration Error & The configuration file holds text outside the format of the settings.
+\tabularnewline\cline{1-2}
+
+Peer Address Error & A peer gateway of the settings names an address outside the address format.
+\tabularnewline\cline{1-2}
+
+Walk Error & The walk of this machine ends with an error.
+The message names the cause of the error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With any of these status values, the answer holds zero graphs.
+Next, the holder adjusts the named setting and issues the Graph operation a second time.
+A peer gateway with an error leaves the status of the Graph operation successful.
+The answer names that peer gateway with the error in the Peer Answers part.
+
+\subsection{Merge operation}\label{sec:gos-merge}
+The Merge operation joins a list of fragments into a single graph.
+A walk, a peer gateway, or a fragment file produces each fragment.
+Two fragments that read a single object carry a single vertex identifier for that object.
+The merge joins the two readings of that object into a single vertex.
+
+The Merge operation takes the Fragments parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:gos-merge-par} defines the parameter.
+
+\begin{spectable}{Merge \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gos-merge-par}
+
+1 & \textbf{Fragments:} this parameter specifies the fragments in merge order.
+Each fragment takes the graph format of Section~\ref{sec:pds-list}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:gos-two-fragments} shows a merge of two fragments.
+Fragment 0 of the figure comes from a walk, and Fragment 1 comes from a peer graph.
+The walk holds Device A behind Vertex 1, the first vertex of that fragment.
+In the peer graph, Device C stands behind Vertex 3, the first vertex of that fragment.
+Both fragments read Device B through the same vertex identifier.
+The merged graph holds a single vertex for Device B, with the readings of both fragments.
+
+\def\gosdrawfragments{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63,9.55) {Merged Graph};
+  \draw[speclink] (204.48,116.96) -- (204.48,161.81);
+  \draw[speclink] (305.37,116.96) -- (305.37,161.81);
+  \draw[speclink] (193.27,161.81) -- (318.82,161.81);
+  \draw[speclink] (256.05,161.81) -- (256.05,175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,78.67) {Fragment 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,89.48) {Walk};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,78.67) {Fragment 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,89.48) {Peer Graph};
+    \node at (159.64,114.15) {Vertex 1};
+    \node at (204.48,114.15) {Vertex 2};
+    \node at (260.53,114.15) {Vertex 3};
+    \node at (305.37,114.15) {Vertex 2};
+    \node at (159.64,133.00) {Device};
+    \node at (159.64,142.57) {A};
+    \node at (260.53,133.00) {Device};
+    \node at (260.53,142.57) {C};
+    \node at (256.05,184.72) {Device};
+    \node at (256.05,194.32) {B};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Two Fragments with One Shared Vertex\label{fig:gos-two-fragments}}
+\gosdrawfragments%
+\end{specdrawing}
+
+The merge starts from a graph with zero vertices and zero edges.
+The merge joins each fragment in list order.
+Each vertex of a fragment follows Section~\ref{sec:gos-merge-vertex}.
+Each edge of a fragment follows Section~\ref{sec:gos-merge-edge}.
+After the last fragment, the merge takes the following steps:
+
+\begin{gossteps}
+\item The merge joins each router to the machine of the router address.
+\item The merge joins each guest machine to the virtual machine of that guest.
+\item Next, the merge marks the observed routes, as Section~\ref{sec:gos-merge-observed} describes.
+\item Last, the merge sorts the graph.
+\end{gossteps}
+
+\subsubsection{Vertex Join requirements}\label{sec:gos-merge-vertex}
+A vertex of a fragment joins a vertex of the graph in the following order:
+
+\begin{gosletters}
+\item The vertex of the graph with the same vertex identifier.
+\item A vertex of the same kind with a second identity in common with the fragment vertex.
+\end{gosletters}
+
+The Aliases field of a vertex holds the second identities of that vertex.
+Section~\ref{sec:pds-alias} defines those identities.
+A fragment vertex that matches zero vertices of the graph joins the graph as an added vertex.
+The match of second identities reads the vertices that the graph holds ahead of the fragment.
+Two vertices of a single fragment thus stay apart, also where those vertices share a second identity.
+For example, a bond and each member of that bond carry a single hardware address.
+
+A vertex that joins through a second identity keeps the vertex identifier of the graph.
+The identifier of the fragment vertex joins the Aliases field of that vertex.
+The identifier of the graph then replaces the fragment identifier in each edge of the fragment.
+
+Upon a join, the reading on file and the incoming reading fold into a single reading.
+Figure~\ref{fig:gos-fold} defines the fold of each field.
+
+\begin{spectable}{Vertex Join \textendash{} Field Fold}{|L{110bp}|D{336.48bp}|}{\spechd{Field} & \spechd{Rule}}\label{fig:gos-fold}
+
+Realm & The owned realm holds over the foreign realm.
+A direct observation thus makes the vertex owned.
+\tabularnewline\cline{1-2}
+
+Aliases & The aliases of both readings unite, with each entry once.
+\tabularnewline\cline{1-2}
+
+Availability & An incoming availability value replaces the value on file.
+An incoming reading with zero availability values keeps the value on file.
+\tabularnewline\cline{1-2}
+
+Kind Fields & The incoming reading replaces the Kind Fields on file.
+A machine vertex folds both readings, as Figure~\ref{fig:gos-machine-fold} defines.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Vertex Join \textendash{} Machine Field Fold}{|L{110bp}|D{336.48bp}|}{\spechd{Field} & \spechd{Rule}}\label{fig:gos-machine-fold}
+
+Machine Identifier & Incoming text replaces the text on file.
+\tabularnewline\cline{1-2}
+
+Computer Name & Incoming text replaces the text on file.
+\tabularnewline\cline{1-2}
+
+Architecture & Incoming text replaces the text on file.
+\tabularnewline\cline{1-2}
+
+Kernel Release & Incoming text replaces the text on file.
+\tabularnewline\cline{1-2}
+
+Processors & An incoming count over zero replaces the count on file.
+\tabularnewline\cline{1-2}
+
+Product Identifier & An incoming value replaces the value on file.
+\tabularnewline\cline{1-2}
+
+Origin & The walk origin holds over the cluster origin.
+\tabularnewline\cline{1-2}
+
+Cluster & An incoming value replaces the value on file.
+\tabularnewline\cline{1-2}
+
+Node Name & An incoming value replaces the value on file.
+\tabularnewline\cline{1-2}
+
+Addresses & The entries of both readings unite, with each entry once.
+\tabularnewline\cline{1-2}
+
+Labels & The incoming labels join the labels on file.
+An incoming label replaces the label of the same key.
+\tabularnewline\cline{1-2}
+
+Capacity & Incoming entries replace the entries on file.
+\tabularnewline\cline{1-2}
+
+Assignable Resources & Incoming entries replace the entries on file.
+\tabularnewline\cline{1-2}
+
+Resource Devices & The entries of both readings unite, with each entry once.
+\tabularnewline\cline{1-2}
+
+Ready & An incoming value replaces the value on file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A walk and a cluster read two sides of a single machine.
+The fold keeps the facts of both sides in the machine vertex.
+
+\subsubsection{Edge Join requirements}\label{sec:gos-merge-edge}
+Each edge of a fragment follows the joined vertex identifiers of the two ends of that edge.
+The merge then joins the edge by the source, the destination, and the kind.
+An edge with a triple on file replaces the Kind Fields of the edge on file.
+The solid line holds over the dotted line for that edge.
+An edge with a triple outside the edge list joins the graph as an added edge.
+
+An edge end outside the vertex list stays in the edge list.
+The Render operation draws such an end with a dotted outline.
+
+\subsubsection{Router Join requirements}\label{sec:gos-merge-router}
+A route trace names each hop by the address that answers the trace.
+Once the graph of the machine behind that address joins, the route ends at that machine.
+The merge joins each router to the machine of a network interface with the address of that router.
+
+The machine of an interface follows the domain tree of the interface.
+For an interface outside the domain tree, the merge takes the source of an edge to the interface.
+That edge takes the Exposes kind, the Contains kind, or the Lower kind.
+An interface address in prefix form names the part ahead of the slash.
+The first machine with an address holds that address.
+
+For each joined router, the merge takes the following steps:
+
+\begin{gossteps}
+\item The identifier and the aliases of the router join the aliases of the machine.
+\item The router vertex leaves the graph.
+\item Each edge of the router moves to the machine.
+\item An Exposes edge from the router leaves the graph.
+\item An edge with the machine at both ends leaves the graph.
+\end{gossteps}
+
+The interface that the router exposed stays with the walk of the machine.
+
+\subsubsection{Virtual Machine Join requirements}\label{sec:gos-merge-vm}
+A walk within a virtual machine reads the product identifier of the guest machine.
+That identifier carries the lease identifier, as Section~\ref{sec:pds-lease-id} describes.
+The merge adds a Contains edge from each virtual machine vertex to each guest machine of that identifier.
+The match treats capital letters and small letters alike.
+The guest graph thus sits within the virtual machine of the lease.
+
+\subsubsection{Observed Route requirements}\label{sec:gos-merge-observed}
+A walk draws each Route edge with the dotted line.
+The merge draws a dotted Route edge solid where solid edges join both ends of that edge.
+Such a join runs across the traffic edges of Section~\ref{sec:gos-edge-traffic}.
+For example, a cable from the first machine to the second forms such a join.
+The hop of a trace that the physical walk also shows thus reads as observed.
+A join enters a switch at the port with the forwarding entry of an end and leaves through a second port.
+Section~\ref{sec:gos-path-cross} defines that crossing rule.
+
+\subsubsection{Order requirements}\label{sec:gos-merge-order}
+The merge sorts the aliases of each vertex and keeps each entry once.
+The merge then sorts the vertices by vertex identifier.
+The edges follow in order of the source, the destination, and the kind.
+Two builds of Polylogy over a single reading thus print the same text for the graph.
+A guest build and a processor build print the same text as well.
+
+\subsubsection{Operation Completion}\label{sec:gos-merge-completion}
+Upon completion of the Merge operation, the node posts an answer to the holder.
+The answer indicates the status for the Merge operation.
+With a successful status, the answer holds the merged graph in the graph format.
+Every vertex of the answer carries a distinct vertex identifier.
+Each triple of a source, a destination, and a kind occurs once in the edge list.
+The vertex list and the edge list follow the sort rules of Section~\ref{sec:gos-merge-order}.
+A list of zero fragments yields a graph with zero vertices and zero edges.
+A list with a single fragment yields that fragment after the joins and the sorting step of the merge.
+A fragment with zero vertices adds the edges of that fragment alone.
+Figure~\ref{fig:gos-merge-status} defines the operation specific status values of the Merge operation.
+
+\begin{spectable}{Merge \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gos-merge-status}
+
+Fragment Format Error & A fragment holds text outside the graph format.
+The message names the line with the column where the text leaves that format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status value, the answer holds zero graphs.
+Next, the holder adjusts the named fragment and issues the Merge operation a second time.
+
+\subsection{Path operation}\label{sec:gos-path}
+The Path operation answers the way from a vertex to another vertex across the traffic edges of a graph.
+Each hop of the way carries the edge kind and the line of that hop.
+Each hop also carries the realm that the reached vertex takes.
+The way names the network path to each machine with each observed segment and each deduced segment.
+
+The Path operation takes three parameters, the graph, the first selector, and the last selector.
+Every other parameter stays reserved.
+Figure~\ref{fig:gos-path-par} defines the parameters.
+
+\begin{spectable}{Path \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gos-path-par}
+
+1 & \textbf{Graph:} this parameter specifies the graph of the search.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{From:} this parameter specifies the first vertex of the path by the vertex identifier or by a selector.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{To:} this parameter specifies the last vertex of the path by the vertex identifier or by a selector.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each end takes the vertex of the identifier, or else the first vertex that the selector names.
+Section~\ref{sec:nos-select} defines the vertices of a selector, in identifier order.
+
+\subsubsection{Path Search requirements}\label{sec:gos-path-search}
+The search takes the path with the fewest dotted hops first.
+For paths with equal dotted hops, the search takes the path with the fewest hops.
+In the search, a dotted hop weighs 1,048,576 solid hops.
+
+The search crosses each traffic edge in both directions.
+The Along Edge flag of each hop marks a hop from the source of the edge toward the destination.
+The search crosses zero edges of the other kinds, as Section~\ref{sec:gos-edge-traffic} describes.
+The search also reaches zero vertices outside the vertex list.
+
+A cluster, a translation group, and a module stand at the ends of a path alone.
+Two nodes of a single cluster thus meet over the network hops of those nodes.
+A path from a vertex to the same vertex holds zero hops.
+
+\subsubsection{Switch Crossing requirements}\label{sec:gos-path-cross}
+A forwarding entry places a hardware address behind a port of a switch.
+A switch port with two learned addresses holds both addresses behind that port.
+The way from the first address to the second thus runs through the switch.
+
+A path enters a switch at the port with the forwarding entry of an end and leaves through a second port.
+Either of the following steps ends a path at a switch:
+
+\begin{gosletters}
+\item A Learned edge right after another Learned edge.
+\item A return into the entry port within the same switch.
+\end{gosletters}
+
+The path records the entry port at each Learned edge.
+A Contains edge keeps the entry port on record.
+Every other traffic edge clears the entry port.
+
+\subsubsection{Operation Completion}\label{sec:gos-path-completion}
+Upon completion of the Path operation, the node posts an answer to the holder.
+The answer indicates the status for the Path operation.
+Figure~\ref{fig:gos-path-answer} defines the parts of the answer.
+
+\begin{spectable}{Path Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gos-path-answer}
+
+1 & \textbf{Path:} this part holds the first vertex, the last vertex, and the hop list of the path.
+Figure~\ref{fig:gos-hop} defines each hop entry.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Text:} this part holds the path as text, a single line for each hop.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Path Operation \textendash{} Hop Entry}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gos-hop}
+
+1 & \textbf{From:} the vertex identifier of the vertex the hop leaves.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{To:} this field specifies the vertex identifier of the vertex the hop reaches.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Kind:} this field specifies the edge kind for the hop.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Line:} this field specifies the line of the edge of the hop.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Realm:} this field specifies the realm that the reached vertex takes.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Along Edge:} if this flag holds true, then the hop runs from the source of the edge toward the destination.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Echo Delay:} this field specifies the echo delay of a Route hop in microseconds, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A path with every hop on a solid line and every hop reaching an owned vertex forms a solid path.
+The count of hops on a dotted line gives the dotted count of the path.
+Figure~\ref{fig:gos-path-text} shows the format of the Text part.
+
+\def\gosdrawtext{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (97.68,44.73) {First Hop Line};
+    \node at (302.10,44.73) {Further Hop Lines (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Line 0};
+    \node at (154.63,13.89) {0};
+    \node at (166.48,13.89) {1};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+  \end{scope}
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] at (238.04,89.12) {Path Text of \textit{N} Lines};
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Path Text Format\label{fig:gos-path-text}}
+\gosdrawtext%
+\end{specdrawing}
+
+Each line of the text names the source, the edge kind, and the destination of a hop.
+A solid hop wraps the edge kind in dashes.
+A dotted hop wraps the edge kind in dots.
+An arrow from the edge kind points to the destination.
+The echo delay of a Route hop follows the edge kind, in microseconds.
+A destination in the foreign realm carries the foreign mark after the destination.
+
+A graph with zero paths from the first vertex to the last yields an answer with zero paths and zero text.
+A selector outside the graph yields the same answer.
+The Path operation carries zero operation specific status values.
+The Path Work of the namespace adds two status values for these cases.
+Figure~\ref{fig:nos-path-status} defines those status values.
+
+\subsection{Render operation}\label{sec:gos-render}
+The Render operation answers the drawing of a graph in a single format.
+The drawing marks each dotted line and each vertex in the foreign realm.
+Ahead of the drawing, the operation marks the observed routes of the graph.
+Section~\ref{sec:gos-merge-observed} describes the observed routes.
+
+The Render operation takes the Graph parameter and the Format parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:gos-render-par} defines the parameters.
+
+\begin{spectable}{Render \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gos-render-par}
+
+1 & \textbf{Graph:} this parameter specifies the graph of the drawing.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Format:} this parameter specifies the format of the drawing.
+\begin{specsubvalues}[Definition][70bp]
+Dot & The graph in the dot language of graph drawing tools.
+\tabularnewline\cline{1-2}
+Object Text & The graph in the JavaScript Object Notation, in the graph format.
+\tabularnewline\cline{1-2}
+Text & The domain trees of the graph in plain text.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this parameter takes the Dot value.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Dot Format requirements}\label{sec:gos-render-dot}
+The dot drawing groups the vertices of each machine into a single box.
+The box of a machine in the foreign realm takes a dotted outline.
+A vertex outside every machine stands outside the boxes.
+Every vertex in the foreign realm takes a dotted outline.
+An edge end outside the vertex list takes a dotted outline as well.
+The drawing sets each edge with a dotted line in the dotted style.
+The edges of the symmetric kinds of Section~\ref{sec:gos-edge-traffic} carry zero arrowheads.
+
+Figure~\ref{fig:gos-shapes} defines the shape of each vertex kind.
+The label of each vertex names the vertex on a single line.
+A vertex with an availability value adds that value on a second line.
+The label of each edge names the edge kind, with the Kind Fields of Figure~\ref{fig:gos-edge-labels}.
+
+\begin{spectable}{Render \textendash{} Vertex Shapes}{|L{160bp}|D{286.48bp}|}{\spechd{Vertex Kind} & \spechd{Shape}}\label{fig:gos-shapes}
+
+Machine & A box in three dimensions.
+\tabularnewline\cline{1-2}
+
+Memory Domain & A folder.
+\tabularnewline\cline{1-2}
+
+Memory Tier & A folder.
+\tabularnewline\cline{1-2}
+
+Root Complex & A house.
+\tabularnewline\cline{1-2}
+
+PCIe Port & An inverted house.
+\tabularnewline\cline{1-2}
+
+PCIe Function & A box.
+\tabularnewline\cline{1-2}
+
+Translation Group & A note.
+\tabularnewline\cline{1-2}
+
+Module & A note.
+\tabularnewline\cline{1-2}
+
+Class Device & A note.
+\tabularnewline\cline{1-2}
+
+Network Interface & A tag with a pointed end.
+\tabularnewline\cline{1-2}
+
+Fabric Port & A tag with a pointed end.
+\tabularnewline\cline{1-2}
+
+Network Switch & A component.
+\tabularnewline\cline{1-2}
+
+Switch Port & A tag with a pointed end.
+\tabularnewline\cline{1-2}
+
+Virtual Machine & A box in three dimensions.
+\tabularnewline\cline{1-2}
+
+Cluster & A tab.
+\tabularnewline\cline{1-2}
+
+Router & A diamond.
+\tabularnewline\cline{1-2}
+
+Internet Region & An ellipse.
+\tabularnewline\cline{1-2}
+
+Cluster Device & A box.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Render \textendash{} Edge Labels}{|L{160bp}|D{286.48bp}|}{\spechd{Edge Kind} & \spechd{Label}}\label{fig:gos-edge-labels}
+
+PCIe Link & The edge kind with the generation and the lane count of the link.
+A link under the top values adds the top generation and the top lane count after a slash.
+\tabularnewline\cline{1-2}
+
+Network Link & The edge kind with the speed of the cable in megabits per second.
+\tabularnewline\cline{1-2}
+
+Learned & The edge kind with the virtual network of the entry.
+\tabularnewline\cline{1-2}
+
+Access Control & The edge kind with direct for a set Direct flag.
+A cleared Direct flag adds redirect.
+\tabularnewline\cline{1-2}
+
+Memory Distance & The edge kind with the distance.
+\tabularnewline\cline{1-2}
+
+Route & The edge kind with the hop count and the echo delay in microseconds.
+\tabularnewline\cline{1-2}
+
+Member & The edge kind with the roles of the node, joined by commas.
+\tabularnewline\cline{1-2}
+
+Every other kind & The edge kind alone.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A label carries the Kind Fields with values alone.
+
+\subsubsection{Operation Completion}\label{sec:gos-render-completion}
+Upon completion of the Render operation, the node posts an answer to the holder.
+The answer indicates the status for the Render operation.
+The answer holds the drawing as a single string of text.
+
+The Dot format opens with the settings of the whole drawing.
+The drawing runs from left to right.
+The boxes of the machines follow, and the vertices outside every machine come next.
+The dotted edge ends outside the vertex list follow, and the edges close the drawing.
+Each vertex of the Dot format carries the vertex identifier as the name of that vertex.
+The drawing escapes each quote mark, each backslash, and each line break within a label.
+
+The Object Text format holds the graph of the request with the observed routes marked.
+The Text format holds the domain tree of every root, as Section~\ref{sec:gos-domain-tree} describes.
+That format also prints each root with zero enclosed vertices.
+
+The Render operation carries zero operation specific status values.
+A request outside the graph format ends the operation with the Fragment Format Error status.
+Figure~\ref{fig:gos-merge-status} defines that status value.
+
+\subsection{Domain operation}\label{sec:gos-domain}
+The Domain operation answers the domain trees of a graph as indented text.
+A domain tree shows the enclosures of each vertex, from a cluster down to each PCIe function.
+The Domain operation takes the Graph parameter.
+Every other parameter stays reserved.
+
+\subsubsection{Domain Tree requirements}\label{sec:gos-domain-tree}
+The Contains edges, the PCIe Link edges, and the Member edges form the domain trees.
+Such an edge encloses the destination where the source stands in Figure~\ref{fig:gos-ranks} with a rank.
+A vertex with two enclosures or more takes the nearest enclosure, with the lowest rank.
+Of two enclosures with equal rank, the first edge of the edge list holds.
+For example, the port of a function claims that function ahead of the machine of the function.
+
+\begin{spectable}{Domain Tree \textendash{} Enclosure Ranks}{|C{50bp}|D{396.48bp}|}{\spechd{Rank} & \spechd{Enclosure Kinds}}\label{fig:gos-ranks}
+
+0 & PCIe Port and PCIe Function.
+\tabularnewline\cline{1-2}
+
+1 & Root Complex.
+\tabularnewline\cline{1-2}
+
+2 & Memory Domain.
+\tabularnewline\cline{1-2}
+
+3 & Network Switch.
+\tabularnewline\cline{1-2}
+
+4 & Machine.
+\tabularnewline\cline{1-2}
+
+5 & Cluster.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:gos-domain-tree} shows the domain tree of a single machine.
+The machine encloses Memory Domain 0 as the single domain of the figure.
+That domain encloses a memory tier and the root complex of the figure.
+The root port of that root complex encloses Function 1, a device of the machine.
+
+\def\gosdrawdomain{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Memory Tier};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Function 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Root Port};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Root Complex 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Memory Domain 0};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Machine};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Single-Machine Domain Tree\label{fig:gos-domain-tree}}
+\gosdrawdomain%
+\end{specdrawing}
+
+Each vertex with zero enclosures stands at the root of a tree.
+The enclosures of a vertex, nearest first, make up the ancestors of that vertex.
+The machine of a vertex names the nearest ancestor of the Machine kind.
+The memory domain of a vertex names the nearest ancestor of the Memory Domain kind.
+For a vertex with zero such ancestors, an Affinity edge from an ancestor names the memory domain.
+With zero such edges, the Memory Domain field of a PCIe vertex names the domain within the machine.
+The placement reads the machine and the memory domain of each device through these rules.
+
+\subsubsection{Operation Completion}\label{sec:gos-domain-completion}
+Upon completion of the Domain operation, the node posts an answer to the holder.
+The answer indicates the status for the Domain operation.
+The answer holds the domain trees as a single string of text.
+
+Each vertex takes a single line, indented by two spaces for each enclosure of the vertex.
+The line of each vertex carries the first label line of the dot drawing of Section~\ref{sec:gos-render-dot}.
+Under each vertex, the enclosed vertices follow the kind order of Figure~\ref{fig:pds-vk}.
+Vertices of a single kind follow in vertex identifier order.
+The roots keep their vertex list order.
+A root with zero enclosed vertices takes zero lines in the answer.
+A vertex occurs once on each branch, and a loop of tree edges ends at the first repeated vertex.
+
+The Domain operation carries zero operation specific status values.
+A request outside the graph format ends the operation with the Fragment Format Error status.
+Figure~\ref{fig:gos-merge-status} defines that status value.
+
+\section{Vertex Kinds}\label{sec:gos-vertex-kinds}
+This section defines the Kind Fields of each vertex kind.
+Figure~\ref{fig:pds-vk} lists the vertex kinds.
+Figure~\ref{fig:pds-ve} defines the fields common to every vertex.
+A field marked if present holds zero text where the topology source reads zero values for that field.
+
+Figure~\ref{fig:gos-kind-realms} defines the realm that each vertex kind takes.
+The same figure lists the selector names of each kind.
+A walk places each vertex in the realm that the figure names.
+Every selector also names a vertex by the vertex identifier or by an entry of the Aliases field.
+
+\begin{spectable}{Vertex Kind Realms and Selector Names}{|L{110bp}|L{90bp}|D{235.68bp}|}{\spechd{Vertex Kind} & \spechd{Realm} & \spechd{Selector Names}}\label{fig:gos-kind-realms}
+
+Machine & Owned or foreign & The machine identifier with the computer name.
+The node name and each node address name a cluster node as well.
+\tabularnewline\cline{1-3}
+
+PCIe Port & Owned & The PCIe address.
+\tabularnewline\cline{1-3}
+
+PCIe Function & Owned & The PCIe address.
+\tabularnewline\cline{1-3}
+
+Network Interface & Owned & The interface name.
+\tabularnewline\cline{1-3}
+
+Network Switch & Owned & The chassis identifier and the name.
+\tabularnewline\cline{1-3}
+
+Virtual Machine & Owned & The product identifier and the name.
+\tabularnewline\cline{1-3}
+
+Cluster & Foreign & The context name.
+\tabularnewline\cline{1-3}
+
+Router & Foreign & The address and the name.
+\tabularnewline\cline{1-3}
+
+Internet Region & Foreign & The region name.
+\tabularnewline\cline{1-3}
+
+Cluster Device & Foreign & The device name.
+\tabularnewline\cline{1-3}
+
+Every other kind & Owned & Identifiers and aliases alone.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A machine of the walk origin stands in the owned realm.
+A machine of the cluster origin stands in the foreign realm.
+
+\subsection{Machine}\label{sec:gos-vk-machine}
+Figure~\ref{fig:pds-mv} defines the Kind Fields of the Machine kind.
+A walk of the machine supplies the fields of the walk origin.
+A cluster supplies the fields of a cluster node.
+Figure~\ref{fig:gos-machine-fold} defines the fold of two readings of a single machine.
+
+\subsection{Memory Domain}\label{sec:gos-vk-domain}
+Figure~\ref{fig:gos-domain-fields} defines the Kind Fields of the Memory Domain kind.
+
+\begin{spectable}{Memory Domain Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-domain-fields}
+00 & \textbf{Domain Number:} the number of the domain.
+\tabularnewline\cline{1-2}
+01 & \textbf{Processors:} this field lists the processors of the domain as ranges of processor numbers.
+\tabularnewline\cline{1-2}
+02 & \textbf{Memory Bytes:} this field specifies the memory of the domain in bytes.
+\tabularnewline\cline{1-2}
+03 & \textbf{Distances:} this field lists the distance from the domain to each domain of the machine.
+The firmware tables of the machine give each distance, in domain order.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Memory Tier}\label{sec:gos-vk-tier}
+Figure~\ref{fig:gos-tier-fields} defines the Kind Fields of the Memory Tier kind.
+
+\begin{spectable}{Memory Tier Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-tier-fields}
+00 & \textbf{Domain Number:} the number of the memory domain of the tier.
+\tabularnewline\cline{1-2}
+01 & \textbf{Tier:} this field specifies the tier of the memory.
+\begin{specsubvalues}[Definition][90bp]
+Main & Dynamic memory of the processors.
+\tabularnewline\cline{1-2}
+Expansion & Memory behind a coherent link of the machine.
+\tabularnewline\cline{1-2}
+High Bandwidth & Stacked memory with a wide interface.
+\tabularnewline\cline{1-2}
+Persistent & Memory that keeps data across a power loss.
+\tabularnewline\cline{1-2}
+Device & Memory of a device.
+\tabularnewline\cline{1-2}
+Other & Every other tier.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+02 & \textbf{Bytes:} this field specifies the memory of the tier in bytes.
+\tabularnewline\cline{1-2}
+03 & \textbf{Zero Processors:} if this flag holds true, then the domain of the tier holds zero processors.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Expansion memory forms a separate memory domain with a single tier where that domain holds zero processors.
+
+\subsection{Root Complex}\label{sec:gos-vk-rc}
+Figure~\ref{fig:gos-rc-fields} defines the Kind Fields of the Root Complex kind.
+
+\begin{spectable}{Root Complex Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-rc-fields}
+00 & \textbf{Domain and Bus:} the root bus, as text.
+The text joins the PCIe domain with the bus of the root bridge.
+\tabularnewline\cline{1-2}
+01 & \textbf{Memory Domain:} this field specifies the memory domain of the root complex, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{PCIe Port}\label{sec:gos-vk-port}
+The Kind Fields of a PCIe port open with the fields of Figure~\ref{fig:pds-pf}.
+Figure~\ref{fig:gos-port-fields} defines the fields that follow.
+
+\begin{spectable}{PCIe Port Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-port-fields}
+18 & \textbf{Role:} the role of the port in the PCIe tree.
+\begin{specsubvalues}[Definition][90bp]
+Root Port & A port of a root complex.
+\tabularnewline\cline{1-2}
+Upper Port & The port of a switch toward the root complex.
+\tabularnewline\cline{1-2}
+Device Port & A port of a switch toward the devices.
+\tabularnewline\cline{1-2}
+To Parallel & A bridge from PCIe to a parallel bus.
+\tabularnewline\cline{1-2}
+From Parallel & A bridge from a parallel bus to PCIe.
+\tabularnewline\cline{1-2}
+Bridge & A bridge with zero PCIe capabilities, on a parallel bus.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+19 & \textbf{Access Control:} this field holds the Access Control Services fields of the port, if present.
+Figure~\ref{fig:gos-acs-fields} defines those fields.
+\tabularnewline\cline{1-2}
+20 & \textbf{Secondary Bus:} this field specifies the bus number right below the port, if present.
+\tabularnewline\cline{1-2}
+21 & \textbf{Subordinate Bus:} this field specifies the highest bus number below the port, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Access Control Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-acs-fields}
+00 & \textbf{Offset:} the offset of the capability.
+The offset counts bytes from the start of the configuration space.
+\tabularnewline\cline{1-2}
+01 & \textbf{Capability:} this field holds the capability word, in the bits of Figure~\ref{fig:gos-acs-bits}.
+\tabularnewline\cline{1-2}
+02 & \textbf{Control:} this field holds the control word, in the bits of Figure~\ref{fig:gos-acs-bits}.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specbits}{Access Control Bits}\label{fig:gos-acs-bits}
+15:07 & Reserved
+\tabularnewline\cline{1-2}
+06 & \textbf{Direct Translated:} the direct translated control.
+In the control word, a 1 in this bit keeps each translated peer request within the switch.
+\tabularnewline\cline{1-2}
+05 & \textbf{Egress Control:} this bit carries the egress control of the PCIe Base Specification.
+\tabularnewline\cline{1-2}
+04 & \textbf{Root Forwarding:} this bit carries the forwarding toward the root complex of the PCIe Base Specification.
+\tabularnewline\cline{1-2}
+03 & \textbf{Completion Redirect:} in the control word, a 1 in this bit sends each peer completion up to the root complex.
+\tabularnewline\cline{1-2}
+02 & \textbf{Request Redirect:} in the control word, a 1 in this bit sends each peer request up to the root complex.
+\tabularnewline\cline{1-2}
+01 & \textbf{Translation Blocking:} this bit carries the translation blocking of the PCIe Base Specification.
+\tabularnewline\cline{1-2}
+00 & \textbf{Source Bus Match:} this bit carries the source bus match of the PCIe Base Specification.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The capability word names the controls that the port supports.
+The control word names the controls in force.
+Section~\ref{sec:gos-acs} describes the use of these bits for the Access Control edges.
+
+\subsection{PCIe Function}\label{sec:gos-vk-function}
+The Kind Fields of a PCIe function open with the fields of Figure~\ref{fig:pds-pf}.
+Figure~\ref{fig:gos-function-fields} defines the fields that follow.
+
+\begin{spectable}{PCIe Function Class Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-function-fields}
+18 & \textbf{Class:} the matched device class, if present.
+\tabularnewline\cline{1-2}
+19 & \textbf{Processing Elements:} this field specifies the count of processing elements of the function, if present.
+\tabularnewline\cline{1-2}
+20 & \textbf{Busy Processing Elements:} this field specifies the count of busy processing elements, if present.
+The same occupancy report of the function gives both counts.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The class match fills the Class field of each function of a class.
+A placement takes the functions of a class through this field.
+
+\subsection{Translation Group}\label{sec:gos-vk-group}
+Figure~\ref{fig:gos-group-fields} defines the Kind Fields of the Translation Group kind.
+
+\begin{spectable}{Translation Group Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-group-fields}
+00 & \textbf{Group Number:} the number of the address translation group.
+\tabularnewline\cline{1-2}
+01 & \textbf{Members:} this field lists the PCIe address of each member function.
+The list follows the kernel order of the group members.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Module}\label{sec:gos-vk-module}
+Figure~\ref{fig:gos-module-fields} defines the Kind Fields of the Module kind.
+
+\begin{spectable}{Module Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-module-fields}
+00 & \textbf{Name:} the name of the kernel module.
+\tabularnewline\cline{1-2}
+01 & \textbf{Reference Count:} this field specifies the reference count of the module, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Load Status:} this field specifies the load status of the module, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Parameters:} this field lists the names of the parameters of the module.
+\tabularnewline\cline{1-2}
+04 & \textbf{Holders:} this field lists the modules that hold the module.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Class Device}\label{sec:gos-vk-class}
+Figure~\ref{fig:gos-class-fields} defines the Kind Fields of the Class Device kind.
+
+\begin{spectable}{Class Device Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-class-fields}
+00 & \textbf{Kernel Class:} the class of the device in the kernel.
+\tabularnewline\cline{1-2}
+01 & \textbf{Name:} this field specifies the name of the device within the kernel class.
+\tabularnewline\cline{1-2}
+02 & \textbf{Device Number:} this field specifies the major number and the minor number of the device, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Network Interface}\label{sec:gos-vk-interface}
+Figure~\ref{fig:gos-interface-fields} defines the Kind Fields of the Network Interface kind.
+
+\begin{spectable}{Network Interface Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-interface-fields}
+00 & \textbf{Name:} the kernel name of the interface.
+\tabularnewline\cline{1-2}
+01 & \textbf{Interface Index:} this field specifies the interface index of the kernel, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Hardware Address:} this field specifies the hardware address in force, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Permanent Hardware Address:} this field specifies the hardware address of the device, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Largest Frame:} this field specifies the largest transfer unit of the interface in bytes, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Speed:} this field specifies the speed of the interface in megabits per second, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Operating Status:} this field specifies the operating status of the interface, if present.
+\tabularnewline\cline{1-2}
+07 & \textbf{Link Kind:} this field names an upper device as a bond, a bridge, or a virtual network.
+A plain device holds zero text in this field.
+\tabularnewline\cline{1-2}
+08 & \textbf{Upper Device:} this field specifies the upper device of a member interface, if present.
+\tabularnewline\cline{1-2}
+09 & \textbf{Addresses:} this field lists each address of the interface in prefix form.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Fabric Port}\label{sec:gos-vk-fabric}
+Figure~\ref{fig:gos-fabric-fields} defines the Kind Fields of the Fabric Port kind.
+
+\begin{spectable}{Fabric Port Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-fabric-fields}
+00 & \textbf{Adapter:} the name of the fabric adapter of the port.
+\tabularnewline\cline{1-2}
+01 & \textbf{Port Number:} this field specifies the number of the port on the adapter.
+\tabularnewline\cline{1-2}
+02 & \textbf{Logical Status:} this field specifies the logical status of the port, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Physical Status:} this field specifies the physical status of the port, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Rate:} this field specifies the rate of the port in gigabits per second, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Link Layer:} this field specifies the link layer of the port, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Local Identifier:} this field specifies the local identifier of the port, if present.
+\tabularnewline\cline{1-2}
+07 & \textbf{Global Identifier:} this field specifies the global identifier of the port, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Network Switch}\label{sec:gos-vk-switch}
+Figure~\ref{fig:gos-switch-fields} defines the Kind Fields of the Network Switch kind.
+
+\begin{spectable}{Network Switch Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-switch-fields}
+00 & \textbf{Chassis Identifier:} the chassis of the switch.
+The Link Layer Discovery Protocol reports that identifier.
+\tabularnewline\cline{1-2}
+01 & \textbf{Name:} this field specifies the system name of the switch, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Description:} this field specifies the system description of the switch, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Object Identifier:} this field specifies the system object identifier of the switch, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Management Addresses:} this field lists each management address of the switch.
+The switch advertises each such address or answers on that address.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Switch Port}\label{sec:gos-vk-switch-port}
+Figure~\ref{fig:gos-switch-port-fields} defines the Kind Fields of the Switch Port kind.
+
+\begin{spectable}{Switch Port Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-switch-port-fields}
+00 & \textbf{Chassis Identifier:} the chassis of the switch.
+\tabularnewline\cline{1-2}
+01 & \textbf{Port Identifier:} this field specifies the port identifier that the Link Layer Discovery Protocol reports.
+\tabularnewline\cline{1-2}
+02 & \textbf{Interface Index:} this field specifies the interface index of the switch for the port, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Name:} this field specifies the name of the port, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Speed:} this field specifies the speed of the port in megabits per second, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Operating Up:} if this flag holds true, then the port reads up in the operating status, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Virtual Networks:} this field lists the number of each virtual network of the port.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Virtual Machine}\label{sec:gos-vk-vm}
+Figure~\ref{fig:gos-vm-fields} defines the Kind Fields of the Virtual Machine kind.
+
+\begin{spectable}{Virtual Machine Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-vm-fields}
+00 & \textbf{Product Identifier:} the identity of the guest.
+This identifier equals the lease identifier of the lease of the virtual machine.
+\tabularnewline\cline{1-2}
+01 & \textbf{Name:} this field specifies the name of the virtual machine, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Process Identifier:} this field specifies the process of the virtual machine on the machine, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Control Socket:} this field specifies the path of the control socket of the virtual machine, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Cluster}\label{sec:gos-vk-cluster}
+Figure~\ref{fig:gos-cluster-fields} defines the Kind Fields of the Cluster kind.
+
+\begin{spectable}{Cluster Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-cluster-fields}
+00 & \textbf{Context Name:} the context name of the cluster in the settings.
+\tabularnewline\cline{1-2}
+01 & \textbf{Endpoints:} this field lists the address of each interface server of the cluster.
+\tabularnewline\cline{1-2}
+02 & \textbf{Server Release:} this field specifies the release of the interface server, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Writable:} if this flag holds true, then Polylogy writes objects into the cluster.
+If this flag holds false, then Polylogy reads the cluster through get calls, list calls, and watch calls alone.
+The ledger of this machine then holds the leases on the devices of the cluster.
+\tabularnewline\cline{1-2}
+04 & \textbf{Labels:} this field specifies the labels of the cluster in the settings.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Router}\label{sec:gos-vk-router}
+Figure~\ref{fig:gos-router-fields} defines the Kind Fields of the Router kind.
+
+\begin{spectable}{Router Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-router-fields}
+00 & \textbf{Address:} the address that the hop answers on.
+\tabularnewline\cline{1-2}
+01 & \textbf{Name:} this field specifies the reverse name of the address, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Hardware Address:} this field specifies the neighbor table entry of the address, if present.
+A hop on a local segment carries this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Internet Region}\label{sec:gos-vk-internet}
+An internet region covers the hops from the last router within reach to the next router on file.
+The region includes the hops with zero answers.
+Figure~\ref{fig:gos-internet-fields} defines the Kind Fields of the Internet Region kind.
+
+\begin{spectable}{Internet Region Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-internet-fields}
+00 & \textbf{Region:} the name of the region.
+\tabularnewline\cline{1-2}
+01 & \textbf{Description:} this field specifies the description of the region, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Addresses:} this field lists the address of each hop with an answer within the region, in order.
+\tabularnewline\cline{1-2}
+03 & \textbf{Silent Hops:} this field specifies the count of hops with zero answers within the region.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Cluster Device}\label{sec:gos-vk-cluster-device}
+A cluster device stands for a device of a resource slice or for a unit of an extended resource.
+The cluster node of the device encloses the device through a Contains edge.
+A placement takes a cluster device as a PCIe function, with the cluster node as the machine.
+Figure~\ref{fig:gos-cluster-device-fields} defines the Kind Fields of the Cluster Device kind.
+
+\begin{spectable}{Cluster Device Vertex Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:gos-cluster-device-fields}
+00 & \textbf{Cluster:} the vertex identifier of the cluster of the device.
+\tabularnewline\cline{1-2}
+01 & \textbf{Node:} this field specifies the node name of the cluster node of the device.
+\tabularnewline\cline{1-2}
+02 & \textbf{Name:} this field specifies the device name of the resource slice.
+For a unit of an extended resource, this field joins the resource name and the unit index with a slash.
+\tabularnewline\cline{1-2}
+03 & \textbf{Driver:} this field specifies the dynamic resource driver that publishes the device, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Slice Set:} this field names the set of resource slices of the device, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Resource:} this field specifies the extended resource of a unit, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Class:} this field specifies the matched device class, if present.
+\tabularnewline\cline{1-2}
+07 & \textbf{PCIe Address:} this field specifies the PCIe address of the device attributes, if present.
+\tabularnewline\cline{1-2}
+08 & \textbf{Memory Domain:} this field specifies the memory domain of the device attributes, if present.
+\tabularnewline\cline{1-2}
+09 & \textbf{PCIe Root:} this field specifies the PCIe root of the device attributes, if present.
+\tabularnewline\cline{1-2}
+10 & \textbf{Attributes:} this field specifies the attributes of the device as text.
+\tabularnewline\cline{1-2}
+11 & \textbf{Capacity:} this field specifies the capacities of the device as quantities.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Edge Kinds}\label{sec:gos-edge-kinds}
+This section defines the Kind Fields of each edge kind with the rules of each line.
+Figure~\ref{fig:pds-ek} lists the edge kinds.
+Figure~\ref{fig:pds-ee} defines the fields common to every edge.
+
+\subsection{Line Rules}\label{sec:gos-lines}
+Polylogy follows the physical topology of the network and names the network path to each machine.
+Figure~\ref{fig:gos-line-taxonomy} shows a taxonomy of the lines, along with examples.
+
+\def\gosdrawlines{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,11.84) {Polylogy Edge Lines};
+  \draw[spectree] (220.41,21.44) -- (220.41,55.29);
+  \draw[spectree] (206.91,22.59) -- (62.54,57.41);
+  \draw[spectree] (233.90,22.59) -- (383.05,52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,70.06) {Solid};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31,81.36) {Physical Links that};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31,92.23) {a Node Observes};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,67.96) {Dotted};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41,79.26) {Links that Polylogy Deduces};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41,90.11) {from Secondary Readings};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,67.96) {Solid or Dotted};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,79.26) {Forwarding Entries};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17,90.11) {take the Line of};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17,100.98) {the Port Kind};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31,149.40) {Example Edges};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31,162.06) {PCIe Links, Cables};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41,149.40) {Example Edges};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41,160.70) {Members, Routes,};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41,172.93) {Endpoints};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17,149.40) {Example Edges};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17,160.70) {Learned};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17,172.93) {(Edge or Shared Port)};
+  \end{scope}
+  \draw[spectree] (59.31,98.17) -- (59.31,136.55);
+  \draw[spectree] (220.41,98.17) -- (220.41,136.55);
+  \draw[spectree] (384.17,104.97) -- (384.17,136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Edge Lines\label{fig:gos-line-taxonomy}}
+\gosdrawlines%
+\end{specdrawing}
+
+A solid line marks a relation with a physical link that a node observes.
+The following readings yield a solid line:
+
+\begin{gositems}
+\item A PCIe link from the configuration space of a port.
+\item A cable that the Link Layer Discovery Protocol reports.
+\item A forwarding entry on an edge port whose table holds that single station.
+\item A pass-through that the machine sets up for a virtual machine.
+\item Containment within a single machine.
+\end{gositems}
+
+Every other relation takes the dotted line.
+A forwarding entry on a port toward another switch takes the dotted line.
+A forwarding entry on a shared port takes the dotted line as well.
+The Member edges, the Route edges, and the Endpoint edges take the dotted line likewise.
+An edge with zero text in the Line field reads dotted.
+
+Two readings of a single edge keep the solid line over the dotted line.
+The observed route rule of Section~\ref{sec:gos-merge-observed} draws a Route edge solid as well.
+Every other rule of this specification keeps the line of each edge.
+
+\subsection{Access Control Edges}\label{sec:gos-acs}
+The Place work adds the Access Control edges of a graph ahead of each placement.
+The Plan work adds the same edges ahead of each plan.
+For each switch, the work joins each device port of the switch to each sibling device port.
+Two device ports form siblings where a single upper port contains both ports.
+The work adds an edge in each direction for each pair of siblings.
+
+The Direct flag of each edge follows the control word of the source port.
+Figure~\ref{fig:gos-acs-bits} defines the bits of that word.
+A source port with a 0 in the Request Redirect bit takes a set Direct flag.
+For translated traffic, a source port with a 1 in the Direct Translated bit takes a set Direct flag as well.
+Every other source port takes a cleared Direct flag.
+The demand of the placement marks translated traffic.
+
+\subsection{Traffic Edges}\label{sec:gos-edge-traffic}
+A traffic edge carries traffic from each end of the edge to the other end.
+A path crosses traffic edges alone.
+The following edge kinds form the traffic edges:
+
+\begin{gositems}
+\item Contains edges and PCIe Link edges.
+\item Fabric edges and Network Link edges.
+\item Exposes edges and Lower edges.
+\item Learned edges and Pass-Through edges.
+\item Member edges and Route edges.
+\item Endpoint edges.
+\end{gositems}
+
+The Access Control edges, the Affinity edges, the Memory Distance edges, and the Holds edges carry zero traffic.
+
+A symmetric edge reads the same in both directions, as a cable does.
+The following edge kinds form the symmetric edges:
+
+\begin{gositems}
+\item Network Link edges and Route edges.
+\item Fabric edges and Memory Distance edges.
+\item Access Control edges.
+\end{gositems}
+
+The Contains edges, the PCIe Link edges, and the Member edges form the tree edges.
+Section~\ref{sec:gos-domain-tree} describes the domain trees of those edges.
+
+\subsection{Edge Kind Fields}\label{sec:gos-edge-fields}
+Figure~\ref{fig:gos-edge-field-values} defines the Kind Fields of each edge kind.
+Each Kind Field marked if present holds zero text where the topology source reads zero values.
+
+\begin{spectable}{Edge Kind Fields}{|L{110bp}|D{336.48bp}|}{\spechd{Edge Kind} & \spechd{Kind Fields}}\label{fig:gos-edge-field-values}
+
+Contains & Zero fields.
+The source encloses the destination, as a machine encloses a memory domain.
+\tabularnewline\cline{1-2}
+
+PCIe Link & \textbf{Trained Link:} the link fields of Figure~\ref{fig:pds-link}, read at the device below the link, if present.
+\tabularnewline\cline{1-2}
+
+Access Control & \textbf{Direct:} if this flag holds true, then the peer traffic of the two ports turns within the switch.
+\tabularnewline\cline{1-2}
+
+Affinity & Zero fields.
+The source sits local to the memory domain of the destination.
+\tabularnewline\cline{1-2}
+
+Memory Distance & \textbf{Value:} the distance from the source domain to the destination domain.
+\tabularnewline\cline{1-2}
+
+Fabric & \textbf{Bandwidth:} the bandwidth of the interconnect in units of 1,000,000,000 bytes per second, if present.
+\tabularnewline\cline{1-2}
+
+Exposes & Zero fields.
+\tabularnewline\cline{1-2}
+
+Lower & Zero fields.
+\tabularnewline\cline{1-2}
+
+Network Link & \textbf{Speed:} the speed of the cable in megabits per second, if present.
+\tabularnewline\cline{1-2}
+
+Learned & \textbf{Virtual Network:} the virtual network of the forwarding entry, if present.
+\tabularnewline\cline{1-2}
+
+Pass-Through & \textbf{Guest Address:} the PCIe address of the function within the guest, if present.
+\tabularnewline\cline{1-2}
+
+Holds & \textbf{Reason:} the text that names the reason for the hold, if present.
+\tabularnewline\cline{1-2}
+
+Member & \textbf{Roles:} the roles of the node, from the role labels of the node.
+\tabularnewline\cline{1-2}
+
+Route & \textbf{Hop:} the hop count of the destination beyond the source.
+
+\textbf{Echo Delay:} the echo delay of the hop in microseconds, if present.
+\tabularnewline\cline{1-2}
+
+Endpoint & \textbf{Address:} the address of the interface server of the cluster, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Graph Image Works}\label{sec:gos-works}
+This section describes the graph operations specific to the works of the graph image.
+
+The graph image builds the graph model alone, and the image reads zero files of the machine.
+The same source also builds as a library for the processor, and a runtime asks that library for placement.
+Each work reads a single request from the standard input of the work.
+That request takes the form of the JavaScript Object Notation.
+A work prints a single answer on the standard output of the work.
+A request outside the format of a work ends the work with an error, and the work prints zero answers.
+A guest build and a processor build of the graph image answer each request with the same bytes.
+
+The Merge work follows the Merge operation of Section~\ref{sec:gos-merge} in full.
+The answer of that work holds the graph alone, in the graph format.
+
+The Path work reads the graph, the first selector, and the last selector.
+The answer of that work holds both parts of Figure~\ref{fig:gos-path-answer}.
+For a graph with zero paths from the first vertex to the last, the Path part holds zero paths.
+The Text part then holds zero bytes.
+
+The Render work reads the graph and the format, and that work answers the drawing as a single string.
+A request with zero text for the format takes the Dot value.
+Ahead of the drawing, the work marks the observed routes of the graph, as the Render operation does.
+
+The Domain work reads a graph and answers the domain trees as a single string.
+A root with zero enclosed vertices takes zero lines in the answer.
+
+The Place work places a single demand over the graph of the request.
+The Plan work places the tasks of a step over the same graph.
+Both works mark the devices of each class of the request through the class match.
+Both works then add the Access Control edges and sort the graph ahead of the placement.
+Section~\ref{ch:placement-operation-set} defines the placement, the plan, and the answers of both works.

@@ -65,6 +65,7 @@ use crate::consts::compiler::lower::rngd::replay::{
     POSITION_SPAN, ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
     SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN,
 };
+use crate::consts::compiler::lower::rngd::rows::CHAIN_LOOKAHEAD;
 
 /// What a replayed address counts from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -317,6 +318,18 @@ fn head(words: &[u64]) -> (usize, usize) {
         ((head >> 16) & 0xff) as usize,
         ((head >> 24) & 0xff) as usize,
     )
+}
+
+/// A row's descriptor words with the address word of each relocated
+/// operand cleared: the relocation names that address.
+fn unrelocated(words: &[u64], relocations: &[(u32, At)]) -> Vec<u64> {
+    let mut words = words.to_vec();
+    for &(word, _) in relocations {
+        if let Some(held) = words.get_mut(word as usize) {
+            *held = 0;
+        }
+    }
+    words
 }
 
 fn operand(words: &[u64], slot: usize) -> Option<Operand> {
@@ -1079,12 +1092,13 @@ impl Planned {
 
     /// The `Convert` at `copy` reads the arena temporary `T` whole (a
     /// permuted dense span from its start) and writes `F` in the same
-    /// encoding: every row writing `T` is an elementwise row before it with
-    /// one write-only operand there, and those rows together write every
-    /// element of `T`. Each writer then writes its elements where the copy
-    /// would have moved them in `F`, and the copy leaves. No other row,
-    /// store, zeroing or loop boundary meets `F` or `T` from the first
-    /// writer through the copy.
+    /// encoding: every row writing `T` is an elementwise row or an `Attend`
+    /// row (its axes kept whole) before it with one write-only operand
+    /// there, and those rows together write every element of `T`. Each writer
+    /// then writes its elements where the copy would have moved them in
+    /// `F`, and the copy leaves. Every other row, store, zeroing and loop
+    /// boundary stays off `F` and `T` from the first writer through the
+    /// copy.
     fn destination(&mut self, copy: usize) -> bool {
         let Some((Opcode::Convert, words, _)) = self.row(copy) else {
             return false;
@@ -1138,6 +1152,7 @@ impl Planned {
                         | Opcode::MapBinary
                         | Opcode::Select
                         | Opcode::Convert
+                        | Opcode::Attend
                 )
                 || operand(held, *slot).is_none_or(|out| out.role != ROLE_WRITE)
             {
@@ -1222,6 +1237,14 @@ impl Planned {
             let Some((groups, start)) = walk(&out, offset, &x) else {
                 return false;
             };
+            // An `Attend` row keeps its four axes: its output takes the
+            // copy's places axis for axis, in its own element order, so its
+            // rows leave in the runs they leave in now.
+            let attend =
+                matches!(self.row(index), Some((Opcode::Attend, _, _)));
+            if attend && groups.iter().any(|group| group.len() > 1) {
+                return false;
+            }
             for axis in (0..groups.len()).rev() {
                 if groups[axis].len() < 2 {
                     continue;
@@ -1250,12 +1273,23 @@ impl Planned {
             if flat.len() != out.rank {
                 return false;
             }
+            let walked = |view: &Operand| {
+                let mut axes = (0..view.rank)
+                    .filter(|&axis| view.extents[axis] > 1)
+                    .collect::<Vec<_>>();
+                axes.sort_by_key(|&axis| view.strides[axis]);
+                axes
+            };
+            let order = walked(&out);
             for (axis, held) in flat.iter().enumerate() {
                 out.strides[axis] = match held {
                     Some(held) => y.strides[*held],
                     None if out.extents[axis] == 1 => 0,
                     None => return false,
                 };
+            }
+            if attend && walked(&out) != order {
+                return false;
             }
             out.encoding = y.encoding;
             let moved = (0..x.rank)
@@ -1303,9 +1337,9 @@ impl Planned {
     }
 
     /// A row that repeats an earlier row over the same inputs gives way to
-    /// it: the same descriptor words and input places, every input as it
-    /// was between the two, and each output a temporary its row alone
-    /// writes.
+    /// it: the same descriptor words past the relocated addresses and the
+    /// same input places, every input as it was between the two, and each
+    /// output a temporary its row alone writes.
     /// The later row's readers read the earlier row's output. Answers the
     /// rows removed.
     fn shared_rows(&mut self) -> usize {
@@ -1320,6 +1354,7 @@ impl Planned {
                 Event::Row { scale, .. } => *scale,
                 _ => continue,
             };
+            let described = unrelocated(&words, &relocations);
             let (operands, _) = head(&words);
             let mut output = None;
             let mut inputs = Vec::new();
@@ -1358,7 +1393,8 @@ impl Planned {
                     return false;
                 };
                 if *held_row != row
-                    || *held_words != words
+                    || held_words.len() != words.len()
+                    || unrelocated(held_words, held_relocations) != described
                     || !matches!(&self.events[earlier], Event::Row { scale: held, .. }
                         if held.to_bits() == scale.to_bits())
                 {
@@ -1419,6 +1455,110 @@ impl Planned {
             removed += 1;
         }
         removed
+    }
+
+    /// An elementwise row over temporaries whose output a later elementwise
+    /// row reads within [`CHAIN_LOOKAHEAD`] rows takes that reader next to
+    /// it: the rows and allocations between move ahead of it where none of
+    /// them names a place it names. The command schedule then takes the two
+    /// as one vector chain (`rows::chained_order`) over places the arena
+    /// keeps apart. A plan with loop or skip events keeps its order. Answers
+    /// the readers moved next to their writers.
+    fn chained_rows(&mut self) -> usize {
+        let elementwise = |row: Opcode| {
+            matches!(
+                row,
+                Opcode::MapUnary | Opcode::MapBinary | Opcode::MapTernary
+            )
+        };
+        if self.events.iter().any(|event| {
+            !matches!(
+                event,
+                Event::Row { .. }
+                    | Event::Store { .. }
+                    | Event::Allocate { .. }
+                    | Event::Guard { .. }
+                    | Event::Removed
+            )
+        }) {
+            return 0;
+        }
+        let mut moved = 0;
+        let mut index = 0;
+        while index < self.events.len() {
+            let Some((row, words, _)) = self.row(index) else {
+                index += 1;
+                continue;
+            };
+            let (operands, _) = head(words);
+            let places = (0..operands)
+                .filter_map(|slot| self.address(index, slot))
+                .map(|at| at.place)
+                .collect::<Vec<_>>();
+            let output = (0..operands)
+                .find(|&slot| {
+                    operand(words, slot)
+                        .is_some_and(|held| held.role != ROLE_READ)
+                })
+                .and_then(|slot| self.address(index, slot))
+                .map(|at| at.place);
+            let Some(output) = output.filter(|_| {
+                elementwise(*row)
+                    && places.iter().all(|&place| self.temporary(place))
+            }) else {
+                index += 1;
+                continue;
+            };
+            let mut rows = 0;
+            let mut reader = None;
+            for at in index + 1..self.events.len() {
+                match &self.events[at] {
+                    Event::Removed => continue,
+                    Event::Allocate { fresh, .. } => {
+                        if places.contains(&Place::Fresh(*fresh)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    Event::Row { .. } => {}
+                    _ => break,
+                }
+                rows += 1;
+                if rows > CHAIN_LOOKAHEAD {
+                    break;
+                }
+                let Some((held_row, held_words, _)) = self.row(at) else {
+                    break;
+                };
+                let (held_operands, _) = head(held_words);
+                let named = (0..held_operands)
+                    .filter_map(|slot| {
+                        self.address(at, slot).map(|held| (slot, held.place))
+                    })
+                    .filter(|(_, place)| places.contains(place))
+                    .collect::<Vec<_>>();
+                if named.is_empty() {
+                    continue;
+                }
+                let reads_output = named.iter().any(|&(slot, place)| {
+                    place == output
+                        && operand(held_words, slot)
+                            .is_some_and(|held| held.role == ROLE_READ)
+                });
+                if elementwise(*held_row) && reads_output && at > index + 1 {
+                    reader = Some(at);
+                }
+                break;
+            }
+            let Some(reader) = reader else {
+                index += 1;
+                continue;
+            };
+            self.events[index..reader].rotate_left(1);
+            moved += 1;
+            index = reader;
+        }
+        moved
     }
 
     /// Whether a row writes `place`, a store names it, or a loop boundary
@@ -2686,6 +2826,23 @@ fn record(
 }
 
 /// The row-major strides of `extents`.
+/// Strides of a dense layout whose `outer` axes come first, in that order,
+/// and every other axis after them, innermost, in its own order.
+fn batches_inside(extents: &[u64], outer: &[usize]) -> Vec<i64> {
+    let order = outer
+        .iter()
+        .copied()
+        .chain((0..extents.len()).filter(|axis| !outer.contains(axis)))
+        .collect::<Vec<_>>();
+    let mut strides = vec![0_i64; extents.len()];
+    let mut step = 1_i64;
+    for &axis in order.iter().rev() {
+        strides[axis] = step;
+        step *= extents[axis] as i64;
+    }
+    strides
+}
+
 fn dense_strides(extents: &[u64]) -> Vec<i64> {
     let mut strides = vec![0_i64; extents.len()];
     let mut step = 1_i64;
@@ -4028,6 +4185,7 @@ fn planned(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let class = stage.get("replay_class").map(Class::read).transpose()?;
+    port_words(&mut parsed, stage);
     let counted = counted_places(&parsed);
     let mut planned = Planned {
         events: parsed,
@@ -4073,22 +4231,120 @@ fn planned(
         }
         if attention {
             planned.attended = planned.attention();
+            // A copy of the attention output takes the `Attend` row as its
+            // writer.
             loop {
+                let converts = planned.destinations();
                 let dead = planned.dead_rows();
+                planned.folds.0 += converts;
                 planned.dead += dead;
-                if dead == 0 {
+                if converts + dead == 0 {
+                    break;
+                }
+            }
+        }
+        // A matrix row of depth two takes two FP32 products on the vector
+        // unit in every plan: each of its batch points as a matrix body
+        // spends a DPE walk on four products. The copies around it then
+        // meet elementwise rows, so the folds take them again.
+        if planned.small_depth_products() > 0 {
+            loop {
+                let (converts, products) = planned.pass();
+                let converts = converts + planned.destinations();
+                let dead = planned.dead_rows();
+                planned.folds.0 += converts;
+                planned.folds.1 += products;
+                planned.dead += dead;
+                if converts + products + dead == 0 {
                     break;
                 }
             }
         }
         if matrix {
-            planned.small_depth_products();
             planned.transposed = planned.transpose_factors();
             planned.stacked = planned.stack_rows();
             planned.split = planned.split_depth();
         }
     }
     Ok(planned)
+}
+
+/// Argument words that address one port name the port's lead word, the
+/// word of its least offset: an address `word + offset` becomes `lead +
+/// offset` moved by the two words' offsets in the port. A served call keeps
+/// every word of a port at the offsets its bucket compiled, so each address
+/// names the same bytes, and rows that reach one port through several words
+/// touch one place.
+fn port_words(events: &mut [Event], stage: &Value) {
+    let mut ports =
+        std::collections::BTreeMap::<(bool, u64), Vec<(i64, u64)>>::new();
+    for (word, argument) in stage
+        .get("arguments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let port = match (
+            argument.get("input").and_then(Value::as_u64),
+            argument.get("output").and_then(Value::as_u64),
+        ) {
+            (Some(input), _) => (false, input),
+            (None, Some(output)) => (true, output),
+            (None, None) => continue,
+        };
+        let Some(offset) = argument.get("offset").and_then(Value::as_i64)
+        else {
+            continue;
+        };
+        ports.entry(port).or_default().push((offset, word as u64));
+    }
+    let mut moved = std::collections::BTreeMap::<u64, (u64, i64)>::new();
+    for words in ports.values() {
+        let Some(&(lead_offset, lead)) = words.iter().min() else {
+            continue;
+        };
+        for &(offset, word) in words.iter().filter(|&&(_, word)| word != lead) {
+            moved.insert(word, (lead, offset - lead_offset));
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let rebase = |place: &mut Place, offset: &mut i64| {
+        if let Place::Word(word) = *place
+            && let Some(&(lead, delta)) = moved.get(&word)
+        {
+            *place = Place::Word(lead);
+            *offset += delta;
+        }
+    };
+    for event in events {
+        match event {
+            Event::Row { relocations, .. } => {
+                for (_, at) in relocations {
+                    rebase(&mut at.place, &mut at.offset);
+                    if let Some(index) = &mut at.index {
+                        rebase(&mut index.place, &mut index.offset);
+                    }
+                }
+            }
+            Event::Store { at, pointer, .. } => {
+                rebase(&mut at.place, &mut at.offset);
+                if let Some(pointer) = pointer {
+                    rebase(&mut pointer.place, &mut pointer.offset);
+                }
+            }
+            Event::Guard { at, .. }
+            | Event::Skip { at, .. }
+            | Event::Live { at, .. }
+            | Event::Again { at, .. } => rebase(&mut at.place, &mut at.offset),
+            Event::Allocate { .. }
+            | Event::Land { .. }
+            | Event::Repeat { .. }
+            | Event::Removed => {}
+        }
+    }
 }
 
 /// The places a guard, a skip, a loop event or an index counts an integer
@@ -4433,41 +4689,56 @@ impl Planned {
     }
 
     /// RMS normalisation spelled as rows becomes one `Normalize` row:
-    /// `y = gamma · bf16(f32(x) · rsqrt(mean(f32(x)²) + eps))` over the
+    /// `y = gamma · bf16(f32(x) · rsqrt(mean(f32(x)²) + eps))`, or the gain
+    /// taken in FP32 ahead of the one rounding,
+    /// `y = bf16(gamma · (f32(x) · rsqrt(mean(f32(x)²) + eps)))`, over the
     /// innermost axis of a BF16 `x`, the chain's temporaries read within the
     /// chain alone. Answers the chains folded.
     fn normalize_chains(&mut self) -> usize {
         let mut folded = 0;
         for index in 0..self.events.len() {
-            let Some((Opcode::MapBinary, words, _)) = self.row(index) else {
-                continue;
+            // The chain's rows: the widening of `x`, the gain's row and slot,
+            // the output's slot, the epsilon bits and the rows that leave.
+            let found = match self.row(index) {
+                Some((Opcode::MapBinary, words, _))
+                    if attribute(words, 0) == 2
+                        && operand(words, 2)
+                            .is_some_and(|y| y.encoding & 0xff == BF16) =>
+                {
+                    let words = words.clone();
+                    (0..2)
+                        .find_map(|side| self.rms_chain(index, &words, side))
+                        .map(|(x_row, gamma_slot, epsilon, removed)| {
+                            (x_row, index, gamma_slot, 2, epsilon, removed)
+                        })
+                }
+                Some((Opcode::Convert, _, _)) => self.rms_chain_wide(index),
+                _ => None,
             };
-            if attribute(words, 0) != 2 {
-                continue;
-            }
-            let Some(y) = operand(words, 2) else { continue };
-            if y.encoding & 0xff != BF16 {
-                continue;
-            }
-            let words = words.clone();
-            let Some(found) =
-                (0..2).find_map(|side| self.rms_chain(index, &words, side))
+            let Some((x_row, gamma_row, gamma_slot, y_slot, epsilon, removed)) =
+                found
             else {
                 continue;
             };
-            let (x_row, gamma_slot, epsilon, removed) = found;
-            let Some((_, x_words, _)) = self.row(x_row) else {
+            let (Some((_, x_words, _)), Some((_, gamma_words, _))) =
+                (self.row(x_row), self.row(gamma_row))
+            else {
                 continue;
             };
-            let (Some(x), Some(gamma)) =
-                (operand(x_words, 0), operand(&words, gamma_slot))
-            else {
+            let Some((_, y_words, _)) = self.row(index) else {
+                continue;
+            };
+            let (Some(x), Some(gamma), Some(y)) = (
+                operand(x_words, 0),
+                operand(gamma_words, gamma_slot),
+                operand(y_words, y_slot),
+            ) else {
                 continue;
             };
             let (Some(x_at), Some(gamma_at), Some(y_at)) = (
                 self.address(x_row, 0),
-                self.address(index, gamma_slot),
-                self.address(index, 2),
+                self.address(gamma_row, gamma_slot),
+                self.address(index, y_slot),
             ) else {
                 continue;
             };
@@ -4645,6 +4916,135 @@ impl Planned {
             gamma_slot,
             epsilon,
             vec![widen, squares, mean, shifted, inverse, scaled, narrow],
+        ))
+    }
+
+    /// The wide chain behind the narrowing conversion at `index`:
+    /// `y = bf16(gamma · (f32(x) · rsqrt(mean(f32(x)²) + eps)))`, the gain
+    /// multiplied in FP32 ahead of the one rounding, as the `Normalize` row
+    /// computes it. Answers the row that widens `x`, the gain's row and slot,
+    /// the output's slot, the epsilon bits and the rows the fold removes.
+    fn rms_chain_wide(
+        &self,
+        index: usize,
+    ) -> Option<(usize, usize, usize, usize, u64, Vec<usize>)> {
+        let only = |place: Place, reader: usize| -> Option<usize> {
+            let (writer, readers) = self.chain(place)?;
+            (readers == [reader]).then_some(writer)
+        };
+        let (Opcode::Convert, words, _) = self.row(index)? else {
+            return None;
+        };
+        let y = operand(words, 1)?;
+        if operand(words, 0)?.encoding & 0xff != F32
+            || y.encoding & 0xff != BF16
+        {
+            return None;
+        }
+        // t3 = gamma · t2, in FP32.
+        let gained = only(self.temporary_at(index, 0)?, index)?;
+        let (Opcode::MapBinary, gained_words, _) = self.row(gained)? else {
+            return None;
+        };
+        if attribute(gained_words, 0) != 2 {
+            return None;
+        }
+        let side = (0..2).find(|&slot| {
+            operand(gained_words, slot).is_some_and(|held| {
+                held.encoding & 0xff == F32 && count(&held) == count(&y)
+            })
+        })?;
+        let gamma_slot = 1 - side;
+        let gamma = operand(gained_words, gamma_slot)?;
+        if gamma.encoding & 0xff != BF16
+            || gamma.rank == 0
+            || gamma.strides[..gamma.rank - 1]
+                .iter()
+                .any(|&stride| stride != 0)
+        {
+            return None;
+        }
+        // t2 = t0 · r.
+        let scaled = only(self.temporary_at(gained, side)?, gained)?;
+        let (Opcode::MapBinary, scaled_words, _) = self.row(scaled)? else {
+            return None;
+        };
+        if attribute(scaled_words, 0) != 2 {
+            return None;
+        }
+        let wide_slot = (0..2).find(|&slot| {
+            operand(scaled_words, slot)
+                .is_some_and(|held| count(&held) == count(&y))
+        })?;
+        let inverse = only(self.temporary_at(scaled, 1 - wide_slot)?, scaled)?;
+        // r = rsqrt(m2), m2 = m + eps, m = mean(t1).
+        let (Opcode::MapUnary, inverse_words, _) = self.row(inverse)? else {
+            return None;
+        };
+        if attribute(inverse_words, 0) != 10 {
+            return None;
+        }
+        let shifted = only(self.temporary_at(inverse, 0)?, inverse)?;
+        let (Opcode::MapBinary, shifted_words, _) = self.row(shifted)? else {
+            return None;
+        };
+        if attribute(shifted_words, 0) != 0
+            || operand(shifted_words, 1).is_some()
+        {
+            return None;
+        }
+        let epsilon = attribute(shifted_words, 1);
+        let mean = only(self.temporary_at(shifted, 0)?, shifted)?;
+        let (Opcode::Reduce, mean_words, _) = self.row(mean)? else {
+            return None;
+        };
+        let source = operand(mean_words, 0)?;
+        if attribute(mean_words, 0) != 1
+            || source.rank == 0
+            || attribute(mean_words, 1) != 1 << (source.rank - 1)
+            || operand(mean_words, 1)?.encoding & 0xff != F32
+        {
+            return None;
+        }
+        // t1 = t0², t0 = f32(x).
+        let squares = only(self.temporary_at(mean, 0)?, mean)?;
+        let (Opcode::MapUnary, squares_words, _) = self.row(squares)? else {
+            return None;
+        };
+        let op = attribute(squares_words, 0);
+        if !(op == 37
+            || op == 32 && f64::from_bits(attribute(squares_words, 1)) == 2.0)
+        {
+            return None;
+        }
+        let widened = self.temporary_at(squares, 0)?;
+        if self.temporary_at(scaled, wide_slot) != Some(widened) {
+            return None;
+        }
+        let (widen, mut readers) = self.chain(widened)?;
+        readers.sort_unstable();
+        let mut expected = vec![squares, scaled];
+        expected.sort_unstable();
+        if readers != expected {
+            return None;
+        }
+        let (Opcode::Convert, widen_words, _) = self.row(widen)? else {
+            return None;
+        };
+        let (x, t0) = (operand(widen_words, 0)?, operand(widen_words, 1)?);
+        if x.encoding & 0xff != BF16
+            || t0.encoding & 0xff != F32
+            || x.extents[..x.rank] != y.extents[..y.rank]
+        {
+            return None;
+        }
+        Some((
+            widen,
+            gained,
+            gamma_slot,
+            1,
+            epsilon,
+            vec![widen, squares, mean, shifted, inverse, scaled, gained],
         ))
     }
 
@@ -5014,16 +5414,21 @@ impl Planned {
             };
             a.role = ROLE_READ;
             b.role = ROLE_READ;
+            // The batch axes innermost in every FP32 temporary, the depth
+            // axis outermost: each depth entry of A and of B, and each
+            // product, walks its batch points at unit stride, the order
+            // the output takes where it lands back in place of the batch
+            // copies around the matrix row.
             let mut widened_a = record(
                 F32,
                 &a.extents[..rank],
-                &dense_strides(&a.extents[..rank]),
+                &batches_inside(&a.extents[..rank], &[rank - 1, rank - 2]),
                 ROLE_WRITE,
             );
             let mut widened_b = record(
                 F32,
                 &b.extents[..rank],
-                &dense_strides(&b.extents[..rank]),
+                &batches_inside(&b.extents[..rank], &[rank - 2, rank - 1]),
                 ROLE_WRITE,
             );
             let wide_a_at = self.arena(a_bytes);
@@ -5066,7 +5471,7 @@ impl Planned {
             let mut product = record(
                 F32,
                 &y.extents[..rank],
-                &dense_strides(&y.extents[..rank]),
+                &batches_inside(&y.extents[..rank], &[rank - 2, rank - 1]),
                 ROLE_WRITE,
             );
             let first = self.arena(bytes);
@@ -7461,6 +7866,7 @@ impl Planned {
         self.shared_rows();
         while self.dead_rows() > 0 {}
         self.whole_writes();
+        self.chained_rows();
         // Arena places by use: an allocation takes bytes that no allocation
         // whose events overlap its own holds, and one no event names takes
         // none.

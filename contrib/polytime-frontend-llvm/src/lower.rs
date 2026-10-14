@@ -4037,48 +4037,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let register = self.take()?;
         temporary.push(register);
         match held.load() {
-            Opcode::VectorLoadX128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX128(operands::VectorLoadX128 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+            Opcode::VectorLoadX128 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X128,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorLoadX256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    false,
+                ),
+            },
+            Opcode::VectorLoadX256 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X256,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorLoadX512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    false,
+                ),
+            },
+            Opcode::VectorLoadX512 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X512,
+                    register,
                     displacement,
-                }),
-            ),
+                    false,
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "zero typed PolyASM emission rows match {other:?}"
@@ -4121,47 +4145,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     InstructionOpcode::Load => {
                         BasicTypeEnum::try_from(instruction.get_type())
                             .ok()
-                            .and_then(|ty| {
-                                narrow_vectored(ty)
-                                    .map(|(held, _)| held)
-                                    .or_else(|| {
-                                        whole_register(ty).filter(|held| {
-                                            *held != Vector::X128
-                                                && matches!(
-                                            self.pointer_address_width(
-                                                address::Operand {
-                                                    instruction,
-                                                    index: 0,
-                                                }
-                                            ),
-                                            Ok(address::Width::SixtyFour)
-                                        )
-                                        })
-                                    })
-                            })
+                            .and_then(narrow_vectored)
+                            .map(|(held, _)| held)
                     }
                     InstructionOpcode::Store => instruction
                         .basic_operand(0)
                         .and_then(|operand| operand.value())
                         .map(|value| value.get_type())
-                        .and_then(|ty| {
-                            narrow_vectored(ty).map(|(held, _)| held).or_else(
-                                || {
-                                    whole_register(ty).filter(|held| {
-                                        *held != Vector::X128
-                                            && matches!(
-                                                self.pointer_address_width(
-                                                    address::Operand {
-                                                        instruction,
-                                                        index: 1,
-                                                    }
-                                                ),
-                                                Ok(address::Width::SixtyFour)
-                                            )
-                                    })
-                                },
-                            )
-                        }),
+                        .and_then(narrow_vectored)
+                        .map(|(held, _)| held),
                     _ => None,
                 };
                 let Some(width) =
@@ -4770,48 +4762,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 displacement,
                 true,
             ),
-            Opcode::VectorStoreX128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+            Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X128,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X256,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X512,
+                    register,
                     displacement,
-                }),
-            ),
+                    true,
+                ),
+            },
             Opcode::XStore16LeO32 => match self.frame_address_width()? {
                 address::Width::ThirtyTwo => Emitter::emit(
                     &mut self.body,
@@ -5081,48 +5097,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement,
                     true,
                 ),
-                Opcode::VectorStoreX128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                        value: Banked {
-                            register: *register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                            value: Banked {
+                                register: *register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X128,
+                        *register,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorStoreX256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                        value: Banked {
-                            register: *register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                            value: Banked {
+                                register: *register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X256,
+                        *register,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorStoreX512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                        value: Banked {
-                            register: *register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                            value: Banked {
+                                register: *register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X512,
+                        *register,
                         displacement,
-                    }),
-                ),
+                        true,
+                    ),
+                },
                 Opcode::XStore16LeO32 => match self.frame_address_width()? {
                     address::Width::ThirtyTwo => Emitter::emit(
                         &mut self.body,
@@ -6590,6 +6630,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
+    /// Transfers a vector frame slot through a 64-bit frame address.
+    ///
+    /// The frame's own width addresses the slot, so the 64-bit address
+    /// vector row of the register's width carries it whole.
+    fn vector_frame_memory64(
+        &mut self,
+        width: Vector,
+        value: Register,
+        displacement: i32,
+        write: bool,
+    ) -> Result<()> {
+        self.vector_memory64(
+            width,
+            value,
+            stack_pointer()?,
+            displacement,
+            write,
+        )
+    }
+
     /// Writes one register into the frame slot a value is given.
     ///
     /// The width decides the store, so a value read back through
@@ -6624,48 +6684,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 displacement,
                 true,
             ),
-            Opcode::VectorStoreX128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+            Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X128,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X256,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X512,
+                    register,
                     displacement,
-                }),
-            ),
+                    true,
+                ),
+            },
             Opcode::XStore16LeO32 => match self.frame_address_width()? {
                 address::Width::ThirtyTwo => Emitter::emit(
                     &mut self.body,
@@ -7644,48 +7728,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(OutOfMemory, "a lane window sits past the end of a frame");
         };
         match held.store() {
-            Opcode::VectorStoreX128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+            Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X128,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X256,
+                    register,
                     displacement,
-                }),
-            ),
-            Opcode::VectorStoreX512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                    value: Banked {
-                        register,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    true,
+                ),
+            },
+            Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                        value: Banked {
+                            register,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X512,
+                    register,
                     displacement,
-                }),
-            ),
+                    true,
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "zero typed PolyASM emission rows match {other:?}"
@@ -7869,48 +7977,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if !blank {
             let written = self.value(base, &mut temporary)?;
             match held.store() {
-                Opcode::VectorStoreX128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                        value: Banked {
-                            register: written,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                            value: Banked {
+                                register: written,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X128,
+                        written,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorStoreX256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                        value: Banked {
-                            register: written,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                            value: Banked {
+                                register: written,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X256,
+                        written,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorStoreX512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                        value: Banked {
-                            register: written,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                            value: Banked {
+                                register: written,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X512,
+                        written,
                         displacement,
-                    }),
-                ),
+                        true,
+                    ),
+                },
                 Opcode::XStore16LeO32 => match self.frame_address_width()? {
                     address::Width::ThirtyTwo => Emitter::emit(
                         &mut self.body,
@@ -8210,48 +8342,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }?;
         let destination = self.define(instruction, order)?;
         match held.load() {
-            Opcode::VectorLoadX128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX128(operands::VectorLoadX128 {
-                    value: Banked {
-                        register: destination,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+            Opcode::VectorLoadX128 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                        value: Banked {
+                            register: destination,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X128,
+                    destination,
                     displacement,
-                }),
-            ),
-            Opcode::VectorLoadX256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                    value: Banked {
-                        register: destination,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    false,
+                ),
+            },
+            Opcode::VectorLoadX256 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                        value: Banked {
+                            register: destination,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X256,
+                    destination,
                     displacement,
-                }),
-            ),
-            Opcode::VectorLoadX512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                    value: Banked {
-                        register: destination,
-                        file: VectorFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
+                    false,
+                ),
+            },
+            Opcode::VectorLoadX512 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                        value: Banked {
+                            register: destination,
+                            file: VectorFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => self.vector_frame_memory64(
+                    Vector::X512,
+                    destination,
                     displacement,
-                }),
-            ),
+                    false,
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "zero typed PolyASM emission rows match {other:?}"
@@ -10049,8 +10205,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Emitter::emit(&mut self.body, &row)
     }
 
-    /// Move a whole vector through scalar lanes while retaining its pointer
-    /// width.
+    /// Move a whole vector register through a full-width address with the
+    /// 64-bit address vector row of its width.
     fn vector_memory64(
         &mut self,
         width: Vector,
@@ -10059,150 +10215,59 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         displacement: i32,
         write: bool,
     ) -> Result<()> {
-        let guarded = self.holding(&[value, address]);
-        let bits = self.take()?;
-        let scalar = Banked {
-            register: bits,
-            file: IntegerFile,
-        };
-        let vector = Banked {
+        let value = Banked {
             register: value,
             file: VectorFile,
         };
-        let external = Banked {
+        let base = Banked {
             register: address,
             file: IntegerFile,
         };
-        if width == Vector::X128 {
-            if !write {
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Vconst128(operands::Vconst128 {
-                        into: vector,
-                        value: 0,
-                    }),
-                )?;
+        let row = match (write, width) {
+            (false, Vector::X128) => {
+                OpCode::VectorLoadX128O64(operands::VectorLoadX128O64 {
+                    value,
+                    base,
+                    displacement,
+                })
             }
-            for lane in 0..2_u8 {
-                let offset = self.placed(i32::from(lane) * 8, displacement)?;
-                if write {
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XExtractV64x2(operands::XExtractV64x2 {
-                            into: scalar,
-                            from: vector,
-                            immediate: lane,
-                        }),
-                    )?;
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
-                            value: scalar,
-                            base: external,
-                            displacement: offset,
-                        }),
-                    )?;
-                } else {
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
-                            value: scalar,
-                            base: external,
-                            displacement: offset,
-                        }),
-                    )?;
-                    Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VInsertX64(operands::VInsertX64 {
-                            into: vector,
-                            from: vector,
-                            lane_source: scalar,
-                            lane,
-                        }),
-                    )?;
-                }
+            (false, Vector::X256) => {
+                OpCode::VectorLoadX256O64(operands::VectorLoadX256O64 {
+                    value,
+                    base,
+                    displacement,
+                })
             }
-        } else {
-            let window = self.lane_seat(width)?;
-            let frame = Banked {
-                register: stack_pointer()?,
-                file: IntegerFile,
-            };
-            if write {
-                match width {
-                    Vector::X256 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                            value: vector,
-                            base: frame,
-                            displacement: window,
-                        }),
-                    ),
-                    Vector::X512 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                            value: vector,
-                            base: frame,
-                            displacement: window,
-                        }),
-                    ),
-                    Vector::X128 => unreachable!(),
-                }?;
+            (false, Vector::X512) => {
+                OpCode::VectorLoadX512O64(operands::VectorLoadX512O64 {
+                    value,
+                    base,
+                    displacement,
+                })
             }
-            let bytes = access(width.load())
-                .map(|access| access.width.bytes())
-                .ok_or_else(|| error!(Unsupported, "vector memory width"))?;
-            for offset in (0..i32::from(bytes)).step_by(8) {
-                let outside = self.placed(offset, displacement)?;
-                let inside = self.placed(offset, window)?;
-                let (source, source_offset, destination, destination_offset) =
-                    if write {
-                        (frame, inside, external, outside)
-                    } else {
-                        (external, outside, frame, inside)
-                    };
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
-                        value: scalar,
-                        base: source,
-                        displacement: source_offset,
-                    }),
-                )?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
-                        value: scalar,
-                        base: destination,
-                        displacement: destination_offset,
-                    }),
-                )?;
+            (true, Vector::X128) => {
+                OpCode::VectorStoreX128O64(operands::VectorStoreX128O64 {
+                    value,
+                    base,
+                    displacement,
+                })
             }
-            if !write {
-                match width {
-                    Vector::X256 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                            value: vector,
-                            base: frame,
-                            displacement: window,
-                        }),
-                    ),
-                    Vector::X512 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                            value: vector,
-                            base: frame,
-                            displacement: window,
-                        }),
-                    ),
-                    Vector::X128 => unreachable!(),
-                }?;
+            (true, Vector::X256) => {
+                OpCode::VectorStoreX256O64(operands::VectorStoreX256O64 {
+                    value,
+                    base,
+                    displacement,
+                })
             }
-        }
-        self.registers.release(bits);
-        self.unhold(guarded);
-        Ok(())
+            (true, Vector::X512) => {
+                OpCode::VectorStoreX512O64(operands::VectorStoreX512O64 {
+                    value,
+                    base,
+                    displacement,
+                })
+            }
+        };
+        Emitter::emit(&mut self.body, &row)
     }
 
     /// Selects one load, field by field when the value needs more than one
@@ -10546,48 +10611,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
             let destination = self.define(instruction, order)?;
             match held.load() {
-                Opcode::VectorLoadX128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX128(operands::VectorLoadX128 {
-                        value: Banked {
-                            register: destination,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
-                Opcode::VectorLoadX256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                        value: Banked {
-                            register: destination,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
-                Opcode::VectorLoadX512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                        value: Banked {
-                            register: destination,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
+                Opcode::VectorLoadX128 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                            value: Banked {
+                                register: destination,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X128,
+                        destination,
+                        at,
+                        false,
+                    ),
+                },
+                Opcode::VectorLoadX256 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                            value: Banked {
+                                register: destination,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X256,
+                        destination,
+                        at,
+                        false,
+                    ),
+                },
+                Opcode::VectorLoadX512 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                            value: Banked {
+                                register: destination,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X512,
+                        destination,
+                        at,
+                        false,
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "zero typed PolyASM emission rows match {other:?}"
@@ -11525,48 +11614,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let address = self.operand(instruction, 1, &mut temporary)?;
             let displacement = self.carried(instruction, 1);
             match held.store() {
-                Opcode::VectorStoreX128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX128(operands::VectorStoreX128 {
-                        value: Banked {
-                            register: value,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
-                Opcode::VectorStoreX256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                        value: Banked {
-                            register: value,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
-                Opcode::VectorStoreX512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                        value: Banked {
-                            register: value,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: at,
-                    }),
-                ),
+                Opcode::VectorStoreX128 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                            value: Banked {
+                                register: value,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X128,
+                        value,
+                        at,
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX256 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                            value: Banked {
+                                register: value,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X256,
+                        value,
+                        at,
+                        true,
+                    ),
+                },
+                Opcode::VectorStoreX512 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                            value: Banked {
+                                register: value,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: at,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X512,
+                        value,
+                        at,
+                        true,
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "zero typed PolyASM emission rows match {other:?}"
@@ -22784,48 +22897,81 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement,
                         false,
                     ),
-                    Opcode::VectorLoadX128 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorLoadX128(operands::VectorLoadX128 {
-                            value: Banked {
+                    Opcode::VectorLoadX128 => match self
+                        .frame_address_width()?
+                    {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                                value: Banked {
+                                    register,
+                                    file: VectorFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => self
+                            .vector_frame_memory64(
+                                Vector::X128,
                                 register,
-                                file: VectorFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        }),
-                    ),
-                    Opcode::VectorLoadX256 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                            value: Banked {
+                                displacement,
+                                false,
+                            ),
+                    },
+                    Opcode::VectorLoadX256 => match self
+                        .frame_address_width()?
+                    {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                                value: Banked {
+                                    register,
+                                    file: VectorFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => self
+                            .vector_frame_memory64(
+                                Vector::X256,
                                 register,
-                                file: VectorFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        }),
-                    ),
-                    Opcode::VectorLoadX512 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                            value: Banked {
+                                displacement,
+                                false,
+                            ),
+                    },
+                    Opcode::VectorLoadX512 => match self
+                        .frame_address_width()?
+                    {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                                value: Banked {
+                                    register,
+                                    file: VectorFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => self
+                            .vector_frame_memory64(
+                                Vector::X512,
                                 register,
-                                file: VectorFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        }),
-                    ),
+                                displacement,
+                                false,
+                            ),
+                    },
                     Opcode::XLoad16LeU32O32 => {
                         match self.frame_address_width()? {
                             address::Width::ThirtyTwo => Emitter::emit(
@@ -44220,48 +44366,72 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement,
                     false,
                 ),
-                Opcode::VectorLoadX128 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX128(operands::VectorLoadX128 {
-                        value: Banked {
-                            register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                Opcode::VectorLoadX128 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                            value: Banked {
+                                register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X128,
+                        register,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorLoadX256 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                        value: Banked {
-                            register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        false,
+                    ),
+                },
+                Opcode::VectorLoadX256 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                            value: Banked {
+                                register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X256,
+                        register,
                         displacement,
-                    }),
-                ),
-                Opcode::VectorLoadX512 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                        value: Banked {
-                            register,
-                            file: VectorFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
+                        false,
+                    ),
+                },
+                Opcode::VectorLoadX512 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                            value: Banked {
+                                register,
+                                file: VectorFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => self.vector_frame_memory64(
+                        Vector::X512,
+                        register,
                         displacement,
-                    }),
-                ),
+                        false,
+                    ),
+                },
                 Opcode::XLoad16LeU32O32 => match self.frame_address_width()? {
                     address::Width::ThirtyTwo => Emitter::emit(
                         &mut self.body,

@@ -1,1 +1,1206 @@
-\chapter{wasm-direct Architecture}\label{ch:architecture}
+\chapter{Runtime Architecture}\label{ch:architecture}
+
+This section describes the architecture of the runtime and of the core layer beneath every command.
+It also describes how a caller builds a local runtime and how the runtime processes requests.
+Section~\ref{sec:arch-runtime} describes the runtime models, the engine kinds, and the runtime settings.
+The entities of a node follow in Section~\ref{sec:arch-entities}.
+Section~\ref{sec:arch-rings} describes the ring models of the eDMA\@.
+Request processing follows in Section~\ref{sec:arch-processing}.
+Section~\ref{sec:arch-initialization} describes the initialization of a local runtime and of a gateway.
+Shutdown processing follows in Section~\ref{sec:arch-shutdown}.
+Section~\ref{sec:arch-resets} describes the resets.
+The memory model follows in Section~\ref{sec:arch-memory}.
+Section~\ref{sec:arch-tracing} describes tracing.
+Privileged actions follow in Section~\ref{sec:arch-privileged}.
+Section~\ref{sec:arch-image-replacement} describes how a gateway replaces an image.
+
+The core layer stands beneath every command of the runtime.
+That layer carries the eDMA rings of each guest, the works of each thread, and the direct memory access.
+The same layer carries the PCIe bus, the memory mapping, the tracing, the error model, and the runtime settings.
+A guest reaches every service of the node through the eDMA alone.
+The guest reaches every device of the node through the offload of Polytime alone.
+The Polytime Base Specification defines the roles of the offload, and this section follows that definition.
+
+\newenvironment{wdarchbullets}{\itemize}{\enditemize}%
+\newenvironment{wdarchletters}{\enumerate}{\endenumerate}%
+\section{Local Runtime Architecture}\label{sec:arch-runtime}
+
+A local runtime serves as the interface from a guest to a node.
+This specification defines two runtime models: the static runtime model and the dynamic runtime model.
+Every local runtime of a command supports the same runtime model.
+Under the static runtime model, the runtime settings persist across every thread and every work of a command.
+Under the dynamic runtime model, a command opens each image on demand.
+
+A local runtime belongs to the thread that builds the local runtime.
+The local runtime holds the works of that thread, the work queue of that thread, and the modules of that thread.
+Every request of a guest reaches the eDMA module of the local runtime of the thread.
+A command with two or more threads builds a local runtime on each thread.
+Each local runtime of the command reads the same runtime settings.
+Every local runtime of a command shares the store plus the file store of the command.
+A local runtime shares zero works and zero rings with another local runtime.
+
+\subsection{Static Runtime Architecture}\label{sec:arch-static}
+
+The Run command supports the static runtime model alone.
+The Pipe command supports the static runtime model as well.
+A run picks the works out of the work table by name and builds a local runtime on each thread.
+The run enters each picked work once and counts the works that ran.
+A local runtime drives the tasks of the thread that built the local runtime.
+A run that drives a guest on two or more threads carries the runtime settings to each thread.
+Each thread then builds the local runtime of the thread from those settings.
+The caller names the count of threads for each picked work.
+Every thread of a run drives the works of a single module, and the run opens that module once per process.
+
+\subsection{Dynamic Runtime Architecture}\label{sec:arch-dynamic}
+
+The Gateway command supports the dynamic runtime model alone.
+A gateway watches a directory and opens each module file that enters the directory.
+The gateway keys each registration by the path of the module file.
+
+A registration ties the route of a module to the handler work of the module.
+The gateway forms a registration upon the open of a module from the watched directory.
+A path holds a single registration at a time.
+The registration of a route ends upon each of these events.
+
+\begin{wdarchbullets}
+\item The module file exits the watched directory.
+\item The gateway ends upon a signal of the caller or upon the close of the listener.
+\item The local runtime of the gateway ends.
+\end{wdarchbullets}
+
+A gateway with a file store root serves the deployment records of that root as well.
+Each deployment record names a module plus the files of the module.
+The record also names the count of recorded requests to replay.
+Section~\ref{sec:arch-image-replacement} describes the deployments.
+
+\subsection{Engine Kinds}\label{sec:arch-engine-kinds}
+
+As Figure~\ref{fig:arch-engine-kinds} shows, the runtime holds three kinds of engines.
+A Polytime engine opens a PolyASM image and runs the guest through Polytime.
+A WebAssembly engine opens a WebAssembly module and runs the guest of the module.
+A native engine opens a native shared object and calls the works of the object.
+Section~\ref{sec:arch-polytime-engine} describes the Polytime engine.
+The WebAssembly engine follows in Section~\ref{sec:arch-webassembly-engine}.
+Section~\ref{sec:arch-native-engine} describes the native engine.
+
+\def\wdarchengines{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10, 12.95) {Engine};
+    \node at (81.90, 86.05) {Polytime Engine};
+    \node at (221.80, 86.05) {WebAssembly Engine};
+    \node at (371.20, 86.05) {Native Engine};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10, 23.75) -- (222.10, 68.75);
+    \draw (210.60, 23.75) -- (85.70, 68.75);
+    \draw (235.80, 23.75) -- (370.80, 68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Engine Kinds\label{fig:arch-engine-kinds}}
+\wdarchengines%
+\end{specdrawing}
+
+The extension of a module file names the engine kind for the file.
+For every engine kind, each engine reaches the eDMA rings of the guest through the same core layer.
+The Polytime engine alone offloads records of a guest to the Machines of the node.
+
+A guest submits requests to the eDMA through submission rings in the linear memory of the guest.
+The eDMA learns of submitted requests through the tail of each submission ring.
+The distance from the head to the tail of a ring gives the count of submitted requests.
+
+The eDMA fetches requests from the submission rings and processes those requests.
+The eDMA processes the requests within a ring and across rings in any order.
+Each request carries the operation set plus the operation of the guest.
+
+Upon completion of a request by the node, the eDMA presents the completion to the guest.
+The eDMA posts that completion to the paired completion ring of the submission ring.
+Each request names a result slot of the guest, and the eDMA writes the completion into that slot.
+The runtime then wakes the awaiting work of the slot.
+
+A guest creates each ring pair in the linear memory of the guest before the first request on that pair.
+Section~\ref{sec:arch-guest-rings} describes the setup of a ring pair.
+
+\subsubsection{Polytime Engine}\label{sec:arch-polytime-engine}
+
+A Polytime engine serves as an engine that opens a PolyASM image and runs the guest through Polytime.
+The Polytime engine composes a Runtime of Polytime and hands the Machines of the availability to it.
+The Placement of Polytime chooses the Machine for each record of the guest.
+A Frontend of Polytime carries the PolyASM IR of each record to the target of the Machine.
+The Frontend carries that code in the form that the Backend defines.
+The image carries a port for each pointer width, and the Polytime engine opens a single port.
+
+Figure~\ref{fig:arch-polytime-engine} shows a Polytime engine that runs a guest of three records on three Machines.
+Machine A runs record 1, Machine B runs record 2, and Machine C runs the third record.
+The guest names zero Machines, and the same image runs on every set of Machines of a node.
+
+\def\wdarchpolytime{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 170.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (92.37, 36.25) rectangle (375.63, 170.00);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (234.00, 13.83) -- (234.00, 49.70);
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (240.00, 25.00) {Caller};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (99.10, 58.67) -- (99.10, 49.70) -- (368.90, 49.70) -- (368.90, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (99.10, 58.67) rectangle (368.90, 103.51);
+    \foreach \x in {99.10, 189.03, 278.97} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(89.93, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (99.10, 119.21) rectangle (189.03, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (189.03, 119.21) rectangle (278.97, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (278.97, 119.21) rectangle (368.90, 150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00, 78.67) {Polytime Engine};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00, 89.48) {Runtime of Polytime};
+    \node at (144.07, 114.15) {Record 1};
+    \node at (234.00, 114.15) {Record 2};
+    \node at (323.93, 114.15) {Record 3};
+    \node at (144.07, 133.00) {Machine}; \node at (144.07, 142.57) {A};
+    \node at (234.00, 133.00) {Machine}; \node at (234.00, 142.57) {B};
+    \node at (323.93, 133.00) {Machine}; \node at (323.93, 142.57) {C};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (99.10, 164.00) {Node};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Polytime Engine with Three Machines\label{fig:arch-polytime-engine}}
+\wdarchpolytime%
+\end{specdrawing}
+
+\subsubsection{WebAssembly Engine}\label{sec:arch-webassembly-engine}
+
+A WebAssembly engine serves as an engine that opens a WebAssembly module and runs the guest of the module.
+The runtime carries three WebAssembly engines, and a run selects the engine that claims a module.
+Every WebAssembly engine links the built-in functions of the core layer into the module.
+A WebAssembly engine runs each work of the module on the thread of the work.
+The guest of a WebAssembly module reaches the services of the node through the eDMA rings.
+The offload of Polytime serves the guests of PolyASM images.
+
+\subsubsection{Native Engine}\label{sec:arch-native-engine}
+
+A native engine serves as an engine that opens a native shared object and calls each work of the object.
+The native engine reads the work table of the object on the thread that drives the object.
+A Build command leaves a native PolyASM shared object for the native engine.
+The native engine links the built-in functions of the core layer, as every engine does.
+
+A request with a container plus the emitted image of that container names a single guest twice.
+The runtime enters the container and leaves the emitted image at rest.
+An image handed alone reaches the native engine as the guest of the request.
+
+\subsubsection{Support Requirements}\label{sec:arch-support}
+
+Figure~\ref{fig:arch-support} defines the commands that each engine kind supports.
+The same figure defines the operation sets that each eDMA kind supports.
+Every command with a guest reaches the same three engines.
+The Build command compiles a guest package, and the Pipe command runs an element graph.
+Those two commands enter zero works of a guest through an engine.
+
+Each operation set of a guest reaches the node through the eDMA kind in the runtime settings.
+Every eDMA kind serves the same operations, and a guest keeps the same shape for every eDMA kind.
+A guest names zero eDMA kinds, and the caller picks the eDMA kind at the start of each command.
+The file operation set covers the files of the node, and the socket operation set covers the network.
+The pipe operation set covers the pipes of the node.
+The process operation set covers the processes of the node.
+The clock operation set covers the clocks of the node, and the time operation set covers the time of the node.
+The element graph operation set covers the element graphs of a local runtime.
+
+\begin{spectable}{Support Requirements}{|L{130bp}|D{251.68bp}|C{54bp}|}{\spechd{Item} & \spechd{Support} & \spechd{Reference}}\label{fig:arch-support}
+
+Run Command & Every engine kind. &\ref{ch:command-set}\tabularnewline\cline{1-3}
+
+Gateway Command & Every engine kind. &\ref{ch:gateway-operation-set}\tabularnewline\cline{1-3}
+
+File Operation Set & Every eDMA kind. &\ref{ch:file-system-operation-set}\tabularnewline\cline{1-3}
+
+Socket Operation Set & Every eDMA kind. &\ref{ch:socket-operation-set}\tabularnewline\cline{1-3}
+
+Pipe Operation Set & Every eDMA kind. &\ref{ch:pipe-operation-set}\tabularnewline\cline{1-3}
+
+Process Operation Set & Every eDMA kind. &\ref{ch:process-operation-set}\tabularnewline\cline{1-3}
+
+Clock Operation Set & Every eDMA kind. &\ref{ch:clock-operation-set}\tabularnewline\cline{1-3}
+
+Time Operation Set & Every eDMA kind. &\ref{ch:time-operation-set}\tabularnewline\cline{1-3}
+
+Element Graph Operation Set & Every eDMA kind, for a runtime with element graphs. &\ref{ch:epipe-operation-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Runtime Settings}\label{sec:arch-settings}
+
+A setting serves as a value of the runtime settings for a caller to name.
+The caller names each setting on the command line of the runtime or in the environment of the runtime.
+A single structure of the runtime reads both sources, and the core layer takes each value.
+Every component takes the settings as parameters, and every guest takes the settings as arguments.
+Figure~\ref{fig:arch-settings} describes the settings of the core layer, with the eDMA kinds of each setting.
+Figure~\ref{fig:arch-service-kinds} describes the eDMA kinds.
+
+\begin{spectable}{Runtime Settings Definition}{|L{80bp}|C{70bp}|C{80bp}|D{194.88bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{eDMA Kinds} & \spechd{Description}}\label{fig:arch-settings}
+
+Service Kind & Note 1 & Every kind & Names the eDMA kind for the rings of each guest.{} \tabularnewline\cline{1-4}
+
+Ring Capacity & 1,024 entries & Ring kind & Names the count of entries in each ring of the kernel ring interface.{} \tabularnewline\cline{1-4}
+
+Direct Calls & Cleared & Ring kind & Serves each request through a direct call to the kernel.{} \tabularnewline\cline{1-4}
+
+\specnotes{4}{\item The default follows the build: the ring kind on Linux, then the task kind, then the blocking kind.}
+\end{spectable}
+
+\begin{spectable}{Service Kinds}{|L{90bp}|D{356.48bp}|}{\spechd{Kind} & \spechd{Description}}\label{fig:arch-service-kinds}
+
+Ring Kind & Serves the rings through the asynchronous ring interface of the Linux kernel.{} \tabularnewline\cline{1-2}
+
+Blocking Kind & Serves each request through a blocking call to the kernel.{} \tabularnewline\cline{1-2}
+
+Task Kind & Serves the rings on the tasks of an asynchronous library.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The text names a setting by the name of the setting in Figure~\ref{fig:arch-settings}.
+For example, the text names the count of entries of the kernel ring interface as the Ring Capacity setting.
+A runtime build carries the eDMA kinds that the target of the build admits.
+The ring kind serves a Linux target, and the blocking kind serves every target with a blocking call interface.
+The task kind serves every target that the asynchronous library serves.
+
+\section{Node Entities}\label{sec:arch-entities}
+
+This section describes the entities of a node that a local runtime works on.
+The node model includes these entities.
+
+\begin{wdarchbullets}
+\item Works: a work holds a task of a local runtime and serves as the unit of scheduling.
+\item Modules: a module holds a work serving the guests of the local runtime.
+\item Images: an image holds the PolyASM bytecode of a guest, with a port for each pointer width.
+\item Devices: a device holds a PCIe function that Polylogy grants through the availability.
+\end{wdarchbullets}
+
+Figure~\ref{fig:arch-entities} shows the nesting of these entities within a node with a single local runtime.
+The caller reaches the local runtime from the top of the drawing.
+The eDMA module serves the rings of the guest work, and the initial work drives the main task of the thread.
+The work tree holds every work of the local runtime.
+Each command names each entity by the identifier or the path of the entity.
+
+\def\wdarchentities{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+  \filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+  \draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+  \filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+  \filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+  \filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+  \filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+  \draw[specnest] (235.73, 74.18) -- (235.73, 121.26);
+  \filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 17.50) {Caller};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 63.53) {eDMA Module};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 169.61) {Guest Work};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Initial Work};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Work Tree};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Local Runtime};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Node};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Local Runtime with a Single Work\label{fig:arch-entities}}
+\wdarchentities%
+\end{specdrawing}
+
+\subsection{Works}\label{sec:arch-works}
+
+A work holds a task of a local runtime together with the registers of that task.
+Each local runtime holds the works of a single thread.
+A work identifier names a work within a local runtime.
+The work identifier holds a signed 32-bit integer.
+The value 0 names the idle work at the root of the work tree.
+In the links of the work tree, the value 0 marks the end of a chain.
+
+The local runtime keeps each work in the work tree, with the ready works in the work queue.
+A work enters the work queue upon each wake of the work.
+The local runtime polls the queued works as Section~\ref{sec:arch-arbitration} describes.
+A work holds three marks: the spawned mark, the queued mark, and the ended mark.
+The spawned mark shows a running task, and the queued mark shows a wait for a poll.
+The ended mark shows a completed task.
+The registers of a work carry the work identifier plus the context of the task.
+
+\subsubsection{Built-In Work Identifiers}\label{sec:arch-builtin-works}
+
+Every local runtime holds three built-in works from the build of the local runtime.
+
+\begin{wdarchletters}
+\item The idle work holds work identifier 0 and stands at the root of the work tree.
+\item The initial work holds work identifier 1 and stands as a child of the idle work.
+\item The runtime work holds work identifier 2 and stands as a child of the idle work.
+\end{wdarchletters}
+
+The initial work drives the main task of the thread.
+The runtime work serves as the parent of every module.
+A local runtime with the three built-in works alone holds zero other works.
+
+\subsubsection{Module and Task Work Kinds}\label{sec:arch-module-works}
+
+Every work of a local runtime beside the built-in works takes the first or the second of these kinds.
+
+\begin{wdarchletters}
+\item A module work.
+\item A task work.
+\end{wdarchletters}
+
+A module work holds a module, and the runtime work serves as the parent of every module work.
+A task work holds a spawned task, and the spawning work serves as the parent of the task work.
+
+\subsubsection{Leaf and Parent Work Kinds}\label{sec:arch-leaf-works}
+
+Every work of a specific work tree takes the first or the second of these kinds.
+
+\begin{wdarchletters}
+\item A leaf work.
+\item A parent work.
+\end{wdarchletters}
+
+A leaf work holds zero child works, and a parent work holds child works.
+The collection of a local runtime removes leaf works alone.
+A parent work turns into a leaf work once the collection removes the last child of the parent work.
+
+\subsubsection{Work Relationships}\label{sec:arch-work-relationships}
+
+Figure~\ref{fig:arch-work-kinds} summarizes each work kind with the place of that kind in the work tree.
+
+\begin{spectable}{Work Kinds and Relationship to the Work Tree}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Work Kind} & \spechd{Work bond to the work tree} & \spechd{Reference}}\label{fig:arch-work-kinds}
+
+Idle & Stands at the root of the work tree, with work identifier 0.{} &\ref{sec:arch-builtin-works}\tabularnewline\cline{1-3}
+
+Initial & Drives the main task of the thread, with work identifier 1.{} &\ref{sec:arch-builtin-works}\tabularnewline\cline{1-3}
+
+Runtime & Serves as the parent of every module work, with work identifier 2.{} &\ref{sec:arch-builtin-works}\tabularnewline\cline{1-3}
+
+Module & Holds a module, as a child of the runtime work.{} &\ref{sec:arch-module-works}\tabularnewline\cline{1-3}
+
+Task & Holds a spawned task, as a child of the spawning work.{} &\ref{sec:arch-module-works}\tabularnewline\cline{1-3}
+
+Leaf & Holds zero child works as a module work or as a task work.{} &\ref{sec:arch-leaf-works}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsubsection{Work Tree Usage}\label{sec:arch-work-tree}
+
+The work tree holds a slot for each work, with 32 slots at the build of the tree.
+The tree adds a slot on demand for each spawn into a full tree.
+The tree links each work to the parent, the first child, the last child, and the siblings of the work.
+A removed work frees the slot of the work for another work.
+Each work of a local runtime stays on the thread of the local runtime.
+
+The work tree answers the parent of a work, and the tree answers a leaf work as a leaf.
+The tree answers if a work descends from another work through the chain of parents.
+A walk up the chain ends at the idle work, the work with zero parents.
+The removal of a leaf work cuts the links of the work to the siblings and to the parent.
+The removal of the idle work clears the whole tree.
+The spawn of a work adds the work as the last child of the parent work.
+The spawn of a task work names the running work as the parent.
+The spawn of a module work names the runtime work as the parent.
+At the end of the identifier range, each spawn completes with zero works.
+The tree keeps the identifier of each work from the spawn to the removal of the work.
+The local runtime reads the place of each work through that identifier alone.
+
+\subsection{Modules}\label{sec:arch-modules}
+
+A module holds a work, and the local runtime starts the work as a child of the runtime work.
+The local runtime starts a module once, upon the spawn of the module.
+The module starts before the context of the module work stands ready.
+
+A local runtime holds the modules of Figure~\ref{fig:arch-modules}.
+Each module links the built-in functions of the module to the guests of the local runtime.
+
+\begin{spectable}{Modules of a Local Runtime}{|L{100bp}|D{346.48bp}|}{\spechd{Module} & \spechd{Details}}\label{fig:arch-modules}
+
+Module of the eDMA & Serves the rings of every guest through the eDMA kind in the runtime settings.{} \tabularnewline\cline{1-2}
+
+Element Graph Module & Serves the element graphs of the local runtime, for a runtime with element graphs.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A caller hands a custom element graph interpreter to a local runtime through the build of that local runtime.
+That interpreter takes the seat of the default element graph module.
+An interpreter built with zero element builders offers the builders of the caller alone.
+
+\subsection{Images}\label{sec:arch-images}
+
+An image holds the PolyASM bytecode of a guest, with a port of 32 bits and a port of 64 bits for each body.
+A caller names the port for each command to instantiate.
+A run naming zero widths takes the port of the width of the central processor.
+An image of a fixed width runs at the width of that image.
+
+A run or a gateway keeps each instantiated port of an image in the store.
+Each open of a stored port reuses the compiled form of that port.
+A Machine of records takes the port of the width that the capabilities of the Machine name.
+
+The warm-up of an image steps through every work of the image in the stepping form.
+In the warm-up, each Machine reads the calls of each record.
+A device program compiles and loads within the warm-up and stays resident on the device.
+After the warm-up, each call of a work reaches the resident program of the device.
+
+\subsection{Devices}\label{sec:arch-devices}
+
+A device holds a PCIe function that the runtime reaches through the register map of the function.
+The runtime also reaches the device through the direct memory access of the device.
+A device names the bus address of the device on the PCIe bus.
+The register map of a device holds the base address plus the length of the mapped registers.
+Each access to the register map follows the alignment, the width, and the rules of the register.
+A register map views the registers of a device mapping and leaves the ownership with the mapping.
+The owner keeps the mapping for every use of the register map and of each copy of the register map.
+
+Polylogy grants each device to the runtime through the availability.
+The runtime holds zero fixed device addresses.
+Every device on a node enters the runtime through the availability.
+The runtime returns each device to Polylogy through the release of the holding entity.
+Polylogy then reports the device as available to the next holder.
+
+The direct memory access of a device reads and writes the buffers that the runtime attaches to the device.
+Section~\ref{sec:arch-memory} describes those buffers.
+The device answers the vendor identifier of the device together with the controls of the device.
+Section~\ref{sec:arch-privileged} lists the controls that act on a device.
+Each device of a node keeps the same form for every engine kind and for every eDMA kind.
+
+\section{Ring Models}\label{sec:arch-rings}
+
+The interface of the runtime rests on a paired submission ring and completion ring mechanism.
+A guest places requests into a submission ring.
+The eDMA places completions into the paired completion ring.
+Under the guest ring model of Section~\ref{sec:arch-guest-rings}, each submission ring pairs with a completion ring.
+Under the buffered ring model of Section~\ref{sec:arch-buffered-rings}, a ring carries chunks of a fixed size.
+
+Every ring of the runtime holds a head index, a tail index, and a capacity.
+The producer of a ring writes the tail index, and the consumer of the ring writes the head index.
+The capacity of a ring holds a power of two, and the mask of the ring holds the capacity minus 1 for each index.
+Each slot index of a ring comes from an index masked with the mask of the ring.
+Both indices of a ring start at zero.
+A ring of the runtime belongs to a single local runtime and serves the works of that local runtime.
+
+The guest ring model serves the requests that a guest places into the linear memory of the guest.
+The buffered ring model serves rings with entries of a fixed chunk size.
+A buffered ring serves as an upper ring or as a lower ring.
+
+\subsection{Guest Ring Model}\label{sec:arch-guest-rings}
+
+A guest ring holds the entries of a ring in the linear memory of the guest.
+The eDMA polls each guest ring from the side of the runtime.
+The descriptor of a guest ring holds the base address, the length of the entries, the head, and the tail.
+Each field of the descriptor holds the index width of the ring.
+The runtime maps the descriptor together with the entries into the address space of the runtime.
+The eDMA then reads each submission entry and writes each completion entry in place.
+
+The upper ring of a guest holds both rings of a pair.
+The guest serves as the producer of the submission ring and as the consumer of the completion ring.
+The lower ring of the eDMA serves as the consumer of the submission ring plus the producer of the completion ring.
+The completion ring of a pair uses the index width of the submission ring of that pair.
+A guest awaits each completion on the placing work of the request.
+The guest ring model keeps every request of a guest in the memory of the guest from submission to completion.
+
+\subsubsection{Ring Setup and Initialization}\label{sec:arch-ring-setup}
+
+These steps set up and initialize a ring pair for use.
+
+\begin{steps}
+\item The guest reserves linear memory for the entries of both rings of the pair.
+\item The guest picks the capacity of each ring as a power of two.
+\item The guest picks the capacity of the submission ring up to the capacity of the completion ring.
+\item The guest writes the base address and the length of each span into the descriptor of the ring.
+\item The guest sets both indices of each ring to zero.
+\item The runtime maps the memory of each descriptor into the address space of the runtime.
+\item The eDMA polls the submission ring of the pair.
+\end{steps}
+
+At the end of this process, the ring pair stands ready for requests.
+
+\subsubsection{Ring Usage}\label{sec:arch-ring-usage}
+
+The producer of entries on a ring uses the tail of the ring to find the next free slot.
+The producer advances the tail after placing an entry into that slot.
+The producer masks the tail with the mask of the ring, and the tail wraps to zero.
+The producer places entries into free slots up to the full ring condition of Section~\ref{sec:arch-full-ring}.
+
+The consumer of entries on a ring uses the head of the ring to find the slot of the next entry.
+The consumer advances the head after consuming that entry.
+The consumer masks the head with the mask of the ring, and the head wraps to zero.
+The consumer takes entries up to the drained ring condition of Section~\ref{sec:arch-drained-ring}.
+
+A guest with a full submission ring receives the submitted entry back from the ring.
+An entry stands submitted once the producer advances the tail beyond the slot of the entry.
+An entry stands consumed once the consumer advances the head beyond the slot of the entry.
+After consumption, the slot of the entry stands free for another entry.
+A change to a submitted entry before consumption produces results specific to the implementation.
+
+\subsubsection{Completion Ring Flow Control}\label{sec:arch-flow-control}
+
+The capacity of a submission ring stays at or under the capacity of the paired completion ring.
+Every submitted request thus finds a free slot in the completion ring.
+The eDMA posts the completion of each request into that slot.
+The eDMA continues the processing of every other ring pair through the whole exchange.
+
+\subsubsection{Drained Ring}\label{sec:arch-drained-ring}
+
+The ring holds zero entries when the head equals the tail.
+Figure~\ref{fig:arch-drained-ring} defines the drained ring condition.
+
+\def\wdarchdrained{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 177.00);
+  \draw[line width=0.72bp] (60.30, 2.60) rectangle (407.70, 176.30);
+  \foreach \i in {0, 1, 2, 3, 4} {%
+    \fill[specqueueshadow] (196.20, 24.20+\i*14.10) rectangle (299.70, 38.30+\i*14.10);
+    \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 21.50+\i*14.10) rectangle (297.00, 35.60+\i*14.10);
+  }
+  \fill[specqueueshadow] (196.20, 94.70) rectangle (299.70, 118.10);
+  \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 92.00) rectangle (297.00, 115.40);
+  \foreach \i in {0, 1, 2} {%
+    \fill[specqueueshadow] (196.20, 118.10+\i*14.10) rectangle (299.70, 132.20+\i*14.10);
+    \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 115.40+\i*14.10) rectangle (297.00, 129.50+\i*14.10);
+  }
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont}]
+    \foreach \i in {0, 1, 2, 3, 4} \node at (245.25, 31.40+\i*14.10) {free};
+    \node at (245.25, 106.00) {\dots};
+    \foreach \i in {0, 1, 2} \node at (245.25, 125.30+\i*14.10) {free};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont}]
+    \node at (76.50, 20.40) {Ring Base Address};
+    \node at (106.00, 74.40) {Head (Consumer)};
+    \node at (316.00, 71.70) {Tail (Producer)};
+  \end{scope}
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (160.00, 22.40) -- (191.70, 22.40);
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (160.00, 84.30) -- (191.70, 84.30);
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (331.00, 84.30) -- (298.80, 84.30);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Drained Ring Definition\label{fig:arch-drained-ring}}
+\wdarchdrained%
+\end{specdrawing}
+
+\subsubsection{Full Ring}\label{sec:arch-full-ring}
+
+The ring stands full when the head equals the tail plus 1, masked with the mask of the ring.
+A full ring holds a count of entries equal to the capacity of the ring minus 1 as the largest count.
+Figure~\ref{fig:arch-full-ring} defines the full ring condition.
+The producer takes the wrap of the ring into account in the full ring condition.
+The count of entries of a ring follows from the head and the tail.
+With the head at or under the tail, the count equals the tail minus the head.
+With the head over the tail, the count equals the capacity minus the distance from the tail to the head.
+The free slot of each ring keeps a full ring distinct from a drained ring.
+The producer reads the head index of the consumer, and the consumer reads the tail index of the producer.
+Each side of a ring thus writes a single index and reads the other index.
+Both sides reach the same ring with zero locks.
+
+\def\wdarchfull{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 177.00);
+  \draw[line width=0.72bp] (60.30, 2.60) rectangle (407.70, 176.30);
+  \foreach \i in {0, 1, 2, 3, 4} {%
+    \fill[specqueueshadow] (196.20, 24.20+\i*14.10) rectangle (299.70, 38.30+\i*14.10);
+    \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 21.50+\i*14.10) rectangle (297.00, 35.60+\i*14.10);
+  }
+  \fill[specqueueshadow] (196.20, 94.70) rectangle (299.70, 118.10);
+  \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 92.00) rectangle (297.00, 115.40);
+  \foreach \i in {0, 1, 2} {%
+    \fill[specqueueshadow] (196.20, 118.10+\i*14.10) rectangle (299.70, 132.20+\i*14.10);
+    \filldraw[fill=specqueue, draw=black, line width=0.72bp] (193.50, 115.40+\i*14.10) rectangle (297.00, 129.50+\i*14.10);
+  }
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont}]
+    \foreach \i/\t in {0/occupied, 1/occupied, 2/free, 3/occupied, 4/occupied} \node at (245.25, 31.40+\i*14.10) {\t};
+    \node at (245.25, 106.00) {\dots};
+    \foreach \i in {0, 1, 2} \node at (245.25, 125.30+\i*14.10) {occupied};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont}]
+    \node at (76.50, 20.40) {Ring Base Address};
+    \node at (106.00, 60.30) {Head (Consumer)};
+    \node at (316.00, 43.50) {Tail (Producer)};
+  \end{scope}
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (160.00, 22.40) -- (191.70, 22.40);
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (160.00, 70.20) -- (191.70, 70.20);
+  \draw[line width=1bp, -{Triangle[length=5bp, width=4bp]}] (331.00, 56.10) -- (298.80, 56.10);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Full Ring Definition\label{fig:arch-full-ring}}
+\wdarchfull%
+\end{specdrawing}
+
+\subsection{Buffered Ring Model}\label{sec:arch-buffered-rings}
+
+A buffered ring carries entries of a fixed chunk size for an upper ring or for a lower ring.
+A buffered ring holds a head index, a tail index, and a chunk array.
+The capacity of the chunk array gives the capacity of the ring.
+The indices of a buffered ring follow the rules of Section~\ref{sec:arch-ring-usage}.
+
+This section describes the chunks of a buffered ring, plus the arrays of the chunks.
+A chunk serves as a unit of data that a buffered ring carries from a producer to a consumer.
+A chunk holds a base address together with a length in bytes.
+Every chunk of an array holds the chunk size of the array.
+The chunk size of an array holds a power of two, and the capacity of the array holds a power of two too.
+The chunk size stays within the largest positive value of a signed machine word.
+Each chunk starts at an address aligned to the chunk size.
+Chunk N of a ring holds the entry at index N of the ring.
+A producer writes an entry into the chunk at the tail, and a consumer reads the chunk at the head.
+The runtime builds an array of chunks in a dense form or in a sparse form.
+Section~\ref{sec:arch-dense-arrays} describes the dense form.
+The sparse form follows in Section~\ref{sec:arch-sparse-arrays}.
+
+\subsubsection{Dense Chunk Arrays}\label{sec:arch-dense-arrays}
+
+A dense array holds every chunk of the array in a single contiguous allocation.
+The allocation holds the capacity times the chunk size in bytes, aligned to the chunk size.
+Chunk N starts at the byte offset of N times the chunk size.
+Figure~\ref{fig:arch-dense-array} shows the layout of a dense array.
+
+\def\wdarchdense{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Chunk 0};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Chunks 1 to (\textit{N}-1)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (137.63, 13.89) {(\textit{S}-1)};
+    \node at (166.48, 13.89) {\textit{S}};
+    \node at (405.59, 14.16) {(\textit{N}$\times$\textit{S}-1)};
+    \node at (148.29, 89.12) {Dense Array of \textit{N} Chunks of \textit{S} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Dense Chunk Array\label{fig:arch-dense-array}}
+\wdarchdense%
+\end{specdrawing}
+
+\subsubsection{Sparse Chunk Arrays}\label{sec:arch-sparse-arrays}
+
+A sparse array holds each chunk of the array in a separate allocation.
+Each allocation holds the chunk size in bytes, aligned to the chunk size.
+The sparse array raises the capacity to the next power of two, and the smallest capacity holds a single chunk.
+The sparse array raises the chunk size to the next power of two as well.
+The chunks of a sparse array stand at addresses that the allocator picks.
+A sparse array thus reaches each chunk through the base address of that chunk.
+A dense array reaches each chunk through the base address of the array plus the offset of the chunk.
+Both forms answer the same chunk for the same index, and a buffered ring reads either form alike.
+The dense form keeps every chunk within a single span of memory.
+The sparse form lets each chunk hold a separate span of memory.
+The runtime releases the allocations of an array with the array.
+A dense array releases the single allocation, and a sparse array releases each allocation.
+Each release names the same size and the same alignment as the matching allocation.
+A buffered ring answers the capacity of the array as the capacity of the ring.
+The chunk at an index answers the base address together with the length of the chunk.
+
+\subsection{Ring Attributes}\label{sec:arch-ring-attributes}
+
+This section describes the attributes that every ring of the runtime carries.
+The ring capacity names the count of slots in the ring.
+The capacity of a ring holds a power of two, and the mask of the ring holds the capacity minus 1 for each index.
+A ring holds entries up to a count of the capacity minus 1, and a slot of each ring stays free.
+The kernel ring interface of the ring kind holds 1,024 entries by default.
+The Ring Capacity setting of Figure~\ref{fig:arch-settings} names another count for the kernel ring interface.
+
+Each local runtime serves the rings of the guests of the thread of the local runtime.
+The eDMA module of a local runtime serves every ring of that local runtime.
+A guest spreads the rings of the guest across the works of the guest.
+The guest coordinates the requests of those works through the completions of the rings.
+Every work of a guest reaches the same services of the node through the rings of that work.
+
+The index of a ring follows the width of the ring, and the width names the largest capacity of the ring.
+The entry of a submission ring carries the request of the guest.
+The entry of a completion ring carries the answer of the eDMA to that request.
+The completion of each request wakes the work of the request.
+Section~\ref{ch:data-structures} defines the layout of each entry.
+The rings of a guest stand in the linear memory of the guest for the whole life of the guest.
+
+\section{Request Processing}\label{sec:arch-processing}
+
+This section describes the request issue and completion mechanism.
+It also describes how a guest builds requests and how the runtime processes each completion.
+A guest submits requests once the ring pair of Section~\ref{sec:arch-ring-setup} stands ready.
+
+Every request completes with a result or with an error.
+An error names an error kind with a single matching error code of the kernel.
+The error kind holds an 8-bit value.
+Section~\ref{ch:error-reporting-and-recovery} defines the error kinds.
+
+The eDMA of a local runtime receives each request from the submission ring.
+The eDMA hands the request to the built-in module of the operation set of the request.
+That module reaches the node through the eDMA kind in the runtime settings.
+The module writes the result or the error of the node into the completion.
+The eDMA then posts the completion and wakes the work of the request.
+The work reads the completion and returns to the task of the work.
+Each section below describes a single rule of that processing.
+
+\subsection{Request Ordering Requirements}\label{sec:arch-ordering}
+
+The eDMA processes each request as a separate entity, beside every other request.
+That rule holds for the requests of the same ring and for the requests of other rings.
+For example, the eDMA holds zero ordering duties for two requests on the same file.
+To order two requests, a guest awaits the completion of the first request.
+The guest then submits the second request.
+
+\subsection{Linked Modules}\label{sec:arch-linked}
+
+Each link joins the built-in module of an operation set to an eDMA kind.
+Each eDMA kind offers a link set, with a single link for each built-in module of the eDMA kind.
+A link stays active from the link of a module to the release of the link.
+
+A link carries two options.
+
+\begin{wdarchbullets}
+\item The forced blocking option: the eDMA blocks on the task of the target module.
+\item The single poll option: the eDMA polls the task once and spawns the task as a work after the poll.
+\end{wdarchbullets}
+
+The single poll option applies to a movable task.
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+The definition of atomic operations belongs to each operation set.
+Each operation set section of this specification defines the atomic operations of that set.
+
+\subsection{Work Arbitration}\label{sec:arch-arbitration}
+
+After a guest submits a request, the eDMA moves the request into a work of the local runtime.
+A request stands in processing when the eDMA reaches the node for that request, as in these examples.
+
+\begin{wdarchbullets}
+\item A file of the node serves a read request.
+\item A file of the node serves a write request.
+\item A socket of the node serves a request to send data or to receive data.
+\item A process of the node serves a signal request.
+\end{wdarchbullets}
+
+A request completes when the eDMA posts the completion of the request to the completion ring.
+Upon completion, every change that the request made to the node stands visible to every request after it.
+
+The local runtime holds a work queue of the works ready for a poll.
+Arbitration names the method that picks the next work for the local runtime to poll.
+Every local runtime supports the rotating arbitration method for works.
+
+Each pass of a local runtime takes the count of queued works and polls each queued work once.
+The pass polls the works in queue order.
+With two or more queued works, the local runtime polls each work and moves on.
+With a single queued work, the local runtime blocks on that work.
+In this arbitration mechanism, every queued work holds equal priority.
+
+After the polls of a pass, the local runtime collects each ended leaf work.
+The local runtime wakes the parent of each collected work and removes the collected work from the work tree.
+A leaf work with an open end returns to the collection queue for the next pass.
+The initial work stays in the work tree through every collection.
+
+\def\wdarcharbitration{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85, \y) rectangle (222.96, \y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x, \y) -- (\x, \y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (93.29, 16.83) {eDMA};
+    \node at (95.49, 48.50) {Work};
+    \node at (95.49, 80.18) {Work};
+    \node at (95.49, 111.85) {Work};
+  \end{scope}
+  \node[specnode] (ra) at (334.66, 61.00) {RA};
+  \draw[specarb] (222.96, 13.60) -- (312.00, 45.80);
+  \draw[specarb] (222.96, 44.28) -- (307.80, 55.40);
+  \draw[specarb] (222.96, 75.96) -- (307.80, 66.00);
+  \draw[specarb] (222.96, 107.63) -- (311.60, 75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20, 12.80).. controls (262.50, 14.00) and (252.00, 72.00).. (281.40, 107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Rotating Work Arbitration\label{fig:arch-arbitration}}
+\wdarcharbitration%
+\end{specdrawing}
+
+Figure~\ref{fig:arch-arbitration} shows the eDMA module work with three guest works under rotating arbitration.
+
+\subsection{Pending Requests}\label{sec:arch-pending}
+
+A request stands pending under these two conditions.
+
+\begin{wdarchbullets}
+\item The guest submitted the request to the eDMA\@.
+\item The guest holds zero completions for the request.
+\end{wdarchbullets}
+
+A submitted request ends the pending span upon each of these events.
+
+\begin{wdarchbullets}
+\item The guest receives the completion of the request.
+\item The caller ends the submitting work of the request.
+\item The local runtime of the request ends.
+\end{wdarchbullets}
+
+A pending request holds the slot of the request in the submission ring up to the consumption of the entry.
+The request then holds the processing work of the eDMA until the completion.
+The placing work of a pending request waits on the completion and receives zero polls before the wake.
+The guest keeps the buffers of a pending request in place until the completion.
+A change to a buffer of a pending request produces results specific to the implementation.
+The pending requests of a ring pair stay at a count of the capacity of the submission ring minus 1 or under.
+
+A guest holds two or more ring pairs for more pending requests.
+Each ring pair of a guest follows the rules of this section.
+
+\section{Runtime Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a local runtime and a gateway.
+Every command initializes a local runtime on each thread that drives a guest.
+A gateway initializes a local runtime as well, and then the gateway starts the watcher of the gateway.
+The local runtime initialization reads the runtime settings and builds the works and the modules of the thread.
+The gateway initialization opens each module of the watched directory and registers the route of each module.
+
+Each initialization follows a fixed order of steps.
+The caller hands the settings first, and the runtime builds the store plus the file store next.
+The local runtime of each thread follows, with the built-in works plus the modules of the thread.
+The engine of the guest opens the module of the guest after the local runtime stands ready.
+For a Polytime engine, the composition of Polytime and the warm-up of the image follow the open of the image.
+The gateway adds the watcher and the registration of each route at the end.
+Section~\ref{sec:arch-local-initialization} describes the steps of a local runtime.
+The steps of a gateway follow in Section~\ref{sec:arch-gateway-initialization}.
+
+\subsection{Local Runtime Initialization}\label{sec:arch-local-initialization}
+
+Upon the start of a command, the runtime takes these steps on each thread of the command.
+
+\begin{steps}
+\item The caller hands the command line and the environment to the runtime through a single structure.
+\item The runtime parses that structure into the runtime settings plus the settings of the file store.
+\item The runtime builds the file store from the settings of the file store.
+\item For each thread of the command, the runtime builds a local runtime from the runtime settings.
+
+\begin{steps}
+\item The local runtime creates the work tree with the idle work, the initial work, and the runtime work.
+\item The local runtime spawns the eDMA module of the named eDMA kind as a child of the runtime work.
+\item The local runtime installs the tracing destination of the process, once per process.
+\item For a runtime with element graphs, the local runtime spawns the element graph module.
+\end{steps}
+\item The engine opens the module of the guest and links the built-in functions into the module.
+\item For a Polytime engine, the engine composes a Runtime of Polytime with the Machines of the availability.
+\item For a Machine that lowers complete records, the warm-up steps through every work of the image once.
+\item The local runtime enters the initial work and drives the main task of the thread to the end.
+\end{steps}
+
+After these steps, the local runtime stands ready to serve the requests of every guest of the thread.
+
+\subsection{Gateway Initialization}\label{sec:arch-gateway-initialization}
+
+The caller names the watched directory of the gateway.
+First, the gateway builds a local runtime, as Section~\ref{sec:arch-local-initialization} describes.
+Next, the gateway starts the watcher of the directory on a separate thread.
+The watcher reports each module file of the directory, and then each module file created in the directory.
+The gateway opens each reported module file and registers the route of each module.
+Figure~\ref{fig:arch-route-flow} shows the registration of a route for a module file.
+
+\def\wdarchflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {ROUTE REGISTERED};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Open Module};
+    \node at (222.47, 35.85) {Work Table};
+    \node at (222.47, 64.72) {Read Handler Work};
+    \node at (222.47, 85.10) {Route Declared};
+    \node at (222.47, 145.86) {Initial Replayed Request};
+    \node at (222.47, 165.44) {Response};
+    \node at (222.47, 213.66) {Final Replayed Request};
+    \node at (222.47, 233.96) {Response};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Handler work and};
+    \node at (45.89, 102.97) {route returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (85.18, 270.61) {GATEWAY};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {ENGINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If requests recorded};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Route Registration Flow\label{fig:arch-route-flow}}
+\wdarchflow%
+\end{specdrawing}
+
+The gateway initialization steps after the watcher starts follow below.
+
+\begin{steps}
+\item The watcher reports each module file of the watched directory and each created module file.
+\item The gateway names the engine kind from the extension of the module file.
+\item The engine opens the module and answers the work table of the module.
+\item The gateway registers the route that the handler work of the module declares.
+\item For a deployment, the gateway replays the recorded requests of the deployment through the listener.
+\item The gateway serves each request of the route through the handler work.
+\end{steps}
+
+After these steps, the route serves requests until the module file exits the watched directory.
+The gateway listens on a single address for every route of the gateway.
+Each request names a route, and the router of the gateway hands the request to the handler work of that route.
+The handler work answers the request, and the gateway sends the answer to the caller of the request.
+A handler work of a PolyASM image reaches the Machines of the node through the offload of Polytime.
+The handler work thus serves the same image on every node.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes shutdown processing at the end of a work, a local runtime, and a command.
+The runtime holds three shutdown processing mechanisms.
+The work shutdown ends a work, as Section~\ref{sec:arch-work-shutdown} describes.
+The local runtime shutdown clears a work tree, as Section~\ref{sec:arch-runtime-shutdown} describes.
+The command shutdown ends a process, as Section~\ref{sec:arch-command-shutdown} describes.
+Figure~\ref{fig:arch-shutdown} describes the events of shutdown processing, with the acting entity of each event.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{100bp}|C{70bp}|D{200.88bp}|C{54bp}|}{\spechd{Event} & \spechd{Entity} & \spechd{Action} & \spechd{Reference}}\label{fig:arch-shutdown}
+
+Work end & Local runtime & The collection removes the work and wakes the parent of the work.{} &\ref{sec:arch-work-shutdown}\tabularnewline\cline{1-4}
+
+Runtime drop & Local runtime & The local runtime clears the work tree and ends every work.{} &\ref{sec:arch-runtime-shutdown}\tabularnewline\cline{1-4}
+
+Main task error & Local runtime & The runtime records the error through tracing and halts the process.{} &\ref{sec:arch-command-shutdown}\tabularnewline\cline{1-4}
+
+Command error & Runtime & The runtime records the error through tracing and exits with code 101.{} &\ref{sec:arch-command-shutdown}\tabularnewline\cline{1-4}
+
+Guest panic & Core layer & The panic handler catches the unwinding, and the process returns code 101.{} &\ref{sec:arch-command-shutdown}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Work Shutdown}\label{sec:arch-work-shutdown}
+
+A work ends when the task of the work completes or when a caller ends the work.
+The local runtime queues each ending work for collection.
+The collection asks each queued leaf work to end.
+Upon a completed end, the collection wakes the parent of the work and removes the work.
+The collection queues the woken parent, and the parent then observes the end of the child.
+A leaf work with an open end stays in the collection queue for the next pass.
+
+\subsection{Local Runtime Shutdown}\label{sec:arch-runtime-shutdown}
+
+The drop of a local runtime enters the local runtime and clears the work tree.
+The clear removes every work of the tree, from the idle work down.
+The eDMA module and the element graph module end with the work tree.
+Each guest of the local runtime ends with the serving module of the guest.
+
+\subsection{Command Shutdown}\label{sec:arch-command-shutdown}
+
+A command ends once the main task of the command completes.
+If the main task of a local runtime completes with an error, then the runtime records the error.
+The runtime records that error through tracing and halts the process.
+If a command completes with an error, then the runtime records the error through tracing.
+The runtime then exits the process with code 101 as the exit code.
+A panic within a guest work reaches the panic handler of the core layer, and the process returns code 101 to the caller.
+
+The exit code 101 matches the code of a panic of the language of the guest.
+A caller reads the code of the process to learn the end of the command.
+Code 0 marks a command with a result.
+The tracing record of each error carries the message of the error.
+The release of each device and each memory mapping follows the end of the holding entity.
+Polylogy then reports each released device as available to the next holder.
+The store keeps each instantiated port of an image for the next command.
+The file store keeps each written file for the next command as well.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the Runtime Level Reset, the Work Level Reset, and the Route Level Reset.
+A reset returns an entity of the runtime to the form that the build of the entity gives.
+The Runtime Level Reset acts on a local runtime and on every work of that local runtime.
+The Work Level Reset acts on a single work and on the registers of that work.
+The Route Level Reset acts on a single route of a gateway.
+
+A reset of a larger entity covers the resets of the entities within it.
+A Runtime Level Reset thus ends every work of the local runtime, as a Work Level Reset of each work does.
+A Route Level Reset keeps the local runtime of the gateway, the listener, and every other route.
+A Work Level Reset keeps the other works of the local runtime.
+Each reset keeps the runtime settings, the store, and the file store of the command.
+The rings of a guest end with the works of the guest.
+The guest creates other rings after the reset, as Section~\ref{sec:arch-ring-setup} describes.
+
+\subsection{Runtime Level Reset}\label{sec:arch-runtime-reset}
+
+The drop of a local runtime with the build of another local runtime starts a Runtime Level Reset.
+A Runtime Level Reset consists of these actions.
+
+\begin{wdarchbullets}
+\item The local runtime clears the work tree and ends every work.
+\item The thread builds another local runtime from the same runtime settings.
+\item The local runtime spawns another eDMA module and another element graph module.
+\end{wdarchbullets}
+
+\subsection{Work Level Reset}\label{sec:arch-work-reset}
+
+The end of a work by a caller starts a Work Level Reset.
+A Work Level Reset consists of these actions.
+
+\begin{wdarchbullets}
+\item The local runtime wakes the work and marks the registers of the work.
+\item The local runtime queues the work for collection.
+\item The collection ends the work once the work completes the end.
+\item The collection wakes the parent of the work and removes the work from the work tree.
+\end{wdarchbullets}
+
+The registers of a work return to the reset values of the registers upon the reset of the work.
+
+\subsection{Route Level Reset}\label{sec:arch-route-reset}
+
+A Route Level Reset starts with the removal of a module file from the watched directory.
+The reset ends with the creation of a module file at the same path.
+A Route Level Reset consists of these actions.
+
+\begin{wdarchbullets}
+\item The watcher reports the removal, and the gateway releases the handler under the path of the file.
+\item The watcher reports the creation, and the engine opens the created module file.
+\item The gateway registers the handler of the created module under the same path.
+\end{wdarchbullets}
+
+The gateway keys each handler by the path of the module file.
+From the removal to the creation, the path holds zero handlers.
+The watcher reports two events: the creation of a file and the removal of a file.
+The gateway acts on those two events alone.
+The watcher reports zero events for the writes into a module file in place.
+
+A caller thus replaces a module through a removal of the file and a creation of the file.
+The router of the gateway hands each request of a route to the handler of that route.
+The requests of the other routes of the gateway proceed through each Route Level Reset.
+
+\section{Memory Model}\label{sec:arch-memory}
+
+This section describes the memory model of the core layer.
+The core layer maps files, device registers, and memory into the address space of the runtime.
+A memory mapping names the size of the span together with the paging of the span.
+A memory mapping reports the physical address of the span for the direct memory access of a device.
+
+A caller builds each memory mapping with these options.
+
+\begin{wdarchbullets}
+\item The address of the span.
+\item The capacity of the span in bytes.
+\item A file or a file descriptor for the backing of the span.
+\item A lock of the span into memory.
+\item The paging of the span, from Figure~\ref{fig:arch-paging}.
+\item A population of the span at the build of the mapping.
+\item A private mapping or a shared mapping.
+\item A read access or a write access.
+\end{wdarchbullets}
+
+\begin{spectable}{Memory Mapping Paging Values}{|C{80bp}|D{366.48bp}|}{\spechd{Page Size} & \spechd{Description}}\label{fig:arch-paging}
+
+Default & Maps the span with the default page size of the kernel.{} \tabularnewline\cline{1-2}
+
+65,536 & Maps the span with pages of $2^{16}$ bytes.{} \tabularnewline\cline{1-2}
+
+524,288 & Maps the span with pages of $2^{19}$ bytes.{} \tabularnewline\cline{1-2}
+
+1,048,576 & Maps the span with pages of $2^{20}$ bytes.{} \tabularnewline\cline{1-2}
+
+2,097,152 & Maps the span with pages of $2^{21}$ bytes.{} \tabularnewline\cline{1-2}
+
+8,388,608 & Maps the span with pages of $2^{23}$ bytes.{} \tabularnewline\cline{1-2}
+
+16,777,216 & Maps the span with pages of $2^{24}$ bytes.{} \tabularnewline\cline{1-2}
+
+33,554,432 & Maps the span with pages of $2^{25}$ bytes.{} \tabularnewline\cline{1-2}
+
+268,435,456 & Maps the span with pages of $2^{28}$ bytes.{} \tabularnewline\cline{1-2}
+
+536,870,912 & Maps the span with pages of $2^{29}$ bytes.{} \tabularnewline\cline{1-2}
+
+1,073,741,824 & Maps the span with pages of $2^{30}$ bytes.{} \tabularnewline\cline{1-2}
+
+2,147,483,648 & Maps the span with pages of $2^{31}$ bytes.{} \tabularnewline\cline{1-2}
+
+17,179,869,184 & Maps the span with pages of $2^{34}$ bytes.{} \tabularnewline\cline{1-2}
+
+Large & Maps the span with pages of the default large page size of the kernel.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A direct memory access buffer holds a memory mapping for a device to read and write.
+The runtime attaches each buffer to the device before the first transfer of the device.
+The device reaches the buffer through the reported physical address of the memory mapping.
+The total capacity of the attached buffers stays within the address range of the runtime.
+
+\section{Tracing}\label{sec:arch-tracing}
+
+The tracing of the runtime records the events and the spans of the runtime.
+Every component of the runtime reaches tracing through a single surface of the core layer.
+Zero components outside the core layer link a tracing library.
+With tracing turned on, the surface forwards each event to the tracing library as written.
+With tracing turned off, each event stays in place at zero cost.
+A turned off event names the arguments of the event, and those values stay unevaluated.
+
+A command installs the destination of the records once per process.
+Every output of a command to the standard output or to the standard error goes through tracing.
+A span records the entry into a function together with the named fields of the function.
+The arguments of a function reach the span through the named fields alone.
+Each record carries a level, and the levels run from the trace level to the error level.
+The destination of the records keeps the records at the level of the destination or at a higher level.
+
+\section{Privileged Actions}\label{sec:arch-privileged}
+
+A privileged action reaches the node beyond the rings of a guest.
+Examples of privileged actions include these actions.
+
+\begin{wdarchbullets}
+\item The grant of a device through the availability of Polylogy.
+\item The binding of a device to a driver.
+\item The activation of memory space access and of input and output space access on a device.
+\item The activation of the bus mastering of a device.
+\item The activation of the interrupts of a device and of the error signal of the device.
+\item The activation of the response of a device to parity errors.
+\item The attachment of a direct memory access buffer to a device.
+\item The mapping of the registers of a device into the address space of the runtime.
+\end{wdarchbullets}
+
+Polylogy holds the single path for every privileged action on a device.
+
+\section{Image Replacement Process}\label{sec:arch-image-replacement}
+
+These steps add an image to a gateway.
+
+\begin{steps}
+\item The caller creates the image file in the watched directory of the gateway.
+\item The watcher reports a creation event for the path of the file.
+\item The gateway names the engine kind from the extension of the file.
+\item The engine opens the module, and the gateway registers the handler work under the path of the file.
+\item The gateway serves each following request of the route through the registered handler.
+\end{steps}
+
+These steps remove an image from a gateway.
+
+\begin{steps}
+\item The caller removes the image file from the watched directory.
+\item The watcher reports a removal event for the path of the file.
+\item The gateway releases the handler of the path.
+\end{steps}
+
+A caller replaces an image of a gateway through the removal steps, followed by the adding steps.
+The route of the image serves zero requests from the removal to the registration of the created image.
+
+These steps change a deployment in a gateway with a file store root.
+
+\begin{steps}
+\item The caller publishes a deployment record into the record table of the file store with a single rename.
+\item The watcher of the record directory reports a change, and the gateway reads the record table.
+\item The gateway deploys each added record and each changed record and releases each removed record.
+\item For each deployed record, the gateway opens the module of the record from the objects of the file store.
+\item The gateway registers the route that the handler work of the module declares.
+\item The gateway replays the request envelopes that the guests of the deployment recorded.
+\end{steps}
+
+The deployment thus warms up with zero manual requests.
+Upon the end of these steps, the deployment serves every request of the route.

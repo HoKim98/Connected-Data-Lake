@@ -1002,8 +1002,9 @@ where
     #[inline]
     fn append_headers(&mut self, use_content_length: bool) {
         // format the numeric values
+        let content_length = self.0.content_length;
         let buf = &mut self.0.buf_u64;
-        let length = self.0.spec.content_length.format_into(buf).as_bytes();
+        let length = content_length.format_into(buf).as_bytes();
 
         // header: content-length
         if use_content_length {

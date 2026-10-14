@@ -1,2 +1,1240 @@
-\chapter{Lease Operation Set}
-\label{ch:lease-operation-set}
+\chapter{Lease Operation Set}\label{ch:lease-operation-set}
+A holder submits each lease operation to the ledger of a node.
+Figure~\ref{fig:los-operations} lists the lease operations for every node kind.
+The following sections define each lease operation.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+The device record of each leased device follows the device class of that device.
+Each device class specification defines the attributes of that record.
+A holder submits lease operations once the ledger directory of the node holds the class record.
+Section~\ref{sec:pa-ledger-setup} describes the setup of the ledger directory.
+
+The lease request record of Section~\ref{sec:pds-request} carries the fields common to all lease operations.
+The lease record of Section~\ref{sec:pds-lease} carries the fields common to every answer of a lease.
+This section defines the parameters and the answer of each lease operation.
+
+Each operation of Section~\ref{sec:los-common} holds the ledger lock for the span of that operation.
+For example, a Renew operation awaits the ledger lock during a grant on the same machine.
+Each operation of Section~\ref{sec:los-report} reads the ledger with zero waits on the ledger lock.
+For example, a grant that holds the ledger lock delays zero Lease List operations.
+
+\newenvironment{lositems}{\itemize}{\enditemize}%
+\newenvironment{losletters}{\enumerate}{\endenumerate}%
+\newenvironment{lossteps}{\steps}{\endsteps}%
+\newcommand{\losnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:los-operations} defines all lease operations.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Lease Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\losnote{1} & \spechd{Data Transfer}\losnote{2} & \spechd{Inputs}\losnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\losnote{4}}
+\multicolumn{6}{|c|}{\textbf{Common Operations}\label{fig:los-operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Lease Report & Lease: takes a lease on the placed devices. &\ref{sec:los-lease}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Lease Record & Renew: restarts the lifetime of a lease. &\ref{sec:los-renew}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Release Report & Release: returns the devices of a lease. &\ref{sec:los-release}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Release Reports & Reclaim: returns each expired lease of an ended holder. &\ref{sec:los-reclaim}\tabularnewline\cline{1-6}
+
+Library & 11b & 3 & Lease Report & Record: records a lease on cluster devices. &\ref{sec:los-record}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Report Operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Record List & Lease List: answers every lease on file. &\ref{sec:los-list}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Class Records & Classes: answers every class record on file. &\ref{sec:los-classes}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Standing List & Class Standing: the standing of each class function. &\ref{sec:los-standing}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Held Devices & Grant: a grant over the leases of the placed machines. &\ref{ch:namespace-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Availability Report & Availability: the holders of each function. &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Running Machine & Virtual Machine Start: a guest over a lease. &\ref{ch:control-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Lease Record & Virtual Machine Stop: the stop of that guest. &\ref{ch:control-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the node.
+10b names a transfer from the node to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item Section~\ref{sec:los-common} holds the common lease operations.
+Section~\ref{sec:los-report} holds the report operations.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+A holder places each lease of a device class through the ledger lock of the placed machine.
+If a grant of a class holds the ledger lock, then a Lease operation for that class awaits the lock.
+The Lease operations of that class follow the lock order.
+Each Lease operation then reads the free devices after the grant ahead of that operation.
+
+Figure~\ref{fig:los-groups} shows the three groups of lease operations.
+Grant operations take leases: the Lease operation and the Record operation.
+Lifetime operations restart and end leases: the Renew, Release, and Reclaim operations.
+Report operations read the ledger.
+The Lease List operation reads the lease records.
+The two class operations read the class records.
+
+\def\losdrawgroups{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Lease Operation};
+    \node at (81.90,86.05) {Grant Operations};
+    \node at (221.80,86.05) {Lifetime Operations};
+    \node at (371.20,86.05) {Report Operations};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Lease Operation Groups\label{fig:los-groups}}
+\losdrawgroups%
+\end{specdrawing}
+
+A grant operation writes a lease record into the ledger.
+A lifetime operation rewrites a lease record or removes that record.
+A report operation reads the lease records and the class records and writes zero records.
+
+\section{Common Lease Operations}\label{sec:los-common}
+This section describes the lease operations common to local nodes and peer nodes.
+
+The ledger of a machine owns every lease of that machine.
+Each operation of this section takes the ledger lock of the node ahead of the first read of a lease record.
+The operation then drops that lock ahead of the answer.
+The ledger lock takes the form of an exclusive file lock on the lock file of the runtime directory.
+Section~\ref{sec:pa-ledger-usage} describes the use of that lock.
+
+The ledger writes each lease record whole: a staging record first, a rename second.
+A lease record reaches the ledger ahead of the first hardware change of a grant.
+The ledger names the record file of a lease by the lease identifier.
+Section~\ref{sec:pds-clr} defines the lease record.
+Section~\ref{sec:pds-lease-id} defines the lease identifier.
+
+Each hardware change of a lease operation runs as a control action through the control path of the node.
+The answer of the operation lists each control action with the reading of that action.
+Section~\ref{ch:control-operation-set} defines each control action with the outcome entry of that action.
+
+\subsection{Lease operation}\label{sec:los-lease}
+The Lease operation takes a lease for a holder in any of the following ways:
+
+\begin{lositems}
+\item A lease on the placed devices of this machine.
+\item A lease on the free devices of a class of this machine, in an order of the ledger.
+\item A lease on the placed devices of a peer machine, through the gateway of that peer.
+\end{lositems}
+
+The Lease operation uses three parameters: the Lease Request, the Scope, and the Calibration.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-lease-par} defines the parameters.
+
+\begin{spectable}{Lease \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:los-lease-par}
+
+1 & \textbf{Lease Request:} this parameter specifies the lease request record of the lease.
+Figure~\ref{fig:pds-req} defines that record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scope:} this parameter specifies the reach of the placement of the lease.
+\begin{specsubvalues}[Definition][70bp]
+Local & The placement takes the devices of this machine alone.
+\tabularnewline\cline{1-2}
+Cluster & The placement takes the devices of every machine of the namespace.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this parameter takes the Scope setting of the node.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} this parameter specifies the calibration of the placement, if present.
+A request with zero text for this parameter takes the calibration of the node.
+Section~\ref{ch:placement-operation-set} defines the calibration.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Forms field of the demand names the form of the lease.
+The lease records the first form of that list.
+A list with zero forms records the Physical form.
+Figure~\ref{fig:los-forms} defines each form with the mode of that form.
+
+\begin{specvalues}{Lease \textendash{} Form Encoding}[Definition][70bp]\label{fig:los-forms}
+Physical & The module of the class drives each device, in the Module mode.
+\tabularnewline\cline{1-2}
+Virtual & The pass-through driver holds each device for a guest, in the Pass-Through mode.
+\tabularnewline\cline{1-2}
+Container & A container takes each device through the class module, in the Module mode.
+\tabularnewline\cline{1-2}
+All Others & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Mode field of the demand picks the bring-up of each device.
+Section~\ref{sec:los-bringup} describes the bring-up of each mode.
+
+\subsubsection{Grant Count requirements}\label{sec:los-count}
+This section describes the procedure for picking the count of devices of a lease.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the Request value of the demand, or a single device for a Request value of zero.
+\item The ledger divides the Footprint Bytes value by the Device Bytes field, rounding the quotient up.
+\item The fewest count takes the larger of these two values.
+\item The largest count takes the Limit value, raised to the fewest count.
+A demand with zero text for the Limit field sets the largest count to the fewest count.
+\item Next, the ledger lowers the largest count to the count of free devices of the class.
+\item Last, the grant count takes the highest count from the fewest count up to the largest count.
+A demand with listed counts takes the highest listed count within that range.
+\end{lossteps}
+
+At the end of this procedure, the lease holds the grant count of devices.
+If that range holds zero counts, then the operation ends with the Count Range Outside the Free Devices status.
+The message of that status names the free devices, the request, the limit, and the listed counts.
+
+For example, a request of two devices with a limit of four takes four of four free devices.
+With three free devices, the same demand takes three devices.
+With a listed count of two and of four, that demand takes two of three free devices.
+Section~\ref{sec:pa-lease-size} describes the size of a lease.
+
+\subsubsection{Lease requirements}\label{sec:los-lease-reqs}
+This section describes the procedure for taking a lease on the devices of this machine.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the ledger lock.
+\item If the request carries a class record, then the ledger writes that record into the class directory.
+That record replaces the record on file with the same class name.
+\item The ledger reclaims each expired lease of an ended holder, as Section~\ref{sec:los-reclaim-reqs} describes.
+\item The ledger reads the class record of the Class field of the demand.
+\item Next, the ledger reads the standing of each function of the class, as Section~\ref{sec:los-standing-reqs} describes.
+The functions with the Free standing or the Serving standing form the free devices.
+\item Each free device under the Outside Vertices field of the demand leaves the free devices.
+That field names a device by the PCIe address or by the vertex identifier.
+\item If the request carries a placement, then the ledger orders the placed devices first, in ring order.
+\item The ledger picks the grant count of Section~\ref{sec:los-count}.
+The ledger grants the first free devices of that count.
+\item The ledger draws a lease identifier and writes the lease record ahead of any hardware change.
+\item The ledger takes each external lock of the class.
+\item Next, the ledger brings each device up in the mode of the demand, as Section~\ref{sec:los-bringup} describes.
+\item For each device, the ledger reads the device record, with the memory windows of the device.
+\item Last, the ledger rewrites the lease record, drops the external locks, and drops the ledger lock.
+\end{lossteps}
+
+At the end of this procedure, each granted device takes the form of the lease.
+The Granted field and the Renewed field of the lease record both hold the clock reading of the grant.
+The Lifetime field holds the lifetime of the request, or the Lease Lifetime setting of the node.
+Figure~\ref{fig:pds-ctl} defines that setting.
+
+Each leased device entry holds the Return Binding of the device, from the reading ahead of the grant.
+The Ordinal field follows the ring order of the placement, then the PCIe address order.
+The device record holds the record attributes of the class, from the management device of the function.
+The window list holds the memory windows of the first six base address registers of the function.
+Section~\ref{sec:pds-ldl} defines the leased device entry.
+
+A lock of another owner drops each external lock of the grant.
+That lock ends the operation with the External Lock Held status.
+Next, the ledger removes the lease record ahead of any hardware change.
+A directory lock with the Lock Owner setting in the owner file stays with the outer holder of that lock.
+Section~\ref{sec:pds-module-record} defines the external lock records of a class.
+
+\subsubsection{Bring-Up requirements}\label{sec:los-bringup}
+This section describes the procedure for bringing up the devices of a lease in the Module mode.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item A class record with zero modules ends the operation with the Module Record Error status.
+\item The ledger reads the module of the class as resident or as outside the kernel.
+\item For a resident module, the ledger reads the parameter of the Own Parameter field.
+A resident module with zero such parameters ends the operation with the Module of Another Build status.
+\item For each device outside the Serving standing, the ledger runs an Unbind action.
+Next, the ledger clears the driver override of that device through a Driver Override action.
+\item If the module sits outside the kernel, then the ledger also resets every device of the fourth step.
+\item If the module sits outside the kernel, then the ledger loads the module file of the module record.
+The ledger then sets the Module Loaded field and rewrites the lease record.
+\item Next, the ledger binds every device of the fourth step to the module through a Bind action.
+\item Last, the ledger awaits a management device for every device of the fourth step.
+That wait applies to a class with a management class.
+\end{lossteps}
+
+At the end of this procedure, the module of the class drives each device of the lease.
+A device of the Serving standing keeps the binding to the module.
+A module record with zero module files ends the load with the Module File Error status.
+
+The wait for a management device polls the management class on each Readiness Poll interval.
+The Ready Wait field of the class record bounds the wait.
+A class record with zero text for that field takes the Readiness Bound setting.
+A device with zero management devices at the end of the wait ends the operation with the Readiness Wait status.
+
+For a lease in the Pass-Through mode, the ledger takes the following steps for each device:
+
+\begin{lossteps}
+\item The ledger reads the translation group of the device.
+A group with a second member function ends the operation with the Shared Translation Group status.
+\item If the pass-through driver sits outside the kernel, then the ledger loads the pass-through module by name.
+\item For a device under another driver, the ledger runs an Unbind action on the device.
+\begin{lossteps}
+\item The ledger sets the driver override of the device to the pass-through driver.
+\item The ledger then runs a Driver Match action on the device.
+\end{lossteps}
+\item Last, the ledger reads the driver of the device and the device node of the group.
+\end{lossteps}
+
+At the end of this procedure, the pass-through driver holds each device of the lease.
+A device under another driver then ends the operation with the Pass-Through Binding Error status.
+A group with zero device nodes ends the operation with the same status.
+
+If a step of the bring-up ends in an error, then the ledger returns each device to the Return Binding.
+The ledger then removes the lease record and drops the external locks of the class.
+Section~\ref{sec:pa-grant-errors} describes the errors of a grant.
+
+\subsubsection{Peer Lease requirements}\label{sec:los-peer}
+A Lease operation with zero text for the Placement field of the request places the demand first.
+The node runs the Place operation with the scope and the calibration of the request.
+That placement reads each address translation group through an open of the device node of that group.
+Section~\ref{ch:placement-operation-set} defines the Place operation.
+
+If the placement names a peer gateway, then the node forwards the request to that peer gateway.
+The forwarded request carries the Local scope, together with the placement of the demand.
+The ledger of the peer then takes the lease, as Section~\ref{sec:los-lease-reqs} describes.
+The answer of the peer gateway forms the answer of the Lease operation.
+
+For a placement on this machine, the ledger of this machine takes the lease with that placement.
+The ledger then orders the placed devices first, in ring order.
+A Lease operation with a placement in the request takes that placement with zero Place operations.
+Section~\ref{sec:pa-lease-creation} describes the creation of a lease on a peer node.
+
+\subsubsection{Operation Completion}\label{sec:los-lease-completion}
+Upon completion of the Lease operation, the node posts an answer to the holder.
+The answer indicates the status for the Lease operation.
+Figure~\ref{fig:los-lease-answer} defines the parts of the answer.
+
+\begin{spectable}{Lease Operation \textendash{} Lease Report}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:los-lease-answer}
+
+1 & \textbf{Lease Record:} this part holds the lease record after the bring-up.
+Section~\ref{sec:pds-clr} defines the lease record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Outcomes:} this part lists each control action of the operation, in order.
+The control actions of each reclaim of the operation come first.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each outcome entry names the control action with the Before reading and the After reading.
+Section~\ref{ch:control-operation-set} defines the outcome entry.
+Figure~\ref{fig:los-lease-status} defines the operation specific status values of the Lease operation.
+
+\begin{spectable}{Lease \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:los-lease-status}
+
+Class Outside the Ledger & Zero class records of the class directory carry the class name of the demand.
+The message names the class and the class directory.
+\tabularnewline\cline{1-2}
+
+Module Record Error & A lease in the Module mode names a class record with zero modules.
+\tabularnewline\cline{1-2}
+
+Count Range Outside the Free Devices & Zero counts of the count range fit the free devices of the class.
+\tabularnewline\cline{1-2}
+
+Module File Error & The module sits outside the kernel, and the module record names zero module files.
+\tabularnewline\cline{1-2}
+
+External Lock Held & Another owner holds an external lock of the class.
+The message names the lock and the owner of that lock.
+\tabularnewline\cline{1-2}
+
+Module of Another Build & A resident module of the class carries zero parameters of the Own Parameter field.
+\tabularnewline\cline{1-2}
+
+Readiness Wait & A device of the lease shows zero management devices at the end of the ready wait.
+\tabularnewline\cline{1-2}
+
+Shared Translation Group & A device in the Pass-Through mode shares the translation group.
+\tabularnewline\cline{1-2}
+
+Pass-Through Binding Error & A device reads another driver at the end of the bring-up in the Pass-Through mode.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Lease operation adds the status values of each control action of the operation.
+Section~\ref{ch:control-operation-set} defines those status values.
+With any of these status values, the ledger holds zero lease records of the operation.
+Each reclaim of the operation ahead of the error stays in place.
+
+\subsection{Renew operation}\label{sec:los-renew}
+A holder restarts the lifetime of a lease through the Renew operation.
+If the request names a lifetime, then the operation also replaces the lifetime of that lease.
+The operation keeps the devices, the form, and the holder of the lease.
+Section~\ref{sec:pa-lease-renewal} describes the renewal of a lease.
+
+The operation uses two parameters: the Lease Identifier and the Lifetime.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-renew-par} defines the parameters.
+
+\begin{spectable}{Renew \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:los-renew-par}
+
+1 & \textbf{Lease Identifier:} this parameter specifies the lease of the renewal.
+Section~\ref{sec:pds-lease-id} defines the lease identifier.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Lifetime:} this parameter specifies the lifetime from this renewal to the next, in milliseconds.
+If this parameter names a lifetime, then that lifetime replaces the lifetime of the lease.
+A renewal with zero text for this parameter keeps the lifetime of the lease.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Renew requirements}\label{sec:los-renew-reqs}
+This section describes the procedure for renewing a lease.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the ledger lock and reads the lease record of the lease identifier.
+\item The ledger sets the Renewed field to the clock reading of the machine, in milliseconds.
+\item If the request names a lifetime, then the ledger sets the Lifetime field to that lifetime.
+\item Next, the ledger writes a staging record of the lease and renames that record over the record file.
+\item Last, the ledger drops the ledger lock.
+\end{lossteps}
+
+At the end of this procedure, the lease expires once the clock reaches the Renewed value plus the Lifetime value.
+A renewal of an expired lease of a running holder restarts the lifetime of that lease.
+The first reclaim after the expiry of a lease with an ended holder returns that lease to the ledger.
+After that reclaim, a renewal of the lease ends with the Lease Outside the Ledger status.
+Section~\ref{sec:pds-lifetime} describes the lifetime fields of a lease.
+
+\subsubsection{Operation Completion}\label{sec:los-renew-completion}
+Upon completion of the Renew operation, the node posts an answer to the holder.
+The answer holds the lease record after the renewal.
+The Renewed field of that record holds the clock reading of the renewal.
+The Lifetime field holds the lifetime in force after the renewal.
+The Granted field keeps the clock reading of the grant.
+The device entries of the record keep the device record of the grant.
+The holder reads the end of the lifetime from the Renewed value plus the Lifetime value.
+Figure~\ref{fig:los-renew-status} defines the operation specific status values of the Renew operation.
+
+\begin{spectable}{Renew \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:los-renew-status}
+
+Lease Outside the Ledger & Zero lease records of the ledger carry the lease identifier.
+The message names the record file of the lease identifier.
+\tabularnewline\cline{1-2}
+
+Record Format Error & The record file of the lease holds text outside the format of the lease record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status value, the ledger writes zero lease records.
+Next, the holder takes another lease through the Lease operation.
+A holder of a reclaimed lease reads the Lease Outside the Ledger status on the next renewal.
+
+\subsection{Release operation}\label{sec:los-release}
+The Release operation releases a lease held on a machine.
+The ledger returns each device of the lease to the Return Binding of that device.
+The ledger then removes the record file of the lease.
+Section~\ref{sec:pa-local-release} describes the release of a local lease.
+
+The Release operation uses the Lease Identifier parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-release-par} defines the parameter.
+
+\begin{spectable}{Release \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:los-release-par}
+
+1 & \textbf{Lease Identifier:} this parameter specifies the lease of the release.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Release requirements}\label{sec:los-release-reqs}
+This section describes the procedure for releasing a lease.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the ledger lock and reads the lease record of the lease identifier.
+\item If every device of the lease names a cluster device, then the ledger removes the record file of the lease.
+The ledger then proceeds to the answer with zero control actions.
+\item The ledger reads the class record of the lease and takes the external locks of the class.
+\item If a guest machine of the lease runs, then the ledger stops that guest machine.
+\item For a class with a module, the ledger unbinds each device bound to the module.
+A device with the module in the Return Binding keeps the module.
+\item If the Module Loaded field holds true, then the ledger passes the module on, as Section~\ref{sec:los-heir} describes.
+\item The ledger returns each device to the Return Binding of that device.
+\item Last, the ledger removes the record file, drops the external locks, and drops the ledger lock.
+\end{lossteps}
+
+At the end of this procedure, each device of the lease reads free for the next demand of every holder.
+The ledger keeps every other lease of the holder and every other lease of the machine.
+A Release operation on a recorded lease changes zero hardware settings.
+
+The return of a device to the Return Binding takes the following steps:
+
+\begin{lossteps}
+\item If the device sits under another driver, then the ledger runs an Unbind action.
+\item The ledger sets the driver override of the device to the driver override of the Return Binding.
+\item For a Return Binding with a loaded driver, the ledger binds the device to that driver.
+\item For a Return Binding with a driver outside the kernel, the ledger runs a Driver Match action.
+\end{lossteps}
+
+A Return Binding with zero drivers leaves the device with zero drivers after the return.
+Section~\ref{sec:pds-ldl} defines the Return Binding fields.
+
+\subsubsection{Module Inheritance requirements}\label{sec:los-heir}
+A module of a class serves every lease of that class in the Module mode on the machine.
+The first lease of the class in the Module mode loads the module and sets the Module Loaded field.
+At the release of that lease, the ledger reads the other leases of the class in the Module mode.
+
+If another lease of the class in the Module mode holds on, then that lease inherits the module.
+The ledger sets the Module Loaded field of that lease and rewrites the record of that lease.
+The module then stays resident for the devices of that lease.
+
+With zero such leases, the ledger reads the reference count of the module.
+The ledger polls that count on each Readiness Poll interval, within the Readiness Bound setting.
+If the count reaches zero, then the ledger unloads the module through a Module Unload action.
+If the count stays over zero at the end of the wait, then the module stays resident.
+
+Each lease names the module load in the readings of the bring-up.
+A lease with the Module Loaded field cleared releases the devices and keeps the module.
+Section~\ref{sec:pa-lease-coordination} describes the coordination of leases.
+
+Figure~\ref{fig:los-release-flow} shows the release of the last lease of a class as a ladder diagram.
+The ledger unbinds the function of the lease and reads the binding of that function.
+Next, the ledger unloads the module, and the kernel reports the module as outside the kernel.
+The band of the figure marks the end of the module of the class.
+The brace on the right covers the return of each function of the lease.
+
+\def\losdrawrelease{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {MODULE OUTSIDE THE KERNEL};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Unbind Function};
+    \node at (222.47,35.85) {Binding Reading};
+    \node at (222.47,64.72) {Module Unload};
+    \node at (222.47,85.10) {Module Reading};
+    \node at (222.47,145.86) {Return Binding};
+    \node at (222.47,165.44) {Binding Reading};
+    \node at (222.47,213.66) {Return Binding};
+    \node at (222.47,233.96) {Binding Reading};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (60.42,90.96) {Module reported};
+    \node at (40.89,102.97) {outside the kernel};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18,270.61) {LEDGER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {KERNEL};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Leased Function};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Lease Release Flow\label{fig:los-release-flow}}
+\losdrawrelease%
+\end{specdrawing}
+
+The dots of the figure stand for the return of every other function of the lease.
+A lease of two functions sends two return messages, and the kernel answers a reading for each return.
+The ledger returns the functions of a lease in the ring order of the lease.
+
+\subsubsection{Operation Completion}\label{sec:los-release-completion}
+Upon completion of the Release operation, the node posts an answer to the holder.
+The answer holds the release report that Figure~\ref{fig:los-release-answer} defines.
+
+\begin{spectable}{Release Operation \textendash{} Release Report}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:los-release-answer}
+
+1 & \textbf{Lease Record:} this part holds the lease record of the release.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Outcomes:} this part lists each control action of the release, with the reading of that action.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Release operation adds the status values of Figure~\ref{fig:los-renew-status}.
+An external lock of another owner ends the operation with the External Lock Held status.
+A class record outside the class directory ends the operation with the Class Outside the Ledger status.
+Figure~\ref{fig:los-lease-status} defines both status values.
+
+With any status value, the lease record stays on file in the ledger.
+Next, the holder issues the Release operation a second time, once the cause of the error clears.
+A Release operation on a released lease ends with the Lease Outside the Ledger status.
+
+\subsection{Reclaim operation}\label{sec:los-reclaim}
+The Reclaim operation returns the devices of each expired lease of an ended holder.
+A lease expires once the clock of the ledger reaches the Renewed value plus the Lifetime value.
+The Reclaim operation takes zero parameters.
+
+The ledger runs the reclaim steps at the start of each Lease operation and each Record operation.
+A holder with a lease on the machine reaches the reclaim steps through the Reclaim operation as well.
+Section~\ref{sec:pa-expiry} describes the cleanup of an expired lease.
+
+\subsubsection{Reclaim requirements}\label{sec:los-reclaim-reqs}
+This section describes the procedure for reclaiming the expired leases of a ledger.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the ledger lock and reads the clock of the machine, in milliseconds.
+\item The ledger reads each lease record on file.
+\item For an expired lease, the ledger reads the holder process of the lease in the Process Mount.
+\item For an expired lease with an ended holder process, the ledger reads the guest machine of the lease.
+\item An expired lease with an ended holder process and zero running guest machines returns to the ledger.
+\begin{lossteps}
+\item For a recorded lease, the ledger removes the record file alone.
+\item For every other lease, the ledger releases the lease, as Section~\ref{sec:los-release-reqs} describes.
+\end{lossteps}
+\item Last, the ledger drops the ledger lock.
+\end{lossteps}
+
+At the end of this procedure, the ledger holds zero expired leases of ended holders.
+An expired lease of a running holder process stays on file with the devices of that lease.
+The holder of such a lease renews the lease or releases the lease.
+
+A lease with zero process identifiers carries zero holder processes.
+Such a lease returns to the ledger at the first reclaim after the expiry of that lease.
+A running guest machine of a lease keeps the holder of that lease alive.
+
+\subsubsection{Operation Completion}\label{sec:los-reclaim-completion}
+Upon completion of the Reclaim operation, the node posts an answer to the holder.
+The answer lists a release report for each reclaimed lease, in reclaim order.
+Figure~\ref{fig:los-release-answer} defines the release report.
+A recorded lease takes a release report with zero outcomes.
+The Lease Record part of each report holds the lease record ahead of the reclaim.
+The Outcomes part lists each control action of the reclaim of that lease.
+
+If the ledger holds zero expired leases of ended holders, then the answer lists zero reports.
+The Reclaim operation adds the status values of the Release operation.
+An error of a reclaim ends the operation at that lease.
+The reclaims ahead of that lease stay in place, and the leases after that lease stay on file.
+A Lease operation with a reclaim error ends with the status of that error.
+The holder of a reclaimed lease reads the Lease Outside the Ledger status on the next renewal.
+
+\subsection{Record operation}\label{sec:los-record}
+The Record operation records a lease on the devices of a cluster node with zero hardware changes.
+The ledger of the holder machine keeps that record.
+The cluster keeps every pod and every resource request of the cluster.
+Section~\ref{sec:pa-cluster-leases} describes the recorded leases of a cluster node.
+
+The Record operation uses three parameters: the Lease Request, the Machine, and the Devices.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-record-par} defines the parameters.
+
+\begin{spectable}{Record \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:los-record-par}
+
+1 & \textbf{Lease Request:} this parameter specifies the lease request record of the recorded lease.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine:} this parameter specifies the vertex identifier of the machine of the devices.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Devices:} this parameter lists the leased device entries of the recorded lease, in ring order.
+Each entry carries the Cluster Device field.
+Figure~\ref{fig:pds-cdr} defines that field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Record requirements}\label{sec:los-record-reqs}
+This section describes the procedure for recording a lease on cluster devices.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger takes the ledger lock.
+\item The ledger reclaims each expired lease of an ended holder, as Section~\ref{sec:los-reclaim-reqs} describes.
+\item If the Devices parameter lists zero devices, then the operation ends with the Device Outside the Cluster status.
+A device with zero text for the Cluster Device field ends the operation with the same status.
+\item Next, the ledger reads each lease record on file.
+A lease naming a cluster device of the request ends the operation with the Device on Record status.
+\item The ledger draws a lease identifier and writes the lease record.
+\item Last, the ledger drops the ledger lock.
+\end{lossteps}
+
+At the end of this procedure, the ledger holds the recorded lease with the clock reading of the record.
+The Module Loaded field of a recorded lease holds false.
+The Lifetime field holds the lifetime of the request, or the Lease Lifetime setting.
+The availability of each recorded device then lists the recorded lease as a holder.
+
+\subsubsection{Operation Completion}\label{sec:los-record-completion}
+Upon completion of the Record operation, the node posts an answer to the holder.
+The answer holds a lease report with zero outcomes.
+Figure~\ref{fig:los-lease-answer} defines the lease report.
+The Lease Record part holds the recorded lease, with the Cluster Device field of each device.
+The Outcomes part carries zero control actions, because a record changes zero hardware settings.
+Figure~\ref{fig:los-record-status} defines the operation specific status values of the Record operation.
+
+\begin{spectable}{Record \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:los-record-status}
+
+Device Outside the Cluster & The request lists zero devices, or a device with zero text for the Cluster Device field.
+\tabularnewline\cline{1-2}
+
+Device on Record & A lease of the ledger names a cluster device of the request.
+The message names that lease and the device.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status value, the ledger writes zero lease records for the request.
+The reclaims ahead of the error stay in place.
+Next, the holder places the demand a second time over the graph after the error.
+
+\section{Lease Report Operations}\label{sec:los-report}
+This section describes the lease operations that read the ledger of a node.
+Each operation of this section reads the ledger directory with zero waits on the ledger lock.
+Each operation of this section writes zero lease records and zero class records.
+
+A report operation reads each record file of the ledger directory in directory order.
+A record file outside the format of the record ends the operation with the Record Format Error status.
+Figure~\ref{fig:los-renew-status} defines that status.
+A ledger directory with zero record files answers a list of zero entries.
+
+\subsection{Lease List operation}\label{sec:los-list}
+The Lease List operation answers a record list that describes the leases of the ledger of a node.
+The size of the record list follows the count of lease records on file.
+The Lease List operation takes zero parameters.
+
+Upon completion of the Lease List operation, the node posts an answer to the holder.
+The answer holds the record list that Figure~\ref{fig:los-list} defines.
+
+\begin{spectable}{Lease List Operation \textendash{} Record List}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:los-list}
+
+0 & \textbf{Lease Record 0:} the first lease record of the ledger directory.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Lease Record 1:} the second lease record of the ledger directory, if present.
+\tabularnewline\cline{1-2}
+
+\dots & \dots
+\tabularnewline\cline{1-2}
+
+\textit{N} & \textbf{Lease Record \textit{N}:} the last lease record of the ledger directory, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each entry holds a lease record of Figure~\ref{fig:pds-clf}.
+The list holds a lease record for each lease of the machine and for each recorded lease.
+An expired lease of an ended holder stays on the list up to the reclaim of that lease.
+
+\subsection{Classes operation}\label{sec:los-classes}
+A holder reads every class record of the class directory through the Classes operation.
+That operation takes zero parameters.
+
+The ledger writes each class record under the class name of that record.
+The name of the record file takes the class name of the record.
+Each byte outside the letters, the digits, the dot, and the dash takes an underscore.
+A record from a lease request replaces the record on file with the same class name.
+
+Upon completion of the Classes operation, the node posts an answer to the holder.
+The answer lists each device class record on file, in directory order.
+Figure~\ref{fig:pds-dcr} defines the device class record.
+A record outside the class record format ends the operation with the Record Format Error status.
+
+\subsection{Class Standing operation}\label{sec:los-standing}
+The Class Standing operation answers the standing of each function of a device class.
+The standing of a function marks that function as open to a lease or as held.
+The operation reads the leases, the drivers, the health, and the engines of each function.
+
+The Class Standing operation uses the Class parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-standing-par} defines the parameter.
+
+\begin{spectable}{Class Standing \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:los-standing-par}
+
+1 & \textbf{Class:} this parameter specifies the device class of the operation.
+The parameter names a class record on file by the class name, or carries a class record whole.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:los-standing-values} defines each standing value.
+
+\begin{specvalues}{Class Standing \textendash{} Standing Values}[Description][52bp]\label{fig:los-standing-values}
+Free & The function sits under zero drivers.
+A closed group under the pass-through driver reads Free as well.
+\tabularnewline\cline{1-2}
+Serving & The module of the class drives the function, with zero busy engines.
+\tabularnewline\cline{1-2}
+Held & A holder holds the function.
+The Holder field names that holder.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A lease takes the functions of the Free standing and of the Serving standing.
+A function of the Serving standing keeps the binding to the module through the grant.
+
+\subsubsection{Standing requirements}\label{sec:los-standing-reqs}
+This section describes the procedure for reading the standing of each function of a class.
+The ledger takes the following steps:
+
+\begin{lossteps}
+\item The ledger reads every lease record on file, with the PCIe address of each leased function.
+\item The ledger lists each PCIe function under the vendor identifier and the device identifiers of the class.
+A function outside the Class Code field under the Class Mask field leaves the list.
+\item A function named by a lease reads Held, with that lease as the holder.
+\item A function with zero drivers reads Free.
+\item For a function under the pass-through driver, the ledger reads the translation group.
+An open group reads Held, and a closed group reads Free.
+\item For a function under the module of the class, the ledger reads the health attribute.
+For a reading that differs from the Healthy Reading field, the function reads Held.
+That reading names the holder.
+\item Next, the ledger reads the occupancy attribute of a function under the module.
+A busy engine count of zero reads Serving, and a count over zero reads Held.
+\item Last, a function under another driver reads Held, with that driver as the holder.
+\end{lossteps}
+
+At the end of this procedure, each function of the class holds a single standing.
+The list follows the PCIe address order of the functions.
+A class with zero occupancy attributes reads the reference count of the module.
+A reference count of zero reads Serving, and a count over zero reads Held.
+
+\subsubsection{Operation Completion}\label{sec:los-standing-completion}
+Upon completion of the Class Standing operation, the node posts an answer to the holder.
+The answer lists a standing entry for each function of the class.
+Figure~\ref{fig:los-standing-entry} defines the standing entry.
+
+\begin{spectable}{Class Standing Operation \textendash{} Standing Entry}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:los-standing-entry}
+
+1 & \textbf{Function:} this field holds the identity, the place, and the binding of the function.
+Section~\ref{ch:control-operation-set} defines the function data of the Identify Function operation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Standing:} this field holds the standing value of Figure~\ref{fig:los-standing-values}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Holder:} for the Held standing, this field names the holder of the function.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Holder field names a lease by the lease identifier.
+The field also names an open group, a health reading, a busy engine count, or a driver.
+A class name outside the class directory ends the operation with the Class Outside the Ledger status.
+Figure~\ref{fig:los-lease-status} defines that status.
+
+\section{Leases}\label{sec:los-leases}
+Polylogy leases provide capabilities for holders to coordinate access to the devices of a machine.
+Two holders or more share a machine through these capabilities.
+Each holder picks the protocol of the use of these capabilities.
+
+A lease on a device restricts holder access to that device.
+If a demand reaches a device under a lease, then the grant takes the other free devices of the class.
+The Reclaim operation recovers the devices of a lease held by an ended holder.
+
+A grant reads the standing of each device at the start of that grant, under the ledger lock.
+If that reading admits a device to the grant, then the device stays with that lease up to the release.
+
+\def\losdrawholders{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,160.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,160.00);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63,9.55) {Ledger Lock};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (182.06,119.21) rectangle (226.90,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,78.67) {Lease 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,89.48) {Holder A};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,78.67) {Lease 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,89.48) {Holder B};
+    \node at (159.64,114.15) {Ordinal 0};
+    \node at (204.48,114.15) {Ordinal 1};
+    \node at (260.53,114.15) {Ordinal 0};
+    \node at (159.64,133.00) {Device};
+    \node at (159.64,142.57) {0};
+    \node at (204.48,133.00) {Device};
+    \node at (204.48,142.57) {1};
+    \node at (260.53,133.00) {Device};
+    \node at (260.53,142.57) {2};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Example Machine with Two Leases\label{fig:los-holders}}
+\losdrawholders%
+\end{specdrawing}
+
+A lease requires an association of a holder with the devices of a machine.
+In Figure~\ref{fig:los-holders}, each lease names a single holder.
+A single holder holds two leases or more on a machine.
+Lease 1 names Holder A with two devices, and Lease 2 names Holder B with a single device.
+The dashed outline of the figure marks the machine, and the arrow marks the ledger lock.
+
+Each lease request carries a Holder field with a Process Identifier field.
+These two fields identify the holder of a lease across the ledger.
+A lease request with zero process identifiers leaves the lease to the lifetime alone.
+At the end of the lifetime with zero renewals, the ledger reclaims such a lease.
+
+Support for leases holds for every node kind.
+If a node supports leases, then the node supports the following:
+
+\begin{lositems}
+\item The Lease operation, the Renew operation, and the Release operation.
+\item The Reclaim operation and the Lease List operation.
+\item The Lease Lifetime setting and the Runtime Directory setting.
+\item The holder kind Lease in the availability of each leased device.
+\end{lositems}
+
+If a device class supports the Virtual form, then the node supports the guest machine operations.
+Section~\ref{ch:control-operation-set} defines the guest machine operations.
+If a device class supports leases, then the class record names the following:
+
+\begin{lositems}
+\item The vendor identifier and the device identifiers of the class.
+\item The module of the class for the Physical form and the Container form.
+\item The external locks of the software of the vendor, if present.
+\item The ready wait of each device of the class, if present.
+\end{lositems}
+
+\subsection{Lease Forms}\label{sec:los-form-kinds}
+The Polylogy interface supports three forms of leases:
+
+\begin{lositems}
+\item Physical.
+\item Virtual.
+\item Container.
+\end{lositems}
+
+The forms differ in the driver path of each device and in the holder of each device.
+The Physical form and the Container form run in the Module mode.
+The Virtual form runs in the Pass-Through mode.
+Figure~\ref{fig:los-forms} summarizes the forms.
+Figure~\ref{fig:los-behavior} shows the behavior of each operation in the presence of a lease.
+
+\begin{spectable}{Operation Behavior in the Presence of a Lease}{|L{100bp}|C{55bp}|C{55bp}|C{55bp}|D{149.08bp}|}{\spechd{Operation} & \spechd{Lease Within the Lifetime} & \spechd{Expired Lease, Running Holder} & \spechd{Expired Lease, Ended Holder} & \spechd{Effect}}\label{fig:los-behavior}
+
+Lease, on the class of the device & \multicolumn{2}{c|}{H} & R & A demand takes the other free devices.
+\tabularnewline\cline{1-5}
+
+Record, on the device & \multicolumn{2}{c|}{C} & R & A record names other cluster devices.
+\tabularnewline\cline{1-5}
+
+Renew & \multicolumn{3}{c|}{P} & The lifetime of the lease restarts.
+\tabularnewline\cline{1-5}
+
+Release & \multicolumn{3}{c|}{P} & The devices of the lease return.
+\tabularnewline\cline{1-5}
+
+Reclaim & \multicolumn{2}{c|}{K} & R & The ledger returns the lease of an ended holder.
+\tabularnewline\cline{1-5}
+
+Virtual Machine Start & \multicolumn{3}{c|}{P} & A guest takes the devices of the lease.
+\tabularnewline\cline{1-5}
+
+Availability & \multicolumn{3}{c|}{H} & The device reads Held.
+\tabularnewline\cline{1-5}
+
+Class Standing & \multicolumn{3}{c|}{H} & The function reads Held.
+\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item H stands for Held: the grant takes the other free devices of the class.
+\item P stands for Processed: the ledger runs the operation on the lease of the identifier.
+\item K stands for Kept: the lease stays on file.
+\item R stands for Reclaimed: the operation returns the lease ahead of the grant.
+\item C stands for the Device on Record status.}
+\end{spectable}
+
+The columns differ in the lifetime of the lease and in the holder process.
+Figure~\ref{fig:los-behavior} summarizes these differences for each operation.
+Each operation of the value P names the lease through the lease identifier.
+
+Leases persist across each start of a Polylogy service, as record files of the ledger directory.
+The Lease Lifetime setting gives the lifetime of each lease request with zero text for the lifetime.
+Each renewal with a lifetime replaces the lifetime of a single lease.
+
+\subsection{Lease Reports}\label{sec:los-lease-reports}
+Polylogy reports three kinds of lease events: a release report, a reclaim report, and a drop report.
+Each report names the lease, with the reading of each control action of the event.
+A holder reads each report through the answer of the operation of the event.
+
+A release report answers each Release operation.
+Section~\ref{sec:los-release} defines that report.
+A reclaim report answers each lease of each Reclaim operation.
+A Lease operation joins the control actions of each reclaim into the outcomes of the lease.
+
+A drop report names the lease of a dropped grant whose release ends in an error.
+The drop report travels as a single line of the event stream of the work.
+Section~\ref{sec:nos-drop} describes the drop of a grant.
+The ledger reclaims the lease of such a grant at the end of the lifetime and of the holder process.
+
+\subsection{Taking a Lease}\label{sec:los-taking}
+Ahead of a lease on a device class, the node holds the class record of that class.
+A lease request with a class record writes that record into the class directory of the node.
+The ledger draws the lease identifier of each lease.
+
+Taking a lease creates an association of a holder with the devices of a machine.
+A holder takes a lease by issuing a Lease operation with the demand in the Lease Request parameter.
+Section~\ref{sec:los-lease} defines that operation.
+
+A holder takes two leases or more on a single class.
+Two leases of a single holder share zero devices.
+Two holders with the same holder name take two leases with two lease identifiers.
+
+A device belongs to a single lease at a time.
+If zero counts of the count range fit the free devices, then the Lease operation ends in an error.
+The status of that error reads Count Range Outside the Free Devices.
+
+Figure~\ref{fig:los-flow} shows the lifetime of a lease as a ladder diagram.
+The holder takes a lease and renews that lease within the lifetime.
+The band of the figure marks the hold of the devices by the holder.
+The brace on the right covers the renewals of the lease ahead of the release.
+
+\def\losdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {DEVICES HELD};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Lease Request};
+    \node at (222.47,35.85) {Lease Report};
+    \node at (222.47,64.72) {Renew Request};
+    \node at (222.47,85.10) {Lease Record};
+    \node at (222.47,145.86) {Renew Request};
+    \node at (222.47,165.44) {Lease Record};
+    \node at (222.47,213.66) {Release Request};
+    \node at (222.47,233.96) {Release Report};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (58.42,90.96) {Lifetime of the};
+    \node at (52.89,102.97) {lease restarted};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (93.18,270.61) {HOLDER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {LEDGER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Within Each Lifetime};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Lease Lifetime Flow\label{fig:los-flow}}
+\losdrawflow%
+\end{specdrawing}
+
+The dots of the figure stand for every other renewal of the lease.
+For a lifetime of 600,000 milliseconds, the holder renews the lease within each span of that length.
+The last messages of the figure release the lease ahead of the end of the lifetime.
+
+\subsection{Renewing a Lease}\label{sec:los-renewing}
+A holder of a lease renews the lease by issuing a Renew operation with the following:
+
+\begin{losletters}
+\item The lease identifier in the Lease Identifier parameter.
+\item A lifetime in the Lifetime parameter, if present.
+\end{losletters}
+
+The ledger restarts the lifetime of the lease in the lease record of the ledger.
+If the Lease Identifier parameter names zero leases of the ledger, then the Renew operation ends in an error.
+The status of that error reads Lease Outside the Ledger.
+
+Each renewal keeps the devices, the form, and the holder of the lease.
+The holder renews each lease within the lifetime of that lease.
+A renewal of an expired lease of a running holder restarts the lifetime of that lease.
+A lease of an ended holder returns to the ledger at the first reclaim after the expiry of that lease.
+The holder of a lease on a peer machine renews the lease through the gateway of that peer.
+Section~\ref{ch:gateway-operation-set} defines the routes of the gateway.
+
+\subsection{Releasing a Lease}\label{sec:los-releasing}
+The holder of the lease identifier releases a lease held on a machine.
+A holder releases a lease through the following sequence:
+
+\begin{losletters}
+\item Issuing a Release operation.
+\item Supplying the lease identifier in the Lease Identifier parameter.
+\end{losletters}
+
+If the lease identifier names zero leases, then the operation ends with the Lease Outside the Ledger status.
+A Release operation on a released lease ends with the same status, and the ledger changes zero devices.
+Upon the release of a lease, each device of that lease reads free for the next demand of every holder.
+
+A drop of the grant of a lease releases the lease as well.
+In a runtime program, the drop releases the lease ahead of the end of the drop.
+In a guest module, the work of the drop releases the lease ahead of the answer of the work.
+Section~\ref{sec:pa-drop} describes the drop processing of the ledger.
+
+\subsection{Reclaiming a Lease}\label{sec:los-reclaiming}
+A ledger reclaims a lease through the Reclaim operation.
+Each Lease operation and each Record operation runs the reclaim steps ahead of the grant.
+The reclaim actions follow the lifetime and the holder of each lease:
+
+\begin{losletters}
+\item A lease within the lifetime stays on file.
+\item An expired lease of a running holder process stays on file.
+\item An expired lease of a running guest machine stays on file.
+\item An expired lease of an ended holder returns to the ledger.
+\end{losletters}
+
+For a lease of the fourth item, the following occur under a single hold of the ledger lock:
+
+\begin{lositems}
+\item The ledger stops the guest machine of the lease, if present.
+\item The ledger returns each device to the Return Binding of that device.
+\item The ledger unloads the module of the class, or the next lease of the class inherits the module.
+\item The ledger removes the lease record.
+\end{lositems}
+
+A recorded lease of an ended holder leaves the ledger through the removal of the record file alone.
+The reclaim of a lease ends ahead of the grant that runs the reclaim.
+The devices of the reclaimed lease then join the free devices of that grant.
+
+\subsection{Recording a Lease}\label{sec:los-recording}
+A holder records a lease on the devices of a cluster node through the following steps:
+
+\begin{losletters}
+\item Issuing a Record operation.
+\item Naming the cluster devices in the Devices parameter.
+\item Naming the machine of the holder in the Machine parameter.
+\end{losletters}
+
+If a device of the request carries zero text for the Cluster Device field, then the operation ends in an error.
+The status of that error reads Device Outside the Cluster.
+If another lease names a device of the request, then the operation ends with the Device on Record status.
+
+A Record operation keeps the ledger lock from the reclaim steps to the end of the record writing.
+A recorded lease changes zero hardware settings and zero objects of the cluster.
+The holders of the cluster stay with the cluster, as the cluster reports them.
+The release of a recorded lease removes the record file alone.
+
+\subsection{Reporting Lease Status}\label{sec:los-reporting}
+A holder reads the lease status of a ledger through the Lease List operation.
+Section~\ref{sec:los-list} defines that operation.
+The Lease List operation reads the lease records alone.
+
+Each record names the holder, the lifetime, and the devices of the lease.
+
+A holder reads the standing of the functions of a class through the Class Standing operation.
+That operation joins the lease records with the drivers, the health, and the engines of each function.
+A holder sizes the count range of a demand from the free functions of a class.
+The free functions take the Free standing or the Serving standing.
+Section~\ref{sec:pa-idle-full} describes the idle classes and the full classes.
+
+The Availability operation reports each leased function as Held, with the lease as the holder.
+Section~\ref{sec:dos-avail} defines that operation.
+The Place operation answers the count range of a demand with zero leases.
+A holder sizes each demand through that answer ahead of the Lease operation.
+
+\section{Image Works}\label{sec:los-works}
+This section describes the lease operations specific to the works of the image.
+
+Each work reads a single request and writes a single answer.
+The answer of each work takes the format of Figure~\ref{fig:nos-work-answer}.
+Section~\ref{sec:nos-works} describes the request and the answer of a work.
+Figure~\ref{fig:los-works} lists the works of this section.
+
+\begin{spectable}{Lease Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:los-works}
+
+Lease & The fields of a lease request record, with the scope. & A lease on the placed devices, on the machine of the placement. &\ref{sec:los-lease-work}\tabularnewline\cline{1-4}
+
+Lease List & Zero fields beside the common fields. & Every lease on file in the ledger. &\ref{sec:los-list-work}\tabularnewline\cline{1-4}
+
+Renew & The lease identifier and the lifetime. & The lease record after the renewal. &\ref{sec:los-renew-work}\tabularnewline\cline{1-4}
+
+Release & The lease identifier. & The release report of the lease. &\ref{sec:los-release-work}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Every work of this section takes the common fields of Figure~\ref{fig:nos-work-request}.
+Every work awaits the return of the dropped grants ahead of the answer of that work.
+The Control Work of the control operation set runs each lease operation of Figure~\ref{fig:los-operations} as well.
+Section~\ref{ch:gateway-operation-set} defines the routes of the gateway for these works.
+
+\subsection{Lease Work}\label{sec:los-lease-work}
+The Lease Work runs the Lease operation over the node of the request.
+The request carries the fields of the lease request record, the Scope field, and the Calibration field.
+Figure~\ref{fig:los-lease-work-request} defines the request fields of the Lease Work.
+
+\begin{spectable}{Lease Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:los-lease-work-request}
+
+1 & \textbf{Lease Request Fields:} the fields of the lease request record, each in a field of the request.
+Figure~\ref{fig:pds-req} defines these fields.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scope:} this field specifies the Scope parameter of Figure~\ref{fig:los-lease-par}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} this field specifies the Calibration parameter of Figure~\ref{fig:los-lease-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Lease Work, the work prints the lease report of Figure~\ref{fig:los-lease-answer}.
+For a lease on a peer machine, the work prints the answer of the peer gateway.
+Section~\ref{sec:los-peer} describes the lease on a peer machine.
+
+\subsection{Lease List Work}\label{sec:los-list-work}
+The Lease List Work runs the Lease List operation over the ledger of the node of the request.
+The request carries zero fields beside the common fields.
+The Configuration File field names the node, and the Runtime Directory setting of that node names the ledger.
+Upon completion of the Lease List Work, the work prints the lease list of Figure~\ref{fig:los-list}.
+A ledger with zero lease records prints a list of zero entries.
+The work answers the leases of this machine alone.
+The leases of a peer machine come from the Lease List Work of the gateway of that peer.
+
+\subsection{Renew Work}\label{sec:los-renew-work}
+Through the Renew Work, the node runs the Renew operation for a single lease of the ledger.
+Figure~\ref{fig:los-renew-work-request} defines the request fields of the Renew Work.
+
+\begin{spectable}{Renew Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:los-renew-work-request}
+
+1 & \textbf{Lease:} this field specifies the lease identifier of the renewal.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Lifetime Milliseconds:} this field specifies the Lifetime parameter of Figure~\ref{fig:los-renew-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Renew Work, the work prints the lease record after the renewal.
+A request with zero text for the Lifetime Milliseconds field keeps the lifetime of the lease.
+
+\subsection{Release Work}\label{sec:los-release-work}
+The Release Work runs the Release operation for a single lease of the ledger of the node.
+The Lease field of the request names the lease identifier of the release.
+Every other request field beside the common fields stays reserved.
+A lease of a peer machine takes the Release Work of the gateway of that peer.
+The work releases the leases of this machine alone.
+
+Upon completion of the Release Work, the work prints the release report of Figure~\ref{fig:los-release-answer}.
+Each device of the lease then reads free for the next demand of every holder.
+For a released lease, the work prints the error object of the Lease Outside the Ledger status.
+Next, the holder reads the record list of the ledger for the leases on file.
+Figure~\ref{fig:los-work-status} defines the operation specific status values of the works of this section.
+
+\begin{spectable}{Lease Works \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:los-work-status}
+
+Request Format Error & The request holds text outside the format of the request of the work.
+\tabularnewline\cline{1-2}
+
+Configuration Error & The configuration file of the node holds text outside the format of the settings.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each work adds the status values of the operation of that work.

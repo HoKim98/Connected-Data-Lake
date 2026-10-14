@@ -1,2 +1,1587 @@
-\chapter{Polylogy Architecture}
-\label{ch:architecture}
+\chapter{Polylogy Architecture}\label{ch:architecture}
+This section describes the architecture of Polylogy.
+It also describes how a holder takes devices and how a ledger processes demands.
+Section~\ref{sec:pa-nodes} describes the lease models, the node kinds, and the settings of a node.
+The entities of a namespace follow in Section~\ref{sec:pa-entities}.
+Section~\ref{sec:pa-models} describes the lease models of the local model and the joined model.
+Demand processing follows in Section~\ref{sec:pa-processing}.
+Section~\ref{sec:pa-init} describes the initialization of a node.
+Release processing follows in Section~\ref{sec:pa-release}.
+Section~\ref{sec:pa-resets} describes the resets.
+The capacity model follows in Section~\ref{sec:pa-capacity}.
+Section~\ref{sec:pa-lifetime} describes the lifetime of a lease.
+Privileged actions follow in Section~\ref{sec:pa-privileged}.
+Section~\ref{sec:pa-class-install} describes the installation of a device class.
+
+Polylogy holds the topology of every node of a namespace as a single graph.
+Every control of node hardware runs through the ledger of that node alone.
+A holder reaches each device of the namespace through a lease alone.
+The ledger of each node keeps every lease on that node.
+
+\newenvironment{paitems}{\itemize}{\enditemize}%
+\newenvironment{paletters}{\enumerate}{\endenumerate}%
+\newenvironment{pasteps}{\steps}{\endsteps}%
+\section{Polylogy Node Architecture}\label{sec:pa-nodes}
+A node serves as the interface from a holder to a namespace.
+A node holds a machine of the graph.
+The node also holds the ledger and the gateway of that machine.
+This specification defines two lease models.
+The process model ties each lease to a holder process.
+The lifetime model ties each lease to a lifetime.
+Every ledger of a namespace supports both lease models.
+
+Under the process model, a lease names the holder process of that lease.
+The ledger keeps the lease for the life of that process.
+The ledger keeps that lease across the following events:
+
+\begin{paitems}
+\item A restart of the gateway of the node.
+\item A walk of the node.
+\item The end of the lifetime of the lease.
+\end{paitems}
+
+Under the lifetime model, a lease names zero holder processes.
+The ledger keeps such a lease for the lifetime of that lease alone.
+Each renewal of the lease extends that lifetime.
+
+\subsection{Local Node Architecture}\label{sec:pa-local-arch}
+A local node supports the process model for each holder on the machine of that node.
+The holder names the process of the holder in each demand.
+The ledger of the local node writes each lease as a record file in the ledger directory.
+A rename replaces that record file whole, with zero partial records.
+The ledger directory holds the leases, the class records, and the output of each launch.
+
+\subsection{Joined Node Architecture}\label{sec:pa-joined-arch}
+A peer node supports the lifetime model for each holder on another machine.
+A cluster node supports the process model through a recorded lease in the local ledger.
+
+The nodes of a joined namespace differ in the machine identifier of each node.
+A holder names a particular node through a selector of the demand.
+The selector names the machine identifier, the computer name, the cluster node name, or an address.
+
+Under the lifetime model, a peer node takes each lease on demand.
+Each lease of that node starts with zero renewals and the full lifetime of the demand.
+A change to a single lease of a peer node keeps every other lease of that node intact.
+
+A grant from a peer node to a holder starts once the holder takes a lease through the gateway.
+Within the lease request, the holder names the demand, the holder name, and the lifetime.
+A lease belongs to a single holder at a time.
+To extend the grant, the holder renews that lease through the same gateway.
+The renewal names the same lease identifier and the next lifetime.
+
+A grant from a peer node to a holder ends upon the following events:
+
+\begin{paitems}
+\item The holder releases the lease through the gateway.
+\item The holder drops the grant of that lease.
+\item The lifetime of the lease passes after the last renewal.
+\item The machine of the peer node restarts.
+\end{paitems}
+
+During a grant, the ledger marks each device of the lease as held.
+Another holder reaches that device after the end of the grant alone.
+The ledger reclaims each lease whose lifetime has passed and whose holder process has ended.
+Each grant starts with that reclaim, under the ledger lock.
+
+\subsection{Node Kinds}\label{sec:pa-kinds}
+Figure~\ref{fig:pa-kinds} shows the three kinds of nodes.
+A local node grants the devices of the machine of the holder, as Section~\ref{sec:pa-kind-local} describes.
+A peer node grants the devices behind another gateway, as Section~\ref{sec:pa-kind-peer} describes.
+A cluster node holds the devices of a cluster, as Section~\ref{sec:pa-kind-cluster} describes.
+
+\def\padrawkinds{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Node};
+    \node at (81.90,86.05) {Local Node};
+    \node at (221.80,86.05) {Peer Node};
+    \node at (371.20,86.05) {Cluster Node};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Node Kinds\label{fig:pa-kinds}}
+\padrawkinds%
+\end{specdrawing}
+
+The machine vertex of each node gives the node kind.
+A machine vertex of a peer node names the gateway serving that machine.
+A cluster node joins the graph as a machine vertex with a dotted member edge from the cluster.
+Every node kind takes demands and answers leases.
+Depending on the node kind, a node also runs control actions and launches programs.
+
+On a local node, a holder places each demand with the ledger of that node.
+The ledger takes the ledger lock for each demand.
+The lock order gives the demand order.
+
+The ledger takes each demand under the ledger lock and answers a single lease for that demand.
+Every demand of the namespace runs as a separate unit.
+
+Upon completion of a grant, the ledger presents the lease to the holder.
+The lease names the demand of the grant, with the devices of the grant in ring order.
+The holder uses this information to tie each lease to the demand of that lease.
+
+\subsubsection{Local Node}\label{sec:pa-kind-local}
+A local node serves as a node granting the devices of the machine of the holder.
+The ledger of that machine grants each device and runs each control action on that machine.
+A local node holds every device class on file in the ledger directory of that node.
+The class records on file differ from node to node.
+
+Figure~\ref{fig:pa-local} shows a local node with three leases.
+For Holder 0, Lease 0 holds two devices, Device 0 and Device 1, in ring order.
+Lease 1 holds Device 2 for Holder 1 as the single device of that lease.
+Lease 2 likewise holds Device 3 for Holder 2 as a single device.
+Each device belongs to a single lease, and the three holders share zero devices.
+
+\def\padrawlocal{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,160.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (81.54,36.25) rectangle (388.70,160.00);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (234.00,13.83) -- (234.00,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (234.00,9.55) {Gateway};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (88.27,58.67) -- (88.27,49.70) -- (379.73,49.70) -- (379.73,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (88.27,58.67) rectangle (177.95,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (189.16,58.67) rectangle (278.84,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (290.05,58.67) rectangle (379.73,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (88.27,103.51) rectangle (133.11,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (133.11,103.51) rectangle (177.95,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (189.16,103.51) rectangle (234.00,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (290.05,103.51) rectangle (334.89,119.21);
+    \filldraw[fill=specteal, rounded corners=1bp] (88.27,119.21) rectangle (133.11,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (133.11,119.21) rectangle (177.95,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (189.16,119.21) rectangle (234.00,150.60);
+    \filldraw[fill=specteal, rounded corners=1bp] (290.05,119.21) rectangle (334.89,150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (133.11,78.67) {Lease 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (133.11,89.48) {Holder 0};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00,78.67) {Lease 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00,89.48) {Holder 1};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (334.89,78.67) {Lease 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (334.89,89.48) {Holder 2};
+    \node at (110.69,114.15) {Ordinal 0};
+    \node at (155.53,114.15) {Ordinal 1};
+    \node at (211.58,114.15) {Ordinal 0};
+    \node at (312.47,114.15) {Ordinal 0};
+    \node at (110.69,133.00) {Device};
+    \node at (110.69,142.57) {0};
+    \node at (155.53,133.00) {Device};
+    \node at (155.53,142.57) {1};
+    \node at (211.58,133.00) {Device};
+    \node at (211.58,142.57) {2};
+    \node at (312.47,133.00) {Device};
+    \node at (312.47,142.57) {3};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Local Node with Three Leases\label{fig:pa-local}}
+\padrawlocal%
+\end{specdrawing}
+
+\subsubsection{Peer Node}\label{sec:pa-kind-peer}
+A peer node serves as a node of the joined model behind another gateway.
+A peer node lets a holder reach the devices of another machine of the namespace.
+The gateway of the peer node answers the graph, the leases, and the control actions of that machine.
+Section~\ref{ch:gateway-operation-set} defines the operations of the gateway.
+
+A namespace learns the gateway of each peer node through the following methods:
+
+\begin{paletters}
+\item The peer gateways of the settings.
+\item The graph of another peer node.
+\item A fragment file naming the gateway.
+\end{paletters}
+
+The graph of a peer node holds a machine vertex for each machine behind the gateway.
+Each machine vertex names the gateway taking leases on that machine.
+A namespace joins the graph of each peer node to the local graph by vertex identifier.
+The graph of a peer node also carries the class records on file at that peer.
+A demand for such a class reaches the peer node as a class of that peer.
+
+Two peer graphs naming a single machine join on the vertex identifier of that machine.
+The namespace then holds a single vertex for that machine.
+A holder of a peer lease renews that lease within the lifetime of the lease.
+
+\subsubsection{Cluster Node}\label{sec:pa-kind-cluster}
+A cluster node serves as a node of a cluster, known through the interface of that cluster.
+The namespace reads each cluster node through get calls and list calls alone.
+A cluster node holds the extended resources of the node and the records of each device.
+The ledger of the local node records each lease on a device of a cluster node.
+A recorded lease makes zero hardware changes and zero cluster writes.
+
+A cluster node supports the following capabilities:
+
+\begin{paitems}
+\item Availability reports from the records of each device and the requests of each pod.
+\item Recorded leases in the ledger of the local node.
+\item Holder pods on a cluster with write rights.
+\item Network paths from the local machine to the cluster node.
+\end{paitems}
+
+A cluster node with read rights runs zero control actions and zero launches.
+A cluster node with write rights runs a holder pod for each lease.
+Figure~\ref{fig:pa-cluster} shows a namespace with a single cluster node.
+The endpoint of the cluster interface opens the cluster node to the namespace.
+
+\def\padrawcluster{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,160.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,166.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,143.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \draw[specnest] (235.73,74.18) -- (235.73,90.00);
+  \filldraw[specnest, fill=white] (198.74,90.00) rectangle (272.71,124.00);
+  \filldraw[specnest, fill=specset] (210.00,0.62) rectangle (261.45,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Endpoint};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Cluster Node};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,111.00) {Device 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,137.32) {Cluster};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,159.42) {Namespace};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Namespace with One Cluster Node\label{fig:pa-cluster}}
+\padrawcluster%
+\end{specdrawing}
+
+\subsubsection{Operation Support Requirements}\label{sec:pa-op-support}
+Figure~\ref{fig:pa-op-support} defines the operations of each node kind.
+The device class specifications define the operations of each device class.
+A cluster node with read rights supports zero control actions.
+A holder reaches the operations of a peer node through the gateway of that node.
+
+\begin{spectable}{Operation Support Requirements}{|L{100.88bp}|D{290.8bp}|C{44bp}|}{\spechd{Operation} & \spechd{Support} & \spechd{Reference}}\label{fig:pa-op-support}
+
+Walk & Required for local nodes and peer nodes.{} &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-3}
+
+Availability & Required for every node kind.{} &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-3}
+
+Network Walk & Optional for local nodes and peer nodes.{} &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-3}
+
+Graph & Required for every node kind.{} &\ref{ch:graph-operation-set}\tabularnewline\cline{1-3}
+
+Path & Required for every node kind.{} &\ref{ch:graph-operation-set}\tabularnewline\cline{1-3}
+
+Render & Required for every node kind.{} &\ref{ch:graph-operation-set}\tabularnewline\cline{1-3}
+
+Place & Required for every node kind.{} &\ref{ch:placement-operation-set}\tabularnewline\cline{1-3}
+
+Lease & Required for every node kind.{} &\ref{ch:lease-operation-set}\tabularnewline\cline{1-3}
+
+Renew & Required for every node kind.{} &\ref{ch:lease-operation-set}\tabularnewline\cline{1-3}
+
+Release & Required for every node kind.{} &\ref{ch:lease-operation-set}\tabularnewline\cline{1-3}
+
+Control Action & Required for local nodes and peer nodes.{} &\ref{ch:control-operation-set}\tabularnewline\cline{1-3}
+
+Virtual Machine & Optional for local nodes and peer nodes.{} &\ref{ch:control-operation-set}\tabularnewline\cline{1-3}
+
+Calibrate & Optional for local nodes and peer nodes.{} &\ref{ch:placement-operation-set}\tabularnewline\cline{1-3}
+
+Launch & Optional for local nodes and peer nodes.{} &\ref{ch:control-operation-set}\tabularnewline\cline{1-3}
+
+Holder Pod & Optional for cluster nodes with write rights.{} &\ref{ch:kubernetes-shim-operation-set}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item A node kind outside the support of a row holds that operation as reserved.}
+\end{spectable}
+
+\subsubsection{Form Support Requirements}\label{sec:pa-form-support}
+Figure~\ref{fig:pa-form-support} defines the forms of each node kind.
+If a node supports a form, then the node supports the Lease operation in that form.
+The device class specifications define the forms of each device class.
+The graph picks the form of each group of devices from the hardware of the machine.
+
+\begin{spectable}{Form Support Requirements}{|L{100.88bp}|D{290.8bp}|C{44bp}|}{\spechd{Form} & \spechd{Support} & \spechd{Reference}}\label{fig:pa-form-support}
+
+Physical & Required for local nodes and peer nodes.{} &\ref{ch:control-operation-set}\tabularnewline\cline{1-3}
+
+Virtual & Optional for local nodes and peer nodes.{} &\ref{ch:control-operation-set}\tabularnewline\cline{1-3}
+
+Container & Optional for cluster nodes with write rights.{} &\ref{ch:kubernetes-shim-operation-set}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item A node kind outside the support of a row holds that form as reserved.}
+\end{spectable}
+
+The physical form serves a machine whose kernel matches the module of the class.
+That machine also runs a gateway.
+The virtual form serves a device sitting alone in the translation group of that device.
+The container form serves a cluster with write rights.
+
+\subsection{Node Settings}\label{sec:pa-settings}
+A setting serves as a named attribute of a node.
+The configuration file of the node carries each setting as a named field.
+Each Polylogy service of the node reads that file and takes the settings of that service.
+A setting outside the file takes the default value of that setting.
+A configuration file with zero fields gives the default value for every setting.
+
+The configuration work of a node answers the settings in force on that node.
+Figure~\ref{fig:pa-settings} describes the settings map of a node.
+Each group of the map holds the settings of a single concern of the node.
+A cluster node reads zero settings, because the cluster of that node holds the configuration.
+
+\begin{spectable}{Settings Definition}{|L{80bp}|D{120bp}|D{180.88bp}|C{44bp}|}{\spechd{Group} & \spechd{Support} & \spechd{Description} & \spechd{Reference}}\label{fig:pa-settings}
+
+Control & Required for local and peer nodes. & The ledger, the tools, and the waits. &\ref{sec:pa-set-control}\tabularnewline\cline{1-4}
+
+Peer & Required for local and peer nodes. & The peers, the scope, and the holder. &\ref{sec:pa-set-namespace}\tabularnewline\cline{1-4}
+
+Cluster & Optional for local and peer nodes. & Each context with the rights of that context. &\ref{sec:pa-set-cluster}\tabularnewline\cline{1-4}
+
+Path & Optional for local and peer nodes. & The bounds of each traced route. &\ref{sec:pa-set-path}\tabularnewline\cline{1-4}
+
+Node Service & Optional for local and peer nodes. & The heartbeat and the control plane. &\ref{sec:pa-set-service}\tabularnewline\cline{1-4}
+
+Network Walk & Optional for local and peer nodes. & The scopes of the walk of the switches. &\ref{ch:data-structures}\tabularnewline\cline{1-4}
+
+Shim & Optional for local and peer nodes. & The store and the scheduler of the shim. &\ref{ch:data-structures}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The following terms describe the values of the settings.
+Figure~\ref{fig:pa-setting-terms} defines each term.
+
+\begin{spectable}{Setting Value Terms}{|C{90bp}|D{356.48bp}|}{\spechd{Term} & \spechd{Description}}\label{fig:pa-setting-terms}
+
+Text & A string of text in the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+Number & An integer in decimal form.{} \tabularnewline\cline{1-2}
+
+Flag & A truth value of set or cleared.{} \tabularnewline\cline{1-2}
+
+List & An ordered list of values of a single term.{} \tabularnewline\cline{1-2}
+
+Implementation Specific & The Polylogy service picks the default value.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The text names a setting by the name of the setting and the name of the group.
+For example, the Lease Lifetime setting of the control group names the lifetime of a lease.
+
+\subsubsection{Control Settings}\label{sec:pa-set-control}
+This group holds the settings of the ledger and of the control actions of the node.
+Figure~\ref{fig:pa-set-control} defines the control settings.
+
+\begin{spectable}{Control Settings}{|L{88bp}|C{44bp}|C{64bp}|D{228.88bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Default} & \spechd{Description}}\label{fig:pa-set-control}
+
+Ledger Directory & Text & Implementation Specific & Names the directory of the leases and the class records.{} \tabularnewline\cline{1-4}
+
+Tool Directories & List & Implementation Specific & Names the directories of the tools, in search order.{} \tabularnewline\cline{1-4}
+
+Lease Lifetime & Number & 600 seconds & Names the lifetime of a lease from renewal to renewal.{} \tabularnewline\cline{1-4}
+
+Poll Interval & Number & 50 milliseconds & Names the interval from reading to reading in a wait.{} \tabularnewline\cline{1-4}
+
+Ready Wait & Number & 60 seconds & Names the upper bound of each wait for a ready device.{} \tabularnewline\cline{1-4}
+
+Tool Wait & Number & 120 seconds & Names the upper bound of each run of a tool.{} \tabularnewline\cline{1-4}
+
+Lock Owner & Text & Implementation Specific & Names the owner in each directory lock of the node.{} \tabularnewline\cline{1-4}
+
+Mount Points & Text & Implementation Specific & Names the mount of each kernel file tree.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsubsection{Peer Settings}\label{sec:pa-set-namespace}
+This group holds the settings of the namespace that the node opens.
+Figure~\ref{fig:pa-set-namespace} defines the peer settings.
+
+\begin{spectable}{Peer Settings}{|L{88bp}|C{44bp}|C{64bp}|D{228.88bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Default} & \spechd{Description}}\label{fig:pa-set-namespace}
+
+Peer Gateways & List & Zero entries & Names the address and the port of each peer gateway.{} \tabularnewline\cline{1-4}
+
+Scope & Text & Cluster & Names the reach of the namespace.{} \tabularnewline\cline{1-4}
+
+Network Walk & Flag & Cleared & Adds the fragment of the network walk.{} \tabularnewline\cline{1-4}
+
+Open Group Reading & Flag & Set & Opens the devices of each translation group to read that group.{} \tabularnewline\cline{1-4}
+
+Fragment Files & List & Zero entries & Names the fragment files of the namespace.{} \tabularnewline\cline{1-4}
+
+Holder Space & Text & Implementation Specific & Names the cluster namespace of each holder pod.{} \tabularnewline\cline{1-4}
+
+Holder Image & Text & Implementation Specific & Names the image of each holder pod.{} \tabularnewline\cline{1-4}
+
+Grant Lifetime & Number & Lease Lifetime & Names the lifetime of a grant for another process.{} \tabularnewline\cline{1-4}
+
+Holder Name & Text & Implementation Specific & Names the holder in each grant of the node.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The local value of the Scope setting keeps the local machine alone.
+The cluster value of the Scope setting joins every peer graph.
+
+\subsubsection{Cluster Settings}\label{sec:pa-set-cluster}
+This group holds the settings of the clusters that the namespace reads.
+Figure~\ref{fig:pa-set-cluster} defines the cluster settings.
+
+\begin{spectable}{Cluster Settings}{|L{88bp}|C{44bp}|C{64bp}|D{228.88bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Default} & \spechd{Description}}\label{fig:pa-set-cluster}
+
+Configuration File & Text & Implementation Specific & Names the configuration file of the reading tool.{} \tabularnewline\cline{1-4}
+
+Contexts & List & Zero entries & Names each context with the write right and the labels.{} \tabularnewline\cline{1-4}
+
+Reading Tool & Text & Implementation Specific & Names the tool reading each cluster.{} \tabularnewline\cline{1-4}
+
+Unit Limit & Number & 64 & Names the unit count of a single pooled vertex.{} \tabularnewline\cline{1-4}
+
+Read Wait & Number & 60 seconds & Names the upper bound of each read of a cluster.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A resource with units over the Unit Limit setting becomes a single pooled vertex.
+That vertex carries the count of units as a capacity attribute.
+
+\subsubsection{Path Settings}\label{sec:pa-set-path}
+This group holds the settings of the routes of each walk.
+Figure~\ref{fig:pa-set-path} defines the path settings.
+
+\begin{spectable}{Path Settings}{|L{88bp}|C{44bp}|C{64bp}|D{228.88bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Default} & \spechd{Description}}\label{fig:pa-set-path}
+
+Hop Limit & Number & 16 & Names the largest count of hops of each traced route.{} \tabularnewline\cline{1-4}
+
+Trace Concurrency & Number & 32 & Names the count of traces in parallel.{} \tabularnewline\cline{1-4}
+
+Trace Wait & Number & 40 seconds & Names the upper bound of the traces of a walk.{} \tabularnewline\cline{1-4}
+
+Node Paths & Flag & Set & Traces the route to each cluster node.{} \tabularnewline\cline{1-4}
+
+Path Targets & List & Zero entries & Names each extra address of the trace.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsubsection{Node Service Settings}\label{sec:pa-set-service}
+This group holds the settings of the node service of the machine.
+The node service registers the machine with the shim and runs the containers of each pod.
+Figure~\ref{fig:pa-set-service} defines the node service settings.
+
+\begin{spectable}{Node Service Settings}{|L{88bp}|C{44bp}|C{64bp}|D{228.88bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Default} & \spechd{Description}}\label{fig:pa-set-service}
+
+Node Name & Text & Computer Name & Names the cluster node name of the machine.{} \tabularnewline\cline{1-4}
+
+Control Plane Gateway & Text & Local Store & Names the gateway of the control plane.{} \tabularnewline\cline{1-4}
+
+Heartbeat Interval & Number & 10 seconds & Names the interval from heartbeat to heartbeat.{} \tabularnewline\cline{1-4}
+
+Availability Interval & Number & 6 heartbeats & Names the heartbeats per availability reading.{} \tabularnewline\cline{1-4}
+
+Pod Poll Interval & Number & 1,000 milliseconds & Names the interval from pod reading to pod reading.{} \tabularnewline\cline{1-4}
+
+Module Directory & Text & Implementation Specific & Names the directory of the guest modules.{} \tabularnewline\cline{1-4}
+
+Heartbeat Count & Number & 0 & Names the heartbeats of a single run of the service.{} \tabularnewline\cline{1-4}
+
+Open Group Reading & Flag & Set & Opens the devices of each translation group to read that group.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The value 0 of the Heartbeat Count setting keeps the node service running.
+With the Control Plane Gateway setting in place, the service reads the store of that gateway.
+With zero Control Plane Gateway settings, the service works on the local store of the shim.
+A work container of a pod names a guest module through a path or a file of the Module Directory.
+The node service runs the work of that module in the working directory of the container.
+
+\section{Polylogy Entities}\label{sec:pa-entities}
+This section describes the entities that a namespace holds.
+A namespace holds machines and clusters, and each machine holds memory nodes and devices.
+A root complex joins the memory of a memory node to the PCIe tree of the machine.
+Switches and ports form the PCIe tree, and each device sits under a single port.
+A cluster holds cluster nodes, and each cluster node holds the devices that the cluster reports.
+Network interfaces and switches carry the routes of the namespace.
+Routers and internet regions carry the routes beyond the machines of the namespace.
+
+The graph names each entity by the discovered identity of that entity.
+Two walks that reach a single entity name that entity with a single identifier.
+The owned realm holds each entity that Polylogy walks and controls.
+The foreign realm holds clusters, routers, internet regions, and cluster devices.
+
+Section~\ref{sec:pa-devices} describes the devices and the identifiers of each device.
+The memory nodes follow in Section~\ref{sec:pa-memory-nodes}.
+Section~\ref{sec:pa-switches} describes the switches and the root complexes.
+The rings of a grant follow in Section~\ref{sec:pa-rings}.
+Section~\ref{sec:pa-divisions} describes the machines and the divisions of a namespace.
+
+\subsection{Devices}\label{sec:pa-devices}
+This section describes the devices of a namespace and the identifiers of those devices.
+
+\subsubsection{Device Overview}\label{sec:pa-device-overview}
+A device serves as a PCIe function, or as a device of a cluster, within the reach of a lease.
+A vertex identifier names each device within the graph.
+A device ordinal serves as the identifier that a lease uses to name a device of that lease.
+
+\subsubsection{Device Identifiers}\label{sec:pa-device-ids}
+A vertex identifier follows the discovered identity of the device.
+The identifier of a PCIe function joins the machine identifier with the PCIe address.
+A cluster device takes an identifier from the context, the node, and the name of the device.
+Two walks reaching a single device name that device with a single identifier.
+An identifier outside the graph names zero devices.
+A demand naming such an identifier completes with an error.
+
+\subsubsection{Free and Held Devices}\label{sec:pa-free-held}
+In a namespace, a device of the graph reads as the first or the second of these kinds:
+
+\begin{paletters}
+\item A free device.
+\item A held device.
+\end{paletters}
+
+A free device carries zero holders, zero faults, and a full link rate.
+A held device carries a lease, an open handle, a driver of another class, or a busy engine.
+Section~\ref{ch:discovery-operation-set} defines the availability reading of each device.
+
+\subsubsection{Granted Devices}\label{sec:pa-granted}
+For a specific holder, a held device reads as the first or the second of these kinds:
+
+\begin{paletters}
+\item A granted device.
+\item A device of another holder.
+\end{paletters}
+
+The granted devices of a holder belong to the leases of that holder.
+A device of another holder belongs to a lease, a driver, or a handle outside the grants.
+A free device reads as a device of zero holders for every holder of the namespace.
+A device moves from the granted kind to the free kind upon the release of the lease of that device.
+
+\subsubsection{Device Relationships}\label{sec:pa-device-relationships}
+Figure~\ref{fig:pa-device-kinds} summarizes the device kinds and the bond of each kind to a lease.
+
+\begin{spectable}{Device Kinds and Relationship to Leases}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Device Kind} & \spechd{Device bond to a lease} & \spechd{Reference}}\label{fig:pa-device-kinds}
+
+Free & Belongs to zero leases, zero drivers of other classes, and zero handles.{} &\ref{sec:pa-free-held}\tabularnewline\cline{1-3}
+
+Held & Belongs to a lease, a driver of another class, a handle, or a busy engine.{} &\ref{sec:pa-free-held}\tabularnewline\cline{1-3}
+
+Granted & Belongs to a lease of the reading holder.{} &\ref{sec:pa-granted}\tabularnewline\cline{1-3}
+
+Another Holder & Belongs to a lease or a handle of another holder.{} &\ref{sec:pa-granted}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item Beside these kinds, the availability of a device also reads faulted or reduced.}
+\end{spectable}
+
+\subsubsection{Device Identifier Usage}\label{sec:pa-device-id-usage}
+Each vertex identifier names a single device across the whole namespace.
+The same identifier names the same device for every node and every holder.
+Ordinals belong to a single lease, and Ordinal 0 of two leases names two devices.
+
+A holder reads the granted devices of that holder through either of the following methods:
+
+\begin{paletters}
+\item The lease of each grant, through the Lease operation of the node.
+\item The availability report of the namespace, with the holders of each device.
+\end{paletters}
+
+Device ordinals hold for the lifetime of the lease alone.
+A vertex identifier holds across power cycles of the machine for the same PCIe tree.
+To join two readings of a single device, the namespace uses the following identities:
+
+\begin{paitems}
+\item The machine identifier of both the walk and the cluster.
+\item The PCIe address of the function on that machine.
+\item The hardware address of a network interface.
+\item The address of the endpoint of a cluster interface.
+\end{paitems}
+
+\subsubsection{Device Class Associations}\label{sec:pa-class-assoc}
+Each device belongs to a single device class.
+The class name of a demand picks the class of each granted device.
+A namespace holds devices of two device classes or more.
+A node grants a demand for each class on file at that node.
+
+A device class matches each PCIe function by the vendor identifier and the device identifiers.
+A device class also matches a PCIe function by the class code under a class code mask.
+For a cluster device, the device class matches the extended resource names of the cluster.
+The device class also matches the dynamic resource drivers and the classes of the cluster.
+The walk marks each matched function and each matched cluster device with the class name.
+A placement takes the marked devices of a device class alone.
+
+A device with zero matching classes stays in the graph as a plain PCIe function.
+The availability of such a device reads held for each driver serving that device.
+The first double word of the configuration space holds both identifiers of a function.
+The class record also names the management class of each device.
+The class record names the health attribute of the management device, with the healthy reading.
+Through those names, the walk reads the health of each matched device.
+
+\subsection{Memory Nodes}\label{sec:pa-memory-nodes}
+A memory node serves as a group of processors and memory of a machine with uniform access latency.
+Each device attaches to a single memory node through the root complex of that device.
+A device belongs to a single memory node and spans a single memory node alone.
+
+Figure~\ref{fig:pa-memory-nodes} shows an example of two memory nodes on a single machine.
+Root Complex 0 in Memory Node 0 holds two devices, Device 0 and Device 1, under a single switch.
+Root Complex 1 sits in Memory Node 1 and holds Device 2 alone.
+A ring of Device 0 and Device 1 stays within a single memory node.
+A ring of Device 0 and Device 2 crosses the two memory nodes of the machine.
+
+\def\padrawmemory{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,247.20);
+  \filldraw[specnest, fill=specouter] (27.00,0.62) rectangle (441.00,246.58);
+  \filldraw[specnest, fill=specdomain] (45.00,14.40) rectangle (228.00,223.59);
+  \filldraw[specnest, fill=specdomain] (240.00,14.40) rectangle (423.00,223.59);
+  \filldraw[specnest, fill=specgroup] (63.00,34.05) rectangle (210.00,200.60);
+  \filldraw[specnest, fill=specgroup] (258.00,34.05) rectangle (405.00,200.60);
+  \filldraw[specnest, fill=white] (75.00,62.25) rectangle (132.00,163.82);
+  \filldraw[specnest, fill=white] (141.00,62.25) rectangle (198.00,163.82);
+  \filldraw[specnest, fill=white] (303.00,62.25) rectangle (360.00,163.82);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (103.50,115.61) {Device 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (169.50,115.61) {Device 1};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (331.50,115.61) {Device 2};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (136.50,194.01) {Root Complex 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (331.50,194.01) {Root Complex 1};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (136.50,217.02) {Memory Node 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (331.50,217.02) {Memory Node 1};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (234.00,239.12) {Machine};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Memory Nodes and Associated Devices\label{fig:pa-memory-nodes}}
+\padrawmemory%
+\end{specdrawing}
+
+A subset of operations reads the memory node of each device, as Figure~\ref{fig:pa-memory-aware} describes.
+
+\begin{spectable}{Memory Node Aware Operations}{|L{96bp}|D{350.48bp}|}{\spechd{Operation} & \spechd{Details}}\label{fig:pa-memory-aware}
+
+Walk & The walk reads the memory node of each root complex and each memory distance.{} \tabularnewline\cline{1-2}
+
+Place & A demand with the memory-local condition groups the devices by memory node.{} \tabularnewline\cline{1-2}
+
+Lease & Each leased device carries the memory node of that device.{} \tabularnewline\cline{1-2}
+
+Virtual Machine & The virtual machine binds to the memory node of the devices.{} \tabularnewline\cline{1-2}
+
+Calibrate & The calibration keys each route across memory nodes under a route class.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For each memory node, the graph holds the following attributes:
+
+\begin{paitems}
+\item An identifier joining the machine identifier with the index of the memory node.
+\item The distance from that memory node to each other memory node of the machine.
+\item The memory tiers of that memory node.
+\end{paitems}
+
+A demand with the memory-local condition keeps the devices with a named memory node alone.
+Each group of such a demand holds the devices of a single memory node.
+
+\subsection{Switches and Root Complexes}\label{sec:pa-switches}
+Peer traffic of two devices turns within a single switch or at the root complex of the two devices.
+With two devices under a single switch, the traffic of those devices turns within that switch.
+With two devices under two root ports, the traffic of those devices turns at the root complex.
+A redirect setting on the ingress port of a switch moves the turn to the root complex.
+A direct translated request keeps translated traffic within the switch.
+
+A root complex belongs to a single memory node.
+A switch belongs to a single root complex.
+For each switch and each root complex, the graph holds the following:
+
+\begin{paitems}
+\item The link rate, the link width, and the encoding of each port.
+\item The redirect settings of each port toward the devices.
+\item The ports of the switch in the tree order.
+\end{paitems}
+
+The turn class of each route keys the calibration of that route.
+The turn class names the switch, the root complex, the memory node, or the machine of the turn.
+
+\subsection{Rings and Groups}\label{sec:pa-rings}
+The placement arranges rings and groups for a demand of two devices or more.
+The placement shapes the free devices into the following:
+
+\begin{paitems}
+\item A set of groups, a group per machine, each with the free devices of that machine.
+\item A ring order within each group, with ordinals from 0 to K-1 for a grant of K devices.
+\end{paitems}
+
+A ring order names each device of a group once.
+A lease holds the devices of a single group in ring order.
+A grant on two machines carries peer group ordinals after the ordinals of the placement.
+The holder runs each collective operation over the devices of the grant in ring order.
+
+\subsection{Machines and Divisions}\label{sec:pa-divisions}
+This section describes the machines of a namespace and the divisions of a namespace.
+
+\subsubsection{Overview}\label{sec:pa-division-overview}
+A namespace holds a single machine or two machines or more.
+A machine serves as the smallest unit of a namespace with a ledger and the power of a single chassis.
+A namespace with two machines or more joins the machines through the gateways of those machines.
+
+A communication boundary encloses each machine.
+Two machines or more of a namespace cooperate in the grants of that namespace.
+If a gateway stops answering, then the namespace becomes divided.
+
+A division cuts the communication from a machine to the other machines of the namespace.
+A power loss of a machine starts a division.
+A change of the peer gateways of the settings also starts a division.
+During a division, the graph of the namespace holds the machines within reach alone.
+A division acts on the following:
+
+\begin{paitems}
+\item The leases on the machines across the division.
+\item The placement of grants across the division.
+\end{paitems}
+
+A machine holds the following:
+
+\begin{paitems}
+\item A ledger and the devices of that machine.
+\item A gateway, for a machine of the local model or the peer subtype.
+\item The leases in the ledger of that machine.
+\end{paitems}
+
+In a namespace of three machines, a division cuts Machine 1 from the two other machines.
+That division splits the namespace into two parts.
+The first part holds Machine 1 alone, and the second part holds the two other machines.
+
+\subsubsection{Divisions and Leases}\label{sec:pa-division-leases}
+After a division ends, each ledger keeps the leases of the ledger directory.
+A peer lease across the division ends once the lifetime passes after the last renewal.
+The holder of such a lease then places another demand.
+The placement of that demand reads the machines within reach after the division.
+
+\subsubsection{Machine Identifier Use}\label{sec:pa-machine-id-use}
+Machine identifiers name the parts of a namespace with separate power sources.
+A holder uses these identifiers to tell the devices of a single machine.
+Examples of holder use of the machine identifier include the following:
+
+\begin{paitems}
+\item Ring placement keeping a ring within a single machine.
+\item Model serving with replicas over two machines or more.
+\item Grants on two machines for two copies of a work.
+\end{paitems}
+
+The walk reads the machine identifier from the identity file of the machine.
+A cluster node reports the machine identifier of the machine under that node.
+Through that identifier, a cluster node joins the machine vertex of a walked machine.
+A cluster node with zero reported identifiers takes an identifier from the cluster context.
+In that form, the identifier joins the name of the context with the name of the node.
+A virtual machine of a lease carries the lease identifier as the identity of that machine.
+The graph places a walked guest machine under the virtual machine of that identity.
+
+\section{Polylogy Lease Models}\label{sec:pa-models}
+The Polylogy interface rests on a paired demand and lease mechanism.
+A holder places each demand with a ledger.
+The ledger places the answer to that demand into a lease.
+In the local model, each demand of a holder reaches the ledger of the machine of that holder.
+In the joined model, each demand reaches the ledger of the machine that the placement names.
+
+Each ledger serves the demands of every holder of a machine.
+A single ledger lock orders those demands on that machine.
+Each lease answers a single demand, and each demand receives a single lease or an error.
+The lease carries the devices of the grant in ring order, with the form of the grant.
+The holder keeps that lease for the use of those devices and returns the lease after that use.
+
+The local model carries each demand from a holder to a ledger on the same machine.
+The joined model carries each demand through a gateway to the ledger of another machine.
+For a cluster node, the ledger of the local machine records the lease of each cluster device.
+Section~\ref{sec:pa-local-model} describes the local model.
+The joined model follows in Section~\ref{sec:pa-joined-model}.
+Section~\ref{sec:pa-lease-attributes} describes the attributes of each lease.
+
+\subsection{Local Lease Model}\label{sec:pa-local-model}
+This section describes the lease model of a local node.
+
+\subsubsection{Ledger Setup and Initialization}\label{sec:pa-ledger-setup}
+To prepare a ledger for use, the node takes the following steps:
+
+\begin{pasteps}
+\item The node reads the configuration file and the ledger directory of the settings.
+\item The node creates the ledger directory with a lease directory and a class directory.
+\item The node writes each class record of the demand into the class directory.
+\item The node takes the ledger lock through a file lock on the lock file of the ledger directory.
+\item The node reclaims each expired lease of an ended holder process.
+\item The node reads the availability of each device of the class.
+\end{pasteps}
+
+At the end of this procedure, the ledger holds the leases and the class records of the node.
+The ledger then takes demands.
+
+\subsubsection{Ledger Usage}\label{sec:pa-ledger-usage}
+The ledger takes each demand under the ledger lock.
+The ledger reads the free devices of the class and orders them by the ring order of the placement.
+Devices of equal rank follow the PCIe address order.
+The ledger then grants the largest count in the count range within the reach of the free devices.
+
+The ledger writes the lease before any hardware change.
+That lease records the binding of each device before the grant.
+The ledger then takes the external locks of the class and brings each device up.
+After the bring-up, the ledger rewrites the lease with the readings of each device.
+The ledger then drops the external locks of the class.
+
+An external lock of the software of a device vendor makes the ledger read that device as held.
+The ledger grants the other free devices of the class.
+A directory lock with the Lock Owner setting in the owner file stays with the outer holder.
+
+A lease record changes through the ledger alone.
+Once a lease ends, each device of that lease becomes free for another grant.
+
+\subsubsection{Lease Release}\label{sec:pa-lease-release}
+To return the devices of a lease, the holder uses either of the following:
+
+\begin{paitems}
+\item The Release operation with the lease identifier.
+\item A drop of the grant holding the lease.
+\end{paitems}
+
+If the holder process ends first, then the ledger reclaims the lease once the lifetime passes.
+The reclaim returns each device of the lease to the recorded binding of that device.
+
+\subsubsection{Idle and Full Classes}\label{sec:pa-idle-full}
+A device class stands idle once every device of the class reads free.
+The ledger grants the largest count of the count range of a demand on an idle class.
+A device class stands full once zero devices of the class read free.
+Every demand on a full class completes with an error.
+
+The free devices of a class bound the device count of each grant.
+If the smallest count of a demand exceeds the free devices, then the ledger answers an error.
+The ledger keeps every held device of the class as the leases of that class hold it.
+The holder of such a demand places another demand after a release of a lease of that class.
+A demand with an open count range takes every free device up to the limit of the demand.
+
+The availability report of the class gives the free devices and the held devices of the class.
+The holder reads that report before the demand to size the count range of the demand.
+The Place operation answers the count range with zero grants.
+That answer lets the holder size each demand before the Lease operation.
+
+\subsection{Joined Lease Model}\label{sec:pa-joined-model}
+In the joined model, a gateway carries each demand and each lease from a holder to a peer machine.
+A holder sends demand records to a gateway, and the gateway answers lease records.
+The gateway route carries each record over the web transfer protocol.
+The gateway route delivers each record to the ledger of the peer machine.
+
+\subsubsection{Records and Device Lists}\label{sec:pa-records}
+This section describes the records of the joined model.
+A record forms a unit of information that a holder exchanges with a gateway.
+Each record holds the structured text of a single demand or of a single lease.
+
+\paragraph{Demand Records}\label{sec:pa-demand-records}
+A demand record goes from a holder to a gateway.
+The demand record carries the class, the count range, and the selectors of the demand.
+Figure~\ref{fig:pa-demand-record} shows the format of a demand record.
+
+\def\padrawdemand{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Class and Count Range};
+    \node[anchor=base, text=white] at (302.10,44.73) {Selectors and Labels (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Field 0};
+    \node at (140.63,13.89) {\textit{E}-1};
+    \node at (166.48,13.89) {\textit{E}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Demand Record of \textit{N} Fields};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Demand Record\label{fig:pa-demand-record}}
+\padrawdemand%
+\end{specdrawing}
+
+The lease identifier of a renewal names a single lease of the peer machine.
+The demand record of a grant names the holder name and the lifetime beside the demand.
+
+\paragraph{Lease Records}\label{sec:pa-lease-records}
+A lease record goes from a gateway to a holder.
+The lease record answers a single demand record.
+Figure~\ref{fig:pa-lease-record} shows the format of a lease record.
+
+\def\padrawlease{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Lease Fields};
+    \node[anchor=base, text=white] at (302.10,44.73) {Devices in Ring Order (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Field 0};
+    \node at (140.63,13.89) {\textit{L}-1};
+    \node at (166.48,13.89) {\textit{L}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (178.29,89.12) {Lease Record of \textit{N} Fields};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Lease Record\label{fig:pa-lease-record}}
+\padrawlease%
+\end{specdrawing}
+
+The lease record carries the lease fields, with the devices of the grant in ring order.
+The size of a lease record follows the count of granted devices.
+
+\paragraph{Device Lists}\label{sec:pa-device-lists}
+Each granted device of a lease record carries the following:
+
+\begin{paitems}
+\item The vertex identifier and the machine of the device.
+\item The ordinal of the device in the ring.
+\item The memory node of the device.
+\item The memory windows of the device.
+\item The record attributes of the device class.
+\end{paitems}
+
+A device of a cluster node also carries the cluster, the node, the driver, and the slice.
+
+\subsubsection{Lease Creation}\label{sec:pa-lease-creation}
+A peer node takes each lease through the Lease operation of the gateway.
+The lease request names the demand, the holder name, and the lifetime.
+The gateway hands the request to the ledger of the peer machine.
+The ledger takes the lease as Section~\ref{sec:pa-ledger-usage} describes.
+The lease answer names the lease identifier and the granted devices.
+
+The Grant operation of a gateway places a demand and keeps the lease for the lifetime of that lease.
+The gateway then hands that lease to the holder.
+The holder renews or releases that lease through the lease identifier.
+
+\subsubsection{Lease Initialization and Lease Status}\label{sec:pa-lease-status}
+Once the ledger answers, the lease holds the granted devices in the lease form.
+A lease in the physical form holds each device under the module of the class.
+A lease in the virtual form holds each device under the pass-through driver.
+A renewal for a lease identifier outside the ledger completes with an error.
+
+\subsubsection{Joined Lease Release}\label{sec:pa-joined-release}
+The joined model ends a lease through either of the following events:
+
+\begin{paitems}
+\item The exchange of a release request and a release answer.
+\item The end of the lifetime of the lease after the last renewal.
+\end{paitems}
+
+The release of a single lease acts on that lease alone.
+Every other lease of the holder and every other lease of the peer machine stays.
+The release answer names each control action of the release, with the reading of each action.
+
+\subsubsection{Lifetime Negotiation}\label{sec:pa-lifetime-negotiation}
+The lease request names the lifetime of the lease in milliseconds.
+If the request carries zero lifetime fields, then the ledger takes the Lease Lifetime setting.
+The Grant Lifetime setting names the lifetime of a grant for another process or machine.
+
+\subsubsection{Lease Renewal}\label{sec:pa-lease-renewal}
+The ledger of the peer machine keeps the end of the lifetime of each lease.
+Each renewal moves that end to the moment of the renewal plus the lifetime.
+A renewal names the lease identifier and an optional lifetime.
+If the renewal names a lifetime, then that lifetime replaces the lifetime of the lease.
+The holder renews each lease within the lifetime of that lease.
+
+\subsubsection{Cluster Lease Considerations}\label{sec:pa-cluster-leases}
+Recorded leases of a cluster node sit in the ledger of the local node.
+The ledger takes the ledger lock and reclaims expired leases.
+The ledger stops at a device on record in another lease.
+The ledger then writes the recorded lease with zero hardware changes.
+The release of a recorded lease removes the record file alone.
+
+On a cluster with write rights, the grant also creates a holder pod bound to the cluster node.
+The holder pod requests the units of each device of the lease.
+The release removes the holder pod and the record file.
+
+\subsubsection{Gateway Route Requirements}\label{sec:pa-route-reqs}
+This section defines requirements for every gateway route.
+The gateway route delivers each record from the holder to the ledger of the peer machine in full.
+The gateway route delivers each answer to the holder in full.
+Each answer carries a single object: an answer value or an error with a kind and a message.
+
+The gateway serves two route trees on a single port of the machine.
+The first tree serves the operations of Polylogy, from the graph to the leases and the works.
+The second tree serves the cluster interface of the shim over the local store of the shim.
+Each request of the first tree names an operation and carries the fields of that operation.
+The answer of each request comes from the ledger, the walk, or the graph of the machine.
+
+A request for a route outside these trees completes with an error of the route kind.
+Each route of a lease names the lease identifier in the path of the request.
+The renewal route and the release route act on the lease of that identifier.
+The virtual machine route starts or stops the virtual machine of that lease.
+The gateway runs every control action of a route through the ledger of the machine.
+A holder reaches the hardware of a peer machine through these routes alone.
+
+\subsection{Lease Attributes}\label{sec:pa-lease-attributes}
+This section describes the attributes of a lease.
+Each lease carries a count, an identifier, a form, and a holder.
+Each lease also carries the lifetime, with the devices of the grant in ring order.
+The attributes of a lease stay fixed for the life of that lease, with the lifetime as the exception.
+Each renewal moves the end of the lifetime, and each release ends the lease.
+
+\subsubsection{Lease Size}\label{sec:pa-lease-size}
+The count range of a demand names the smallest count and the largest count of a grant.
+The ledger grants the largest count in that range within the reach of the free devices.
+A count range takes the form of a single count, a closed range, or an open range.
+The count of a lease stays fixed for the life of the lease.
+
+\subsubsection{Lease Identifier}\label{sec:pa-lease-id}
+Each lease carries a lease identifier from the ledger upon the grant.
+The identifier names that lease across the namespace.
+A virtual machine of a lease carries the lease identifier as the machine identity.
+
+\subsubsection{Lease Forms}\label{sec:pa-lease-form}
+Each lease carries the form of the grant: physical, virtual, or container.
+The form follows the forms of the device class and the hardware of the machine.
+
+\subsubsection{Lease Coordination}\label{sec:pa-lease-coordination}
+A single ledger serves every lease of a machine.
+A control action of a lease acts on the devices of that lease alone.
+The holder of two leases or more coordinates the use of those leases.
+
+The ledger keeps the leases of a machine separate.
+Two leases on a single machine share zero devices.
+Two leases on a single switch share the links of that switch.
+The placement weighs the load of each ring on each hop of each route.
+For a second lease on a shared switch, the step cost counts the load of the first lease.
+
+A module of a class serves every physical lease of that class on the machine.
+The first physical lease of a class loads the module of that class.
+The last physical lease of the class unloads that module at the release.
+A remaining physical lease of the class inherits the module.
+Each lease names the module load in the readings of the bring-up.
+On that reading, the release of the lease unloads the module.
+
+\section{Demand Processing}\label{sec:pa-processing}
+This section describes the demand and lease mechanism.
+It also describes how a holder builds a demand and how the ledger processes that demand.
+A holder places demands with a node once that node holds the class record of the demand.
+
+\subsection{Demand Ordering Requirements}\label{sec:pa-ordering}
+The ledger processes each demand of the machine under a separate hold of the ledger lock.
+The ledger takes demands in the lock order and grants devices in ring order.
+Two demands for a single class reach the free devices in the lock order of those demands.
+If two demands of a holder depend on each other, then the holder orders those demands.
+
+\subsection{Fused Control Actions}\label{sec:pa-fused}
+A fused control action joins two control actions into a single action.
+A module load pauses the automatic driver binding of the machine during that load.
+The ledger writes 0 to the automatic binding attribute before the load.
+After the load, the ledger writes back the value of the attribute from before the load.
+The loaded driver then binds the devices that the lease names alone.
+
+A fused control action meets the following requirements:
+
+\begin{paitems}
+\item The two actions run in sequence as a single unit under the ledger lock.
+\item If the first action ends in an error, then the ledger stops before the second action.
+\item The answer carries the reading of each action.
+\end{paitems}
+
+\subsection{Atomic Grants}\label{sec:pa-atomic}
+The grant of a lease runs as a single unit.
+If a step of the grant ends in an error, then the ledger returns each touched device.
+Each device returns to the recorded binding of that device.
+The ledger then removes the lease.
+
+\subsection{Placement Arbitration}\label{sec:pa-arbitration}
+After a holder places a demand, the placement chooses the devices of the grant.
+A candidate ring forms a ring order of free devices meeting the selectors of the demand.
+The placement selects a ring from the candidate rings of each machine.
+
+Arbitration serves as the method picking the machine and the ring of a grant.
+Every placement supports arbitration by step cost and arbitration by machine.
+A device class specification adds the arbitration of the devices of that class.
+Figure~\ref{fig:pa-arbitration} shows the arbitration by step cost of four candidate rings.
+
+\def\padrawarbitration{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,118.25);
+  \foreach \y in {2.04,33.72,65.40,97.07}{%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85,\y) rectangle (222.96,\y+21.12);
+    \foreach \x in {192.01,195.88,199.75,203.62,207.48,211.35,215.22,219.09}
+      \draw[line width=0.57bp] (\x,\y) -- (\x,\y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (104.29,16.83) {Ring};
+    \node at (104.29,48.50) {Ring};
+    \node at (104.29,80.18) {Ring};
+    \node at (104.29,111.85) {Ring};
+  \end{scope}
+  \node[specnode] (cost) at (334.66,61.00) {Cost};
+  \draw[specarb] (222.96,13.60) -- (312.00,45.80);
+  \draw[specarb] (222.96,44.28) -- (307.80,55.40);
+  \draw[specarb] (222.96,75.96) -- (307.80,66.00);
+  \draw[specarb] (222.96,107.63) -- (311.60,75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20,12.80) to[out=175, in=230, out distance=15bp, in distance=46bp] (281.40,107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Step Cost Arbitration\label{fig:pa-arbitration}}
+\padrawarbitration%
+\end{specdrawing}
+
+\subsubsection{Arbitration by Step Cost}\label{sec:pa-step-cost}
+Under arbitration by step cost, the placement scores every candidate ring by the step cost.
+The step cost adds the compute share, the link load, and the ring latency.
+The placement grants the ring of lowest step cost.
+Rings of equal cost go to the ring with the fewest root complexes.
+The fewest memory nodes and then the fewest tree hops decide the remaining ties.
+
+The placement scores every subset of the free devices up to 4,096 subsets.
+The placement scores every ring order up to seven devices.
+Over those bounds, the placement builds each subset device by device.
+Each ring over those bounds follows the tree order of the devices.
+
+\subsubsection{Arbitration by Machine}\label{sec:pa-machine-arbitration}
+Under arbitration by machine, the placement groups the free devices of a demand by machine.
+The machine with the larger grant goes first.
+For two machines with grants of equal size, the machine with the lower cost per step goes first.
+The selectors of the demand and the memory-local condition act before this step.
+
+A selector names the machine by vertex identifier, machine identifier, computer name, or address.
+The on selector keeps the devices below a named vertex of the graph.
+The label selectors keep the devices with matching attributes or matching enclosure labels.
+The removal list of the demand drops the named devices from each group.
+A demand with the direct peer condition keeps the rings with every hop turning within a switch.
+Such a demand lowers the count to the largest ring within that condition.
+
+The grant then takes the devices of the first machine in ring order.
+Each device of the grant carries an ordinal in the ring of the grant.
+The peer group ordinals of a grant on two machines follow those ordinals.
+A device class specification defines the arbitration that the devices of that class add.
+A Polylogy service runs that arbitration after the two mechanisms of this section.
+
+\subsection{Active Leases}\label{sec:pa-active}
+A lease stays active under the following conditions:
+
+\begin{paitems}
+\item The ledger holds the record of that lease.
+\item The holder process of the lease runs, or the lifetime of the lease runs.
+\item The holder has sent zero releases for that lease.
+\end{paitems}
+
+A lease ends upon the following events:
+
+\begin{paitems}
+\item The holder releases the lease.
+\item The holder drops the grant of the lease.
+\item The ledger reclaims the lease after the ends of the lifetime and of the holder process.
+\item The machine of the lease restarts.
+\end{paitems}
+
+Once a lease ends, the ledger runs zero control actions for that lease.
+The devices of an ended lease return to the bindings on record in that lease.
+A holder with an ended lease places another demand for the devices of that class.
+The ledger answers that demand as a separate grant with another lease identifier.
+The availability report shows each device of an active lease as held by that lease.
+
+\section{Node Initialization}\label{sec:pa-init}
+This section describes the procedure for initializing a node.
+
+\subsection{Local Node Initialization}\label{sec:pa-local-init}
+The node takes the following steps to reach a ready ledger and a ready gateway:
+
+\begin{pasteps}
+\item The node reads the configuration file of the machine.
+\item The node prepares the ledger as Section~\ref{sec:pa-ledger-setup} describes.
+\item The node walks the machine and writes the fragment of that machine.
+\begin{pasteps}
+\item The walk reads the PCIe tree, the memory nodes, the modules, and the network interfaces.
+\item The walk marks each device of each class through the class match of that class.
+\end{pasteps}
+\item The node reads the availability of each device.
+\item If the settings name a network walk, then the node walks the switches of the network.
+\item If the settings name the cluster scope, then the node joins the graph of each peer gateway.
+\item The node reads each cluster context of the settings as a cluster of machines.
+\item The node traces the network path to each cluster node and to each interface address.
+\item The gateway of the node starts to answer the operations of Section~\ref{ch:gateway-operation-set}.
+\end{pasteps}
+
+After these steps, the node takes demands and answers leases.
+
+\subsection{Joined Node Initialization}\label{sec:pa-joined-init}
+The holder selects the peer node of a grant through the placement.
+The holder first reads the graph of the peer through the gateway.
+Next, the holder sends a lease request to the gateway.
+After the lease answer, the holder renews the lease within the lifetime of that lease.
+Figure~\ref{fig:pa-flow} shows the grant flow of a peer lease as a ladder diagram.
+
+\def\padrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {LEASE HELD};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Graph Request};
+    \node at (222.47,35.85) {Graph Answer};
+    \node at (222.47,64.72) {Lease Request};
+    \node at (222.47,85.10) {Lease Answer};
+    \node at (222.47,145.86) {Renewal Request};
+    \node at (222.47,165.44) {Renewal Answer};
+    \node at (222.47,213.66) {Release Request};
+    \node at (222.47,233.96) {Release Answer};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (71.42,90.96) {Lease and};
+    \node at (45.89,102.97) {Devices returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (84.18,270.61) {HOLDER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Lifetime};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Peer Grant Flow\label{fig:pa-flow}}
+\padrawflow%
+\end{specdrawing}
+
+After the lease answer, the holder takes the following steps:
+
+\begin{pasteps}
+\item The holder reads the devices of the lease in ring order.
+\item The holder reads the form of the lease.
+\item For a lease in the virtual form, the holder starts a virtual machine through the gateway.
+\item The holder renews the lease within the lifetime of that lease.
+\item The holder releases the lease once the holder drops the grant.
+\end{pasteps}
+
+The ledger of the peer reclaims a lease at the end of the lifetime after the last renewal.
+
+\subsection{Cluster Node Initialization}\label{sec:pa-cluster-init}
+The namespace reads each cluster context of the settings through the following reads:
+
+\begin{paitems}
+\item The configuration view of the context.
+\item The build information of the cluster interface.
+\item The nodes of the cluster.
+\item The node and the requests of each pod of the cluster.
+\item The resource slices and the allocations of the cluster.
+\end{paitems}
+
+Each cluster node becomes a machine vertex of the graph with the devices of that node.
+Each unit in the requests of a pending pod or a running pod reads held by that pod.
+A device named in an allocation reads held by that allocation.
+Every other device of the cluster reads free.
+
+\subsection{Device Ready Waits}\label{sec:pa-ready-waits}
+The class record names the ready wait of the devices of that class.
+During a grant in the physical form, the ledger loads the module of the class and waits.
+Each device reaches ready once the health attribute reads the healthy value.
+The Ready Wait setting of the node names the upper bound of each wait.
+The Poll Interval setting names the interval from reading to reading during that wait.
+
+\subsection{Handling Errors During Grants}\label{sec:pa-grant-errors}
+If a device reaches the end of the wait with zero healthy readings, then the ledger ends the grant.
+The ledger answers an error for that grant.
+The ledger then returns every touched device to the recorded binding of that device.
+The ledger also removes the lease and drops the external locks of the class.
+
+Each error of a grant names a kind and a message.
+The kind names the class of the error, such as a held device, a busy engine, or a tool wait.
+The message names the function, the file, or the lease of the error.
+A tool run beyond the Tool Wait setting ends with an error of the wait kind.
+A held external lock at the start of a grant ends the grant before any hardware change.
+
+The readings of each control action of the grant travel with the error.
+The holder reads those readings to find the step of the error.
+A faulted device returns to placement once the walk reads that device as free.
+The holder places another demand once the device fault clears.
+A reset of the device follows the procedure of Section~\ref{sec:pa-device-reset}.
+For a device that stays faulted after that reset, the machine reset of Section~\ref{sec:pa-machine-reset} applies.
+
+\section{Release Processing}\label{sec:pa-release}
+This section describes the procedure for release processing.
+Polylogy defines two release mechanisms: the explicit release and the implicit release.
+A holder requests an explicit release through the Release operation.
+A drop of a grant requests an implicit release.
+Figure~\ref{fig:pa-release-interactions} describes the release path of each event.
+
+\begin{spectable}{Release Processing Interactions}{|L{110bp}|D{200.88bp}|C{60bp}|C{54bp}|}{\spechd{Event} & \spechd{Release Path} & \spechd{Devices Free} & \spechd{Reference}}\label{fig:pa-release-interactions}
+
+Release Operation & The ledger releases the lease under the ledger lock.{} & Yes &\ref{sec:pa-local-release}\tabularnewline\cline{1-4}
+
+Grant Drop in a Runtime Program & The drop releases the lease before the drop returns.{} & Yes &\ref{sec:pa-drop}\tabularnewline\cline{1-4}
+
+Grant Drop in a Guest Module & The work releases the lease before the work answers.{} & Yes &\ref{sec:pa-drop}\tabularnewline\cline{1-4}
+
+End of the Holder Process & The ledger reclaims the lease at the end of the lifetime.{} & After the reclaim &\ref{sec:pa-expiry}\tabularnewline\cline{1-4}
+
+Recorded Lease Release & The ledger removes the record file alone.{} & Yes &\ref{sec:pa-joined-release-proc}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Local Release}\label{sec:pa-local-release}
+The release of a local lease takes the following steps:
+
+\begin{pasteps}
+\item The ledger takes the ledger lock.
+\item If the lease holds a virtual machine, then the ledger stops that virtual machine.
+\item The ledger takes each device off the module of the class.
+\item For the last physical lease of the class, the ledger unloads the module of the class.
+\item For each device, the ledger restores the binding on record in the lease.
+\item The ledger restores the override of the driver of each device.
+\item The ledger removes the record file of the lease.
+\end{pasteps}
+
+After these steps, each device of the lease reads free.
+A remaining physical lease of the class inherits the module of the class.
+
+\subsection{Joined Release}\label{sec:pa-joined-release-proc}
+To release a lease on a peer machine, the holder sends a release request to the peer gateway.
+The gateway runs the release on the ledger of the peer machine.
+The release answer carries the reading of each control action.
+For a recorded lease, the release removes the record file alone.
+For a holder pod, the release removes the holder pod and then the record file.
+
+\subsection{Drop Processing}\label{sec:pa-drop}
+A drop of a grant returns the devices of that grant, as a Rust value returns the resources it owns.
+In a runtime program, the drop releases the lease on a thread of that drop before the drop returns.
+In a guest module, the drop hands the release to the work holding the grant.
+That work runs the release before the work answers.
+If the holder process ends first, then the ledger reclaims the lease once the lifetime passes.
+
+A drop in a guest module completes within the work of that module.
+The runtime of the work drives the release to completion on the same runtime.
+Each transfer of the release completes before the work answers.
+A runtime program runs the release on a runtime of the release thread.
+That thread ends once the release completes, and the drop then returns.
+
+The holder reads zero answers from an implicit release.
+For the readings of each control action, the holder uses the explicit release.
+A holder process that ends before a drop hands the lease to the reclaim of the ledger.
+Each mechanism returns the devices to the bindings on record in the lease.
+Each mechanism also ends the virtual machine of the lease.
+
+\section{Resets}\label{sec:pa-resets}
+This section describes the resets of a machine, of a device, and of a lease.
+
+\subsection{Machine Reset}\label{sec:pa-machine-reset}
+A machine reset starts upon the following events:
+
+\begin{paitems}
+\item Main power reaches the machine.
+\item The chassis of the machine runs a power cycle.
+\item A vendor specific event occurs.
+\end{paitems}
+
+Upon a machine reset, each device of the machine takes the driver from the boot of the machine.
+The next grant of each device brings that device up through the ledger.
+
+A faulted device recovers through the following steps, in order:
+
+\begin{pasteps}
+\item A device level reset through a lease on that device.
+\item A power cycle of the chassis of the machine.
+\end{pasteps}
+
+\subsection{Device Level Reset}\label{sec:pa-device-reset}
+The following methods start a device level reset:
+
+\begin{paitems}
+\item A machine reset.
+\item The reset control action on a function.
+\item A bring-up of a physical lease with a reset of each function before the module load.
+\end{paitems}
+
+A device level reset consists of the following actions:
+
+\begin{paitems}
+\item The ledger takes the driver off the function.
+\item The reset control action resets the function.
+\item The containment clear action writes back the latched error bits of the port.
+\item The ledger binds the function after the load of the module of the class.
+\end{paitems}
+
+The reset control action takes a function with zero bound drivers.
+
+\subsection{Lease Level Reset}\label{sec:pa-lease-reset}
+A holder resets a lease through a release of the lease and another demand.
+During that reset, the holder stops every use of the devices of that lease.
+Next, the holder takes another lease for the same class.
+
+The release returns each device to the binding on record in the lease.
+The next grant brings each device up through the module of the class.
+For a lease in the virtual form, the release stops the virtual machine.
+The next grant starts another virtual machine over the granted devices.
+The lease identifier of the next lease differs from the lease identifier of the ended lease.
+The ordinals of the next lease follow the ring order of the next placement.
+A holder holding a device by ordinal reads the ordinals of the next lease.
+The placement of the next demand reads the availability after the release.
+A device of the ended lease reads free for the next demand.
+A lease level reset of a peer lease runs through the gateway of the peer machine.
+
+\section{Polylogy Capacity Model}\label{sec:pa-capacity}
+This section describes the capacity information of a namespace.
+
+\subsection{Overview}\label{sec:pa-capacity-overview}
+A namespace reports capacity information for the following entities:
+
+\begin{paitems}
+\item The namespace.
+\item Each machine.
+\item Every memory node.
+\item Each device class.
+\end{paitems}
+
+The class record names the device bytes of each device of that class.
+A demand names the footprint of the work in bytes.
+The placement derives the count range of a grant from the footprint and the free devices.
+The smallest count takes the larger of the request and the footprint over the device bytes.
+The ceiling of that division gives a whole device count.
+The largest count takes the smaller of the limit of the demand and the free devices.
+The placement grants the largest count in that range within the counts of the demand.
+
+For example, a request of three devices with a limit of four takes four of four free devices.
+With three devices free, the same demand takes three devices.
+
+\subsection{Placement Organization Examples}\label{sec:pa-placement-examples}
+This section gives examples of placements over the free devices of a namespace.
+Each example names the condition of the demand and the shape of the grant.
+The examples use the machine of Figure~\ref{fig:pa-memory-nodes} and the switch of Section~\ref{sec:pa-switches}.
+
+\subsubsection{Ring Within a Switch}\label{sec:pa-ring-switch}
+A demand with the direct peer condition keeps the rings with every hop turning within a switch.
+The placement lowers the count to the largest ring within that condition.
+A demand for four devices on a switch of two free devices takes a ring of two devices.
+The two devices of that ring turn the peer traffic within the switch.
+
+\subsubsection{Ring Within a Memory Node}\label{sec:pa-ring-memory}
+A demand with the memory-local condition groups the free devices by memory node.
+Each ring of such a demand stays within a single memory node.
+On the machine of Figure~\ref{fig:pa-memory-nodes}, a demand for two devices takes the devices of the first memory node.
+Device 2 sits in another memory node and stays free for another demand.
+
+\subsubsection{Ring Across Machines}\label{sec:pa-ring-machines}
+A demand with zero machine selectors reaches the free devices of every machine of the namespace.
+The placement picks the machine with the larger grant first.
+For grants of equal size, the step cost of each ring decides the machine.
+Over two machines with three and two free devices, a demand for three takes the first machine.
+
+A demand for five devices over those two machines takes a grant on two machines.
+The first machine holds the first group, and the second machine holds the second group.
+Each group carries a ring order within the machine of that group.
+The peer group ordinals of the grant follow the ordinals of the placement across the two groups.
+The link from machine to machine carries the traffic from the first group to the second group.
+The step cost of such a grant counts the network route from machine to machine.
+A network route with a dotted hop counts the calibrated rate of the network route class.
+The holder runs each collective operation across the two groups in ring order.
+Each group holds a lease on the machine of that group, and the holder renews each lease.
+The release of the grant releases the lease of each group.
+
+\subsection{Capacity Reporting}\label{sec:pa-capacity-reporting}
+The availability work reports a reading for each device and the counts of each class.
+The Place operation reports the count range, the free devices, and the held devices of a demand.
+The node service reports the capacity of each class and the free devices of each class to the shim.
+
+The capacity of a class on a machine counts every device of the class on that machine.
+The free count of a class on a machine counts the free devices of that class.
+The held count counts the devices of the class under a lease or another holder.
+The shim places each pod by the free count of each class on each machine.
+The scheduler of the shim reads the topology of each machine with the calibration of that machine.
+That reading lets the shim pick the devices of each pod in ring order.
+
+The namespace sums the counts of each machine into the counts of the namespace.
+A cluster node adds the free units of each extended resource to those counts.
+A pooled vertex of a resource adds the units of that vertex.
+The capacity report of the namespace names the machine of each count.
+
+\section{Lease Lifetime}\label{sec:pa-lifetime}
+The lease lifetime uses the end of the lifetime of each lease as a watchdog.
+That watchdog ends the leases of holders that stop renewing.
+The Lease Lifetime setting names the default lifetime of a lease in seconds.
+
+\subsection{Lifetime Configuration}\label{sec:pa-lifetime-config}
+A holder configures the lifetime of a lease through the following fields:
+
+\begin{paitems}
+\item The lifetime field of a lease request.
+\item The lifetime field of a renewal.
+\item The Grant Lifetime setting of the namespace.
+\end{paitems}
+
+\subsection{Lifetime Activation}\label{sec:pa-lifetime-activation}
+The lifetime of a lease starts upon the grant of that lease.
+Each renewal restarts the lifetime of the lease.
+
+\subsection{Process Based Lifetime}\label{sec:pa-process-lifetime}
+For a lease with a holder process, the ledger keeps the lease for the life of that process.
+The ledger reads the process through the process directory of the machine.
+Each process of the control group of a virtual machine keeps the holder of the lease alive.
+
+\subsection{Renewal Based Lifetime}\label{sec:pa-renewal-lifetime}
+For a lease with zero holder processes, the holder renews the lease within the lifetime.
+The node service sends a heartbeat on each heartbeat interval of the settings.
+Each heartbeat writes the node lease of the cluster interface.
+
+\subsection{Lifetime Expiry Cleanup}\label{sec:pa-expiry}
+Once both the lifetime and the holder process of a lease end, the ledger takes these actions:
+
+\begin{paitems}
+\item The ledger stops the virtual machine of the lease.
+\item The ledger takes each device off the module of the class.
+\item The ledger restores the binding of each device.
+\item The ledger removes the record file of the lease.
+\end{paitems}
+
+The ledger runs this cleanup at the start of each grant, under the ledger lock.
+The Reclaim operation of the control work runs the same cleanup.
+
+Each cleanup answers a report for each reclaimed lease.
+The report names the lease and the reading of each control action of the cleanup.
+The cleanup of a recorded lease of a cluster node removes the record file alone.
+A holder pod of such a lease stays with the cluster until the release of the lease.
+The cleanup also releases the external locks of the class on the devices of the lease.
+After the cleanup, each device of the lease reads free for the next demand.
+A holder with a reclaimed lease places another demand for the devices of that class.
+
+\section{Privileged Actions}\label{sec:pa-privileged}
+Control actions that reach beyond the devices of a single lease form privileged actions.
+Examples of privileged actions include the following:
+
+\begin{paitems}
+\item Module loads and module unloads.
+\item Driver binds, driver overrides, and changes of the automatic binding.
+\item Function resets, function removals, and bus scans.
+\item Access control writes and containment clears on PCIe ports.
+\item Virtual machine starts and virtual machine stops.
+\end{paitems}
+
+Every privileged action runs through the ledger of the machine alone.
+Each action reads the hardware, writes the target value, and reads the result.
+Each action writes a device where the reading of that device differs from the target.
+
+\section{Device Class Installation Process}\label{sec:pa-class-install}
+The installation of a device class on a node takes the following steps:
+
+\begin{pasteps}
+\item The vendor tool of the class writes the class record of that class.
+\item A demand with the class record hands that record to the ledger.
+\item The ledger writes the class record into the class directory of the node.
+\item The walk marks each device of the class through the class match of that class.
+\item The ledger reads the availability of each device of the class.
+\end{pasteps}
+
+After these steps, the ledger grants the devices of the class.
+A class record names the following:
+
+\begin{paitems}
+\item The vendor, the device identifiers, and the class code with the mask of that code.
+\item The device bytes and the occupancy attribute of each device.
+\item The management class, the health attribute, and the healthy reading.
+\item The module, the processor link, the peer transfers, and the ready wait.
+\item The external locks of the vendor software.
+\item The runtime target, the forms, the peer group limit, and the record attributes.
+\end{paitems}

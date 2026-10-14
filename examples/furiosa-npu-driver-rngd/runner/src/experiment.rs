@@ -1205,7 +1205,7 @@ fn node_locked(arguments: &Experiment) -> Outcome<()> {
         .collect::<Vec<_>>();
     plan["class"] = class.clone();
     plan["npus"] = json!(npus);
-    let outcome = (|| {
+    (|| {
         let report = acquire(arguments, &class, npus, &exclude)?;
         let lease = report["lease"]["id"].clone();
         let booted = (|| {
@@ -1228,8 +1228,7 @@ fn node_locked(arguments: &Experiment) -> Outcome<()> {
         })();
         let _ = polylogy(arguments, &json!({"op": "release", "lease": lease}));
         booted
-    })();
-    outcome
+    })()
 }
 
 /// Leases `npus` cards of the class through polylogy in VFIO mode; the
@@ -1473,6 +1472,7 @@ pub(crate) fn gateway_command(
     run_directory: &Path,
     scratch: &Path,
     host: &str,
+    port: u16,
 ) -> Vec<String> {
     let at = |name: &str| run_directory.join(name).display().to_string();
     let scratch = |name: &str| scratch.join(name).display().to_string();
@@ -1490,7 +1490,7 @@ pub(crate) fn gateway_command(
         "--watcher-dir".to_owned(),
         scratch("watch"),
         "--addr".to_owned(),
-        format!("{host}:{PORT}"),
+        format!("{host}:{port}"),
         "--max-local-threads".to_owned(),
         "1".to_owned(),
     ]
@@ -1554,7 +1554,8 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
             let mut command = json!(gateway_command(
                 run_directory,
                 Path::new("/tmp"),
-                "0.0.0.0"
+                "0.0.0.0",
+                PORT
             ));
             if let Some(words) = command.as_array_mut() {
                 // Goal 2 reads every stage's own time: the resident timing
@@ -2154,6 +2155,10 @@ fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
     let served = plan["served"].as_str().unwrap_or_default();
     let seconds = plan["request_seconds"].as_u64().unwrap_or(900);
     let endpoint = plan["endpoint"].as_str().unwrap_or("completions");
+    let port = plan["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or(PORT);
     let ids = prompt.as_array().cloned().unwrap_or_default();
     let (path, body) = match endpoint {
         "embeddings" => {
@@ -2172,7 +2177,7 @@ fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
     };
     let body = body.to_string();
     let started = Instant::now();
-    let mut stream = TcpStream::connect(("127.0.0.1", PORT))
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|source| fault("server", source))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(seconds)))
@@ -2747,7 +2752,7 @@ fn hold(
 }
 
 /// Returns the stopped server's local card leases through their owner.
-/// The server is killed between arms, so its `Claim::drop` never runs.
+/// The runner kills the server between arms, ahead of its `Claim::drop`.
 fn release_server_leases(
     arguments: &Experiment,
     pid: u32,
@@ -2901,7 +2906,7 @@ fn block(
         }
     }
     // Keep completed answers before process and device teardown, which
-    // can outlast the block when the device stops answering.
+    // outlasts the block when the device stops answering.
     write_json(&control.join(format!("{tag}.json")), &record)?;
     let _ = server.kill();
     let _ = server.wait();

@@ -40,11 +40,12 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 `plan`(layout `replay_folds`)의 rewrite는 descriptor만 읽는다.
 
 - 정확한 Convert(복사·확장)는 matrix factor·Convert reader로 접힌다.
-- arena temporary 전체를 같은 encoding으로 옮기는 Convert는 그 원소를 모두 쓰는 elementwise writer가 목적지에 바로 쓰고 빠진다(`destinations`).
+- arena temporary 전체를 같은 encoding으로 옮기는 Convert는 그 원소를 모두 쓰는 elementwise writer가 목적지에 바로 쓰고 빠진다(`destinations`). 원소 순서를 지키는 사본은 `Attend` row가 목적지에 바로 쓴다.
 - arena temporary의 store는 row·guard·주소·포인터가 그 temporary를 읽을 때에만 남는다(`dead_stores`).
 - 상수 곱 MapBinary는 matrix row의 FP32 후처리 scale이 된다.
 - masked safe-softmax 사슬은 Bool8 mask·scale을 받는 Softmax 하나가 된다.
 - 출력을 읽는 row가 없는 row는 빠진다.
+- 깊이 2인 BF16 matrix row는 모든 plan에서 FP32 `Convert` 둘, 곱 둘과 그 합의 vector row다(`small_depth_products`).
 
 attention rewrite(`planned`의 `attention`, `Planned::attention`)는 fold 뒤 attention 사슬을 `Attend` row 하나로 만든다.
 
@@ -54,7 +55,7 @@ attention rewrite(`planned`의 `attention`, `Planned::attention`)는 fold 뒤 at
 - mask는 image·head에 broadcast하는 `[Q, A]`, sink는 head마다 하나인 `[H]`이고 query마다 다른 BF16 mask는 여러 query의 FP32 행으로 Convert 한 번을 앞에 둔다. scale은 상수와 matrix row의 alpha·scale의 곱이다.
 - 사슬의 첫 row부터 `P·V`까지 Q·K·V·mask·sink의 byte는 그대로다(그 사이 그곳을 쓰는 row와 store는 사슬의 row뿐이다). `Attend`는 FP32로 계산하고 확률을 BF16으로 한 번 반올림한다(장치 numerics).
 
-`plans`가 stage schedule이 시도하는 plan 순서다: attending traced, attending rewritten(사슬이 있는 stage), traced, rewritten. 모든 row가 compile되는 첫 plan이 쓰인다(`descriptor.rs`, `schedulable`).
+`plans`가 stage schedule이 시도하는 plan 순서다: attending traced, attending rewritten(사슬이 있는 stage), traced, rewritten. 모든 row가 compile되고 text가 lower되는 첫 plan이 쓰인다(`descriptor.rs`, `schedulable`).
 
 matrix-body rewrite(`plan_rows`의 `matrix`)는 B를 K 방향 unit stride로 읽는 matrix body용이다.
 
@@ -68,7 +69,7 @@ matrix-body rewrite(`plan_rows`의 `matrix`)는 B를 K 방향 unit stride로 읽
 - index 하나를 call이 memory로 넘기는 `Scatter`는 entry index의 copy가 된다(`rows::Index`: entry에서 invocation word가 가리키는 정수 × 축 byte stride).
 - FP64 temporary로 가는 `Reduce`를 FP32 Convert 하나만 읽으면 `Reduce`가 FP32를 바로 쓴다.
 - `Softmax`의 FP32 temporary를 `Gemm` 하나만 factor A로 읽으면 `Softmax`가 BF16을 쓰고 `Gemm`이 BF16 A를 읽는다(`narrow_probabilities`): matrix row는 FP32 factor를 nearest-even BF16 row로 바꾼 뒤 곱하므로 곱하는 bit가 같고, 두 row는 같은 temporary 위에서 원소 stride를 지킨다.
-- RMS 사슬 `bf16(γ · bf16(f32(x) · rsqrt(mean(f32(x)²) + ε)))`은 `Normalize` row 하나가 된다.
+- RMS 사슬 `bf16(γ · bf16(f32(x) · rsqrt(mean(f32(x)²) + ε)))`과 γ를 FP32로 곱하는 `bf16(γ · (f32(x) · rsqrt(…)))`은 `Normalize` row 하나가 된다.
 - SiLU gating 사슬 `bf16(bf16(f32(g) · sigmoid(f32(g))) · u)`는 `Gated` row 하나가 된다.
 - 출력 행이 하나(M = 1)이고 bias·alpha·beta가 없는 matrix row의 temporary를 합 `y = gemm + r` 하나만 읽으면 matrix row가 `r`을 bias로 받아 `y`를 쓴다(FP32 합 + `r`의 반올림 한 번).
 - matrix row의 dense FP32 temporary를 같은 원소 순서의 BF16 Convert 하나만 읽으면 matrix row가 BF16을 바로 쓴다(FP32 합의 nearest-even 반올림 한 번, Convert와 bit 동일).
@@ -78,32 +79,13 @@ matrix-body rewrite(`plan_rows`의 `matrix`)는 B를 K 방향 unit stride로 읽
 
 ## Class stage
 
-runtime word 하나가 값 구간 `low..=high`의 class를 이루는 callee(`StagePlan::derive_classes`)는 class마다 stage 하나를 갖고, 그 replay는 class 용량 `high`의 call이다.
-
-- 법칙(`trace::replay_laws`): 같은 path의 traced call replay(서로 다른 word 값 4개 이상)는 event 수·종류·operand·base·frame 상수·allocation 수가 같고, 값이 다른 field마다 word의 `ExtentLaw` 하나를 따른다. 대상은 descriptor word, binary64 정수 descriptor 값(`Fill` start), relocation offset, allocation byte, 4·8 byte store의 정수다.
-- copy: call 자신의 code가 옮긴 byte(`replay_copied`)는 포인터 cell 사이의 run마다 store 하나와 포인터마다 pointer store 하나가 된다. 버퍼 주소가 call마다 다른 descriptor(Vec·tensor header)도 같은 run byte를 남긴다. pointer store는 run time에 재배치 주소를 쓰므로 그 정수는 법칙 밖이다.
-- exact 대체: class stage에 unit program 밖의 row나 법칙 밖의 field가 남는 callee는 traced call을 exact bucket으로 갖고 plan을 다시 만든다(`npu_deployment`의 `held`).
-- 메모리 한계: class의 `high`는 용량 call의 argument-buffer operand가 모두 그 port 안에 놓이는 가장 큰 값으로 줄어든다(`class_bound`, 법칙이 word와 함께 자라는 이분 탐색). 값 `low`의 call이 capture의 port 밖에 닿는 class는 plan 밖에 남고 그 값의 call은 CPU body로 돌며, capture가 담는 class는 그대로 serve한다.
-- stage: template replay의 법칙 field를 `high`에서 평가한 `replay`, `replay_class {word, reader, low, high, laws}`, runtime port 주소를 담는 argument word `reader`(call의 word·fresh port 다음)를 갖는다. allocation은 법칙의 `high` 값 byte다.
-- 용량 replay: temporary의 extent·stride·offset이 모두 `high`의 값이라 layout이 call 하나의 layout 그대로다. argument buffer의 view는 stride·offset이 class 전체에서 한 값이고 extent만 word를 따르며 읽기 전용이다.
-- runtime 값: start가 word 자체인 원소 하나 I64 `Fill`(KV cache position)은 runtime port 8 byte의 `Convert`가 된다(`runtime_starts`).
-- 위치(`Planned::pad`): class의 word 값 v마다 temporary의 runtime 축(그 축을 따라 쓰는 첫 row의 view에서 stride byte, 바깥 축 stride가 정하는 위치 수, origin)을 따라 각 용량 위치가 담는 call 위치를 run(용량 위치, call 위치, 길이)으로 row 순서대로 잇는다. argument buffer 읽기는 `[0, extent(v))`, 원소별 row(`MapUnary`·`MapBinary`·`MapTernary`·`Select`·`Gated`·`Convert`·`Fill`)는 입력 run의 교집합, `Gemm`의 M·N·batch 축은 A·B의 run, 접는 축 밖의 축에서 `Reduce`·`Softmax`·`TopK`·`Scan`은 입력 run을 잇는다. 용량 위치 `high`에 쓰인 sink 열은 call 위치 `v`를 담는다.
-- 축소: word 축을 접는 `Reduce`(Sum·Max·Min·Prod·SumSquares·Any·All·ArgMax·ArgMin·LogSumExp), 가장 안쪽 축의 `Softmax`·`TopK`, 깊이가 word를 따르는 `Gemm`은 operand run이 call 위치 `0..extent(v)`를 한 번씩 담을 때 성립한다. 위치마다 그 위치를 담는 word 값은 구간 `[first, last]` 하나다(union-find 두 번, 값별 위치 수 대조).
-- mask: stage entry의 `MapBinary` Lt(I32 표 `first − 1`, runtime port의 I32 broadcast), 필요하면 Gt(`last + 1`)와 Bool8 And가 mask를 계산하고, 축소 row 바로 앞 in-place `Select`가 mask 밖 위치에 fold의 항등값(−inf, +inf, 0, 1)을 쓴다. `Gemm`은 temporary factor에 0을 쓰고, argument buffer의 `Convert`만 쓰는 factor의 용량 위치는 유한한 guest byte다.
-- attention: attention rewrite는 class pass 뒤에 돈다. 사슬 temporary 위의 class `Select`(Max·ArgMax·Softmax 앞의 −inf, `P·V` A의 0)는 모든 word 값에서 같은 key를 남기고 key 뒤 위치(sink 열)를 모든 값에서 남길 때 사슬과 함께 `Attend`가 대신한다: `Attend`의 mask는 사슬 mask의 FP32 행(`Convert`, mask가 없으면 0 `Fill`)에 class key mask 밖 −inf를 쓰는 `Select`이고, temporary K는 call key 밖 위치에 0을 받는다. `Attend`는 V를 `P·V`의 B view 그대로 읽는다(`Planned::key_mask`, `class_select`).
-- 그 밖의 row 종류가 word 축에 닿는 stage, view 하나가 두 축 이상으로 word를 따르는 stage, 위치마다 word 값이 여러 구간인 stage는 `plans`가 그 이유를 돌려주고 callee는 exact bucket이나 CPU body로 돈다.
+runtime word 하나의 값 구간마다 stage 하나를 갖는 callee의 replay는 [CLASS_STAGES.md](CLASS_STAGES.md)에 있다.
 
 ## Loop (row-written trip)
 
 continuation이 row-written 정수를 읽는 loop의 copy·pass·block은 [LOOP_PASSES.md](LOOP_PASSES.md)에 있다.
 
-| Qwen2.5-0.5B decode layer (callee 776)    | row             |
-| ----------------------------------------- | --------------- |
-| 추적된 event                              | row 71, store 7 |
-| `plan` + matrix-body rewrite + `schedule` | row 33, store 1 |
-| `plan` + `schedule`                       | row 30, store 1 |
-
-host에서 planned step과 추적된 row의 출력 차이는 KV·hidden relative L2 1.4e-3..1.6e-3, 결과 structure bit 동일이다(`benchmarks/rngd-schedule-*`).
+Qwen2.5-0.5B decode layer(callee 776): 추적 row 71·store 7, `plan` + `schedule` row 30·store 1(matrix-body rewrite와 row 33); planned step과 추적 row의 KV·hidden relative L2 1.4e-3..1.6e-3(`benchmarks/rngd-schedule-*`).
 
 ```sh
 rg -n 'pub fn plans|pub fn schedulable|pub fn schedule|fn attention|fn passes|fn live|fn onehot_adds|fn uses' contrib/polytime-machine-npu/src/compiler/lower/rngd/replay.rs

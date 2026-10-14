@@ -789,7 +789,7 @@ pub(crate) mod compiler {
                 use crate::compiler::lower::rngd::{
                     dpe::{
                         attend_program, convolve_program, gemm_program,
-                        grouped_program,
+                        grouped_program, transpose_program,
                     },
                     rows,
                 };
@@ -803,6 +803,23 @@ pub(crate) mod compiler {
                     ("dpe convolve", convolve_program),
                     ("dpe attend", attend_program),
                 ];
+
+                /// The element-transposing `Convert` rows on the DPE
+                /// ([`transpose`]), for [`super::rows::programs`] past the
+                /// DMA program and ahead of the vector maps.
+                pub(crate) const TRANSPOSE_PROGRAMS: &[(
+                    &str,
+                    rows::Program,
+                )] = &[("dpe transpose", transpose_program)];
+
+                /// Selection products one transposing `Convert` takes at
+                /// most.
+                pub(crate) const TRANSPOSE_PRODUCTS: u64 = 16;
+
+                /// Elements a selection product of a transposing `Convert`
+                /// takes at least: the element fragments of 50-310 ns each
+                /// it stands in for pass one product's run.
+                pub(crate) const TRANSPOSE_ELEMENTS: u64 = 128;
 
                 /// BF16 identity rows of the transposing product: `IDENTITY`
                 /// rows of `IDENTITY` columns, one unit on the
@@ -1177,11 +1194,29 @@ pub(crate) mod compiler {
                 pub(crate) const CHAIN_ROWS: usize = 16;
 
                 /// Steps past a chain the stage order looks through for a row
-                /// that extends it (`rows::chained_order`).
+                /// that extends it (`rows::chained_order`), and rows past an
+                /// elementwise row a replay looks through for its reader
+                /// (`replay::Planned::chained_rows`).
                 pub(crate) const CHAIN_LOOKAHEAD: usize = 8;
 
                 /// An empty DMA_W slot.
                 pub(crate) const EMPTY_DMA: u64 = 0xffff_ffff;
+
+                /// Main context 0's SFR image; context `c` sits `c <<
+                /// MAIN_SHIFT` bytes past it, up to `MAIN_END`.
+                pub(crate) const MAIN_SFR: u64 = 0xff_1000;
+
+                pub(crate) const MAIN_SHIFT: u32 = 11;
+
+                pub(crate) const MAIN_END: u64 = 0xff_2000;
+
+                /// The TUC opcodes the turns of the Main contexts read:
+                /// SETSFR, LOADSFR, EXEC.
+                pub(crate) const OPCODE_SET: u32 = 2;
+
+                pub(crate) const OPCODE_LOAD: u32 = 4;
+
+                pub(crate) const OPCODE_EXEC: u32 = 16;
 
                 /// Stage text bytes one PE task program holds beside its entry
                 /// services: the task program spans at most 1
@@ -4165,11 +4200,11 @@ pub(crate) mod offload {
     /// Answered works the observation spans at most.
     pub(crate) const OBSERVE_WORKS: usize = 8;
 
-    /// Value words in which a bucket differs from every held bucket of its
-    /// variant once its key carries call data: a class reads one runtime
-    /// word (a position) at run time, so a callee whose calls vary in two
-    /// value words, such as a token id beside the position, carries call
-    /// data in its key.
+    /// Amounts the changed value words of a bucket move by from every held
+    /// bucket of its variant once its key carries call data: a class reads
+    /// one runtime word (a position) at run time, and the words one position
+    /// sets move by one amount, so a callee whose calls vary by two amounts,
+    /// such as a token id beside the position, carries call data in its key.
     pub(crate) const CALL_DATA_WORDS: usize = 2;
 
     /// Shape families a callee holds before a call that differs from every

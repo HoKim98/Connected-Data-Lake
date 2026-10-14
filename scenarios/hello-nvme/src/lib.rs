@@ -300,7 +300,7 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
 
     // create a DMA buffer
     let buf: DMABuf = cfg_select! {
-        target_family = "wasm" => {
+        not(all(feature = "std", unix)) => {
             DMABuf::new_heap(::core::alloc::Layout::from_size_align(
                 DMA_BUFFER_SIZE,
                 DMA_BUFFER_SIZE,

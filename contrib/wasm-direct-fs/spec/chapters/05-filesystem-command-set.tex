@@ -1,2 +1,1216 @@
-\chapter{Filesystem Command Set}
-\label{ch:filesystem-command-set}
+\chapter{File Command Set}\label{ch:filesystem-command-set}
+The File Command Set defines the File commands that a caller submits to a file store.
+Section~\ref{sec:fcs-common} describes the File commands common to all file store architectures.
+The File commands specific to the call-based file store architecture follow in Section~\ref{sec:fcs-call}.
+Section~\ref{ch:work-command-set} and Section~\ref{ch:store-command-set} describe the commands of the message-based architecture.
+
+Section~\ref{ch:data-structures} defines the row of each file.
+This specification also defines the statistics row of each File command in that section.
+The same section defines the Outcome column of the statistics row.
+The error kinds shared by all File commands follow there as well.
+In this section, each command defines the command specific parameters and the answer of the command.
+Each command section also defines the Destination column, the Offset column, and the Length column.
+
+A read command takes zero locks, and the lock of a mutating command delays zero read commands.
+
+Figure~\ref{fig:fcs-commands} defines all File commands.
+The commands of each file store kind follow in Figure~\ref{fig:arch-command-support}.
+
+\begin{spectable}{Command Values for File Commands}{|L{100bp}|C{44.78bp}|C{70bp}|C{66bp}|L{78.5bp}|C{44bp}|}{\spechd{Command} & \spechd{Data Transfer} & \spechd{Command Value} & \spechd{Lock} & \spechd{Name Used} & \spechd{Reference}}\label{fig:fcs-commands}
+
+Collect & 00b & Collect & Shard & The root.{} &\ref{sec:fcs-collect}\tabularnewline\cline{1-6}
+
+Columns & 10b & Columns & Zero Locks & A file.{} &\ref{sec:fcs-columns}\tabularnewline\cline{1-6}
+
+Delete & 00b & Delete or Delete If & Directory & A file or a directory.{} &\ref{sec:fcs-delete}\tabularnewline\cline{1-6}
+
+Flush & 00b & Note 4 & Zero Locks & The root.{} &\ref{sec:fcs-flush}\tabularnewline\cline{1-6}
+
+Import & 00b & Import & Directory, Shard & A node path.{} &\ref{sec:fcs-import}\tabularnewline\cline{1-6}
+
+List & 10b & List & Zero Locks & A directory.{} &\ref{sec:fcs-list}\tabularnewline\cline{1-6}
+
+Metadata & 10b & Metadata or Stat & Zero Locks & A file.{} &\ref{sec:fcs-metadata}\tabularnewline\cline{1-6}
+
+Names & 10b & List & Zero Locks & A directory.{} &\ref{sec:fcs-names}\tabularnewline\cline{1-6}
+
+Publish Object & 10b & Note 5 & Shard & A file.{} &\ref{sec:fcs-publish-object}\tabularnewline\cline{1-6}
+
+Publish Rows & 01b & Write If & Directory & A directory.{} &\ref{sec:fcs-publish-rows}\tabularnewline\cline{1-6}
+
+Read & 10b & Read & Zero Locks & A file.{} &\ref{sec:fcs-read}\tabularnewline\cline{1-6}
+
+Read Object & 10b & Read Object & Zero Locks & An object key.{} &\ref{sec:fcs-read-object}\tabularnewline\cline{1-6}
+
+Read Range & 10b & Read Range & Zero Locks & A file.{} &\ref{sec:fcs-read-range}\tabularnewline\cline{1-6}
+
+Rename & 00b & Rename & Directory & A file or a directory.{} &\ref{sec:fcs-rename}\tabularnewline\cline{1-6}
+
+Write & 01b & Write or Write If & Directory, Shard & A file.{} &\ref{sec:fcs-write}\tabularnewline\cline{1-6}
+
+Export & 00b & Export & Zero Locks & A file or a directory.{} &\ref{sec:fcs-export}\tabularnewline\cline{1-6}
+
+Node File Read & 10b & Note 4 & Zero Locks & A node path.{} &\ref{sec:fcs-node-read}\tabularnewline\cline{1-6}
+
+Node File Write & 01b & Note 4 & Zero Locks & A node path.{} &\ref{sec:fcs-node-write}\tabularnewline\cline{1-6}
+
+Read Column & 10b & Read Column & Zero Locks & A file.{} &\ref{sec:fcs-read-column}\tabularnewline\cline{1-6}
+
+Write Batch & 01b & Write & Directory, Shard & A list of files.{} &\ref{sec:fcs-write-batch}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Data Transfer value 00b marks zero contents in either direction.
+
+\item The Data Transfer value 01b marks contents from the caller to the file store.
+
+\item The Data Transfer value 10b marks a transfer from the file store to the caller.
+
+\item The command records zero statistics rows.
+
+\item The Publish Object command records a Command value outside the naming rule of Section~\ref{ch:data-structures}.
+
+\item The Command Value column names the Command column value of each statistics row of the command.
+
+\item The Name Used column names the entity of the name parameter of the command.
+
+\item Section~\ref{sec:fcs-common} holds the commands common to all file store architectures.
+
+\item The commands specific to the call-based file store architecture stand in Section~\ref{sec:fcs-call}.}
+\end{spectable}
+
+Figure~\ref{fig:fcs-lock-behavior} lists the behavior of each File command during a group commit.
+The figure also lists the behavior of each File command during a collection over the object area.
+
+\begin{spectable}{Group Commit and Collection – Behavior of File Commands}{|L{80bp}|D{195.68bp}|D{160bp}|}{\spechd{File Command} & \spechd{Behavior During a Group Commit on the Table Directory} & \spechd{Behavior During a Collection}}\label{fig:fcs-lock-behavior}
+
+Collect & Runs beside the group commit.{} & Waits for the lock of each shard.{} \tabularnewline\cline{1-3}
+
+Columns & Opens the row of a single moment of the file.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Delete & Waits for the lock of the table directory.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Flush & Runs beside the group commit.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Import & Waits for the lock of the table directory.{} & Waits for the shard lock to replace a standing copy.{} \tabularnewline\cline{1-3}
+
+List & Reads each bucket of the directory with zero locks.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Metadata & Opens the row of a single moment of the file.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Names & Reads each bucket of the directory with zero locks.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Publish Object & Opens the row of a single moment of the file.{} & Waits for the shard lock to replace a standing copy.{} \tabularnewline\cline{1-3}
+
+Publish Rows & Waits for the lock of the table directory.{} & Waits for the shard lock to replace a standing copy.{} \tabularnewline\cline{1-3}
+
+Read & Opens the row of a single moment of the file.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Read Object & Runs beside the group commit.{} & Answers the Zero Entities error kind for a removed object.{} \tabularnewline\cline{1-3}
+
+Read Range & Opens the row of a single moment of the file.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Rename & Waits for the lock of each parent table directory.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Write & Waits for the lock of the table directory.{} & Waits for the shard lock to replace a standing copy.{} \tabularnewline\cline{1-3}
+
+Export & Opens the row of a single moment of each file.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Node File Read & Runs beside the group commit.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Node File Write & Runs beside the group commit.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Read Column & Runs beside the group commit.{} & Runs beside the collection.{} \tabularnewline\cline{1-3}
+
+Write Batch & Waits for the lock of each table directory of the batch.{} & Waits for the shard lock to replace a standing copy.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A group commit holds the lock of each table directory of the rows of the group commit.
+Each mutating command on such a directory waits for the lock.
+If the lock stays busy across the Lock Request Limit, then the command completes with an error.
+The Outcome column of the command then holds the Resource Busy error kind.
+Section~\ref{sec:arch-arbitration} defines the pause after each busy result.
+
+A collection holds the lock of a shard during the removal of each object of the shard.
+Every command replacing a standing copy in the shard waits for the same lock.
+A read command takes zero locks and reads each object through the object key of a row.
+
+\section{Common File Commands}\label{sec:fcs-common}
+This section describes the File commands common to all file store architectures.
+A guest file store runs these commands within the guest, on the eDMA rings of the guest.
+Each work of the image of the file store runs a subset of these commands.
+The store handle runs a subset of these commands on a thread of the handle.
+Figure~\ref{fig:arch-command-support} names the commands of each file store kind.
+
+Each command section names the parameters of the command in a figure, in call order.
+A caller names each parameter of the command in that order.
+The answer of each command follows in the Command Completion section of the command.
+That section also names the columns of the statistics row of the command.
+Every command records the statistics row at the end of the command, after the commit point.
+A command completing with an error records the error kind in the Outcome column.
+Section~\ref{ch:data-structures} defines the kernel error kinds of every command.
+The command specific error kinds of each command follow in a figure of the command.
+The sections of the commands follow in alphabetical order of the command names.
+
+\subsection{Collect command}\label{sec:fcs-collect}
+The Collect command removes each object of the object area outside every row of the table.
+An object leaves the object area once the age of the object exceeds the Retention Window.
+The Retention Window keeps each object of a Write command in flight.
+
+The Collect command first reads every row of the table area and gathers the object key of each row.
+Each shard of the object area then passes through the command, object by object.
+For each object outside the gathered keys, the command reads the modification time of the object.
+If the age of the object exceeds the Retention Window, then the command removes the object.
+The Collect command leaves every staged file of the object area in place.
+A file of a shard with a name outside the form of an object key stays in place as well.
+
+The Collect command takes zero command specific parameters.
+Each Collect command reaches the whole root of the file store.
+
+\subsubsection{Collection Requirements}\label{sec:fcs-collect-requirements}
+If the Collect command removes an object, then the command holds the lock of the shard of the object.
+The command reads the modification time of the object and removes the object under the lock.
+Every command replacing a standing copy in the shard takes the same lock before the rename.
+
+A Write command reuses a standing object if the object stays below the Object Renewal Age.
+The Write command republishes every other standing object and renews the age of the object.
+The Object Renewal Age stays below the Retention Window.
+An object named by a row during the Collect command thus stays in the object area.
+
+\subsubsection{Command Completion}\label{sec:fcs-collect-completion}
+Upon completion of the Collect command, the file store posts an answer to the caller.
+The answer indicates the result of the collection, as Figure~\ref{fig:fcs-collect-answer} defines.
+
+\begin{spectable}{Collect – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-collect-answer}
+
+0 & \textbf{Objects:} the count of objects removed by the command.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Bytes:} the count of bytes freed in the object area.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Referenced:} the count of distinct object keys named by the rows of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The file store records a statistics row for the Collect command at the end of the command.
+The Command column of the row holds the Collect value.
+In the Name column and the Destination column, the row holds text of zero bytes.
+The Offset column holds zero, and the Length column holds the count of freed bytes.
+For the Object Key column, the row holds text of zero bytes.
+A caller reads the capacity of the object area from the answers of the Collect command.
+Section~\ref{sec:arch-capacity-reporting} describes that capacity report.
+Figure~\ref{fig:fcs-collect-kinds} defines the command specific error kinds of the Collect command.
+
+\begin{specvalues}{Collect – Command Specific Error Kind Values}\label{fig:fcs-collect-kinds}
+
+30 & \textbf{Resource Busy:} the lock of a shard stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Columns command}\label{sec:fcs-columns}
+The Columns command answers the column extents of a stored Parquet file.
+A caller reads the values of a column through the Read Column command on a column extent.
+The command reads the footer of the file alone, and the values of every column stay in place.
+The Columns command uses the Name parameter, as Figure~\ref{fig:fcs-columns-parameters} defines.
+
+\begin{spectable}{Columns – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-columns-parameters}
+
+0 & \textbf{Name:} the name of a stored Parquet file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Footer Reads}\label{sec:fcs-columns-footer}
+For carried contents, the command reads the footer of the file from the row of the file.
+The command reads the last bytes of an object with a single read, up to the Footer Read Size.
+If the footer of the file exceeds those bytes, then a second read takes the whole footer.
+Every column extent of the answer stands within the bytes of the stored Parquet file.
+Section~\ref{ch:data-structures} defines the column extents and the physical kinds of the columns.
+
+The Columns command serves a stored Parquet file of a single row group.
+Each column of the file holds required values with zero nesting.
+Every column chunk of the file holds the compression value zero.
+Each page holds the plain encoding, and the file holds zero dictionary pages.
+Each column takes a physical kind defined in Section~\ref{ch:data-structures}.
+
+For each other layout, the command completes with the Platform Limit error kind.
+
+\subsubsection{Command Completion}\label{sec:fcs-columns-completion}
+Upon completion of the Columns command, the file store posts an answer to the caller.
+The answer indicates the column extents of the file, as Figure~\ref{fig:fcs-columns-answer} defines.
+
+\begin{spectable}{Columns – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-columns-answer}
+
+0 & \textbf{Object Key:} the object key of the stored Parquet file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Size:} the count of bytes of the file.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Column Extent List:} a column extent for each leaf column, in the schema order of the file.{} \tabularnewline\cline{1-2}
+
+3 & \textbf{Contents:} the carried contents of the file, for a row of carried contents. For a file in the object area, this field holds zero bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A Read Column command takes this answer as the first parameter of the command.
+The Command column of the statistics row of the Columns command holds the Columns value.
+In the Name column, the row holds the name of the stored Parquet file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of column extents of the answer.
+The Object Key column holds the object key of the stored Parquet file.
+Figure~\ref{fig:fcs-columns-kinds} defines the command specific error kinds of the Columns command.
+
+\begin{specvalues}{Columns – Command Specific Error Kind Values}\label{fig:fcs-columns-kinds}
+
+15 & \textbf{Encoding Error:} the footer of the file holds bytes outside the Apache Parquet format.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the file ends before the last byte of the footer.{} \tabularnewline\cline{1-2}
+
+36 & \textbf{Platform Limit:} the file holds a layout outside the layout of Section~\ref{sec:fcs-columns-footer}.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Delete command}\label{sec:fcs-delete}
+The Delete command removes a file, or a directory of files, from the table.
+For a file, the command removes the row of the file under the lock of the parent table directory.
+The object of the file stays in the object area, and a Collect command removes the object.
+
+For a directory, the command first moves the directory away from the table with a single rename.
+The rename gives the directory a staged name under the lock of the parent table directory.
+The command then releases the lock and removes every row and child directory of the moved directory.
+After the rename, a List command of the parent directory answers zero entries of the directory.
+
+Figure~\ref{fig:fcs-delete-parameters} defines the two parameters of the Delete command.
+
+\begin{spectable}{Delete – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-delete-parameters}
+
+0 & \textbf{Name:} the name of a file or of a table directory.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Condition Key:} an object key of the row of the name, for a conditional Delete command. A Delete command with zero condition keys removes the standing row of the name.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Conditional Delete}\label{sec:fcs-delete-conditional}
+A conditional Delete command names a condition key in the Condition Key parameter.
+The command reads the row of the name under the lock of the parent table directory.
+If the row holds another object key, then the command completes with an error.
+The Outcome column of the command then holds the Resource Busy error kind.
+For a name with zero rows, a conditional Delete command completes with the Zero Entities error kind.
+Such a command removes a file alone, and a directory of the name stays in place.
+Section~\ref{sec:fs-to-conditions} describes the condition keys of the file store.
+
+\subsubsection{Command Completion}\label{sec:fcs-delete-completion}
+Upon completion of the Delete command, the file store posts an answer to the caller.
+The answer holds the outcome of the command alone.
+If the name holds zero rows and zero directories, then the command completes with an error.
+The Outcome column of the command then holds the Zero Entities error kind.
+
+A Delete command with zero condition keys records the Delete value in the Command column.
+Each conditional Delete command records the value named Delete If.
+In the Name column, the statistics row holds the name of the Name parameter.
+The Destination column holds text of zero bytes, and the Offset column and the Length column hold zero.
+For a file, the Object Key column holds the object key of the removed row.
+The Object Key column of a directory removal holds text of zero bytes.
+The removal of the rows of a moved directory runs after the commit point of the command.
+Figure~\ref{fig:fcs-delete-kinds} defines the command specific error kinds of the Delete command.
+
+\begin{specvalues}{Delete – Command Specific Error Kind Values}\label{fig:fcs-delete-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names of Section~\ref{sec:arch-defined-names}.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the row holds another object key. The lock of the parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Flush command}\label{sec:fcs-flush}
+The Flush command publishes the buffered statistics rows of the root as a single statistics file.
+The flush applies to every command completing before the submission of the Flush command.
+A guest issues the Flush command at the end of the guest, as Section~\ref{sec:arch-call-shutdown} defines.
+Every run of a work issues the Flush command before the answer of the work.
+A store handle issues the Flush command after each Publish Rows command.
+If the file store buffers zero statistics rows for the root, then the Flush command publishes zero files.
+
+Each statistics file holds the rows of a single batch of the root.
+The file store stages the statistics file under a staged name of the statistics area.
+A single rename then publishes the statistics file under the partition directory of the batch.
+Each published statistics file keeps the same bytes for the life of the file.
+
+The Flush command takes zero command specific parameters.
+A Flush command reaches the statistics area of the root alone.
+
+\subsubsection{Publication Errors}\label{sec:fcs-flush-errors}
+If the publication of the batch completes with an error, then the file store keeps the rows of the batch.
+The next publication of the root carries those rows in front of every row of the active batch.
+Section~\ref{ch:data-structures} defines the statistics file of each publication, along with the batch turn.
+A guest ending after a publication error drops the kept rows with the guest.
+Every published file of the root stays whole across that end.
+
+\subsubsection{Command Completion}\label{sec:fcs-flush-completion}
+Upon completion of the Flush command, the file store posts an answer to the caller.
+The answer holds the outcome of the publication.
+For a publication completing with an error, the answer holds the error kind for the publication.
+A work turns that answer into the error answer of the work, as Section~\ref{sec:arch-work-initialization} defines.
+
+The file store records zero statistics rows for the Flush command.
+Each command recorded in the published file keeps the statistics row of the command.
+The Elapsed column of each such row holds the microseconds of that command alone.
+Every batch publication on reaching the Statistics Batch Size follows the same steps as a Flush command.
+A batch publication on reaching the Statistics Batch Age follows those steps as well.
+Section~\ref{sec:arch-message-shutdown} lists the events publishing a batch.
+The Flush command completes with the kernel error kinds of Section~\ref{ch:data-structures} alone.
+Each such error kind comes from the rename or from a write call on the statistics file.
+
+\subsection{Import command}\label{sec:fcs-import}
+The Import command copies node files into the table, from a single node file up to a directory tree.
+For a node file, the command copies the file to the name of the Name parameter.
+For a directory tree, the command copies each regular file under the table directory of the name.
+Each copied file keeps the relative path below the tree, joined to the name with a slash.
+
+The patterns of the Import command take three forms.
+A pattern of an exact entry name matches the entry of that name alone.
+An asterisk followed by a suffix matches each entry name with the suffix.
+For a prefix followed by an asterisk, the pattern matches each entry name with the prefix.
+
+An entry of the tree matching a pattern stays outside the table, along with every entry below.
+Each entry of another kind, such as a symbolic link, stays outside the table as well.
+The command counts each such entry in the Outside field of the answer.
+
+The Import command uses the Source parameter, the Name parameter, the Patterns parameter, and the Remove parameter.
+Figure~\ref{fig:fcs-import-parameters} defines these parameters.
+
+\begin{spectable}{Import – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-import-parameters}
+
+0 & \textbf{Source:} the node path of a node file or of a directory tree of the node.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} the name of the file or of the table directory receiving the copy.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Patterns:} the name patterns of the entries staying outside the table.{} \tabularnewline\cline{1-2}
+
+3 & \textbf{Remove:} a flag. For the value 1b, the command removes each copied node file. Each removal follows the publication of the row of the node file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Import Batches}\label{sec:fcs-import-batches}
+The command copies the regular files of each node directory in batches of up to the Import Batch Size.
+Each batch forms a single group commit, as Section~\ref{sec:arch-group} defines.
+Within a batch, the command streams up to the Import Files in Flight side by side.
+A node file of up to 4,096 bytes lands in the row of the file as carried contents.
+Each larger node file streams into a staged object part by part, with the object key computed alongside.
+For a node file reporting a size of zero, such as a kernel attribute, the command reads to the end.
+If such a file exceeds the Drain Limit, then the command completes with the File Too Large error kind.
+The Last Write Instant of each row takes the modification time of the node file.
+
+For the Remove value 0b, the command reads the row of each name first.
+The standing row stays if the node file keeps the size of the row, along with the modification time.
+The answer counts the bytes of such a file as well.
+A standing row naming the object key of the node file stays as the row stands.
+
+\subsubsection{Command Completion}\label{sec:fcs-import-completion}
+Upon completion of the Import command, the file store posts an answer to the caller.
+The answer indicates the counts of the import, as Figure~\ref{fig:fcs-import-answer} defines.
+
+\begin{spectable}{Import – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-import-answer}
+
+0 & \textbf{Files:} the count of node files copied by the command.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Bytes:} the count of bytes of the copied node files.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Outside:} the count of node entries staying outside the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For the Remove value 1b, the command removes each directory of the tree after the copy.
+The removal starts from the deepest directory and proceeds upward.
+A directory holding entries stays in place.
+
+The Command column of the statistics row holds the Import value.
+In the Name column, the row holds the node path of the Source parameter.
+The Destination column holds the name of the Name parameter.
+The Offset column holds zero, and the Length column holds the count of copied bytes.
+Figure~\ref{fig:fcs-import-kinds} defines the command specific error kinds of the Import command.
+
+\begin{specvalues}{Import – Command Specific Error Kind Values}\label{fig:fcs-import-kinds}
+
+12 & \textbf{File Too Large:} a node file reporting a size of zero exceeds the Drain Limit.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of a table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} a node file ends before the size reported by the node file.{} \tabularnewline\cline{1-2}
+
+38 & \textbf{Zero-Byte Write:} a write call of the command moves zero bytes of a part.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{List command}\label{sec:fcs-list}
+The List command answers the files and the child directories of a table directory.
+The command reads the 32 buckets of the directory side by side.
+Section~\ref{sec:arch-attributes} defines the width of the bucket reads.
+Each entry of the answer names a published file or a child directory.
+Staged files stay outside every answer of the List command.
+The answer orders the entries by the bytes of each name.
+
+The List command uses the Directory parameter, as Figure~\ref{fig:fcs-list-parameters} defines.
+
+\begin{spectable}{List – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-list-parameters}
+
+0 & \textbf{Directory:} the name of a table directory. The name of zero bytes names the top directory of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Bucket Reads}\label{sec:fcs-list-buckets}
+Each bucket directory holds the rows of the name segments of the bucket.
+The child directories of those segments stand in the same bucket directory.
+The file store creates a bucket directory upon the first name of the bucket.
+Before that name, the read of the bucket adds zero entries to the answer.
+If every bucket of the directory stands outside the node, then the command reads the directory itself.
+For a standing table directory, the command answers zero entries.
+A table directory outside the node completes the command with the Zero Entities error kind.
+
+\subsubsection{Command Completion}\label{sec:fcs-list-completion}
+Upon completion of the List command, the file store posts an answer to the caller.
+The answer holds an entry list, with each entry as Figure~\ref{fig:fcs-list-answer} defines.
+
+\begin{spectable}{List – Answer Entry}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-list-answer}
+
+0 & \textbf{Name:} the name segment of the entry.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Directory:} the value true for a child directory, and the value false for a file.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{File:} the value true for a file, and the value false for a child directory.{} \tabularnewline\cline{1-2}
+
+3 & \textbf{Symbolic Link:} the value false for each entry.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the List value.
+In the Name column, the row holds the name of the directory.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of entries of the answer.
+The Object Key column holds text of zero bytes.
+Figure~\ref{fig:fcs-list-kinds} defines the command specific error kinds of the List command.
+
+\begin{specvalues}{List – Command Specific Error Kind Values}\label{fig:fcs-list-kinds}
+
+15 & \textbf{Encoding Error:} an entry name of a bucket holds bytes outside the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name of the directory stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Metadata command}\label{sec:fcs-metadata}
+The Metadata command answers the row of a file.
+The command reads the row file of the name and answers each column of the row but the Contents column.
+The answer names the file by the name of the Name parameter.
+A store handle answers the same row in binary form, with the Stat value in the Command column.
+Through this command, a caller learns the size of a file, along with the object key.
+The command reads zero bytes of the contents.
+The answer of the Metadata command matches the row in the answer of a Write command on the same file.
+
+The Metadata command uses the Name parameter, as Figure~\ref{fig:fcs-metadata-parameters} defines.
+
+\begin{spectable}{Metadata – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-metadata-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Row Reads}\label{sec:fcs-metadata-rows}
+The Metadata command opens the row file and reads the row with zero locks.
+The open of the row file forms the commit point of the command.
+The answer thus holds the row of a single moment of the file.
+A Write command in flight on the same name leaves the answer whole.
+
+\subsubsection{Command Completion}\label{sec:fcs-metadata-completion}
+Upon completion of the Metadata command, the file store posts an answer to the caller.
+The answer indicates the row of the file, as Figure~\ref{fig:fcs-metadata-answer} defines.
+
+\begin{spectable}{Metadata – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-metadata-answer}
+
+0 & \textbf{Name:} the name of the file, as the Name parameter names the file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Algorithm:} the name of the algorithm of the object key.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Object Key:} the object key of the contents of the file.{} \tabularnewline\cline{1-2}
+
+3 & \textbf{Size:} the count of bytes of the contents.{} \tabularnewline\cline{1-2}
+
+4 & \textbf{First Write Instant:} the instant of the first write command of the file.{} \tabularnewline\cline{1-2}
+
+5 & \textbf{Last Write Instant:} the instant of the last write command of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the Metadata value.
+In the Name column, the row holds the name of the file.
+The Offset column and the Length column hold zero.
+For the Object Key column, the row holds the object key of the row of the file.
+For a name with zero rows, the command completes with the Zero Entities error kind.
+Figure~\ref{fig:fcs-metadata-kinds} defines the command specific error kinds of the Metadata command.
+
+\begin{specvalues}{Metadata – Command Specific Error Kind Values}\label{fig:fcs-metadata-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Names command}\label{sec:fcs-names}
+The Names command answers the names of the files of a table directory.
+The command reads the row names of the 32 buckets of the directory side by side.
+Child directories stay outside the answer of the Names command.
+The answer orders the names by the bytes of each name.
+A Names command for a window answers a span of those names, with the total count of names.
+
+The Names command uses the Directory parameter, the Start parameter, and the Count parameter.
+Figure~\ref{fig:fcs-names-parameters} defines these parameters.
+
+\begin{spectable}{Names – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-names-parameters}
+
+0 & \textbf{Directory:} the name of a table directory.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Start:} the position of the first name of the window, in the byte order of the names.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Count:} the count of names of the window. A Names command with zero windows answers every name of the directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Name Windows}\label{sec:fcs-names-windows}
+A window names a start position, along with a count of names.
+The command selects the names of the window from every name of the directory.
+Each name of the window then takes the byte order, and the names outside the window stay apart.
+A window beyond the last name of the directory ends at the last name.
+A caller reads a large directory page by page through a sequence of windows.
+
+\subsubsection{Command Completion}\label{sec:fcs-names-completion}
+Upon completion of the Names command, the file store posts an answer to the caller.
+The answer indicates the names of the directory, as Figure~\ref{fig:fcs-names-answer} defines.
+
+\begin{spectable}{Names – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-names-answer}
+
+0 & \textbf{Names:} the name list of the files of the directory, or of the window.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Total:} the count of the names of the directory, for a window.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the List value.
+In the Name column, the row holds the name of the directory.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of names of the directory.
+The Object Key column holds text of zero bytes.
+Figure~\ref{fig:fcs-names-kinds} defines the command specific error kinds of the Names command.
+
+\begin{specvalues}{Names – Command Specific Error Kind Values}\label{fig:fcs-names-kinds}
+
+15 & \textbf{Encoding Error:} an entry name of a bucket holds bytes outside the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name of the directory stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Publish Object command}\label{sec:fcs-publish-object}
+The Publish Object command publishes the contents of a file as an object for a loader of the node.
+A loader maps or opens the object through the node path of the object.
+For object contents, the object stands in the object area, and the command answers the path.
+For carried contents, the command stages the contents as an object under the object key of the row.
+A barrier then makes the staged object durable, and a single rename publishes the object.
+The row of the file keeps the carried contents, and the object stands beside the row.
+A published object keeps the same bytes for the life of the object.
+
+The Publish Object command uses the Name parameter.
+Figure~\ref{fig:fcs-publish-object-parameters} defines the parameter.
+
+\begin{spectable}{Publish Object – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-publish-object-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Object Paths}\label{sec:fcs-publish-object-paths}
+The node path of an object joins the root, the object area, the shard, and the object key.
+The shard directory takes the first two hexadecimal digits of the object key as the directory name.
+A loader of the node reads the object through the path with zero commands of the file store.
+The object keeps the path up to a Collect command removing the object.
+
+\subsubsection{Command Completion}\label{sec:fcs-publish-object-completion}
+Upon completion of the Publish Object command, the file store posts an answer to the caller.
+The answer indicates the row and the object path, as Figure~\ref{fig:fcs-publish-object-answer} defines.
+
+\begin{spectable}{Publish Object – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-publish-object-answer}
+
+0 & \textbf{Row:} the row of the file, as Figure~\ref{fig:fcs-metadata-answer} defines.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Object Path:} the node path of the object of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds a value outside the naming rule of Section~\ref{ch:data-structures}.
+In the Name column, the row holds the name of the file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the size of the contents.
+The Object Key column holds the object key of the row.
+Figure~\ref{fig:fcs-publish-object-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Publish Object – Command Specific Error Kind Values}\label{fig:fcs-publish-object-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of the shard stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Publish Rows command}\label{sec:fcs-publish-rows}
+The Publish Rows command publishes a set of rows as a single Parquet file of the table.
+A process of the node publishes a batch of records through this command, such as the records of a gateway.
+The file holds a single row group, required columns, the plain encoding, and the compression value zero.
+The List command, the Columns command, and the Read Column command serve the published file.
+
+The Publish Rows command uses the Area parameter and the Columns parameter.
+Figure~\ref{fig:fcs-publish-rows-parameters} defines these parameters.
+
+\begin{spectable}{Publish Rows – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-publish-rows-parameters}
+
+0 & \textbf{Area:} the name of the table directory receiving the file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Columns:} the columns of the rows. Each column holds a column name and the values of the column. Every column holds the same count of rows, and the count exceeds zero.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Row File Names}\label{sec:fcs-publish-rows-names}
+The name of the file comes from the instant of the publication, along with a batch token.
+The file stands in a partition directory below the directory of the Area parameter.
+That directory carries the partition key of the instant.
+The partition naming follows Apache Hive.
+The extended form of standard 8601 gives the first ten characters of the partition key.
+The International Organization for Standardization publishes that standard.
+The name of the file holds the clock of the instant, the microseconds within the second, and the token.
+The command then writes the file with a conditional Write command for a free name.
+
+A column of the rows holds text in the 8-bit Unicode Transformation Format, or 64-bit integers.
+An instant column holds microseconds, as the Instant column of the statistics row holds an instant.
+Each column of whole intervals of 86,400 seconds counts from the origin of those instants.
+A decimal column holds numbers with precision and scale.
+
+\subsubsection{Command Completion}\label{sec:fcs-publish-rows-completion}
+Upon completion of the Publish Rows command, the file store posts an answer to the caller.
+The answer holds the name of the published file.
+
+The statistics row of the conditional Write command records this command, with the value named Write If.
+In the Name column, the row holds the name of the published file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of bytes of the published file.
+The Object Key column holds the object key of the published file.
+A store handle issues the Flush command after the Publish Rows command.
+The statistics row of the command thus reaches the statistics area with the published file.
+Figure~\ref{fig:fcs-publish-rows-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Publish Rows – Command Specific Error Kind Values}\label{fig:fcs-publish-rows-kinds}
+
+17 & \textbf{Parameter Range Error:} the columns hold two distinct row counts, or zero rows.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the name of the file holds a row, or the lock stays busy.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Read command}\label{sec:fcs-read}
+The Read command reads the whole contents of a file.
+The command opens the row of the file, and the open forms the commit point of the command.
+For carried contents, the command answers the contents from the row alone.
+For object contents, the command reads the object of the row up to the size named by the row.
+The row replaces a status call for the object, and the read makes zero status calls.
+Each object keeps the bytes of the object key, and a Read command answers the bytes of a single key.
+
+The Read command uses the Name parameter, as Figure~\ref{fig:fcs-read-parameters} defines.
+
+\begin{spectable}{Read – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-read-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Read Parts}\label{sec:fcs-read-parts}
+The command reads an object in parts of up to the Part Size.
+Each part takes a single read, after a single open of the object.
+The file store reserves room for the whole contents before the reads, up to the Whole Reservation Limit.
+A keyed read answers the object key of the row with the contents.
+A read by parts hands each part to the caller in order, and the memory of the command holds a part.
+Such a read answers the object key of the bytes received by the caller.
+If the object ends before the size of the row, then the command completes with an error.
+
+\subsubsection{Command Completion}\label{sec:fcs-read-completion}
+Upon completion of the Read command, the file store posts an answer to the caller.
+The answer indicates the contents of the file, as Figure~\ref{fig:fcs-read-answer} defines.
+
+\begin{spectable}{Read – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-read-answer}
+
+0 & \textbf{Contents:} the bytes of the file. For a read by parts, the caller receives these bytes part by part.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Object Key:} the object key of the row. A keyed read and a read by parts answer this field.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the Read value.
+In the Name column, the row holds the name of the file.
+The Offset column holds zero, and the Length column holds the count of bytes of the answer.
+For the Object Key column, the row holds the object key of the row of the file.
+Figure~\ref{fig:fcs-read-kinds} defines the command specific error kinds of the Read command.
+
+\begin{specvalues}{Read – Command Specific Error Kind Values}\label{fig:fcs-read-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the object ends before the size of the row.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Read Object command}\label{sec:fcs-read-object}
+The Read Object command reads a span of an object of the object area by the object key.
+A caller holding an object key of an answer reads the same bytes through this command.
+Carried contents stay in the rows, and a Read command by name serves such contents.
+The command appends the span to the buffer of the caller and answers the count of appended bytes.
+At the end of the object, the count falls below the Length parameter.
+A read by parts of the object hands every part of the object to the caller in order.
+
+The Read Object command uses the Object Key parameter, the Offset parameter, and the Length parameter.
+Figure~\ref{fig:fcs-read-object-parameters} defines these parameters.
+
+\begin{spectable}{Read Object – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-read-object-parameters}
+
+0 & \textbf{Object Key:} the object key of an object of the object area.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Offset:} the first byte of the span.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Length:} the count of bytes of the span.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Object Key Digits}\label{sec:fcs-read-object-key}
+An object key holds 64 hexadecimal digits.
+If the Object Key parameter holds another form, then the command completes with an error.
+The Outcome column of the command then holds the Parameter Range Error kind.
+For a key outside the object area, the command completes with the Zero Entities error kind.
+The command takes zero locks and reads the object in parts of up to the Part Size.
+
+\subsubsection{Command Completion}\label{sec:fcs-read-object-completion}
+Upon completion of the Read Object command, the file store posts an answer to the caller.
+The answer indicates the count of appended bytes, as Figure~\ref{fig:fcs-read-object-answer} defines.
+
+\begin{spectable}{Read Object – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-read-object-answer}
+
+0 & \textbf{Count:} the count of bytes appended by the command to the buffer of the caller.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the Read Object value.
+In the Name column and the Destination column, the row holds text of zero bytes.
+The Offset column holds the Offset parameter, and the Length column holds the count of appended bytes.
+For the Object Key column, the row holds the object key of the Object Key parameter.
+Figure~\ref{fig:fcs-read-object-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Read Object – Command Specific Error Kind Values}\label{fig:fcs-read-object-kinds}
+
+17 & \textbf{Parameter Range Error:} the Object Key parameter holds a form outside the form of 64 hexadecimal digits.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Read Range command}\label{sec:fcs-read-range}
+The Read Range command reads a span of the contents of a file.
+The span starts at the Offset parameter and holds up to the Length parameter in bytes.
+A span reaching beyond the end of the contents ends at the end of the contents.
+For carried contents, the command answers the span from the row alone.
+For object contents, the command reads the span from the object in parts of up to the Part Size.
+
+The Read Range command uses the Name parameter, the Offset parameter, and the Length parameter.
+Figure~\ref{fig:fcs-read-range-parameters} defines these parameters.
+
+\begin{spectable}{Read Range – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-read-range-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Offset:} the first byte of the span within the contents.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Length:} the largest count of bytes of the span.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Span Bounds}\label{sec:fcs-read-range-bounds}
+The command bounds the span by the size named by the row of the file.
+An offset beyond the size of the row answers zero bytes.
+The row replaces a status call for the object, and the command makes zero status calls.
+The open of the row file forms the commit point of the command.
+
+\subsubsection{Command Completion}\label{sec:fcs-read-range-completion}
+Upon completion of the Read Range command, the file store posts an answer to the caller.
+The answer holds the bytes of the span.
+
+The Command column of the statistics row holds the Read Range value.
+In the Name column, the row holds the name of the file.
+The Offset column of the row holds the Offset parameter.
+For the Length column, the row holds the count of bytes of the answer.
+The Object Key column holds the object key of the row of the file.
+Figure~\ref{fig:fcs-read-range-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Read Range – Command Specific Error Kind Values}\label{fig:fcs-read-range-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the object ends before the last byte of the span.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Rename command}\label{sec:fcs-rename}
+The Rename command moves a file, or a directory of files, to a different name.
+The command takes the locks of the two parent table directories in path order.
+A single parent directory takes a single lock.
+For a file, a single rename moves the row file into the bucket directory of the destination.
+The command then rewrites the Name column of the moved row with the destination name.
+A file at the destination name takes the moved contents.
+For a directory, a single rename moves the whole table directory to the destination.
+
+The Rename command uses the Name parameter and the Destination parameter.
+Figure~\ref{fig:fcs-rename-parameters} defines these parameters.
+
+\begin{spectable}{Rename – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-rename-parameters}
+
+0 & \textbf{Name:} the name of the file or of the table directory to move.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Destination:} the name received by the file or by the directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Directory Renames}\label{sec:fcs-rename-directories}
+A directory rename moves every row and child directory of the directory with a single rename.
+The objects of the rows stay in place, as each row names each object by the object key.
+A rename across two storage devices completes with the Crosses Devices error kind.
+For a destination directory holding entries, the command completes with the Directory Holds Entries kind.
+
+\subsubsection{Command Completion}\label{sec:fcs-rename-completion}
+Upon completion of the Rename command, the file store posts an answer to the caller.
+The answer holds the outcome of the command alone.
+If the name holds zero rows and zero directories, then the command completes with an error.
+The Outcome column of the command then holds the Zero Entities error kind.
+
+The Command column of the statistics row holds the Rename value.
+In the Name column, the row holds the name of the Name parameter.
+The Destination column holds the destination name, and the Offset column and the Length column hold zero.
+For a file, the Object Key column of the row holds the object key of the moved row.
+The Object Key column of a directory rename holds text of zero bytes.
+Figure~\ref{fig:fcs-rename-kinds} defines the command specific error kinds of the Rename command.
+
+\begin{specvalues}{Rename – Command Specific Error Kind Values}\label{fig:fcs-rename-kinds}
+
+17 & \textbf{Parameter Range Error:} a name of the command stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of a parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Write command}\label{sec:fcs-write}
+The Write command writes the contents of a file and answers the row of the file.
+The command computes the object key of the contents, as Section~\ref{ch:data-structures} defines.
+Contents of up to the Carried Contents Limit land in the row as carried contents.
+Larger contents land in an object of the object area under the object key.
+Each Write command forms a group commit of a single file, as Section~\ref{sec:arch-group} defines.
+The row keeps the First Write Instant of the standing row.
+The Last Write Instant of the row takes the start of the command.
+
+The Write command uses the Name parameter, the Contents parameter, and the Condition Key parameter.
+Figure~\ref{fig:fcs-write-parameters} defines these parameters.
+
+\begin{spectable}{Write – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-write-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Contents:} the bytes of the file.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Condition Key:} an object key, or the free name condition, for a conditional Write command. A Write command with zero condition keys replaces the standing row of the name.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Conditional Write}\label{sec:fcs-write-conditional}
+A conditional Write command names a condition key in the Condition Key parameter.
+With an object key, the command runs once the standing row names the key.
+For the free name condition, the command runs once the name holds zero rows.
+The command reads the standing row under the lock of the parent table directory.
+If the standing row differs from the condition key, then the command completes with an error.
+The Outcome column of the command then holds the Resource Busy error kind.
+Upon that error, the file store removes every staged file of the command.
+Section~\ref{sec:fs-to-conditions} describes how two callers order Write commands on a shared file.
+
+\subsubsection{Streamed Write}\label{sec:fcs-write-streamed}
+A streamed Write command takes the contents from the caller part by part.
+The caller fills a buffer of the file store with each part and marks the last part.
+The command appends each part to a staged object and computes the object key alongside.
+The memory of the command thus holds a single part.
+A file of a single part up to the Carried Contents Limit lands in the row as carried contents.
+Each streamed Write command runs as a conditional Write command, with the condition of the command.
+The staged object of a streamed Write command stands in the top directory of the object area.
+
+\subsubsection{Command Completion}\label{sec:fcs-write-completion}
+Upon completion of the Write command, the file store posts an answer to the caller.
+The answer indicates the row of the file, as Figure~\ref{fig:fcs-metadata-answer} defines.
+
+The Command column of the statistics row holds the Write value for zero condition keys.
+Each conditional Write command records the value named Write If.
+Every streamed Write command records the same value.
+In the Name column, the row holds the name of the file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the size of the contents.
+The Object Key column holds the object key of the contents.
+Figure~\ref{fig:fcs-write-kinds} defines the command specific error kinds of the Write command.
+
+\begin{specvalues}{Write – Command Specific Error Kind Values}\label{fig:fcs-write-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the standing row differs from the condition key. The lock of the parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Call-Based File Commands}\label{sec:fcs-call}
+This section describes the File commands specific to the call-based file store architecture.
+A guest file store carries these commands, as Figure~\ref{fig:arch-command-support} defines.
+Each work and each store handle of the file store leaves these commands to the guest.
+The guest calls each command as a library call within the guest, on the eDMA rings of the guest.
+
+Three of these commands reach files of the node outside the root.
+The Export command writes a file of the table to a path of the node.
+A Node File Read command reads a node file in place, and a Node File Write command writes a node file.
+Each of these three commands forms a privileged action, as Section~\ref{sec:arch-privileged} defines.
+The remaining two commands serve stored Parquet files and batches of files.
+The Read Column command reads the values of a column, after a Columns command on the file.
+A Write Batch command writes a batch of files as a single group commit.
+The section of each command defines the parameters, the answer, and the error kinds of the command.
+
+\subsection{Export command}\label{sec:fcs-export}
+The Export command copies a file, or a directory of files, from the table to a path of the node.
+For a file, the command stages the contents in a staged file of the destination directory.
+A single rename then gives the staged file the destination path.
+The command creates the directories of the destination path on demand.
+For a directory, each file of the tree lands at the same relative path below the destination.
+
+The Export command uses the Name parameter and the Destination parameter.
+Figure~\ref{fig:fcs-export-parameters} defines these parameters.
+
+\begin{spectable}{Export – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-export-parameters}
+
+0 & \textbf{Name:} the name of a file or of a table directory.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Destination:} the node path receiving the copy.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Destination Publication}\label{sec:fcs-export-publication}
+Each exported file reaches the destination path with a single rename.
+A reader of the destination path reads the whole file or the standing file.
+If the copy completes with an error, then the command removes the staged file.
+The Export command reads each object in parts of up to the Part Size.
+The Export command forms a privileged action, as Section~\ref{sec:arch-privileged} defines.
+
+\subsubsection{Command Completion}\label{sec:fcs-export-completion}
+Upon completion of the Export command, the file store posts an answer to the caller.
+The answer indicates the counts of the export, as Figure~\ref{fig:fcs-export-answer} defines.
+
+\begin{spectable}{Export – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-export-answer}
+
+0 & \textbf{Files:} the count of files copied by the command.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Bytes:} the count of bytes of the copied files.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the Export value.
+In the Name column, the row holds the name of the Name parameter.
+The Destination column holds the node path of the destination.
+The Offset column holds zero, and the Length column holds the count of copied bytes.
+Figure~\ref{fig:fcs-export-kinds} defines the command specific error kinds of the Export command.
+
+\begin{specvalues}{Export – Command Specific Error Kind Values}\label{fig:fcs-export-kinds}
+
+38 & \textbf{Zero-Byte Write:} a write call of the copy moves a count of bytes below the count of the call.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Node File Read command}\label{sec:fcs-node-read}
+The Node File Read command reads a node file in place, such as an attribute of the kernel or of a device.
+The node file stays outside the table, and the command reads the file to the end.
+The command reads up to the Limit parameter plus a single byte.
+If the file exceeds the Limit parameter, then the command completes with the File Too Large error kind.
+
+The Node File Read command uses the Path parameter and the Limit parameter.
+Figure~\ref{fig:fcs-node-read-parameters} defines these parameters.
+
+\begin{spectable}{Node File Read – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-node-read-parameters}
+
+0 & \textbf{Path:} the node path of the node file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Limit:} the largest count of bytes taken by the caller.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Node File Access}\label{sec:fcs-node-read-access}
+The command opens the node file for reads alone and makes zero changes to the file.
+The Node File Read command forms a privileged action, as Section~\ref{sec:arch-privileged} defines.
+The file store records zero statistics rows for this command.
+
+\subsubsection{Command Completion}\label{sec:fcs-node-read-completion}
+Upon completion of the Node File Read command, the file store posts an answer to the caller.
+The answer holds the bytes of the node file, from the first byte to the end of the file.
+The command reads the file in parts of up to the Part Size, with a read for each part.
+For a node file reporting a size of zero, such as a kernel attribute, the reads run to the end alone.
+Each read of a kernel attribute answers the value of the attribute at the instant of the read.
+
+A path naming zero node files completes the command with the Zero Entities error kind.
+For a node file beyond the privileges of the process, the command completes with an error.
+The Outcome column of the command then holds the Permission Required error kind.
+A path naming a directory completes the command with the Directory Named error kind.
+Section~\ref{ch:data-structures} defines these kernel error kinds.
+Figure~\ref{fig:fcs-node-read-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Node File Read – Command Specific Error Kind Values}\label{fig:fcs-node-read-kinds}
+
+12 & \textbf{File Too Large:} the node file exceeds the Limit parameter.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Node File Write command}\label{sec:fcs-node-write}
+The Node File Write command writes bytes to a node file in place with a single write call.
+Such a node file names an attribute of the kernel or of a device, such as the trigger of a light.
+The command opens the node file for writes alone and writes the Value parameter to the file.
+
+The Node File Write command uses the Path parameter and the Value parameter.
+Figure~\ref{fig:fcs-node-write-parameters} defines these parameters.
+
+\begin{spectable}{Node File Write – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-node-write-parameters}
+
+0 & \textbf{Path:} the node path of the node file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Value:} the bytes written by the command to the node file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Node File Access}\label{sec:fcs-node-write-access}
+The Node File Write command forms a privileged action, as Section~\ref{sec:arch-privileged} defines.
+The command creates zero files, and the node file stands before the command.
+The file store records zero statistics rows for this command.
+
+\subsubsection{Command Completion}\label{sec:fcs-node-write-completion}
+Upon completion of the Node File Write command, the file store posts an answer to the caller.
+The answer holds the outcome of the command alone.
+The command writes the Value parameter from the first byte of the node file.
+A kernel attribute takes the value of the Value parameter upon the single write call.
+A second Node File Write command on the same attribute replaces the value of the attribute.
+
+A path naming zero node files completes the command with the Zero Entities error kind.
+For a node file beyond the privileges of the process, the command completes with an error.
+The Outcome column of the command then holds the Permission Required error kind.
+A path naming a directory completes the command with the Directory Named error kind.
+Section~\ref{ch:data-structures} defines these kernel error kinds.
+Figure~\ref{fig:fcs-node-write-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Node File Write – Command Specific Error Kind Values}\label{fig:fcs-node-write-kinds}
+
+38 & \textbf{Zero-Byte Write:} the single write call moves a count of bytes below the count of the Value parameter.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Read Column command}\label{sec:fcs-read-column}
+The Read Column command reads the values of a single column of a stored Parquet file.
+The command takes the answer of a Columns command and a column extent of the answer.
+A single read moves the column chunk of the extent into the buffer of the caller.
+The command answers the span of the buffer holding the values in the plain encoding.
+
+The Read Column command uses the Columns parameter, the Column Extent parameter, and the Buffer parameter.
+Figure~\ref{fig:fcs-read-column-parameters} defines these parameters.
+
+\begin{spectable}{Read Column – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-read-column-parameters}
+
+0 & \textbf{Columns:} the answer of a Columns command on the file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Column Extent:} a column extent of the answer.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Buffer:} the memory of the caller receiving the column chunk.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Value Layout}\label{sec:fcs-read-column-values}
+Numbers of a fixed width stand back to back, with the least significant byte first.
+Each Byte Array value holds a 32-bit length, then the bytes of the value.
+The command reads data pages of both page header kinds of the Apache Parquet format.
+For a column chunk of two data pages or more, the values of each page follow the values of the page before.
+For carried contents, the command takes the column chunk from the contents of the Columns answer.
+
+\subsubsection{Command Completion}\label{sec:fcs-read-column-completion}
+Upon completion of the Read Column command, the file store posts an answer to the caller.
+The answer indicates the span of the values, as Figure~\ref{fig:fcs-read-column-answer} defines.
+
+\begin{spectable}{Read Column – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-read-column-answer}
+
+0 & \textbf{Value Span:} the span of the buffer holding the values of the column.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Command column of the statistics row holds the Read Column value.
+In the Name column, the row holds the name of the column of the extent.
+The Offset column holds the offset of the extent, and the Length column holds the count of read bytes.
+For the Object Key column, the row holds the object key of the stored Parquet file.
+Figure~\ref{fig:fcs-read-column-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Read Column – Command Specific Error Kind Values}\label{fig:fcs-read-column-kinds}
+
+15 & \textbf{Encoding Error:} a page header of the column chunk holds bytes outside the Apache Parquet format.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the file ends inside the column chunk of the extent.{} \tabularnewline\cline{1-2}
+
+36 & \textbf{Platform Limit:} a page of the column chunk holds a layout outside the plain encoding.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Write Batch command}\label{sec:fcs-write-batch}
+The Write Batch command writes the files of a batch as a single group commit.
+Each file of the batch takes the form of a Write command with zero condition keys.
+Contents of up to the Carried Contents Limit land in the rows as carried contents.
+The batch names each file once.
+A batch naming a file twice completes with the Parameter Range Error kind.
+
+The Write Batch command uses the Files parameter, as Figure~\ref{fig:fcs-write-batch-parameters} defines.
+
+\begin{spectable}{Write Batch – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:fcs-write-batch-parameters}
+
+0 & \textbf{Files:} a list of pairs. Each pair holds a name and the contents of the name.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Batch Staging}\label{sec:fcs-write-batch-staging}
+The command stages a single object for each distinct object key of the batch.
+Staged objects run side by side, up to the width of the Publication path.
+The first 256 staged objects keep the descriptors of the objects open until the barrier.
+Every other object turns durable directly after the writing of the object.
+The rows of the first 256 files reach the staged files beside the locks of the batch.
+A single barrier then makes every staged file of the batch durable.
+
+\subsubsection{Command Completion}\label{sec:fcs-write-batch-completion}
+Upon completion of the Write Batch command, the file store posts an answer to the caller.
+The answer indicates the rows of the batch, as Figure~\ref{fig:fcs-write-batch-answer} defines.
+
+\begin{spectable}{Write Batch – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:fcs-write-batch-answer}
+
+0 & \textbf{Rows:} a row for each file of the batch, in request order. Figure~\ref{fig:fcs-metadata-answer} defines the fields of each row.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The file store records a statistics row for each file of the batch, with the Write value.
+In the Name column, each row holds the name of the file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, each row holds the size of the contents of the file.
+The Object Key column holds the object key of the contents of the file.
+Figure~\ref{fig:fcs-write-batch-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Write Batch – Command Specific Error Kind Values}\label{fig:fcs-write-batch-kinds}
+
+17 & \textbf{Parameter Range Error:} the batch names a file twice, or a name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of a table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}

@@ -100,6 +100,9 @@ wasm-direct gateway --addr 127.0.0.1:8443 --watcher-dir <dir>
 wasm-direct run --namespace polylogy-kube --name reconcile polylogy_kube.poly
 wasm-direct run --namespace polylogy-kube --name control-plane polylogy_kube.poly
 wasm-direct run --namespace polylogy-kube --name summary polylogy_kube.poly
+# reconcile and summary over another configuration file
+echo '{"config":"/etc/polylogy/config.json"}' |
+  wasm-direct run --namespace polylogy-kube --name summary polylogy_kube.poly
 ```
 
 A kubeconfig names the gateway as `server: http://<addr>`.

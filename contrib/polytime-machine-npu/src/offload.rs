@@ -3615,10 +3615,14 @@ fn enclose_stop(
     }
 }
 
-/// Changed call-data words: operator geometry stays in the full bucket
-/// key and its guards, while shape changes take their own device plans.
+/// Changed call-data words, the words that move by one amount counted
+/// once: a position moves the extents and offsets it sets by its own step,
+/// so one runtime word counts once, while a word that moves by another
+/// amount (a token id beside the position) counts apart. Operator geometry
+/// stays in the full bucket key and its guards, while shape changes take
+/// their own device plans.
 fn value_changes(first: &[u64], second: &[u64], variant: &Variant) -> usize {
-    variant
+    let mut moves = variant
         .values
         .iter()
         .zip(first.iter().skip(1).zip(second.iter().skip(1)))
@@ -3627,7 +3631,38 @@ fn value_changes(first: &[u64], second: &[u64], variant: &Variant) -> usize {
                 && !variant.address_values.contains(*word)
                 && a != b
         })
-        .count()
+        .map(|(_, (a, b))| b.wrapping_sub(*a))
+        .collect::<Vec<_>>();
+    moves.sort_unstable();
+    moves.dedup();
+    moves.len()
+}
+
+/// Whether a held bucket of `key`'s variant and length takes `key`'s
+/// geometry words and other values: the calls move other data at one
+/// shape, such as a token id at one position, so the key carries call data.
+fn repeated_geometry(callee: &CalleeObserved, key: &[u64]) -> bool {
+    let Some(variant) = key
+        .first()
+        .and_then(|&ordinal| usize::try_from(ordinal).ok())
+        .and_then(|ordinal| callee.variants.get(ordinal))
+    else {
+        return false;
+    };
+    callee
+        .buckets
+        .keys()
+        .filter(|held| held.len() == key.len() && held.first() == key.first())
+        .any(|held| {
+            variant
+                .values
+                .iter()
+                .zip(held.iter().skip(1).zip(key.iter().skip(1)))
+                .all(|(word, (a, b))| {
+                    !variant.geometry.contains(word) || a == b
+                })
+                && value_changes(held, key, variant) > 0
+        })
 }
 
 /// The fewest changed call-data words from a held bucket of this variant
@@ -3810,13 +3845,17 @@ fn observe(
         None => {
             // The words of the call under every known variant differ from
             // each held bucket of that variant in CALL_DATA_WORDS or more
-            // value words: the key carries call data, and the callee yields
-            // before a trace of this call.
+            // value words, or from a held bucket of its geometry in a value
+            // word: the key carries call data, and the callee yields before
+            // a trace of this call.
             if let Some(differing) = known
                 .iter()
                 .filter_map(|(key, _)| {
                     differing_values(callee, key).map(|words| {
-                        if families(callee, key) >= CALL_DATA_FAMILIES {
+                        if (words >= CALL_DATA_WORDS
+                            && families(callee, key) >= CALL_DATA_FAMILIES)
+                            || (words > 0 && repeated_geometry(callee, key))
+                        {
                             words
                         } else {
                             0
@@ -3824,7 +3863,7 @@ fn observe(
                     })
                 })
                 .min()
-                .filter(|&words| words >= CALL_DATA_WORDS)
+                .filter(|&words| words > 0)
             {
                 return Ok(yields(
                     callee,
@@ -3915,14 +3954,16 @@ fn observe(
                 .ok_or("the traced call's argument words leave guest memory")?;
             let key = variant_key(ordinal, &words, &variant.values);
             // A bucket that differs from every held bucket of its variant in
-            // CALL_DATA_WORDS or more value words carries call data in its
-            // key: a class reads one runtime word, a position, so each call
-            // of the callee would take a bucket of its own, and the calls
-            // inside it take their own observation.
+            // CALL_DATA_WORDS or more value words, or from a held bucket of
+            // its geometry in a value word, carries call data in its key: a
+            // class reads one runtime word, a position, so each call of the
+            // callee would take a bucket of its own, and the calls inside it
+            // take their own observation.
             if let Some(differing) =
                 differing_values(callee, &key).filter(|&words| {
-                    words >= CALL_DATA_WORDS
-                        && families(callee, &key) >= CALL_DATA_FAMILIES
+                    (words >= CALL_DATA_WORDS
+                        && families(callee, &key) >= CALL_DATA_FAMILIES)
+                        || (words > 0 && repeated_geometry(callee, &key))
                 })
             {
                 return Ok(yields(
@@ -3959,7 +4000,9 @@ fn observe(
             // A bucket whose traced plan compiles to no command schedule
             // keeps its CPU body, and the bound calls it makes stay open to
             // their own observation; a call of another shape (one row in
-            // place of a prompt's rows) traces a bucket of its own.
+            // place of a prompt's rows) traces a bucket of its own. A second
+            // bucket the same reason stops holds the callee's verdict: its
+            // later calls keep their CPU body untraced.
             if let Err(reason) =
                 rngd::replay::schedulable(&plan.stage, schedule_pes())
             {
@@ -3969,6 +4012,9 @@ fn observe(
                      command schedule: {reason}",
                     context.callee
                 );
+                if callee.retained.values().any(|held| *held == reason) {
+                    callee.failure = Some(reason.clone());
+                }
                 callee.retained.insert(key, reason);
                 return Ok(false);
             }
@@ -6042,7 +6088,7 @@ unsafe fn execute_with(
     {
         // Per stage: calls and the summed microseconds at each mark, and
         // the guest's time since the stage's call before ("between"); every
-        // 8th call of a stage prints the means.
+        // call prints its own marks and every 8th call of a stage the means.
         let entry = parts
             .entry(ordinal)
             .or_insert_with(|| (0, vec![0; marks.len() + 1], None));
@@ -6056,6 +6102,10 @@ unsafe fn execute_with(
             *sum += *at;
         }
         entry.2 = Some(std::time::Instant::now());
+        ::wasm_direct_core::tracing::info!(
+            "Polytime call marks stage={ordinal} call={} us={marks:?}",
+            entry.0
+        );
         if entry.0 % 8 == 0 {
             ::wasm_direct_core::tracing::info!(
                 "Polytime call parts stage={ordinal} calls={} mean_us={:?}",

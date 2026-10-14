@@ -1,2 +1,916 @@
-\chapter{Exposure Operation Set}
-\label{ch:exposure-operation-set}
+\chapter{Export Operation Set}\label{ch:exposure-operation-set}
+\def\eonoteone{\textsuperscript{1}}%
+\def\eonotetwo{\textsuperscript{2}}%
+\def\eonotethree{\textsuperscript{3}}%
+\newenvironment{eobullets}{\itemize}{\enditemize}%
+\newenvironment{eoletters}{\enumerate}{\endenumerate}%
+
+The Export Operation Set defines the operations that the runtime environment enters through the work table.
+Section~\ref{sec:eo-common} describes export operations common to all works.
+Section~\ref{sec:eo-offload} describes export operations specific to the offload attribute.
+
+The structure of the work entry follows in Section~\ref{sec:ds-work-table}, together with the fields common to all works.
+The structure of the function header follows in Section~\ref{sec:ds-function-header}, together with the fields common to all records.
+This section defines the operation specific parts of each work.
+Those parts cover the arguments of each attribute, the work layout, and the answer of each operation.
+
+The progress of each work keeps the export operations of every other work as those operations stand.
+For example, a waiting work delays zero Start operations of another work.
+
+Figure~\ref{fig:eo-operations} defines all export operations.
+The required and optional attributes of each target follow in Figure~\ref{fig:ar-attribute-support}.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Roles for Export Operations}{|C{44.78bp}|C{80.48bp}|C{45.60bp}|C{51.24bp}|C{160.00bp}|C{47.48bp}|}{\spechd{Value\eonoteone} & \spechd{Argument} & \spechd{Data Transfer\eonotetwo} & \spechd{Attribute} & \spechd{Operation} & \spechd{Reference\eonotethree}}\label{fig:eo-operations}
+0000b & Layout Address. & 10b & Export. & Reserve. &\ref{sec:eo-reserve}\tabularnewline\cline{1-6}
+0001b & Work Address. & 11b & Export. & Start. &\ref{sec:eo-start}\tabularnewline\cline{1-6}
+0010b & Work Address. & 10b & Export. & Poll. &\ref{sec:eo-poll}\tabularnewline\cline{1-6}
+0011b & Work Address. & 00b & Export. & Drop. &\ref{sec:eo-drop}\tabularnewline\cline{1-6}
+0100b & Work Address. & 00b & Export. & Free. &\ref{sec:eo-free}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Offload Specific}}\tabularnewline\cline{1-6}
+Note 1. & Zero. & 10b & Offload. & Manifest Address. &\ref{sec:eo-manifest-address}\tabularnewline\cline{1-6}
+Note 1. & Zero. & 00b & Offload. & Manifest Length. &\ref{sec:eo-manifest-length}\tabularnewline\cline{1-6}
+\specnotes{6}{%
+\item This figure lists the defined role values, and every other role value stays reserved.
+The two manifest operations carry zero role values.
+\item 00b names zero data transfer, 01b names runtime to guest, and 10b names guest to runtime.
+The value 11b names a transfer in both directions.
+\item Section~\ref{sec:eo-common} holds the operations common to all works.
+The operations specific to the offload attribute stand in Section~\ref{sec:eo-offload}.}
+\end{spectable}}
+
+\section{Common Export Operations}\label{sec:eo-common}
+
+This section describes export operations common to all works.
+A work runs through the five life cycle operations of Figure~\ref{fig:eo-operations} in ascending role values.
+The Reserve operation takes the work memory from the heap of the guest.
+Next, the Start operation begins the body of the marked function over the parameters of a call.
+Each Poll operation then advances that body by a single step, and the last step ends the body.
+The Drop operation tears down a waiting body, and the Free operation returns the work memory to the heap.
+Figure~\ref{fig:eo-flow} shows this life cycle as a ladder diagram.
+
+\def\eodrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {WORK STARTED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Reserve Operation};
+    \node at (222.47,35.85) {Work Memory Address};
+    \node at (222.47,64.72) {Start Operation};
+    \node at (222.47,85.10) {Waiting Outcome};
+    \node at (222.47,145.86) {Poll Operation};
+    \node at (222.47,165.44) {Waiting Outcome};
+    \node at (222.47,213.66) {Poll Operation};
+    \node at (222.47,233.96) {Ready Outcome};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Parameters read};
+    \node at (45.89,102.97) {by the body};
+    \node[anchor=base east, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (124.50,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {GUEST};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {If Outcome = 0};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Work Life Cycle Flow\label{fig:eo-flow}}
+\eodrawflow%
+\end{specdrawing}
+
+The runtime environment enters each life cycle record through the work table of the image.
+Each life cycle operation takes a single word at the pointer width of the image.
+A caller holds a work through the address of the work memory alone.
+Thus, two works of a single image keep separate work memory and separate bodies.
+The Placement of Polytime chooses the Machine for each record of a work.
+That Machine runs the record, and the guest names zero Machines.
+Every Machine thus runs the same work from the same image.
+Section~\ref{sec:eo-export} defines the export attribute, the source of every work.
+
+\subsection{Export attribute}\label{sec:eo-export}
+
+The export attribute publishes a specific function of a guest as a work of the image.
+Every function outside the attribute stays local to the image.
+For example, a function called by the marked function stays local, and an intrinsic function stays local.
+
+The compiler processes the export attribute at the expansion of the marked function.
+The expansion carries zero target conditions.
+Thus, a single expansion serves the PolyASM target, the 32-bit target, and the 64-bit target alike.
+
+A guest publishes a function to callers outside the image through either of two attributes:
+
+\begin{eobullets}
+\item The export attribute, for a work under a label.
+\item The offload attribute of Section~\ref{sec:eo-offload-attribute}, for the handler of web requests.
+\end{eobullets}
+
+If the runtime enters a work, that entry takes either of two forms:
+
+\begin{eobullets}
+\item A first entry, where the Start operation begins the body of the marked function.
+\item A following entry, where the Poll operation advances that body by a single step.
+\end{eobullets}
+
+If the compiler expands the export attribute, then the compiler writes these two items:
+
+\begin{eobullets}
+\item The five life cycle records of the work, under the label of the work.
+\item The work entry of the work, in the work table of the image.
+\end{eobullets}
+
+If a guest marks zero functions, then the image carries zero work table sections.
+
+The export attribute uses the Library Path, the Name Space, and the Work Name arguments.
+All other arguments of the attribute stay reserved.
+
+The Work Count field of the work table indicates the count of works in the image.
+Figure~\ref{fig:ds-wt} defines that field.
+A guest keeps the Work Identifier of each work distinct.
+The compiler ends the build at two works with a shared Work Identifier.
+
+\begin{spectable}{Export Attribute \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-export-arguments}
+1 & \textbf{Library Path:} the path of the core library.
+This argument specifies the path of the core library for the expansion.
+If the attribute carries zero values for this argument, then the expansion reaches the core library of the guest.
+\tabularnewline\cline{1-2}
+2 & \textbf{Name Space:} the name space of the work.
+This argument specifies the name space of the work.
+If the attribute carries zero values for this argument, then the work takes the environment name space.
+\tabularnewline\cline{1-2}
+3 & \textbf{Work Name:} the name of the work.
+This argument specifies the work name.
+If the attribute carries zero values for this argument, then the work takes the name of the marked function.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Signature requirements}\label{sec:eo-export-signature}
+
+If a guest marks a function with the export attribute, then the compiler reads the signature of that function.
+The marked function carries an asynchronous signature.
+An asynchronous function answers a body for the runtime to advance step by step.
+If the marked function carries a synchronous signature, then the compiler ends the build at that function.
+
+For example, the compiler ends the build at a marked function with any of these properties:
+
+\begin{eobullets}
+\item A synchronous signature.
+\item A receiver parameter.
+\item A parameter outside the copy semantics of the Rust language.
+\end{eobullets}
+
+Each parameter of the marked function holds a plain value.
+The runtime copies each parameter into the work memory before the Start operation.
+After the body completes, the answer of the marked function reaches the return part of the work memory.
+Section~\ref{sec:eo-export-completion} describes the outcome of each build.
+
+Every compiler lane holds each life cycle record to the signature of Figure~\ref{fig:eo-signatures}.
+Each address, each size, and each alignment of the figure takes the pointer width of the image.
+A poll outcome takes a single byte with zero sign bits.
+
+\begin{spectable}{Life Cycle Record Signatures}{|L{90bp}|D{170bp}|D{165.68bp}|}{\spechd{Operation} & \spechd{Arguments} & \spechd{Answer}}\label{fig:eo-signatures}
+Reserve & The layout address. & The work address.
+\tabularnewline\cline{1-3}
+Start & The work address. & The poll outcome.
+\tabularnewline\cline{1-3}
+Poll & The work address. & The poll outcome.
+\tabularnewline\cline{1-3}
+Drop & The work address. & Zero values.
+\tabularnewline\cline{1-3}
+Free & The work address. & Zero values.
+\tabularnewline\cline{1-3}
+Heap Reserve & The size, then the alignment. & The memory address.
+\tabularnewline\cline{1-3}
+Heap Release & The address, the size, and the alignment. & Zero values.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsubsection{Single Publication requirements}\label{sec:eo-export-single}
+
+Every publication of a guest goes through the export attribute.
+The offload attribute extends the export attribute and publishes through the same expansion.
+Each other piece of offload data extends the offload attribute.
+The compiler and the loader add zero other publications and zero other symbols.
+
+A direct publication names a function of the guest outside the expansion of the export attribute.
+If a guest carries a direct publication, then the compiler ends the build at that function.
+The loader enters the records named in the header and in the work table alone.
+A record published outside those two places ends the load of the image at the loader.
+Thus, every record entered from outside the image stands in the header or in the work table.
+
+The compiler reads the expansion of each published function from the expansion data of that function.
+The loader reads the work table of the image.
+Both readers add zero symbols to the image.
+A caller reaches a function of the guest through a work alone.
+A library of the guest publishes zero works, and a served model publishes a single handler.
+Thus, the work table forms the single list of entries for every caller of the image.
+
+\subsubsection{Work Name requirements}\label{sec:eo-export-name}
+
+The compiler names each life cycle record of a work with four parts in a fixed order:
+
+\begin{eoletters}
+\item A fixed guest prefix for every guest record.
+\item The name space of the work.
+\item The work name.
+\item A fixed role word for the operation of the record.
+\end{eoletters}
+
+A pair of colons joins every pair of adjacent parts.
+The compiler writes the name space in lowercase words joined by hyphen-minus characters.
+The work name takes the same spelling.
+A low line, a hyphen-minus, and a change from a lowercase letter to a capital letter each open the next word.
+Thus, a function name with capital letters reaches a single spelling of the work name.
+The label of a work joins the name space, two colons, and the work name.
+Each compiler lane groups the five records of a work under the label of the work.
+
+The compiler computes the Work Identifier from the label of the work in these steps:
+
+\begin{steps}
+\item The compiler sets an accumulator of 32 bits to 2,166,136,261.
+\item Next, the compiler reads the bytes of the label from the first byte to the last byte.
+\item For each byte, the compiler takes the exclusive disjunction of the accumulator and the byte.
+\item That disjunction times 16,777,619 gives a product, and the accumulator keeps the low 32 bits.
+\item After the last byte, the accumulator holds the Work Identifier.
+\end{steps}
+
+The same label gives the same Work Identifier in every compiler lane.
+A caller names a work by that identifier through the work table.
+Two labels with a single shared identifier end the build, as Figure~\ref{fig:eo-export-outcomes} defines.
+
+\subsubsection{Export Completion}\label{sec:eo-export-completion}
+
+Upon completion of the export attribute, the compiler writes a work entry into the work table.
+That entry names the records of the work, as Figure~\ref{fig:eo-export-entry} shows.
+
+\begin{specbytes}{Export Attribute \textendash{} Work Entry}[52bp]\label{fig:eo-export-entry}
+03:00 & \textbf{Work Identifier:} the identifier of the work.
+Section~\ref{sec:eo-export-name} defines the computation of the identifier.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Reserve Record:} the ordinal of the Reserve record.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Start Record:} the ordinal of the Start record.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Poll Record:} the ordinal of the Poll record.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Drop Record:} the ordinal of the Drop record.
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Release Record:} the ordinal of the Free record.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Manifest Length:} the count of manifest bytes.
+The count includes the closing zero byte.
+\tabularnewline\cline{1-2}
+M+27:28 & \textbf{Manifest:} the manifest of the work.
+The count M equals the Manifest Length.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A work of the export attribute alone carries the label of the work as the manifest.
+That manifest holds the name space, two colons, the work name, and a closing zero byte.
+For a work of the offload attribute, the compiler writes the bytes named by the manifest readers.
+The compiler reads both readers at compile time.
+Figure~\ref{fig:eo-export-outcomes} defines the build outcomes specific to the export attribute.
+
+\begin{spectable}{Export Attribute \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:eo-export-outcomes}
+Work Written & The compiler writes the work.
+The work holds a work entry beside the five records.
+\tabularnewline\cline{1-2}
+Synchronous Function & The marked function carries a synchronous signature.
+The build ends at the function.
+\tabularnewline\cline{1-2}
+Receiver Parameter & The marked function takes a receiver.
+The build ends at that parameter.
+\tabularnewline\cline{1-2}
+Partial Life Cycle & A work names a subset of the five life cycle records.
+The build ends at the work.
+\tabularnewline\cline{1-2}
+Repeated Role & Two records of a work name the same role.
+The build ends at the work.
+\tabularnewline\cline{1-2}
+Shared Work Identifier & Two labels give the same Work Identifier.
+The build ends at the second work.
+\tabularnewline\cline{1-2}
+Single Manifest Reader & A work carries a single manifest reader of the two.
+The build ends at the work.
+\tabularnewline\cline{1-2}
+Signature Difference & A life cycle record carries a signature outside Figure~\ref{fig:eo-signatures}.
+The build ends at the record.
+\tabularnewline\cline{1-2}
+Direct Publication & A function of the guest carries a direct publication.
+The build ends at the function.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at a work writes zero images.
+A manifest with a zero byte before the last byte also ends the build.
+Thus, every work of an image carries a complete life cycle and a whole manifest.
+
+\subsection{Reserve operation}\label{sec:eo-reserve}
+
+The Reserve operation reserves the work memory of a single work.
+The runtime enters the Reserve record with the guest address of a Work Layout area.
+The Reserve operation writes the Work Layout into that area.
+Next, the operation takes the work memory from the heap of the guest.
+The heap reserve record of the work table serves that request.
+
+The Reserve operation uses the Layout Address argument.
+All other arguments of the operation stay reserved.
+
+\begin{spectable}{Reserve \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-reserve-arguments}
+1 & \textbf{Layout Address:} the address of the layout area.
+This argument specifies the guest address of the area for the Work Layout.
+The area holds six words at the pointer width of the image.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The work memory holds three parts in a fixed order, as Figure~\ref{fig:eo-work-memory} shows.
+Each part starts at the alignment of that part.
+The body part holds the suspended body of the marked function.
+The parameter part holds the parameters of the work in declaration order.
+After a Ready outcome, the return part holds the answer of the marked function.
+
+\def\eodrawmemory{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (300.98,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (302.09,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Body Part};
+    \node[anchor=base, text=white] at (232.19,44.73) {Parameter Part};
+    \node[anchor=base, text=white] at (371.44,44.73) {Return Part};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (166.48,13.89) {\textit{P}};
+    \node at (305.17,13.89) {\textit{R}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+  \end{scope}
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] at (238.04,89.12) {Work Memory of Size \textit{N} Bytes};
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Work Memory Format\label{fig:eo-work-memory}}
+\eodrawmemory%
+\end{specdrawing}
+
+The runtime enters the Reserve operation for a work with zero work memory.
+A completed work keeps the work memory for the next call of the same work.
+Thus, a single Reserve operation serves every call of the work up to the Free operation.
+
+\subsubsection{Work Memory requirements}\label{sec:eo-reserve-memory}
+
+The work memory forms a single block of the heap of the guest.
+The size of the block covers all three parts with the padding of each alignment.
+The body part starts at the first byte of the block.
+The parameter part starts at the first address beyond the body part with the parameter alignment.
+The return part starts at the first address beyond the parameter part with the return alignment.
+The alignment of the block equals the largest alignment of the three parts.
+Each part follows the layout rules of the Rust language at the pointer width of the image.
+
+The guest owns the body part for the whole life of the work.
+Before each Start operation, the runtime writes the parameter part.
+The guest writes the return part at the Ready outcome.
+After that outcome, the runtime reads the return part.
+Each party keeps every other part of the work memory as the part stands.
+
+A work memory serves a single work.
+Two works of an image hold two separate blocks.
+Every address of the work memory stays within the linear memory of the guest.
+The Machine of each record reaches the work memory through the linear memory of the guest.
+
+\subsubsection{Operation Completion}\label{sec:eo-reserve-completion}
+
+Upon completion of the Reserve operation, the guest answers the guest address of the work memory.
+An answer of zero names zero work memory.
+The runtime then reports the heap of the guest as spent and ends the work.
+After every other answer, the Work Layout holds the size and the alignment of each part.
+Figure~\ref{fig:eo-work-layout} defines the Work Layout.
+
+\begin{spectable}{Reserve \textendash{} Work Layout}{|C{40bp}|D{406.48bp}|}{\spechd{Word} & \spechd{Description}}\label{fig:eo-work-layout}
+0 & \textbf{Body Size:} the byte count of the body part.
+\tabularnewline\cline{1-2}
+1 & \textbf{Body Alignment:} the alignment of the body part in bytes.
+\tabularnewline\cline{1-2}
+2 & \textbf{Parameter Size:} the byte count of the parameter part.
+\tabularnewline\cline{1-2}
+3 & \textbf{Parameter Alignment:} the alignment of the parameter part in bytes.
+\tabularnewline\cline{1-2}
+4 & \textbf{Return Size:} the byte count of the return part.
+\tabularnewline\cline{1-2}
+5 & \textbf{Return Alignment:} the alignment of the return part in bytes.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each word of the Work Layout takes 4 bytes on the 32-bit target and 8 bytes on the 64-bit target.
+Word 0 starts at the Layout Address, and each next word follows with zero gaps.
+Each alignment holds a power of 2.
+The runtime reads the Work Layout after each answer that names work memory.
+Thus, the runtime reaches each part of the work memory through the Work Layout alone.
+An image of the PolyASM target answers the Work Layout of the port selected by the loader.
+
+\subsection{Start operation}\label{sec:eo-start}
+
+The Start operation begins the body of a single work.
+Before the Start operation, the runtime writes the parameters of the call into the parameter part.
+Next, the runtime enters the Start record with the guest address of the work memory.
+The Start operation reads the parameters and begins the body of the marked function over them.
+The operation then advances the body by a single step, the same step as the Poll operation.
+
+The Start operation uses the Work Address argument.
+All other arguments of the operation stay reserved.
+
+\begin{spectable}{Start \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-start-arguments}
+1 & \textbf{Work Address:} the address of the work memory.
+This argument specifies the guest address answered by the Reserve operation.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The first step of the body runs within the Start operation itself.
+A body completing within that step answers the Ready outcome from the Start operation.
+Every other body answers the Waiting outcome and waits for a wake.
+A work memory from a Reserve operation or with a completed work takes the Start operation.
+A waiting work takes the Poll operation alone.
+Thus, each call of a work begins at a single Start operation.
+
+\subsubsection{Parameter requirements}\label{sec:eo-start-parameters}
+
+The parameter part holds the parameters of the marked function as a single structure of plain values.
+The parameters stand in declaration order, each at the alignment of that parameter.
+That structure follows the layout of the C language at the pointer width of the image.
+Before the Start operation, the runtime writes every byte of the parameter part.
+The Start operation copies the parameters out of the parameter part.
+Thus, the body holds copies of the parameters for the whole life of the body.
+
+A parameter with a guest address names memory of the guest.
+The caller keeps that memory for the life of the work.
+The work of the offload attribute takes a single parameter, the guest address of a web request handle.
+Before the Start operation of that work, the runtime prepares the handle.
+A marked function with zero parameters takes a parameter part of zero bytes.
+The parameter part keeps the copied bytes up to the next call of the work.
+
+\subsubsection{Operation Completion}\label{sec:eo-start-completion}
+
+Upon completion of the Start operation, the guest answers a poll outcome of a single byte.
+Figure~\ref{fig:eo-start-outcomes} defines the poll outcomes of the Start operation.
+The poll outcomes common to every work follow in Figure~\ref{fig:ar-poll-outcomes}.
+
+\begin{specvalues}{Start \textendash{} Poll Outcome Values}[Description][52bp]\label{fig:eo-start-outcomes}
+0 & \textbf{Waiting:} the body waits for an event.
+The body stays in the body part for the Poll operation.
+\tabularnewline\cline{1-2}
+1 & \textbf{Ready:} the body completes within the first step.
+The return part holds the answer of the marked function.
+\tabularnewline\cline{1-2}
+2 & \textbf{Stopped:} a step of the body stops at a fault.
+The runtime records this outcome, and the guest answers 0 or 1 alone.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A Waiting outcome places the work in the queue of Section~\ref{sec:ar-arbitration}.
+The runtime then polls the work at each wake of the work.
+A Ready outcome hands the answer to the caller through the return part.
+A Stopped outcome ends the work, and every other work of the image stays live.
+
+\subsection{Poll operation}\label{sec:eo-poll}
+
+The Poll operation advances the body of a single work by a single step.
+The runtime enters the Poll record with the guest address of the work memory.
+If the body completes within the step, then the Poll operation releases the body.
+Next, that operation writes the answer of the body into the return part and answers the Ready outcome.
+If the body waits for an event, then the Poll operation answers the Waiting outcome.
+For a completed work, the runtime answers the Ready outcome and enters zero records.
+
+The Poll operation uses the Work Address argument.
+All other arguments of the operation stay reserved.
+
+\begin{spectable}{Poll \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-poll-arguments}
+1 & \textbf{Work Address:} the address of the work memory.
+This argument specifies the guest address answered by the Reserve operation.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each step runs the body up to the next wait for an event or up to the end of the body.
+The runtime enters each Poll operation on a single thread of control.
+The steps of every work thus follow a single order within the guest.
+The runtime picks the next work to poll through the arbitration of Section~\ref{sec:ar-arbitration}.
+
+\subsubsection{Wake requirements}\label{sec:eo-poll-wake}
+
+The runtime polls a waiting work after each wake of the work.
+A guest wakes a work through the wake row of the service instruction set.
+The wake row names a work by the identity of the work.
+A second row wakes the running work.
+Through the work read row, the guest reads the identity of the running work.
+The runtime keeps the woken works in a queue in first-in, first-out order.
+
+A step that faults ends at the place of the fault.
+The runtime catches that fault and records the Stopped outcome for the work.
+After a Stopped outcome, the runtime enters zero Poll operations for that work.
+Every other work of the image keeps the place of that work in the queue.
+A work at the Ready outcome leaves the queue, and the runtime reads the answer of the work.
+Thus, each waiting work reaches the Poll operation through a wake alone.
+
+\subsubsection{Operation Completion}\label{sec:eo-poll-completion}
+
+Upon completion of the Poll operation, the guest answers a poll outcome of a single byte.
+Figure~\ref{fig:ar-poll-outcomes} defines each poll outcome.
+A Ready outcome of the Poll operation carries the meaning of a Ready outcome of the Start operation.
+After a Ready outcome, the runtime reads the answer of the work from the return part.
+The Return Size of the Work Layout gives the count of answer bytes.
+The runtime then keeps the work memory for the next call, or the runtime frees the memory.
+Figure~\ref{fig:eo-poll-actions} lists the action of the runtime for each poll outcome.
+
+\begin{spectable}{Poll \textendash{} Runtime Actions}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Runtime Action}}\label{fig:eo-poll-actions}
+Waiting & The runtime returns the work to the queue at the next wake of the work.
+\tabularnewline\cline{1-2}
+Ready & The runtime reads the answer from the return part of the work memory.
+The work memory then serves the next call of the work.
+\tabularnewline\cline{1-2}
+Stopped & The runtime ends the work at the fault and reports the fault to the caller.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Drop operation}\label{sec:eo-drop}
+
+The Drop operation tears down the body of a waiting work.
+The runtime enters the Drop record when the caller ends a work at the Waiting outcome.
+The Drop operation releases the body and keeps the work memory reserved.
+Thus, the next Start operation reuses the work memory at the same address.
+A work at the Ready outcome holds a released body, and the runtime enters zero Drop operations there.
+
+The Drop operation uses the Work Address argument.
+All other arguments of the operation stay reserved.
+
+\begin{spectable}{Drop \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-drop-arguments}
+1 & \textbf{Work Address:} the address of the work memory.
+This argument specifies the guest address answered by the Reserve operation.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A caller ends a waiting work when the caller drops the call of the work.
+For example, the end of an image ends every waiting work of the image.
+Section~\ref{sec:ar-image-end} describes the end of an image.
+The runtime enters the Drop operation outside every step of the body.
+
+\subsubsection{Body Release requirements}\label{sec:eo-drop-release}
+
+The Drop operation releases every value held by the body, in the drop order of the Rust language.
+Those values include the parameter copies of the body.
+The parameter part and the return part keep the bytes as those parts stand.
+The runtime enters the Drop operation for a work at the Waiting outcome alone.
+For a work at the Stopped outcome, the runtime enters zero Drop operations.
+
+After the Drop operation, the work memory holds zero bodies.
+The runtime enters zero Drop operations for that work memory up to the next Start operation.
+The runtime then keeps the work memory for the next call of the work.
+The next call writes the parameters of that call and enters the Start operation at the same address.
+Each Drop operation runs on the Machine of the record named for the Drop role.
+Thus, a single work memory serves every call of the work, the dropped calls included.
+
+\subsubsection{Operation Completion}\label{sec:eo-drop-completion}
+
+Upon completion of the Drop operation, the guest answers zero values.
+The runtime reads zero outcomes from the dropped body.
+The work memory then stands ready for a Start operation at the same address.
+The dropped call hands zero answers to the caller of that call.
+The next Start operation begins another body over the parameters of the next call.
+Thus, the dropped body leaves zero values in use within the guest.
+Section~\ref{sec:ar-work-end} describes the end of a work.
+After the Drop operation, the Free operation returns the work memory to the heap, or the next call reuses that memory.
+Figure~\ref{fig:eo-drop-parts} lists the content of each part of the work memory after the Drop operation.
+
+\begin{spectable}{Drop \textendash{} Work Memory Parts}{|L{110bp}|D{336.48bp}|}{\spechd{Part} & \spechd{Content}}\label{fig:eo-drop-parts}
+Body Part & The bytes of a released body.
+The next Start operation writes another body there.
+\tabularnewline\cline{1-2}
+Parameter Part & The parameter bytes of the dropped call.
+\tabularnewline\cline{1-2}
+Return Part & The bytes as the part stands before the Drop operation.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Free operation}\label{sec:eo-free}
+
+The Free operation returns the work memory of a single work to the heap of the guest.
+The runtime enters the Free record with the guest address answered by the Reserve operation.
+The heap release record of the work table takes that memory back.
+The runtime enters the Free operation for a work at the Ready outcome or after the Drop operation.
+Section~\ref{sec:ar-image-end} describes the Free operation at the end of an image.
+
+The Free operation uses the Work Address argument.
+All other arguments of the operation stay reserved.
+
+\begin{spectable}{Free \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-free-arguments}
+1 & \textbf{Work Address:} the address of the work memory.
+This argument specifies the guest address answered by the Reserve operation.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A work memory returns to the heap through a single Free operation.
+After that operation, the address of the work memory names zero work memory.
+The next call of the work starts at another Reserve operation.
+
+\subsubsection{Heap requirements}\label{sec:eo-free-heap}
+
+The work table names two heap records beside the works.
+The heap reserve record answers an address for a size and an alignment.
+The heap release record takes an address, a size, and an alignment.
+Figure~\ref{fig:eo-signatures} defines both signatures.
+Both records serve the global heap of the guest.
+
+The Reserve operation and the Free operation reach that heap through the allocator of the guest.
+The Free operation passes the size and the alignment of the whole work memory to the heap.
+Those values match the values of the Reserve operation for the same block.
+Thus, the heap of the guest takes back every byte of the block.
+The heap records run on the Machine of the guest, the same as every life cycle record.
+
+\subsubsection{Operation Completion}\label{sec:eo-free-completion}
+
+Upon completion of the Free operation, the guest answers zero values.
+The memory of the work returns to the heap of the guest.
+The next run of the work starts at the Reserve operation.
+The Free operation leaves the work entry of the work in the work table.
+A caller starts the next run of the work through the Work Identifier of that entry.
+The image thus keeps every work after the Free operation of each work memory.
+Each Free operation releases a single block, and the heap of the guest keeps every other block.
+Figure~\ref{fig:eo-free-parts} lists the parties of the work memory after the Free operation.
+
+\begin{spectable}{Free \textendash{} Work Memory Parties}{|L{110bp}|D{336.48bp}|}{\spechd{Party} & \spechd{Hold After the Operation}}\label{fig:eo-free-parts}
+Guest & The heap of the guest holds the block for the next reservation.
+\tabularnewline\cline{1-2}
+Runtime & The runtime holds zero addresses of the block.
+\tabularnewline\cline{1-2}
+Work Table & The work table keeps the identity of the work for the next start of the work.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Offload Export Operations}\label{sec:eo-offload}
+
+This section describes export operations specific to the offload attribute.
+The offload attribute extends the export attribute.
+Each other piece of offload data extends the offload attribute.
+A served model publishes a single work, the handler of the web requests of that model.
+The offload attribute marks that handler.
+The same image serves every target with zero change.
+
+A web gateway of the runtime reads the manifest of each work.
+The gateway binds the route and the method of the manifest to the work.
+Each request selected by that route enters the work through the Start operation.
+The handler answers the response of the request through the handle.
+Thus, a guest serves web requests through plain Rust code and a single attribute.
+
+The offload attribute adds two operations to the five life cycle operations.
+The Manifest Address operation answers the address of the manifest bytes.
+The Manifest Length operation answers the count of those bytes.
+Section~\ref{sec:eo-offload-attribute} defines the attribute, and the two operations follow the attribute.
+
+\subsection{Offload attribute}\label{sec:eo-offload-attribute}
+
+The offload attribute publishes the handler of the web requests of a guest as a work with a manifest.
+The expansion keeps the handler as written and adds a work function beside the handler.
+The work function carries the export attribute, and every rule of Section~\ref{sec:eo-export} binds that function.
+The label of the work joins a fixed name space of remote calls with a fixed work name of web serving.
+
+The work function takes the guest address of a web request handle as the single parameter.
+The runtime prepares that handle before the Start operation.
+Next, the work function calls the handler with the handle.
+An error answer of the handler reaches the error responder of the handle.
+Thus, every web request reaches a response through the work.
+
+The offload attribute uses the Architecture, the Method, the Protocol, and the Route arguments.
+All other arguments of the attribute stay reserved.
+
+\begin{spectable}{Offload Attribute \textendash{} Arguments}{|C{40bp}|D{406.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:eo-offload-arguments}
+1 & \textbf{Architecture:} a processor kind.
+This argument names a processor kind for the handler.
+The guest gives this argument a single time for each kind.
+Figure~\ref{fig:eo-offload-values} lists the values.
+\tabularnewline\cline{1-2}
+2 & \textbf{Method:} a request method.
+This argument names the request method for the handler.
+Figure~\ref{fig:eo-offload-values} lists the values.
+\tabularnewline\cline{1-2}
+3 & \textbf{Protocol:} a protocol of the handler.
+The guest gives this argument a single time for each protocol.
+\tabularnewline\cline{1-2}
+4 & \textbf{Route:} a pattern over the request path.
+A request with a path matched by the pattern reaches the handler.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each architecture value spells the initials of the processor kind in capital letters.
+The value for the packet path of a kernel spells eBPF\@.
+Each method value spells the name of the method in capital letters.
+Figure~\ref{fig:eo-offload-values} lists each value with the meaning of that value.
+
+\begin{spectable}{Offload Attribute \textendash{} Argument Values}{|L{90bp}|L{110bp}|D{225.68bp}|}{\spechd{Argument} & \spechd{Value Name} & \spechd{Description}}\label{fig:eo-offload-values}
+Architecture & Central Processing Unit. & The handler runs on a central processor.
+\tabularnewline\cline{1-3}
+Architecture & Data Processing Unit. & The handler runs on a data processor.
+\tabularnewline\cline{1-3}
+Architecture & Extended Berkeley Packet Filter. & The handler runs on the packet path of a kernel.
+\tabularnewline\cline{1-3}
+Method & Delete. & A request that removes a resource reaches the handler.
+\tabularnewline\cline{1-3}
+Method & Get. & A request that reads a resource reaches the handler.
+\tabularnewline\cline{1-3}
+Method & Head. & A request that reads the header of a resource reaches the handler.
+\tabularnewline\cline{1-3}
+Method & Patch. & A request that changes a part of a resource reaches the handler.
+\tabularnewline\cline{1-3}
+Method & Post. & A request that sends data to a resource reaches the handler.
+\tabularnewline\cline{1-3}
+Method & Put. & A request that writes a whole resource reaches the handler.
+\tabularnewline\cline{1-3}
+Protocol & Web Protocol at Layer 7. & The handler serves the web protocol of the request.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The protocol value spells the letter L, the digit 7, a solidus, and the web protocol name in lowercase.
+
+\subsubsection{Handler requirements}\label{sec:eo-offload-handler}
+
+The offload attribute marks a function under the fixed handler name of the attribute.
+If the marked function carries any other name, then the compiler ends the build at that function.
+The handler takes the web request handle and answers a response or an error.
+The handler carries an asynchronous signature, the same as each function of the export attribute.
+
+A served model reaches the offload attribute through the serving registration of the model library.
+That registration expands to a single handler under the offload attribute.
+The handler of a served model names the Post method, the protocol value, and the route of completions.
+Thus, each served model holds a single publication.
+The model code of a served model names zero routes and zero methods.
+
+\subsubsection{Manifest requirements}\label{sec:eo-offload-manifest}
+
+The manifest of a work of the offload attribute holds a single object in JavaScript Object Notation.
+The object holds a member for each argument given by the guest.
+Figure~\ref{fig:eo-manifest-members} defines the members of the object.
+
+\begin{spectable}{Offload Attribute \textendash{} Manifest Members}{|C{40bp}|L{100bp}|D{286.48bp}|}{\spechd{Order} & \spechd{Member} & \spechd{Description}}\label{fig:eo-manifest-members}
+1 & Architecture. & The member under the key arch holds an array of the Architecture values.
+\tabularnewline\cline{1-3}
+2 & Method. & The member under the key method holds the Method value as text.
+\tabularnewline\cline{1-3}
+3 & Protocol. & The member under the key protocol holds an array of the Protocol values.
+\tabularnewline\cline{1-3}
+4 & Path. & The member under the key path holds the Route pattern as text.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The object lists the members in ascending order of Figure~\ref{fig:eo-manifest-members}.
+Each array lists the values in argument order.
+The object holds members for the given arguments alone.
+A handler with zero arguments carries an object of zero members.
+The manifest closes with a single zero byte and holds zero other zero bytes.
+The runtime reads the manifest as the text before the first zero byte.
+
+\subsubsection{Offload Completion}\label{sec:eo-offload-completion}
+
+Upon completion of the offload attribute, the compiler writes a work entry with the manifest bytes.
+The work entry takes the form of Figure~\ref{fig:eo-export-entry}.
+The runtime reads the manifest of the work and binds the route of the manifest to the work.
+Each request matching the route with the method of the manifest enters the work.
+Figure~\ref{fig:eo-offload-outcomes} defines the build outcomes specific to the offload attribute.
+
+\begin{spectable}{Offload Attribute \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:eo-offload-outcomes}
+Handler Written & The compiler writes the work.
+The work holds the handler, the work function, and the work entry.
+\tabularnewline\cline{1-2}
+Handler Name & The name of the marked function differs from the fixed handler name.
+The build ends at the function.
+\tabularnewline\cline{1-2}
+Argument Value & An argument carries a value outside Figure~\ref{fig:eo-offload-values}.
+The build ends at the argument.
+\tabularnewline\cline{1-2}
+Manifest Text & The arguments form zero manifest objects.
+The build ends at the attribute.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build outcome of Figure~\ref{fig:eo-export-outcomes} applies to the work function as well.
+
+\subsection{Manifest Address operation}\label{sec:eo-manifest-address}
+
+The Manifest Address operation answers the guest address of the manifest bytes of a single work.
+The runtime enters the Manifest Address record with zero arguments.
+All arguments of the operation stay reserved.
+A runtime with a loaded guest library enters the record at the registration of the work.
+The gateway then reads the manifest bytes from the guest address of the answer.
+The compiler reads the same answer at compile time and writes the manifest into the work table.
+A runtime with a PolyASM image reads the manifest from the work table of the image.
+Each Machine of the image thus reaches the same manifest bytes.
+Figure~\ref{fig:eo-address-answer} defines the answer of the operation.
+
+\begin{spectable}{Manifest Address \textendash{} Answer}{|L{110bp}|D{336.48bp}|}{\spechd{Answer} & \spechd{Description}}\label{fig:eo-address-answer}
+Manifest Address & The guest address of the first manifest byte.
+The address names the data object of the manifest.
+The answer takes the pointer width of the image.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Manifest Placement requirements}\label{sec:eo-manifest-placement}
+
+The expansion places the manifest bytes in a data object of the image.
+That data object carries the label of the work, two colons, and a fixed manifest word as the name.
+The Manifest Address record answers the address of that data object.
+The data object holds the manifest bytes from the first byte to the closing zero byte.
+The guest writes zero bytes into the data object.
+The image keeps that data object for the life of the image.
+The data object takes the alignment of a single byte.
+A Machine reads the data object through the linear memory of the guest.
+
+The Cranelift compiler lane reads the constant answers of both readers at compile time.
+The compiler lane of the Low Level Virtual Machine reads the data object by the name of the object.
+Both lanes write the same manifest bytes into the work entry of the work.
+Thus, the work table carries the manifest of every work on every target.
+
+\subsubsection{Operation Completion}\label{sec:eo-manifest-address-completion}
+
+Upon completion of the Manifest Address operation, the guest answers the guest address of the manifest.
+The manifest bytes stay in the image for the life of the image.
+Each answer of the operation names the same bytes.
+The runtime reads the count of those bytes through the Manifest Length operation.
+A runtime with a PolyASM image takes the same bytes from the Manifest field of the work entry.
+Figure~\ref{fig:eo-ma-actions} lists the action of the runtime for each answer.
+
+\begin{spectable}{Manifest Address \textendash{} Runtime Actions}{|L{110bp}|D{336.48bp}|}{\spechd{Answer} & \spechd{Runtime Action}}\label{fig:eo-ma-actions}
+Guest Address & The runtime reads the bytes at that address.
+The count of bytes comes from the Manifest Length operation.
+\tabularnewline\cline{1-2}
+Zero & The answer names zero manifest bytes.
+The gateway ends the registration of the work with an error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The gateway decodes the manifest text after both answers.
+A decoded manifest binds the route of the work.
+Section~\ref{sec:eo-offload-manifest} defines the content of the manifest.
+
+\subsection{Manifest Length operation}\label{sec:eo-manifest-length}
+
+The Manifest Length operation answers the count of manifest bytes of a single work.
+The runtime enters the Manifest Length record with zero arguments.
+All arguments of the operation stay reserved.
+The count includes the closing zero byte of the manifest.
+A work holds the Manifest Address operation and the Manifest Length operation together.
+A work with a single reader of the two ends the build, as Figure~\ref{fig:eo-export-outcomes} defines.
+A work of the export attribute alone holds zero readers.
+The work table then carries the label of the work as the manifest.
+Figure~\ref{fig:eo-length-answer} defines the answer of the operation.
+
+\begin{spectable}{Manifest Length \textendash{} Answer}{|L{110bp}|D{336.48bp}|}{\spechd{Answer} & \spechd{Description}}\label{fig:eo-length-answer}
+Manifest Length & The count of manifest bytes.
+The count includes the closing zero byte.
+The answer takes the pointer width of the image.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Manifest Text requirements}\label{sec:eo-manifest-text}
+
+The manifest bytes follow the 8-bit Unicode Transformation Format.
+The text before the closing zero byte holds the whole manifest object.
+A reader of the manifest reads the count of bytes from the Manifest Length operation.
+The reader then takes the text before the first zero byte within that count.
+The gateway decodes that text as an object in JavaScript Object Notation.
+The path member and the method member of the object select the requests of the work.
+
+A manifest text outside JavaScript Object Notation ends the registration of the work with an error.
+A manifest with a zero byte before the last byte ends the build, as Section~\ref{sec:eo-export-completion} defines.
+Thus, every manifest of the offload attribute decodes to a single object.
+The compiler writes the manifest text of each work as the guest declares the text.
+The work table carries those bytes with zero changes.
+
+\subsubsection{Operation Completion}\label{sec:eo-manifest-length-completion}
+
+Upon completion of the Manifest Length operation, the guest answers the count of manifest bytes.
+The count takes the pointer width of the image.
+The Manifest Length field of the work entry holds the same count.
+Thus, the runtime of a loaded library reads the same manifest as the runtime of a PolyASM image.
+The smallest manifest holds two braces before the closing zero byte.
+Thus, a work of the offload attribute answers a count of 3 or greater.
+The runtime reads this answer at the registration of the work, together with the Manifest Address answer.
+Figure~\ref{fig:eo-ml-sources} lists the source of the manifest for each reader.
+
+\begin{spectable}{Manifest Length \textendash{} Manifest Sources}{|L{110bp}|D{336.48bp}|}{\spechd{Reader} & \spechd{Manifest Source}}\label{fig:eo-ml-sources}
+Loaded Library & The answers of the two manifest readers.
+\tabularnewline\cline{1-2}
+PolyASM Image & The Manifest field of the work entry in the work table.
+\tabularnewline\cline{1-2}
+Compiler & The constant answers of the readers, or the data object of the manifest.
+\tabularnewline\cline{1-2}
+\end{spectable}

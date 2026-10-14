@@ -1,1 +1,479 @@
 \chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+\newenvironment{wderbullets}{\itemize}{\enditemize}%
+\newenvironment{wderletters}{\enumerate}{\endenumerate}%
+This section describes the error reporting and recovery mechanism of the runtime.
+It also describes how the runtime reports each error and how the guest recovers from the error.
+A caller of a command and a peer of the gateway recover through the same sections.
+Section~\ref{sec:er-request} describes the handling of errors at requests and at rings.
+The handling of errors at images and at stored data follows in Section~\ref{sec:er-data}.
+Section~\ref{sec:er-memory} describes the handling of memory errors.
+The handling of internal runtime errors follows in Section~\ref{sec:er-internal}.
+Section~\ref{sec:er-fatal} describes the runtime fatal status condition.
+The handling of a loss of communication with a gateway follows in Section~\ref{sec:er-loss}.
+
+Every operation of the runtime completes with a result or with an error.
+An error carries an error kind together with a message.
+The return slot of the request carries the error kind to the guest.
+The tracing record carries the message, together with the place in the runtime raising the error.
+With tracing turned off, the error kind reaches the guest as raised.
+Section~\ref{sec:arch-tracing} describes tracing.
+Section~\ref{sec:ds-status} describes the Error Kind field of the return slot.
+
+Each error kind belongs to a single error class.
+The error class names the class of error that the runtime reports.
+Figure~\ref{fig:er-classes} specifies the error class values and descriptions.
+
+\begin{spectable}{Error Kind – Error Class Values}{|L{110bp}|D{269.68bp}|C{56bp}|}{\spechd{Error Class} & \spechd{Description} & \spechd{Reference}}\label{fig:er-classes}
+
+Generic Request Status & Indicates that the request of the return slot completed with an error of the request.
+These error kinds hold across every operation set.
+Such conditions include a parameter outside the defined set and an entity of the requested name.
+&\ref{sec:er-request}\tabularnewline\cline{1-3}
+
+Storage and Data Integrity Errors & Every error of the storage of the node takes this class.
+Every error of the bytes of the data of a request takes this class as well.
+&\ref{sec:er-data}\tabularnewline\cline{1-3}
+
+Path Status & Indicates that the request of the return slot completed with an error of a path.
+These error kinds hold across every operation set.
+Each such error kind names a status specific to the connection of the guest to a peer of the guest.
+&\ref{sec:er-loss}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:er-kind-classes} assigns each error kind in Figure~\ref{fig:ds-error-kinds} to an error class.
+Figure~\ref{fig:er-classes} names the section describing the handling of each error class.
+If a request meets two error conditions or more, then the runtime selects the error kind.
+
+\begin{spectable}{Error Kind – Error Classes}{|C{35.4bp}|L{200bp}|L{200.28bp}|}{\spechd{Value} & \spechd{Error Kind} & \spechd{Error Class}}\label{fig:er-kind-classes}
+
+0 & \textbf{Address In Use}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+1 & \textbf{Address Outside Node}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+2 & \textbf{Entity Exists}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+3 & \textbf{Argument List Too Long}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+4 & \textbf{Pipe Closed}. & Path Status.\tabularnewline\cline{1-3}
+
+5 & \textbf{Connection Ended}. & Path Status.\tabularnewline\cline{1-3}
+
+6 & \textbf{Connection Reset on Open}. & Path Status.\tabularnewline\cline{1-3}
+
+7 & \textbf{Connection Reset}. & Path Status.\tabularnewline\cline{1-3}
+
+8 & \textbf{Crosses Devices}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+9 & \textbf{Deadlock}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+10 & \textbf{Directory Holds Entries}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+11 & \textbf{Executable File Busy}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+12 & \textbf{File Too Large}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+13 & \textbf{Peer Beyond Reach}. & Path Status.\tabularnewline\cline{1-3}
+
+14 & \textbf{Interrupted}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+15 & \textbf{Encoding Error}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+16 & \textbf{Filename Too Long}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+17 & \textbf{Parameter Range Error}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+18 & \textbf{Directory Named}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+19 & \textbf{Network Down}. & Path Status.\tabularnewline\cline{1-3}
+
+20 & \textbf{Network Beyond Reach}. & Path Status.\tabularnewline\cline{1-3}
+
+21 & \textbf{Directory Required}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+22 & \textbf{Socket Detached}. & Path Status.\tabularnewline\cline{1-3}
+
+23 & \textbf{Zero Entities}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+24 & \textbf{Sequential File}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+25 & \textbf{Other}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+26 & \textbf{Memory Limit}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+27 & \textbf{Permission Required}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+28 & \textbf{Quota Exceeded}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+29 & \textbf{Write-Protected Volume}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+30 & \textbf{Resource Busy}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+31 & \textbf{Network File Handle Dropped}. & Path Status.\tabularnewline\cline{1-3}
+
+32 & \textbf{Storage Full}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+33 & \textbf{Timed Out}. & Path Status.\tabularnewline\cline{1-3}
+
+34 & \textbf{Link Limit}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+35 & \textbf{Early End of File}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+36 & \textbf{Platform Limit}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+37 & \textbf{Wait Required}. & Generic Request Status.\tabularnewline\cline{1-3}
+
+38 & \textbf{Zero-Byte Write}. & Storage and Data Integrity Errors.\tabularnewline\cline{1-3}
+
+39 to 255 & Reserved & \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:er-interactions} describes the handling of an error at each error point of the runtime.
+The figure names the entity reporting the error, the report, and the recovery from the error.
+
+\begin{spectable}{Error Handling Interactions}{|L{70bp}|L{62bp}|L{82bp}|L{144.08bp}|C{56bp}|}{\spechd{Error Point} & \spechd{Entity} & \spechd{Report} & \spechd{Recovery} & \spechd{Reference}}\label{fig:er-interactions}
+
+A request. & The eDMA module. & The error kind in the return slot. & The guest decides on a retry of the request.
+&\ref{sec:er-request}\tabularnewline\cline{1-5}
+
+A ring pair. & The runtime. & The Parameter Range Error kind. & The guest creates the ring pair a second time.
+&\ref{sec:er-request}\tabularnewline\cline{1-5}
+
+A built-in module. & The local runtime. & The error kind from the build. & A Runtime Level Reset builds the local runtime a second time.
+&\ref{sec:er-request}\tabularnewline\cline{1-5}
+
+Stored data. & The eDMA module. & An error kind in the Storage and Data Integrity Errors class. & The guest discards the bytes of the buffer of the request.
+&\ref{sec:er-data}\tabularnewline\cline{1-5}
+
+A module file. & The engine. & The tracing record. & A Route Level Reset replaces the module file.
+&\ref{sec:er-data}\tabularnewline\cline{1-5}
+
+Guest memory. & The runtime. & The Memory Limit error kind. & The guest hands a guest slice within the linear memory.
+&\ref{sec:er-memory}\tabularnewline\cline{1-5}
+
+A device page. & The runtime. & A page fault of the node. & The runtime brings the device bytes back and runs the access a second time.
+&\ref{sec:er-memory}\tabularnewline\cline{1-5}
+
+A runtime level error. & The runtime. & The Other error kind. & The guest submits the request a second time.
+&\ref{sec:er-internal}\tabularnewline\cline{1-5}
+
+An offload call. & The Machine. & The Completed on Machine bit holds `0'. & The record runs on the Machine of the caller.
+&\ref{sec:er-internal}\tabularnewline\cline{1-5}
+
+A serious condition. & The runtime. & The exit code 101. & The caller starts the command a second time.
+&\ref{sec:er-fatal}\tabularnewline\cline{1-5}
+
+A device. & The Machine. & Each call of the device ends on the Machine of the caller. & A second lease of the device, then a power cycle of the chassis of the node.
+&\ref{sec:er-fatal}\tabularnewline\cline{1-5}
+
+A lost connection. & The peer. & Zero responses. & The peer retries each pending request under the category of the request.
+&\ref{sec:er-loss}\tabularnewline\cline{1-5}
+
+\end{spectable}
+
+\section{Request and Ring Error Handling}\label{sec:er-request}
+
+For serious error conditions, such as a ring capacity outside the powers of two, the ring pair serves zero requests.
+For such a condition, the guest ends the works holding the ring pair.
+The end of a work ends every pending request of that work, as Section~\ref{sec:arch-pending} describes.
+The rings of the pair end with those works, and the end returns the memory of the rings to the guest.
+The guest then creates the ring pair a second time to continue with operation.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+For serious error conditions of a built-in module, the caller resets the whole local runtime.
+A second eDMA module on the thread of a local runtime gives an example of such a condition.
+The caller resets the local runtime through a Runtime Level Reset, as Section~\ref{sec:arch-runtime-reset} describes.
+A work end that stays open in the collection queue also takes a Runtime Level Reset.
+Section~\ref{sec:arch-work-shutdown} describes the collection queue.
+
+Every other request error leaves the ring pair intact.
+Request processing on the ring pair thus continues.
+The guest decides on a retry of a request with an error.
+The Interrupted error kind marks an error that a retry of the request clears.
+The Wait Required error kind marks an error that a retry after a wait clears.
+
+A full submission ring hands the submitted entry back to the guest.
+The guest submits that entry after the next completion on the ring pair.
+Section~\ref{sec:arch-full-ring} defines the full ring condition.
+
+\section{Image and Data Error Handling}\label{sec:er-data}
+
+If the storage of the node stops the requested operation, then the runtime completes the request with an error.
+That error carries an error kind in the Storage and Data Integrity Errors class.
+The error kind names the cause of the stop.
+
+If a read error occurs during the processing of a request, then the runtime stops the transfer into the linear memory.
+At that stop, the buffer of the request holds partial bytes.
+The Encoding Error kind gives an example of such an error.
+The guest discards the buffer bytes of each request completing with such an error.
+
+If a write error occurs during the processing of a request, then the runtime stops the transfer.
+At the choice of the runtime, the runtime completes the transfer in place of that stop.
+The Storage Full error kind gives an example of such an error.
+The Zero-Byte Write error kind gives a second example.
+The file region of such a request holds partial contents.
+
+Each operation set describes the error handling specific to the operations of that set.
+Section~\ref{ch:file-system-operation-set} defines the error kinds of each file operation.
+
+If an engine opens a module file outside the format of the engine, then the open completes with an error.
+For the Run command, that error ends the command with the exit code of a command error.
+Figure~\ref{fig:cs-exit} defines that exit code.
+For the Gateway command, the gateway records the error through tracing.
+The path of that module file then holds zero handlers, and every other route of the gateway proceeds.
+The caller replaces the module file through a Route Level Reset, as Section~\ref{sec:arch-route-reset} describes.
+The PolyASM Base Specification describes the image errors specific to the PolyASM bytecode.
+
+\section{Memory Error Handling}\label{sec:er-memory}
+
+For guest memory, errors such as a guest slice beyond the linear memory stop the processing of the request.
+A guest address off the alignment of the value stops the processing of the request as well.
+Recovery from these serious errors takes the intervention of the guest.
+
+A guest slice error occurs when the guest hands the runtime a guest slice beyond the linear memory.
+When this occurs, the runtime completes the request with the Memory Limit error kind.
+A guest address off the alignment of the value completes the request with the Parameter Range Error kind.
+Section~\ref{sec:ds-slice} describes the guest slice entry.
+
+Each spawn at the end of the identifier range of the work tree completes with the Memory Limit error kind.
+Section~\ref{sec:arch-work-tree} describes the identifier range of the work tree.
+
+A guest page that holds bytes of a device record stays closed to the central processor.
+Each guest access to such a page stops at a page fault of the node.
+The runtime then brings the device bytes of that page back to the linear memory.
+Next, the runtime opens the page and runs the access a second time.
+The guest thus reads every byte of the device record with zero changes to the code of the guest.
+Section~\ref{sec:off-write-back} describes the transfer of device bytes back to the guest memory.
+
+\section{Internal Runtime Error Handling}\label{sec:er-internal}
+
+If a runtime level error occurs during a request, then the runtime completes the request with an error.
+That error carries the Other error kind.
+An error code of the kernel outside every named error kind gives an example of such an error.
+Each data transfer of that request holds partial contents.
+The guest reads those contents for error reporting alone.
+The guest submits the request a second time, or the guest reports the error to the caller of the work.
+
+If a thread of a run ends with zero answers, then the run completes with the Interrupted error kind.
+That error ends the Run command as a command error, and the caller decides on a second run.
+
+If a Machine level error occurs during a Call operation, then the Machine clears the Completed on Machine bit to `0'.
+Every byte the call writes returns to the guest bytes.
+The record then runs on the Machine of the caller from the start of the record.
+Section~\ref{sec:off-call} defines the Call operation.
+A device error during the comparison of a record keeps the record on the Machine of the caller as well.
+Section~\ref{sec:off-comparison} describes that comparison.
+
+\section{Runtime Fatal Status Condition}\label{sec:er-fatal}
+
+If the runtime holds a serious error condition and posts zero completions, then the runtime ends the process.
+A panic within a guest work and an error of the main task of a local runtime give examples of such conditions.
+The process returns the exit code 101 to the caller, as Figure~\ref{fig:cs-exit} defines.
+This exit code reports a serious error condition to the caller.
+When this condition occurs, the caller starts the command a second time.
+The command then initializes each local runtime, as Section~\ref{sec:arch-local-initialization} describes.
+
+The fatal status condition reaches the caller at the end of the process, through the exit code.
+Upon Timed Out errors or repeated errors of a command, the caller reads the tracing record of the command.
+The records at the error level name each serious error of the command, together with the message of the error.
+Section~\ref{sec:arch-command-shutdown} describes the records of a command error.
+
+If the device of a Machine holds a serious error condition, then each call clears the Completed on Machine bit.
+The records of that Machine then run on the Machine of the caller.
+For such a device, the caller ends the lease of the device and takes a second lease through Polylogy.
+Section~\ref{sec:arch-devices} describes the grant of each device through the availability.
+
+If the second lease leaves the device in the serious error condition, then the caller power cycles the chassis.
+That chassis holds the node of the device.
+A power cycle of the chassis takes down every link of the PCIe bus of the node.
+That power cycle also ends every command on the node.
+The caller thus starts the power cycle after every other command of the node reaches the end of the command.
+After the power cycle, Polylogy grants each device to the runtime through the availability.
+
+\section{Communication Loss Handling}\label{sec:er-loss}
+
+If a peer loses communication with a gateway, then each pending request of the peer receives zero responses.
+A request of a peer stays pending from the sending of the request to the receipt of the response.
+A peer recovering from the loss reaches the same route through another gateway or through a second connection.
+Every such recovery follows the procedures and requirements in this section.
+These procedures keep the files and the resources of the node intact.
+
+Peer recovery from a loss of communication with a gateway consists of three functional components.
+
+\begin{wderbullets}
+\item Section~\ref{sec:er-loss-detect} describes the peer determination of the loss of communication.
+\item The peer determination of the end of gateway processing follows in Section~\ref{sec:er-loss-end}.
+\item Section~\ref{sec:er-retry} describes the peer retry of pending requests after the loss.
+\end{wderbullets}
+
+These functional components interact.
+The peer detects the loss before the peer determines the end of gateway processing of the pending requests.
+Each retry of a pending request with changes to the node waits for that end.
+Section~\ref{sec:er-loss-end} describes that end.
+A retry ahead of that end corrupts the files of the node or changes the resources of the node a second time.
+
+\subsection{Peer Communication Loss with a Gateway}\label{sec:er-loss-detect}
+
+A peer determines that communication with a gateway ended upon each of these events.
+
+\begin{wderbullets}
+\item A socket operation on the connection of the request completes with an error kind in the Path Status class.
+\item The peer or the gateway ends the connection of the request.
+\item The time limit of the peer on the response of the request expires.
+\end{wderbullets}
+
+A gateway detects a loss of communication at a separate moment from the peer.
+As Section~\ref{sec:er-loss-end} explains, the gateway takes added time to end the processing of a request.
+
+\subsection{End of Gateway Processing of Pending Requests}\label{sec:er-loss-end}
+
+This section describes how a peer determines the end of gateway processing of a pending request after a loss.
+When a peer detects a loss of communication with a gateway, the pending requests of the peer hold zero responses.
+Section~\ref{sec:gw-reception} describes the end of a connection at the gateway.
+
+A handler work starts operations that continue after the end of the handler work, such as a process.
+Such an operation continues after the loss of communication with the gateway serving the request.
+After such a loss, the peer tracks the progress and the end of that operation through another request.
+Section~\ref{sec:pr-spawn} defines the Process Spawn operation that starts a process.
+
+A peer losing communication with a gateway takes these steps to determine the end of gateway processing.
+
+\begin{steps}
+\item End the connection of each pending request.
+\item Wait for the end of the handler work of each pending request through a wait of this list.
+\begin{steps}
+\item If the peer holds the longest response time of the route, then wait for that span from the sending of the request.
+\item If the peer holds zero response times of the route, then wait for an implementation specific span, such as 10 seconds.
+The settings of the peer name that span.
+\end{steps}
+\end{steps}
+
+The gateway detects the loss at the first socket operation on the ended connection.
+The serving thread runs the handler work of each request to the end of the work.
+The serving thread then ends the connection, as Section~\ref{sec:gw-reception} describes.
+The wait of step 2 thus covers the run of the handler work, together with the detection of the loss.
+
+\subsection{Request Retry After Communication Loss}\label{sec:er-retry}
+
+If a peer loses communication with a gateway, then the pending requests of the peer receive zero responses.
+The peer reaches the same route through another gateway serving the route, or through a second connection.
+Through that connection, the peer recovers from the loss by retrying pending requests.
+Every peer retry of a pending request follows the procedures and requirements in this section.
+These procedures keep the files and the resources of the node intact, such as the locks of a file.
+Section~\ref{sec:fs-lock} defines the File Lock operation.
+
+For request retry, every pending request takes a single request retry category of three.
+The three categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior of the request, as Section~\ref{sec:er-idempotent} defines.
+The category also follows from the changes of the request to the files or the resources of the node.
+Section~\ref{sec:er-categories} defines these categories and the requirements on retries in each category.
+
+\subsubsection{Idempotent Requests}\label{sec:er-idempotent}
+
+Gateway processing of an idempotent request produces the same end condition of the node for each send.
+That request returns the same response for each send with zero intervening requests.
+Every request changes ancillary records of the gateway, such as the tracing records of the gateway.
+These ancillary changes keep the request idempotent.
+The results of the request include the status code and the body of the response.
+The results also include every change of the request to the files or the resources of the node.
+Transient status codes stay outside those results, such as the status codes of a loss of communication.
+
+For example, a request reading a fixed file of the node makes up an idempotent request.
+That request returns the same body with the same status code for each send.
+Similarly, a request writing fixed bytes to a fixed file writes the same bytes for each send.
+That request also makes up an idempotent request.
+
+A request creating a directory makes up a repeat-sensitive request.
+A repeat of that request completes the Directory Create operation with the Entity Exists error kind.
+The repeat thus answers a second status code, as Figure~\ref{fig:gw-error-map} maps that error kind.
+Similarly, a request appending bytes to a file makes up a repeat-sensitive request.
+Each repeat of that request appends the bytes a second time.
+
+\subsubsection{Request Retry Categories and Requirements}\label{sec:er-categories}
+
+For request retry, a pending request takes a single category of the three categories of this list.
+
+\begin{wderbullets}
+\item Immediate Retry: the pending request makes up an idempotent request that the peer retries with zero restrictions.
+That request leaves the files and the resources of the node intact, such as a request reading a file.
+Section~\ref{sec:er-immediate} defines this category.
+\item Delayed Retry: the pending request makes up an idempotent request that changes the files or the resources of the node.
+Each retry and each report of the result of a retry wait for the end of gateway processing of the request.
+A request writing fixed bytes to a fixed file gives an example.
+Section~\ref{sec:er-delayed} defines this category.
+\item Caller-Decided Retry: the pending request makes up a repeat-sensitive request.
+An idempotent request changing the behavior of other peers takes this category as well.
+The recovery from such a request follows the extent of the gateway processing of the request.
+Section~\ref{sec:er-caller} defines this category.
+\end{wderbullets}
+
+Sections~\ref{sec:er-immediate},~\ref{sec:er-delayed}, and~\ref{sec:er-caller} define each request retry category.
+The same sections describe the peer requirements and restrictions on retries of pending requests.
+Those requirements keep the files and the resources of the node intact under a retry.
+
+\paragraph{Immediate Retry Requests}\label{sec:er-immediate}
+
+A pending request takes the Immediate Retry category if that request meets both conditions of this list.
+
+\begin{wderletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:er-idempotent} defines.
+\item The request changes ancillary records of the gateway alone, such as the tracing records of the gateway.
+\end{wderletters}
+
+At the choice of the peer, the peer retries an Immediate Retry request at the loss of communication.
+That retry comes ahead of the end of gateway processing of the request.
+At the choice of the peer, the rules of the two other categories also apply to such a request.
+
+\paragraph{Delayed Retry Requests}\label{sec:er-delayed}
+
+A pending request takes the Delayed Retry category if that request meets both conditions of this list.
+
+\begin{wderletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:er-idempotent} defines.
+\item The request changes the files or the resources of the node, and those changes reach the peer alone.
+\end{wderletters}
+
+The peer handles a Delayed Retry request as a request with ordering requirements toward other requests.
+The caller of the peer sets those ordering requirements, such as a database.
+Section~\ref{sec:arch-ordering} describes the ordering of requests.
+For each such request, the peer reports the outcome of the request to that caller at a fixed moment.
+That moment comes at the end of gateway processing of the request and of each retry of the request.
+The rule covers the errors of a loss of communication as well.
+A report ahead of that end lets a write operation of the first request land after a write operation of a retry.
+That write operation of the first request then corrupts the files of the node.
+
+The peer meets this reporting rule by delaying the sending of each retry of a Delayed Retry request.
+Each retry waits for the end of gateway processing of the first request and of each retry ahead of it.
+That delay lets the peer report each completion upon the receipt of the response of the request.
+
+At the choice of the peer, the Caller-Decided Retry rules also apply to a Delayed Retry request.
+
+Every peer follows the requirements of this section for Delayed Retry requests.
+These requirements keep the files of the node intact.
+
+\paragraph{Caller-Decided Retry Requests}\label{sec:er-caller}
+
+The Caller-Decided Retry category covers a pending request changing the files or the resources of the node.
+Such a request also meets a condition of this list.
+
+\begin{wderletters}
+\item The request makes up a repeat-sensitive request.
+\item The changes of the request reach other peers of the gateway and change the behavior of those peers.
+\end{wderletters}
+
+The peer retries such a request after the caller of the peer picks a retry as the recovery action.
+Such a retry yields results differing from the first request, or repeats the results of the first request.
+Such a retry also changes the behavior of other peers in a second way.
+The caller of the peer, such as a database, picks the recovery action.
+That caller holds the extent of the gateway processing of the request and sets the ordering of requests.
+Section~\ref{sec:arch-ordering} describes the ordering of requests.
+
+The peer handles such a request as a request under the ordering requirements of the caller of the peer.
+For each such request, the peer reports the outcome of the request to that caller at a fixed moment.
+That moment comes at the end of gateway processing of the request and of each retry of the request.
+The rule covers the errors of a loss of communication as well.
+A report ahead of that end corrupts the files of the node or repeats a change of the resources of the node.
+
+Every peer follows the requirements of this section for Caller-Decided Retry requests.
+These requirements keep the files and the resources of the node intact.

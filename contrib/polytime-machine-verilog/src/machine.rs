@@ -8128,6 +8128,78 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorLoadX128O64 units"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorStoreX128O64 units"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorLoadX256O64 units"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorStoreX256O64 units"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorLoadX512O64 units"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design carries zero VectorStoreX512O64 units"
+        )
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,

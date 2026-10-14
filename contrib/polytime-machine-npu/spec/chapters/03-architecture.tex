@@ -1,2 +1,1153 @@
-\chapter{RNGD Machine Architecture}
-\label{ch:architecture}
+\chapter{Machine Architecture}\label{ch:architecture}
+
+\newenvironment{archbullets}{\itemize}{\enditemize}%
+\newenvironment{archletters}{\enumerate}{\endenumerate}%
+
+This section describes the architecture of the card for this Machine.
+It also describes how the core of a processing element issues commands and how the units complete them.
+
+This Machine carries the Polytime target of a card.
+Every row of a stage becomes commands of the Tensor Unit Controller of a processing element.
+A Start command runs the parts of the tensor unit of the processing element.
+A Direct Memory Access command moves each tensor through a direct memory access descriptor.
+The commands of a stage make up a single static schedule.
+The core of the processing element submits the batches of that schedule and waits for each batch.
+The core runs zero compute programs.
+The driver of Polytime carries every command of the node to the card.
+
+Section~\ref{sec:arch-elements} describes the two processing element models, together with the units.
+Section~\ref{sec:arch-entities} describes the entities of a card for the units.
+The ring models of a processing element follow in Section~\ref{sec:arch-rings}.
+Section~\ref{sec:arch-processing} describes command processing, fused transfers, and the dispatch of commands.
+The initialization of a group of processing elements follows in Section~\ref{sec:arch-initialization}.
+Section~\ref{sec:arch-shutdown} describes shutdown processing, and Section~\ref{sec:arch-resets} describes resets.
+
+\section{Processing Element Architecture}\label{sec:arch-elements}
+
+A processing element serves as the interface from the Runtime to the units of a card.
+This specification defines two processing element models: the single model and the fused model.
+All processing elements of a group follow the same model.
+A group holds the processing elements that the driver starts together through the management queue.
+
+In a group of either model, these items persist across every stage task of the group:
+
+\begin{archbullets}
+\item The ordinal of each processing element within the group.
+
+\item The images and the descriptors of each resident stage.
+
+\item The constants of each resident stage in card memory.
+\end{archbullets}
+
+A group that the driver starts from the boot image holds zero resident stages.
+The warm-up loads every stage of such a group.
+
+\subsection{Single Processing Element Architecture}\label{sec:arch-single}
+
+A single processing element runs each stage on the units of that processing element alone.
+The core of that processing element submits every command of the stage.
+Each Direct Memory Access command of the stage carries a descriptor in operand slot 0 alone.
+Every other operand slot of the command holds 1 in every bit, the value of a slot with zero descriptors.
+
+\subsection{Fused Processing Element Architecture}\label{sec:arch-fused}
+
+The processing elements of a fused group act together as a single processing element.
+Each processing element of a fused group holds an ordinal within the group.
+The ordinal differs from the place of the processing element on the card.
+The driver gives ordinal 0 to the processing element with the lowest place in the group.
+The next ordinals follow the ascending places of the other processing elements.
+
+The core at ordinal 0, the first core, runs the task of the group.
+The cores at the other ordinals wait for events and run zero tasks.
+The Start commands of the first core drive the units of every processing element of the group.
+Each operand slot of a Direct Memory Access command runs on the engine at the ordinal of that slot.
+The engines at ordinals 1 to 3 read their descriptors in the local memory of the first processing element.
+Those engines reach that local memory through the window of the first processing element.
+
+A card holds eight processing elements in two clusters of four.
+A fused group takes the four processing elements of a cluster.
+Polylogy names the cluster of each group from the availability of the node.
+
+The driver starts each group through the management queue of the card.
+Section~\ref{ch:management-command-set} defines the start of a group.
+A cluster holds a single group at a time.
+During the life of a group, the holder of that group alone posts stage tasks to the PE queue of the cluster.
+
+A group ends upon each of these events:
+
+\begin{archbullets}
+\item The driver stops the group through the management queue.
+
+\item A Cluster Level Reset of the cluster occurs.
+
+\item A Card Level Reset of the card occurs.
+
+\item The grant of the card ends.
+\end{archbullets}
+
+Section~\ref{sec:arch-resets} describes the resets, and Section~\ref{sec:arch-shutdown} describes the end of a grant.
+
+\subsection{Unit Types}\label{sec:arch-types}
+
+Figure~\ref{fig:arch-types} shows the three kinds of units that a Tensor Unit Controller drives.
+A dot product engine computes the products of matrices, as Section~\ref{sec:arch-dpe} describes.
+A vector unit computes functions of vectors, as Section~\ref{sec:arch-vector} describes.
+A direct memory access engine moves tensors across the memories of the card.
+Section~\ref{sec:arch-dma} describes the direct memory access engine.
+
+\def\archdrawtypes{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Unit};
+    \node at (81.90,86.05) {Dot Product Engine};
+    \node at (221.80,86.05) {Vector Unit};
+    \node at (371.20,86.05) {Direct Memory Access Engine};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unit Types\label{fig:arch-types}}
+\archdrawtypes%
+\end{specdrawing}
+
+The unit mask of each Start command names the units of the command.
+Every processing element holds a command ring together with an event ring.
+Each slice of a processing element holds a dot product engine beside a vector unit.
+Each processing element also holds a direct memory access engine.
+
+The core submits commands to the Tensor Unit Controller through the command ring of the processing element.
+A store into the Command Ring Tail property alerts the Tensor Unit Controller to submitted commands.
+The difference of the stored tail index and the held tail index gives the count of submitted commands.
+
+The Tensor Unit Controller fetches the commands of the command ring in ring order and processes them.
+A Start command starts the work of the units of the unit mask.
+A Direct Memory Access command starts the work of the engines of the operand slots.
+The units then run beside the commands that follow in the ring.
+A Wait command holds the ring until the work of the named start identifier or tag completes.
+The schedule of a stage places a Wait command after the work of each start identifier and each tag.
+
+Upon completion of each command, the Tensor Unit Controller advances the head index of the ring.
+The Command Ring Head property holds the head index.
+An Interrupt command posts an event to the event ring for the core, as Section~\ref{sec:arch-event-ring} describes.
+The core reads the Command Ring Head property to learn the completed commands.
+The head index reaches the tail index of a batch once every unit of the batch completes.
+
+The commands of each row match the commands of the official task of the card for the same operation.
+That match covers the units, the opcodes, the Start words, and the register values of each image.
+The match also covers the routes, the tensor program, and the descriptor structure.
+The commands of each row follow the sequence of the official task.
+Every function of a unit of the card runs through commands of the card.
+
+The driver starts the group of a cluster before the core uses the command ring.
+Section~\ref{sec:arch-initialization} describes that start.
+
+\subsubsection{Dot Product Engine}\label{sec:arch-dpe}
+
+A dot product engine serves as the unit for the products of matrices.
+The engine reads slice memory and writes the sums of the products into slice memory.
+
+A product Start runs three parts of a Main image together.
+The fetch part reads a tensor from slice memory as a stream of flits.
+The dot product part multiplies each flit with the rows of the tensor register file and adds the products.
+The commit part writes the sums into slice memory in the numeric format of the output.
+
+The tensor register file of a slice holds the stationary operand of a product, such as the weights.
+A register load Start fills the tensor register file from slice memory through the Sub image.
+The dot product engine holds the sums in accumulator entries as 32-bit floating-point values.
+
+The network of a processing element joins the fetch streams of the slices.
+The network delivers the fetch stream of a slice to the engines of a group of 2 to 64 slices.
+A single operand thus reaches every slice of a group of slices through a single fetch.
+
+A dot product engine reads inputs in the 16-bit brain floating-point format.
+A vector unit converts each input of another format into that format ahead of the product.
+Examples of such formats include the 8-bit floating-point formats, together with the 4-bit block formats.
+
+The dot product engine serves the following rows:
+
+\begin{archbullets}
+\item Products of matrices over batch axes or broadcast axes.
+
+\item Grouped products, where a route selects the weights of each group.
+
+\item Attention, with the scores, the visibility runs, and the products of the values.
+
+\item Convolutions over single points, as products over the channels.
+
+\item Conversions that transpose elements, as products with a selection matrix.
+\end{archbullets}
+
+The Main image of a dot product engine takes two contexts.
+The context bit of each Start command names the context.
+The Load Registers command loads each context through a register address of that context.
+
+\subsubsection{Vector Unit}\label{sec:arch-vector}
+
+A vector unit serves as the unit for the functions, the reductions, and the conversions of vectors.
+Each slice holds a vector unit beside the dot product engine of the slice.
+A vector unit reads runs of slice memory through the fetch part of a Main image.
+The unit writes runs through the commit part of the same image.
+The vector register file of a slice holds the operand rows of the vector unit.
+
+Examples of the capabilities of a vector unit include the following:
+
+\begin{archbullets}
+\item Sums and products of the elements of up to 3 operands.
+
+\item Gated functions, such as the product of a gate function with a second operand.
+
+\item Selections of elements under a mask.
+
+\item Conversions across numeric formats, such as 32-bit floating-point values into 16-bit brain values.
+
+\item Reductions of rows, such as sums, maximums, or the normalized exponential function.
+
+\item The normalization of rows by the mean square or by the mean with the variance.
+
+\item Rotations of rows by the entries of a position table.
+
+\item The epilogue of a product, with the bias, the scale, and the rounding of each sum.
+\end{archbullets}
+
+Consecutive rows of element functions over a single index space compile as a single vector program.
+That program reads each outside operand a single time.
+The program keeps each run within the chain in slice memory.
+
+\subsubsection{Direct Memory Access Engine}\label{sec:arch-dma}
+
+A direct memory access engine serves as the unit for the movement of tensors across the memories of the card.
+Each processing element holds a direct memory access engine.
+For each operand slot of a Direct Memory Access command, the engine reads a direct memory access descriptor.
+The descriptor names the source, the destination, and the shape of the transfer.
+Figure~\ref{fig:arch-dma-modes} defines the modes that place the fragments of a transfer.
+
+\begin{specvalues}{Direct Memory Access Descriptor Modes}\label{fig:arch-dma-modes}
+0 & \textbf{Direct:} the limits with the byte strides place every fragment.\tabularnewline\cline{1-2}
+
+1 & \textbf{Source Table:} the entries offset each source fragment.\tabularnewline\cline{1-2}
+
+2 & \textbf{Destination Table:} the entries offset each destination fragment.\tabularnewline\cline{1-2}
+
+All others & Reserved\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each shape holds eight limits and eight byte strides.
+The stride of axis 0 gives the width of a fragment in bytes.
+A fragment holds up to 8,192 bytes.
+An axis with a stride of 0 repeats the same address, and a broadcast thus takes zero copies.
+
+A table descriptor holds 32 entries.
+Each entry holds a signed byte offset, or the address of a list of 64 signed byte offsets.
+A gather or a scatter of rows thus takes a single transfer for every 32 rows.
+
+A tag in each operand names the transfer for a Wait command.
+A tag tracks a single transfer in flight.
+Transfers of different tags run side by side on the same engine.
+
+\subsubsection{Command Support Requirements}\label{sec:arch-command-support}
+
+Figure~\ref{fig:arch-command-support} defines the commands of the Tensor Unit Controller.
+That figure names the units each command serves, with the support level of each command.
+Section~\ref{ch:tuc-command-set} defines each command of the Tensor Unit Controller.
+
+\begin{spectable}{Tensor Unit Controller Command Support Requirements}{|L{120bp}|C{46bp}|D{160.08bp}|C{44bp}|C{44bp}|}{\spechd{Command} & \spechd{Opcode Value} & \spechd{Units Served} & \spechd{Support} & \spechd{Reference}}\label{fig:arch-command-support}
+
+Set Register Immediate & 1 & The dot product engines and the vector units. & O &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Set Register & 2 & The dot product engines and the vector units. & O &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Load Registers & 4 & The dot product engines and the vector units. & M &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Start & 16 & The dot product engines and the vector units. & M &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Wait & 17 & Every unit of the processing element. & M &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Interrupt & 18 & The core of the processing element. & O &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+Direct Memory Access & 22 & The direct memory access engines. & M &\ref{ch:tuc-command-set}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required.}
+\end{spectable}
+
+The core learns the completion of each other command through a Wait command.
+A Set Register Immediate command carries the register value within the command word.
+A Set Register command carries the register value in an operand cell.
+
+\subsubsection{Start Command Unit Mask}\label{sec:arch-mask}
+
+Figure~\ref{fig:arch-mask} defines the bits of the unit mask of a Start command.
+The unit mask fills bits 15:00 of the Start word.
+Section~\ref{ch:tuc-command-set} defines the other fields of the Start word.
+
+\begin{specbits}{Start Command \textendash{} Unit Mask}\label{fig:arch-mask}
+15:10 & Reserved\tabularnewline\cline{1-2}
+
+09 & \textbf{Vector Register File Rows:} if this bit holds 1, then the vector unit reads the rows of the vector register file.\tabularnewline\cline{1-2}
+
+08 & \textbf{Tensor Register File Rows:} if this bit holds 1, then the command loads the rows of the tensor register file.\tabularnewline\cline{1-2}
+
+07 & \textbf{Register File Fetch:} if this bit holds 1, then the command runs the register file fetch of the Sub image.\tabularnewline\cline{1-2}
+
+06 & \textbf{Sub Fetch:} if this bit holds 1, then the command runs the fetch of the Sub image.\tabularnewline\cline{1-2}
+
+05 & \textbf{Main Commit:} if this bit holds 1, then the command runs the commit part of the Main image.\tabularnewline\cline{1-2}
+
+04 & \textbf{Tensor Route:} if this bit holds 1, then the command routes tensors across the slices.\tabularnewline\cline{1-2}
+
+03 & \textbf{Vector:} if this bit holds 1, then the command runs the vector part of the Main image.\tabularnewline\cline{1-2}
+
+02 & \textbf{Dot Product:} if this bit holds 1, then the command runs the dot product part of the Main image.\tabularnewline\cline{1-2}
+
+01 & \textbf{Main Fetch:} if this bit holds 1, then the command runs the fetch part of the Main image.\tabularnewline\cline{1-2}
+
+00 & \textbf{Fetch Transfer:} if this bit holds 1, then the fetched flits cross the network of the processing element.
+Every Start command with a fetch carries this bit.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The forms of the Start command carry the following bits:
+
+\begin{archbullets}
+\item A product Start carries bits 00, 01, 02, and 05.
+
+\item A product Start with a vector epilogue also carries bit 03.
+
+\item A vector Start carries bits 00, 01, 03, and 05.
+
+\item A vector Start over the vector register file also carries bit 09.
+
+\item A route Start carries bits 00, 01, 04, and 05.
+
+\item A register load Start carries bits 00, 06, and 08 in the second context.
+\end{archbullets}
+
+A Start command with zero bits of the unit mask starts zero units.
+The Main field of the Start word names the Main image of the command.
+The context bit of the Start word names a context of that image.
+The schedule of a stage writes each Start word in full at compilation.
+At each call, the core submits the same Start words in the same sequence.
+
+\subsection{Processing Element Properties}\label{sec:arch-properties}
+
+A property serves as a double word or quadruple word attribute of a Tensor Unit Controller.
+Each property carries read access, write access, or both.
+The core accesses each property at the width of that property, from the start of the property.
+Every reserved property and every reserved bit within a property reads as zero.
+The core reaches each property at an offset from the base of the Tensor Unit Controller.
+Figure~\ref{fig:arch-property-map} describes the property map of the Tensor Unit Controller.
+Each access covers a single property.
+
+\begin{spectable}{Property Definition}{|C{50bp}|L{174.88bp}|C{50bp}|D{150bp}|}{\spechd{Offset} & \spechd{Name} & \spechd{Size in Bytes} & \spechd{Processing Elements}}\label{fig:arch-property-map}
+
+8 & Fusion & 8 & Every processing element of a group.\tabularnewline\cline{1-4}
+
+32 & Command Ring Head & 8 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+40 & Command Ring Tail & 8 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+64 & Completion Notification Enable & 4 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+80 & Event Ring Head & 4 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+88 & Event Ring Tail & 4 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+256 & Command Cells & 256 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+512 & Operand Cells & 512 & A single processing element or the first processing element of a group.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The following conventions describe the properties of a Tensor Unit Controller.
+The hardware returns 0 for every reserved bit, and the core writes 0 into every reserved bit.
+The second column of a property figure names Read for a field the core reads alone.
+That column names Read Write for a field the core reads and writes.
+The third column names the value of the field after a Cluster Level Reset.
+The text names a field with the property name followed by the field name.
+
+\subsubsection{Offset 8 \textendash{} Fusion}\label{sec:arch-fusion}
+
+This property indicates the place of the processing element within a fused group.
+Each core writes this property in the first step of the boot of that core.
+Each core then reads the Ordinal field to choose the role of the core.
+
+\begin{specproperty}{Offset 8 \textendash{} Fusion}\label{fig:arch-fusion}
+63:34 & Read & 0 & Reserved\tabularnewline\cline{1-4}
+
+33 & Read Write & 0 & \textbf{Successor:} if this bit holds 1, then a processing element with the next ordinal belongs to the group.
+If this bit holds 0, then this processing element holds the last ordinal of the group.\tabularnewline\cline{1-4}
+
+32 & Read Write & 0 & \textbf{Member:} if this bit holds 1, then this processing element waits for the events of the first core.
+If this bit holds 0, then this processing element runs the task of the group.\tabularnewline\cline{1-4}
+
+31:00 & Read Write & 0 & \textbf{Ordinal:} this field indicates the ordinal of the processing element within the group.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 32 \textendash{} Command Ring Head}\label{sec:arch-head}
+
+This property indicates the command cell for the next read of the Tensor Unit Controller.
+
+\begin{specproperty}{Offset 32 \textendash{} Command Ring Head}\label{fig:arch-head}
+63:06 & Read & 0 & Reserved\tabularnewline\cline{1-4}
+
+05:00 & Read & 0 & \textbf{Head Index:} this field indicates the index of the next command cell to read.
+The Tensor Unit Controller advances this index beyond each completed command.
+The index wraps from cell 63 to cell 0 of the ring.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 40 \textendash{} Command Ring Tail}\label{sec:arch-tail}
+
+This property indicates the next free command cell of the command ring.
+
+\begin{specproperty}{Offset 40 \textendash{} Command Ring Tail}\label{fig:arch-tail}
+63:06 & Read & 0 & Reserved\tabularnewline\cline{1-4}
+
+05:00 & Read Write & 0 & \textbf{Tail Index:} this field indicates the index of the next free command cell.
+The core stores the index beyond the last command of a batch to submit the batch.
+The index wraps from cell 63 to cell 0 of the ring.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 64 \textendash{} Completion Notification Enable}\label{sec:arch-notify}
+
+This property enables the events of the Tensor Unit Controller.
+
+\begin{specproperty}{Offset 64 \textendash{} Completion Notification Enable}\label{fig:arch-notify}
+31:01 & Read & 0 & Reserved\tabularnewline\cline{1-4}
+
+00 & Read Write & 0 & \textbf{Enable:} if this bit holds 1, then each Interrupt command posts an event to the event ring.
+The event raises the completion interrupt of the core.
+If this bit holds 0, then the Tensor Unit Controller posts zero events.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 80 \textendash{} Event Ring Head}\label{sec:arch-event-head}
+
+This property indicates the count of events the core consumed.
+
+\begin{specproperty}{Offset 80 \textendash{} Event Ring Head}\label{fig:arch-event-head}
+31:00 & Read Write & 0 & \textbf{Event Head:} this field indicates the count of events the core consumed.
+After consuming events, the core writes the value of the Event Tail field into this field.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 88 \textendash{} Event Ring Tail}\label{sec:arch-event-tail}
+
+This property indicates the count of events the Tensor Unit Controller posted.
+
+\begin{specproperty}{Offset 88 \textendash{} Event Ring Tail}\label{fig:arch-event-tail}
+31:00 & Read & 0 & \textbf{Event Tail:} this field counts the events of the Tensor Unit Controller.
+This field minus the Event Head field, modulo 16, gives the count of events to consume.\tabularnewline\cline{1-4}
+
+\end{specproperty}
+
+\subsubsection{Offset 256 \textendash{} Command Cells}\label{sec:arch-command-cells}
+
+This property holds the 64 command cells of the command ring.
+Each command cell holds a command of 32 bits.
+Bits 31:25 of each command hold the opcode of the command.
+
+\begin{specbytes}{Offset 256 \textendash{} Command Cells}[44bp]\label{fig:arch-command-cells}
+03:00 & \textbf{Command Cell 0:} the command at index 0.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Command Cell 1:} the command at index 1.\tabularnewline\cline{1-2}
+
+\ldots & \ldots\tabularnewline\cline{1-2}
+
+255:252 & \textbf{Command Cell 63:} the command at index 63.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Offset 512 \textendash{} Operand Cells}\label{sec:arch-operand-cells}
+
+This property holds the 64 operand cells of the command ring.
+Each operand cell holds an operand of 64 bits.
+A command names each operand cell of the command by the index of the cell.
+A command holds up to four operand indices, in bits 24:19, 18:13, 12:07, and 06:01.
+The opcode of a command fixes the count of operands of the command.
+
+\begin{specbytes}{Offset 512 \textendash{} Operand Cells}[44bp]\label{fig:arch-operand-cells}
+07:00 & \textbf{Operand Cell 0:} the operand at index 0.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Operand Cell 1:} the operand at index 1.\tabularnewline\cline{1-2}
+
+\ldots & \ldots\tabularnewline\cline{1-2}
+
+511:504 & \textbf{Operand Cell 63:} the operand at index 63.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Each command takes the following operands:
+
+\begin{archbullets}
+\item A Set Register Immediate command takes the address and the width of the register.
+
+\item A Set Register command takes two operands: the value, and the address with the width.
+
+\item A Load Registers command takes the register address, the length, and the image address.
+
+\item A Direct Memory Access command takes four operands, a single operand for each operand slot.
+
+\item A Start command takes zero operands, with immediate fields in the command word.
+
+\item A Wait command also takes zero operands, with immediate fields in the command word.
+\end{archbullets}
+
+The core writes the operand cells of a batch together with the command cells, ahead of the store of the tail.
+The batches of a schedule take the two halves of the operand cells in turn.
+
+\section{Card Entities}\label{sec:arch-entities}
+
+This section describes the entities of a card for the units.
+The card model includes the following entities:
+
+\begin{archbullets}
+\item Memories: a memory holds bytes for the units to reach by address.
+
+\item Clusters: a cluster holds four processing elements acting together.
+
+\item Slices: a slice holds a dot product engine, a vector unit, and slice memory.
+
+\item Images: an image holds the register values of a unit for a Start command.
+
+\item Stages: a stage holds a single static schedule of commands.
+\end{archbullets}
+
+Figure~\ref{fig:arch-entities} shows the nesting of these entities within a processing element with a single slice.
+The core reaches the Tensor Unit Controller from the top of the drawing through the command ring.
+The Tensor Unit Controller drives the units of the slice, and the units reach the slice memory.
+
+\def\archdrawentities{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Ring};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,63.53) {Tensor Unit Controller};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Slice Memory};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Slice 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Slices};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Processing Element 0};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Card};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Processing Element with a Single Slice\label{fig:arch-entities}}
+\archdrawentities%
+\end{specdrawing}
+
+\subsection{Memories}\label{sec:arch-memories}
+
+A card holds memories at four levels, from the card down to each slice.
+This section describes each memory, the addresses of the memories, and the units of each memory.
+
+\subsubsection{Memory Overview}\label{sec:arch-memory-overview}
+
+A memory holds a quantity of bytes for the units of a card to reach by address.
+An address serves as the identifier a unit uses to reach a byte of a memory.
+
+A card holds the following memories:
+
+\begin{archletters}
+\item Card memory: the memory of high bandwidth, for every processing element of the card.
+
+\item Local memory: the memory of each processing element for the task, the images, and the descriptors.
+
+\item Slice memory: the memory of a slice, for the operands and the results of the units of the slice.
+
+\item Register files: the tensor register file together with the vector register file of each slice.
+\end{archletters}
+
+\subsubsection{Local and Global Addresses}\label{sec:arch-addresses}
+
+Each address of a processing element takes the first or the second of these kinds:
+
+\begin{archletters}
+\item A local address.
+
+\item A global address.
+\end{archletters}
+
+A local address names a byte of the processing element of the access.
+A global address names a byte of another processing element through the window of that processing element.
+The window of a processing element depends on the virtual card and on the place of the processing element.
+Section~\ref{ch:data-structures} defines the address of each window.
+The processing elements of a fused group reach the local memory of the first processing element through such a window.
+
+\subsubsection{Memory and Unit Relationships}\label{sec:arch-memory-units}
+
+Figure~\ref{fig:arch-memory-units} summarizes each memory with the units that reach the memory.
+
+\begin{spectable}{Memory Types and Relationship to Units}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Memory} & \spechd{Memory relationship to units} & \spechd{Reference}}\label{fig:arch-memory-units}
+
+Card memory & The direct memory access engines read and write the memory, and the core reads the stage text there. &\ref{sec:arch-stages}\tabularnewline\cline{1-3}
+
+Local memory & The core runs the task there, and the Load Registers command reads each image there. &\ref{sec:arch-memory-overview}\tabularnewline\cline{1-3}
+
+Slice memory & The fetch part of each Main image reads the memory, and the commit part writes the memory. &\ref{sec:arch-slices}\tabularnewline\cline{1-3}
+
+Register files & A register load Start fills the tensor register file for the dot product engine. &\ref{sec:arch-slices}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The local memory of a processing element holds 3,670,016 bytes.
+The task program of the core occupies 1,048,576 bytes of that local memory.
+The text of each stage passes through a window of that task program.
+The images and the descriptors of a stage sit in that window at local addresses.
+The Load Registers command reads each image there.
+The direct memory access engine of the first processing element reads each descriptor there.
+The engines at ordinals 1 to 3 read the same descriptors through the window of the first processing element.
+Card memory holds the constants, the scratch runs, and the guest memory of each stage.
+Slice memory holds the runs of each row from the transfer of the inputs to the transfer of the results.
+
+\subsection{Clusters}\label{sec:arch-clusters}
+
+A cluster serves as a collection of four processing elements acting together as a single tensor unit.
+A card holds two clusters.
+Cluster 0 holds processing elements 0 to 3, and cluster 1 holds processing elements 4 to 7 of the card.
+A stage of a fused group runs on the four processing elements of a cluster.
+
+A stage spans both clusters of a card where the layout of the stage names two clusters.
+Each cluster then runs the part of each row the stage deals to that cluster.
+Each part compiles as the whole row compiles.
+A barrier stands before each row that reads the bytes of a store of another cluster after the last barrier.
+At a barrier, each first core adds 1 to the meeting word of the cluster in card memory.
+That core then waits until the meeting words of the other clusters reach the meeting word of the cluster of that core.
+Every store of a shared stage runs on cluster 0.
+
+\subsection{Slices}\label{sec:arch-slices}
+
+A slice serves as a collection of units together with the memory of those units.
+A processing element holds 64 slices beside a spare slice.
+Each slice holds a dot product engine, a vector unit, slice memory, and two register files.
+Each slice holds a tensor register file beside a vector register file.
+A Start command runs the units of every slice of the processing element together.
+
+The network of a processing element joins the slices.
+Through the network, the fetch stream of a slice reaches a group of 2 to 64 consecutive slices.
+Each group of slices holds a power of 2 slices.
+The index of the first slice of each group divides by that power.
+
+\subsection{Images and Contexts}\label{sec:arch-images}
+
+An image holds the register values a unit reads at a Start command.
+A unit holds a Main image together with a Sub image.
+
+A Main image holds 1,320 bytes.
+The first 352 bytes of a Main image hold the fetch, the dot product, and the commit parts.
+The bytes after them hold the vector part.
+A Main image takes the first or the second of two contexts.
+The registers of the second context start 2,048 bytes beyond the registers of the first context.
+The Load Registers command names the context through the register address of the command.
+
+The Sub image holds the fetch of the tensor register file.
+The register space of the processing element also holds the page table of slice memory.
+The Set Register command writes a single register of an image in place.
+For example, a grouped product sets the fetch base of each context for each pair of rows.
+The same product sets the commit base of each context for each pair of rows.
+
+\subsection{Stages}\label{sec:arch-stages}
+
+A stage holds a single static schedule of commands for a record.
+The schedule of a stage stays the same for every call of the stage.
+The compilation of a stage fixes the unit program of each row of the stage.
+
+The text of a stage holds the images, the descriptors, the batch table, and the relocation groups.
+The relocation groups name each field a call resolves, such as the address of a tensor.
+At each call, the core resolves those fields and submits the batches of the batch table.
+A gate in the batch table resolves a field whose value a row of the same stage writes.
+The gate drains the ring, reads the value, and writes the field ahead of the batch that reads the field.
+
+A stage with a long text holds the text in card memory as segments.
+A Direct Memory Access command loads each segment into a window of local memory ahead of the segment.
+Every row ahead of that command completes the commands of the row first.
+The window thus holds zero live data at the load of the segment.
+Section~\ref{ch:stage-operation-set} defines the text of a stage with each segment and each gate.
+
+\section{Ring Models}\label{sec:arch-rings}
+
+The interface of a processing element rests on a paired command ring and event ring mechanism.
+The core places commands into the command ring.
+The Tensor Unit Controller places events into the associated event ring.
+The command ring takes the commands of the core alone.
+The event ring takes the events of the Tensor Unit Controller alone.
+
+The node reaches the core through the PE queue of the cluster, outside the rings.
+The PE queue carries the stage tasks of the node to the first core.
+The first core then turns each stage task into the batches of the command ring.
+Section~\ref{ch:pe-queue-command-set} defines the PE queue.
+
+The command ring model follows in Section~\ref{sec:arch-command-ring}.
+Section~\ref{sec:arch-event-ring} describes the event ring model.
+The attributes of both rings follow in Section~\ref{sec:arch-ring-attributes}.
+Every ring of this section belongs to the Tensor Unit Controller of a processing element.
+Every pointer of a ring sits in a property of that Tensor Unit Controller.
+
+\subsection{Command Ring Model}\label{sec:arch-command-ring}
+
+In the command ring model, the core produces each command, and the Tensor Unit Controller consumes each command.
+The ring holds 64 command cells together with 64 operand cells.
+
+\subsubsection{Ring Setup and Initialization}\label{sec:arch-ring-setup}
+
+The first core sets up the command ring in these steps:
+
+\begin{steps}
+\item The first core reads the Fusion property and finds an ordinal of 0.
+
+\item The first core configures the completion interrupt of the Tensor Unit Controller.
+
+\item The first core enables the Tensor Unit Controller.
+
+\item The first core writes 1 into the Completion Notification Enable property.
+
+\item The first core waits for the Command Ring Head property to equal the Command Ring Tail property.
+\end{steps}
+
+At the end of this process, the command ring stands ready for the batches of a stage.
+
+\subsubsection{Ring Usage}\label{sec:arch-ring-usage}
+
+The core uses the tail index to identify the next free command cell.
+The core advances the tail index after placing the commands of a batch.
+Beyond cell 63, the tail index wraps to cell 0 of the ring.
+The core places commands in free cells until the ring stands full.
+The core takes ring wrap conditions into account.
+
+The Tensor Unit Controller uses the head index to identify the cell of the next command.
+The Tensor Unit Controller advances the head index after completing each command.
+Beyond cell 63, the head index wraps to cell 0 of the ring.
+The Tensor Unit Controller takes the next command until the ring stands idle.
+
+The core writes the Command Ring Tail property to hand the tail index to the Tensor Unit Controller.
+The core writes every command cell and every operand cell of a batch first.
+A memory barrier and a single store of the Command Ring Tail property then publish the batch.
+
+A command stands submitted once the stored tail index reaches or passes the cell of the command.
+A single store of the Command Ring Tail property submits every command of a batch.
+A command stands completed once the head index passes the cell of the command.
+A single advance of the head index completes a single command or more.
+
+After a command completes, the command cell and the operand cells of the command stand free for the next batch.
+A store into a submitted command yields results specific to the card.
+
+\subsubsection{Idle Ring}\label{sec:arch-idle-ring}
+
+The ring stands idle when the head index equals the tail index.
+An idle ring holds zero commands for the Tensor Unit Controller.
+Before the first batch of a stage, the core waits for an idle ring.
+
+\subsubsection{Full Ring}\label{sec:arch-full-ring}
+
+The ring stands full when the head index equals the tail index plus 1, modulo the ring size.
+The count of commands in a full ring equals the ring size minus 1, for 63 commands in all.
+The core takes ring wrap conditions into account to determine a full ring.
+
+A batch of the core holds up to 63 commands and up to 64 operand cells.
+The schedule of a stage holds each batch to 31 commands and 32 operand cells.
+The core issues each batch of a schedule once the ring holds the commands of the batch before it alone.
+Two batches of a schedule thus occupy up to 62 command cells.
+The ring of a schedule stays below the full ring condition at every batch.
+The two batches take the two halves of the operand cells in turn.
+The operands of a batch thus stay in place until the batch completes.
+
+The Wait commands at the end of each batch tie each Start command and each transfer of the batch to the head index.
+The core polls the head index until the head index equals the tail index of the batch.
+The completion of a batch thus marks the completion of every unit the batch starts.
+
+\subsection{Event Ring Model}\label{sec:arch-event-ring}
+
+The event ring serves as a channel from the Tensor Unit Controller toward the core.
+An Interrupt command of a schedule posts an event to the event ring.
+The Event Ring Tail property counts the posted events.
+The Event Ring Head property counts the consumed events.
+The event ring holds 16 entries.
+
+When the Completion Notification Enable property holds 1, each event raises the completion interrupt of the core.
+The core masks the interrupt, handles each pending event, and restores the interrupt mask of the core.
+For each pending event, the core calls the completion handler of the task.
+The core then writes the value of the Event Ring Tail property into the Event Ring Head property.
+
+The first core runs an event loop from the end of each task to the start of the next task.
+In that loop, the core consumes the events of the event ring and reads the PE queue of the cluster.
+
+\subsection{Ring Attributes}\label{sec:arch-ring-attributes}
+
+Figure~\ref{fig:arch-ring-attributes} defines the attributes of each ring of a processing element.
+
+\begin{spectable}{Ring Attributes}{|C{70bp}|C{52bp}|C{52bp}|D{250.88bp}|}{\spechd{Ring} & \spechd{Entries} & \spechd{Offset} & \spechd{Producer and Consumer}}\label{fig:arch-ring-attributes}
+
+Command ring & 64 & 256 & The core produces the commands, and the Tensor Unit Controller consumes them.\tabularnewline\cline{1-4}
+
+Operand cells & 64 & 512 & The core produces the operands, and each command names the operand cells.\tabularnewline\cline{1-4}
+
+Event ring & 16 & 80 & The Tensor Unit Controller produces the events, and the core consumes them.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The command ring and the operand cells sit in the Tensor Unit Controller of each processing element.
+Each command cell holds 4 bytes, and each operand cell holds 8 bytes.
+Two properties hold the counts of the event ring: the Event Ring Head and the Event Ring Tail.
+In a fused group, the first processing element alone uses the rings of the processing element.
+The rings of the other processing elements of the group stay idle for the life of the group.
+A single processing element uses the rings of that processing element for every stage task.
+The command ring of a processing element serves a single task at a time.
+The PE queue of a cluster holds the stage tasks that wait for the command ring.
+
+\section{Command Processing}\label{sec:arch-processing}
+
+This section describes the command issue and completion mechanism.
+It also describes how the core builds commands and processes command completion.
+
+The core submits commands once the driver starts the group of the cluster.
+The core also waits for an idle command ring before the first batch of each task.
+
+\subsection{Command Ordering Requirements}\label{sec:arch-ordering}
+
+The Tensor Unit Controller issues the commands of the ring in ring order.
+The units of a Start command run beside the commands after that Start command.
+The engines of a Direct Memory Access command run beside the commands after that command.
+The Tensor Unit Controller holds zero order across the units of two such commands.
+For example, the engine runs two transfers of different tags side by side.
+A row reading the result of a transfer follows the Wait command on the tag of that transfer.
+The schedule of a stage places every such Wait command.
+
+A tag tracks a single transfer in flight.
+A batch gives each transfer a distinct tag, together with a Wait command for that tag.
+A Wait command on a tag of two transfers binds the head index to a single transfer of the pair.
+
+\subsection{Fused Transfers}\label{sec:arch-fused-transfers}
+
+A fused transfer joins the engines of the processing elements of a fused group into a wider transfer.
+A Direct Memory Access command holds four operand slots.
+Each operand slot names the descriptor for the engine at the ordinal of that slot.
+
+In a fused transfer, the following requirements hold:
+
+\begin{archbullets}
+\item Each engine reads the descriptor of the slot of that engine.
+
+\item The engines at ordinals 1 to 3 read the descriptors through the window of the first processing element.
+
+\item Each engine writes the slice memory of the processing element of that engine.
+
+\item A slot with zero descriptors holds 1 in every bit.
+
+\item A Wait command on a tag completes every slot carrying that tag.
+\end{archbullets}
+
+The schedule splits each transfer of 16,384 bytes or more over the engines of the group.
+The split follows the longest axis of the transfer.
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+The definition of atomic operations belongs to the rows of PolyASM IR\@.
+Section~\ref{ch:row-operation-set} defines the rows.
+
+The publication of a batch forms a single atomic step for the Tensor Unit Controller.
+The memory barrier ahead of the tail store makes every cell of the batch visible to the Tensor Unit Controller.
+The Tensor Unit Controller then reads the batch as a whole.
+
+\subsection{Command Dispatch}\label{sec:arch-dispatch}
+
+After the core submits a command, the Tensor Unit Controller dispatches the command to the named units.
+A command stays in processing during each access of a unit to the images and the memories of the command.
+Examples include the following:
+
+\begin{archbullets}
+\item A Load Registers command places an image into the registers of a context.
+
+\item A Set Register command writes a single register.
+
+\item A Start command runs the units of the unit mask on the images of a context.
+
+\item A Direct Memory Access command moves a tensor across the memories of the card.
+\end{archbullets}
+
+A command completes once the head index moves beyond the command.
+Upon completion of a Wait command, every change by the named work reaches every command after the Wait command.
+A Start command carries a start identifier, and a Wait command with selector 0 names that identifier.
+A Wait command with selector 1 names the tag of a transfer.
+A schedule loads a Main image into the first context, the second context, or both contexts.
+The schedule of a stage chooses the context of each Start command.
+
+\subsection{Pending Commands}\label{sec:arch-pending}
+
+A command stays pending under these conditions together:
+
+\begin{archbullets}
+\item The core submitted the command to the Tensor Unit Controller.
+
+\item The head index stands at the cell of the command or at a cell ahead of the command.
+
+\item The cluster of the command holds the group of the command.
+\end{archbullets}
+
+A submitted command ends the pending span upon each of these events:
+
+\begin{archbullets}
+\item The head index moves beyond the cell of the command.
+
+\item A Cluster Level Reset of the cluster of the command occurs.
+
+\item A Card Level Reset of the card of the command occurs.
+\end{archbullets}
+
+At each of these events, the Tensor Unit Controller ends the processing of that command.
+The tail index minus the head index gives the count of pending commands of a batch.
+A task with pending commands at a reset ends with an error status.
+The boot report of each processing element keeps the head index and the tail index of the ring at the reset.
+The boot report also keeps the command cells and the operand cells of the ring.
+The driver reads that report and names the pending commands of the task.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery of such a task.
+
+\section{Group Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a group of processing elements.
+
+\subsection{Card Initialization}\label{sec:arch-card-initialization}
+
+Upon a grant of the card, the node performs these actions:
+
+\begin{steps}
+\item Polylogy resets the PCIe function of the card.
+
+\item Polylogy loads the driver and binds the driver to the function.
+
+\item The driver waits for the management processor of the card to report ready.
+
+\item The driver prepares the clocks, the resets, and the controllers of each processing element of the group.
+
+\item The driver places the boot image of each processing element into the local memory of that processing element.
+
+\item The driver registers the completion queue of the cluster with the management processor.
+
+\item The driver releases the core of each processing element of the group.
+
+\item Each core publishes the group control words of the processing element:
+
+\begin{steps}
+\item The slice control word with the ordinal of the processing element.
+
+\item The Fusion property of the Tensor Unit Controller.
+
+\item The fusion word of the direct memory access engine.
+\end{steps}
+
+\item Each core reads the Fusion property:
+
+\begin{steps}
+\item The core of ordinal 0 continues as the first core.
+
+\item Every other core waits for events.
+\end{steps}
+
+\item The first core sets up the command ring, as Section~\ref{sec:arch-ring-setup} describes.
+
+\item The first core enters the event loop and reads the PE queue of the cluster.
+\end{steps}
+
+After these steps, the cluster stands ready to take stage tasks from the PE queue.
+
+\subsection{Stage Initialization}\label{sec:arch-stage-initialization}
+
+The Runtime makes each stage resident on the card during the warm-up.
+Each stage compiles a single time and loads a single time, both within the warm-up.
+After the warm-up, each stage stays resident on the card for every call that follows.
+Figure~\ref{fig:arch-flow} shows the flow from the start of a group to the stage tasks of each call.
+
+\def\archdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {STAGES RESIDENT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Start Group Command};
+    \node at (222.47,35.85) {Group Started};
+    \node at (222.47,64.72) {Stage Load};
+    \node at (222.47,85.10) {Stage Text and Constants Placed};
+    \node at (222.47,145.86) {Stage Task};
+    \node at (222.47,165.44) {Task Completion};
+    \node at (222.47,213.66) {Stage Task};
+    \node at (222.47,233.96) {Task Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {First core and};
+    \node at (45.89,102.97) {command ring ready};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {NODE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {CARD};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each call};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Stage Residency Flow\label{fig:arch-flow}}
+\archdrawflow%
+\end{specdrawing}
+
+The stage initialization steps after the start of a group follow below.
+
+\begin{steps}
+\item The warm-up steps every work of the guest a single time and traces each call to the card.
+
+\item The buckets of each record compile into the stage set of the record.
+
+\item The channel commands of the driver place the text of each stage in card memory, with the constants.
+
+\item For each call, the node posts a stage task to the PE queue of the cluster.
+
+\item The first core resolves the fields of the schedule that the call names.
+
+\item The first core submits the batches of the schedule and waits for each batch.
+
+\item The first core posts the completion of the task to the completion queue of the cluster.
+\end{steps}
+
+The run of a resident stage matches the run of the same stage through the driver, step by step.
+Section~\ref{ch:stage-operation-set} defines the stage operations of the warm-up.
+Section~\ref{ch:channel-command-set} defines the channel commands.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes shutdown processing at the end of a group and at the end of a grant.
+This Machine holds two shutdown processing mechanisms.
+The group shutdown stops the processing elements of a cluster, as Section~\ref{sec:arch-group-shutdown} describes.
+The grant shutdown returns the card to Polylogy, as Section~\ref{sec:arch-grant-shutdown} describes.
+Figure~\ref{fig:arch-shutdown-events} describes the events of shutdown processing, with the party of each event.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{110bp}|C{60bp}|D{200.88bp}|C{54bp}|}{\spechd{Event} & \spechd{Party} & \spechd{Action} & \spechd{Reference}}\label{fig:arch-shutdown-events}
+
+Last task of a group & First core & The first core posts the completion of the last task and returns to the event loop. &\ref{sec:arch-group-shutdown}\tabularnewline\cline{1-4}
+
+Group stop & Driver & The driver stops the cores and releases the group mask with the completion queue. &\ref{sec:arch-group-shutdown}\tabularnewline\cline{1-4}
+
+Grant end & Polylogy & The lease unbinds the driver and returns the card to the availability. &\ref{sec:arch-grant-shutdown}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Group Shutdown}\label{sec:arch-group-shutdown}
+
+The driver stops a group through the management queue of the card.
+Ahead of the stop, the driver waits for the completion of every stage task of the group.
+The driver then stops the worker of the group, together with the transfers in flight.
+The driver releases the group mask, together with the completion queue of the cluster.
+The resident stages of the group end with the group.
+
+\subsection{Grant Shutdown}\label{sec:arch-grant-shutdown}
+
+At the end of a grant, the driver stops every group of the card.
+Polylogy then unbinds the driver from the PCIe function of the card.
+The driver unloads from the kernel once the last holder releases the driver.
+The PCIe function returns to the binding it held ahead of the grant.
+The card then returns to the availability of the node for the next grant.
+
+The end of a grant follows the release of the last holder of the card.
+A Runtime releases the card at the end of the life of the Runtime.
+A watcher of the node releases the card once the guest of the card departs from the gateway.
+A signal ending the gateway releases every card of the gateway in the same order.
+Each release stops the groups, unbinds the driver, and returns the card.
+The node runs zero drivers of the card vendor at any step of a grant.
+Section~\ref{ch:management-command-set} defines the stop of a group through the management queue.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the Card Level Reset, the Cluster Level Reset, and the Ring Level Reset.
+
+\subsection{Card Level Reset}\label{sec:arch-card-reset}
+
+A Card Level Reset starts upon each of these events:
+
+\begin{archbullets}
+\item Power reaches the card.
+
+\item Polylogy resets the PCIe function of the card at the grant of the card.
+
+\item The management processor restarts the card upon a management command.
+
+\item The node runs a power cycle of the chassis.
+\end{archbullets}
+
+A Card Level Reset consists of the following actions:
+
+\begin{archbullets}
+\item Every group of the card ends.
+
+\item Every resident stage of the card ends.
+
+\item The management processor of the card boots.
+
+\item The card returns to the availability once the management processor reports ready.
+\end{archbullets}
+
+A card outside the availability recovers through the lease of that card in Polylogy first.
+A power cycle of the chassis serves as the last recovery, under the hardware lock of the node.
+
+To continue after a Card Level Reset, the Runtime takes these actions:
+
+\begin{archbullets}
+\item The Runtime takes a grant of the card from Polylogy.
+
+\item The driver starts each group, as Section~\ref{sec:arch-card-initialization} describes.
+
+\item The warm-up loads each stage, as Section~\ref{sec:arch-stage-initialization} describes.
+\end{archbullets}
+
+\subsection{Cluster Level Reset}\label{sec:arch-cluster-reset}
+
+The driver starts a Cluster Level Reset by stopping the group of a cluster and restarting the group.
+A Cluster Level Reset consists of the following actions:
+
+\begin{archbullets}
+\item The units of the cluster end the processing of every pending command.
+
+\item The cores of the cluster restart from the boot image.
+
+\item Every property of the Tensor Unit Controller takes the Reset value of that property.
+\end{archbullets}
+
+The other cluster of the card keeps the group of that cluster and the stages of that group.
+To continue after a Cluster Level Reset, the warm-up loads each stage of the cluster.
+
+\subsection{Ring Level Reset}\label{sec:arch-ring-reset}
+
+The core resets the command ring through a wait for an idle ring.
+The core waits until the head index equals the tail index, and the next batch starts from that index.
+
+The core bounds each wait at 1,048,576 polls of the head index.
+When the polls end, the task ends with status 37, and the core answers that status to the node.
+The completion entry of the task carries that status to the PE queue of the cluster.
+The node then reads the boot report of the processing element.
+That report holds the head index, the tail index, and the cells of the command ring.
+The node names the pending commands of the task from that report.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from that status.
+
+A Ring Level Reset keeps the group of the cluster and the resident stages of the group.
+The next stage task of the cluster starts from an idle ring, as Section~\ref{sec:arch-idle-ring} describes.
+The schedule of that task submits the same batches as every other call of the stage.

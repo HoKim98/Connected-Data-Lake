@@ -119,7 +119,7 @@ pub unsafe fn commit_at(addr: *mut u8, len: usize) -> Result<()> {
 /// # Safety
 ///
 /// As [`commit_at`], and every reference into the window ends with this call.
-pub unsafe fn release_at(addr: *mut u8, len: usize) -> Result<()> {
+pub(crate) unsafe fn release_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
         syscall::call(syscall::MPROTECT, [addr.addr(), len, PROT_NONE, 0, 0, 0])

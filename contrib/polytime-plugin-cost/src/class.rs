@@ -347,7 +347,13 @@ impl CostClass {
             | Opcode::VectorLoadX256
             | Opcode::VectorStoreX256
             | Opcode::VectorLoadX512
-            | Opcode::VectorStoreX512 => {
+            | Opcode::VectorStoreX512
+            | Opcode::VectorLoadX128O64
+            | Opcode::VectorStoreX128O64
+            | Opcode::VectorLoadX256O64
+            | Opcode::VectorStoreX256O64
+            | Opcode::VectorLoadX512O64
+            | Opcode::VectorStoreX512O64 => {
                 Self::of_instruction(InstructionClass::Memory)
             }
 

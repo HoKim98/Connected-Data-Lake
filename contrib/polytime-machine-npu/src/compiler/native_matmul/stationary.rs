@@ -40,6 +40,7 @@ pub(super) use crate::consts::compiler::native_matmul::stationary::{
     GATHER, INPUT, ITER_ROWS, MAX_BLOCK_ROWS, MAX_K, PART_MIN_ROWS,
     RUNTIME_BLOCK, SPLIT, SRAM_END, TEMPLATE_K, WEIGHTS, WEIGHTS_B,
 };
+use crate::consts::compiler::native_stream::RING;
 
 /// Accumulator entries per MAC row. A slice's TRF (64 KiB) holds 8·entries
 /// channel rows of K. Two entries form one flit pair of the DPE feed, so
@@ -241,6 +242,170 @@ pub(super) fn main_template(
     sfr.set_i32(0x124, i32::from(small(shape.entries)?) * packet)?;
     for i in 0..32 {
         sfr.set_u8(0x140 + i, 0xff)?;
+    }
+    Ok(sfr)
+}
+
+/// Route-11 Main of the stationary walk whose sums pass the group
+/// accumulator and VRD Add on their way to Commit: the vector route of the
+/// supplied MLP UP Mains `0xef00`/`0xf4e8`
+/// (`b0377e65585f5c0f9658b0978b5ddf50.edf`) and attention P·V Main over
+/// groups of one slice.
+pub(super) fn summed_template(
+    shape: Shape,
+    output: MatrixOutput,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output)?;
+    sfr.set_u8(0x80, 11)?;
+    // VRU: IO ← DistributeChannel, GACC ← VRU, Reduce ← DataPath, over
+    // groups of one slice.
+    sfr.set_u16(0x160, 0x0143)?;
+    sfr.set_u8(0x164, 0)?;
+    sfr.set_u8(0x165, 0)?;
+    for axis in 0..8 {
+        let bound = if axis == 0 { shape.entries as u16 } else { 1 };
+        sfr.set_u16(0x168 + 2 * axis, bound)?;
+        sfr.set_u16(0x178 + 2 * axis, 0)?;
+    }
+    // VRD Add ← cluster IO, cluster IO ← Add.
+    sfr.set_u32(0x1c8, 0x0001_0005)?;
+    sfr.set_u32(0x1e8, 0x0001_0002)?;
+    sfr.set_u32(0x1ec, 0x00f0_0000)?;
+    // Logic, fixed-point, FP and clip stages pass the packet through.
+    sfr.set_u32(0x250, 0x0060_0000)?;
+    sfr.set_u32(0x2d0, 0x0005_0000)?;
+    sfr.set_u32(0x338, 0x0060_0000)?;
+    sfr.set_u32(0x3f8, 0x4000)?;
+    Ok(sfr)
+}
+
+/// Route-11 Main of the stationary walk whose sums pass the reduce unit's
+/// multiplier by `scale` on their way to Commit: the vector route of the
+/// supplied attention Main `0x9f00` (`d881ed2c7a76f4ec72ec0074ddfc2c9c.edf`).
+pub(super) fn scaled_template(
+    shape: Shape,
+    output: MatrixOutput,
+    scale: f32,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output)?;
+    sfr.set_u8(0x80, 11)?;
+    // VRU: IO ← VRU, Reduce ← DataPath.
+    sfr.set_u16(0x160, 0x0104)?;
+    sfr.set_u8(0x164, 0xff)?;
+    // VRD Mul ← cluster IO, cluster IO ← Mul, by the scalar.
+    sfr.set_u32(0x1c8, 0x0004_5000)?;
+    sfr.set_u32(0x1d0, 0xf000_0102)?;
+    sfr.set_u32(0x1d8, scale.to_bits())?;
+    // Logic, fixed-point, FP and clip stages pass the packet through.
+    sfr.set_u32(0x250, 0x0060_0000)?;
+    sfr.set_u32(0x2d0, 0x0005_0000)?;
+    sfr.set_u32(0x338, 0x0060_0000)?;
+    sfr.set_u32(0x3f8, 0x4000)?;
+    Ok(sfr)
+}
+
+/// Route-11 Main of the stationary walk whose sums take `x · sigmoid(x)`
+/// on the arithmetic unit on their way to Commit: the vector route and the
+/// unit fields of the supplied MLP Main `0xfb50`
+/// (`b0377e65585f5c0f9658b0978b5ddf50.edf`) over groups of one slice. Each
+/// sum enters the FPU sigmoid and a register-file ring (SplitLayer writer);
+/// Mul0 multiplies the sigmoid by the ring copy.
+pub(super) fn activated_template(
+    shape: Shape,
+    output: MatrixOutput,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output)?;
+    sfr.set_u8(0x80, 11)?;
+    // VRU: IO ← VAU, GACC ← VRU, Reduce ← DataPath, Arithmetic ←
+    // DistributeChannel, over groups of one slice.
+    sfr.set_u16(0x160, 0x3145)?;
+    sfr.set_u8(0x164, 0)?;
+    sfr.set_u8(0x165, 0)?;
+    for axis in 0..8 {
+        let bound = if axis == 0 { shape.entries as u16 } else { 1 };
+        sfr.set_u16(0x168 + 2 * axis, bound)?;
+        sfr.set_u16(0x178 + 2 * axis, 0)?;
+    }
+    // VRD Add ← cluster IO, cluster IO ← Add.
+    sfr.set_u32(0x1c8, 0x0001_0005)?;
+    sfr.set_u32(0x1e8, 0x0001_0002)?;
+    sfr.set_u32(0x1ec, 0x00f0_0000)?;
+    sfr.set_u32(0x250, 0x0060_0000)?;
+    sfr.set_u32(0x2d0, 0x0005_0000)?;
+    sfr.set_u8(0x3f2, 1)?;
+    sfr.set_u8(0x3f3, 1)?;
+    sfr.set_u32(0x3f8, 0x4000)?;
+    sfr.set_u16(0x24e, 0xf001)?;
+    // IO → FPU (sigmoid, mode 6) → Mul0 (× ring operand) → IO.
+    sfr.set_u32(0x338, 0x0040_2060)?;
+    sfr.set_u32(0x360, 0xf000_0106)?;
+    sfr.set_u32(0x380, 0x0001_0021)?;
+    sfr.set_u32(0x384, 0x00f0_0000)?;
+    sfr.set_u8(0x44c, 0x0d)?; // reader 4: FpMul0
+    sfr.set_u8(0x44d, 0x13)?; // writer 5: SplitLayer
+    sfr.set_u8(0x454, 0x23)?; // reader 4: OperandRead, access unit 2
+    sfr.set_u8(0x455, 0x02)?; // writer 5: OperandWrite
+    for indexer in [0x4e8_usize, 0x508] {
+        for axis in 0..8 {
+            sfr.set_u16(indexer + axis * 2, 1)?;
+        }
+        sfr.set_u16(indexer, RING as u16)?;
+        sfr.set_u16(indexer + 16, 16)?;
+    }
+    Ok(sfr)
+}
+
+/// Route-11 Main of the stationary walk whose sums take the channel bias by
+/// the arithmetic unit's Clip Add on their way to Commit: the vector route
+/// and the Clip fields of the supplied projection Mains `0xabb8` and
+/// `0x13790` over groups of one slice. Register-file rows from `row` hold
+/// the slice's FP32 bias, one 32-byte row an accumulator entry; reader 0
+/// reads entry e's row for every packet of e, `rows` rows of packets.
+pub(super) fn biased_template(
+    shape: Shape,
+    output: MatrixOutput,
+    row: u64,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output)?;
+    sfr.set_u8(0x80, 11)?;
+    // VRU: IO ← VAU, GACC ← VRU, Reduce ← DataPath, Arithmetic ←
+    // DistributeChannel, over groups of one slice.
+    sfr.set_u16(0x160, 0x3145)?;
+    sfr.set_u8(0x164, 0)?;
+    sfr.set_u8(0x165, 0)?;
+    for axis in 0..8 {
+        let bound = if axis == 0 { shape.entries as u16 } else { 1 };
+        sfr.set_u16(0x168 + 2 * axis, bound)?;
+        sfr.set_u16(0x178 + 2 * axis, 0)?;
+    }
+    // VRD Add ← cluster IO, cluster IO ← Add.
+    sfr.set_u32(0x1c8, 0x0001_0005)?;
+    sfr.set_u32(0x1e8, 0x0001_0002)?;
+    sfr.set_u32(0x1ec, 0x00f0_0000)?;
+    // Logic, fixed-point and FP stages pass the packet through; Clip Add
+    // takes reader 0's register-file operand.
+    sfr.set_u32(0x250, 0x0060_0000)?;
+    sfr.set_u32(0x2d0, 0x0005_0000)?;
+    sfr.set_u32(0x338, 0x0060_0000)?;
+    sfr.set_u32(0x3f8, 0x1004)?;
+    sfr.set_u32(0x400, 0x0001_0003)?;
+    sfr.set_u32(0x404, 0x00f0_0000)?;
+    sfr.set_u8(0x448, 0x10)?; // reader 0: ClipAdd
+    sfr.set_u8(0x450, 0x26)?; // reader 0: ContiguousRead, access unit 2
+    sfr.set_u16(
+        0x458,
+        u16::try_from(32 * row).map_err(|_| "bias register-file row")?,
+    )?;
+    for (axis, (limit, stride)) in
+        [(2_u16, 16_u16), (shape.entries as u16, 32), (1, 0)]
+            .into_iter()
+            .enumerate()
+    {
+        sfr.set_u16(0x468 + 2 * axis, limit)?;
+        sfr.set_u16(0x478 + 2 * axis, stride)?;
+    }
+    for axis in 3..8 {
+        sfr.set_u16(0x468 + 2 * axis, 1)?;
     }
     Ok(sfr)
 }

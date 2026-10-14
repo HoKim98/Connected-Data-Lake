@@ -30,9 +30,10 @@ use crate::compiler::native_matmul::{
 
 use super::rows::{self, Address, Base, Form as RowForm, View};
 pub(crate) use crate::consts::compiler::lower::rngd::dpe::PROGRAMS;
+pub(crate) use crate::consts::compiler::lower::rngd::dpe::TRANSPOSE_PROGRAMS;
 use crate::consts::compiler::lower::rngd::dpe::{
     DIAGONAL_ROWS, DIAGONAL_WEIGHT_BYTES, IDENTITY, MAX_KEYS, POSITION_PAD,
-    STATIONARY_K, TAIL_KEYS,
+    STATIONARY_K, TAIL_KEYS, TRANSPOSE_ELEMENTS, TRANSPOSE_PRODUCTS,
 };
 use crate::consts::compiler::lower::rngd::replay::{BINARY_ADD, BINARY_MUL};
 
@@ -74,12 +75,120 @@ pub(crate) fn gemm_program(
     if form.row != Opcode::Gemm {
         return Ok(false);
     }
-    if fused_mxfp4(form, unit)? {
+    if fused_mxfp4(form, unit)? || outer_program(form, unit)? {
         return Ok(true);
     }
     // The last program a `Gemm` meets: its reason names the form's stop.
     let pes = usize::from(unit.pes());
     let plan = gemm(form, pes, &mut |bytes| unit.scratch(bytes))?;
+    plan.schedule.write_into(unit)?;
+    Ok(true)
+}
+
+/// A `Gemm` of one reduction column, `Y = A[.., m, 0] · B[.., 0, n]`, as the
+/// vector units' broadcast product: A broadcast along N, B along M, one
+/// `MapBinary` Mul over Y's index space. A sum of one product is the exact
+/// FP32 product, so Y rounds it as the DPE pass does. Answers `Ok(false)`
+/// for any other form, with nothing written into `unit`.
+fn outer_program(
+    form: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
+    let (Some(a), Some(b), Some(y)) =
+        (form.operand(0), form.operand(1), form.operand(2))
+    else {
+        return Ok(false);
+    };
+    let rank = y.rank;
+    let alpha = form.attribute(0);
+    if form.operand(3).is_some()
+        || exponents(form).is_some()
+        || f64::from_bits(form.attribute(1)) != 0.0
+        || (alpha != 0 && f64::from_bits(alpha) != 1.0)
+        || rank < 2
+        || a.rank != rank
+        || b.rank != rank
+        || a.extents[rank - 1] != 1
+        || b.extents[rank - 2] != 1
+        || !matches!(a.encoding, Encoding::Bf16 | Encoding::F32)
+        || !matches!(b.encoding, Encoding::Bf16 | Encoding::F32)
+    {
+        return Ok(false);
+    }
+    let (m, n) = (y.extents[rank - 2], y.extents[rank - 1]);
+    let mut left = *a;
+    left.extents[rank - 1] = n;
+    left.strides[rank - 1] = 0;
+    let mut right = *b;
+    right.extents[rank - 2] = m;
+    right.strides[rank - 2] = 0;
+    let product = RowForm {
+        row: Opcode::MapBinary,
+        operands: vec![Some(left), Some(right), Some(*y)],
+        attributes: vec![operator::Binary::Mul.word(), 0, 0],
+    };
+    super::vector::program(&product, unit)
+}
+
+/// A `Gemm` whose FP32 Y one `MapUnary` SiLU row reads whole, as one
+/// product into the `MapUnary`'s Y: the stationary DPE pass takes the SiLU
+/// on the arithmetic unit, as the supplied MLP Main `0xfb50` does. Answers
+/// `Ok(false)` for any other pair, with nothing written into `unit`.
+pub(crate) fn activated_program(
+    form: &RowForm,
+    unary: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
+    if form.row != Opcode::Gemm
+        || unary.row != Opcode::MapUnary
+        || operator::Unary::from_word(unary.attribute(0))
+            != Some(operator::Unary::Silu)
+    {
+        return Ok(false);
+    }
+    let (Some(y), Some(x), Some(out)) =
+        (form.operand(2), unary.operand(0), unary.operand(1))
+    else {
+        return Ok(false);
+    };
+    if y.encoding != Encoding::F32
+        || !(y.at == x.at
+            && y.encoding == x.encoding
+            && y.rank == x.rank
+            && y.extents[..y.rank] == x.extents[..x.rank]
+            && y.strides[..y.rank] == x.strides[..x.rank])
+        || out.rank != y.rank
+        || out.extents[..out.rank] != y.extents[..y.rank]
+    {
+        return Ok(false);
+    }
+    // The product writes the `MapUnary`'s Y as it reads its factors: that Y
+    // stays apart from every factor's bytes.
+    let apart = |view: &View| match (out.span(), view.span()) {
+        (Some((low, bytes)), Some((first, size))) => {
+            out.at.base != view.at.base
+                || out.at.index.is_some()
+                || view.at.index.is_some()
+                || out.at.addend + low + bytes as i64 <= view.at.addend + first
+                || view.at.addend + first + size as i64 <= out.at.addend + low
+        }
+        _ => false,
+    };
+    if ![0, 1, 3]
+        .into_iter()
+        .filter_map(|slot| form.operand(slot))
+        .all(apart)
+    {
+        return Ok(false);
+    }
+    let mut fused = form.clone();
+    fused.operands[2] = Some(*out);
+    let pes = usize::from(unit.pes());
+    let Ok(plan) = gemm_with(&fused, Some(Post::Silu), pes, &mut |bytes| {
+        unit.scratch(bytes)
+    }) else {
+        return Ok(false);
+    };
     plan.schedule.write_into(unit)?;
     Ok(true)
 }
@@ -513,6 +622,16 @@ pub(crate) fn gemm(
     pes: usize,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
+    gemm_with(form, None, pes, scratch)
+}
+
+/// [`gemm`] whose sums take `activation` as their last step.
+fn gemm_with(
+    form: &RowForm,
+    activation: Option<Post>,
+    pes: usize,
+    scratch: &mut dyn FnMut(u64) -> Address,
+) -> Result<Plan, String> {
     if form.row != Opcode::Gemm {
         return Err(String::from("row other than Gemm"));
     }
@@ -737,7 +856,7 @@ pub(crate) fn gemm(
                 element,
                 post: [
                     alpha.map(|alpha| Post::Mul(Run::Constant(alpha))),
-                    None,
+                    activation,
                     None,
                 ],
             };
@@ -960,7 +1079,7 @@ pub(crate) fn gemm(
         let post = [
             alpha.map(|alpha| Post::Mul(Run::Constant(alpha))),
             bias_run,
-            None,
+            activation,
         ];
         match parted
             .as_ref()
@@ -996,7 +1115,7 @@ pub(crate) fn gemm(
                         post: [
                             earlier,
                             if last { bias_run } else { None },
-                            None,
+                            if last { activation } else { None },
                         ],
                     };
                     schedule::stationary(&mut plan.schedule, &part, pes)?;
@@ -1496,7 +1615,13 @@ struct AttendSpace {
 }
 
 impl AttendSpace {
-    fn of(form: &RowForm) -> Option<Self> {
+    /// The space of `form`; `stacked` names the score columns and `values`
+    /// the `Vᵀ` columns of stacked KV heads in place of the width.
+    fn of(
+        form: &RowForm,
+        stacked: Option<u64>,
+        values: Option<u64>,
+    ) -> Option<Self> {
         let (q, k, v) = (form.operand(0)?, form.operand(1)?, form.operand(2)?);
         if q.rank != 4 || k.rank != 4 || v.rank != 4 {
             return None;
@@ -1520,9 +1645,10 @@ impl AttendSpace {
             (8, queries.div_ceil(8) + POSITION_PAD / 8 + 1)
         };
         let transposed =
-            (batch * queries * heads * 2 * width).next_multiple_of(256);
-        let lengths =
-            transposed + (value_depth * 2 * width).next_multiple_of(256);
+            (batch * queries * heads * 2 * stacked.unwrap_or(width))
+                .next_multiple_of(256);
+        let lengths = transposed
+            + (value_depth * 2 * values.unwrap_or(width)).next_multiple_of(256);
         let positions = lengths + (8 * keys).next_multiple_of(256);
         let staged =
             positions + (4 * period * periods * phases).next_multiple_of(256);
@@ -1610,7 +1736,14 @@ fn indexed(
 /// Products: one query (or a positions operand) takes the query heads of
 /// one KV head as rows, one product per query; several queries without
 /// positions take one head's queries as rows, the causal runs one entry
-/// apart from row to row.
+/// apart from row to row. Stacked KV heads (one query of one image, V's KV
+/// heads `cap` rows apart at one row stride, `cap` past the score columns
+/// by at most one KV head's columns over the other KV heads): each score
+/// row holds every KV head's columns, the head's own from column `g·cap`,
+/// zeros elsewhere; one identity product writes `Vᵀ` of every KV head and
+/// one product takes `Y = P·V` of every head. Several queries over V's KV
+/// heads at one row stride take the one identity product of every KV head's
+/// `Vᵀ` alike, each KV head's `P·V` from its own columns.
 ///
 /// Tail flit: keys off whole flits of [`TAIL_KEYS`], or sinks, add one
 /// flit of score columns past the keys' whole flits. Its keys and values
@@ -1773,12 +1906,46 @@ pub(crate) fn attend(
             "Attend of several queries with run-time lengths and a causal or window bound",
         ));
     }
-    let space = AttendSpace::of(form).ok_or("Attend operands")?;
+    // Stacked KV heads: one query, V's KV heads `cap` rows apart at one row
+    // stride. The score columns of KV head g start at column g·cap of one
+    // score row over every KV head's columns, zeros off its own columns, so
+    // `Vᵀ` of every KV head is one identity product and `Y = P·V` one
+    // product over the stacked columns.
+    // Stacked values (any queries): `Vᵀ` of every KV head of an image is one
+    // identity product, KV head g's columns from column g·cap.
+    let value_cap = (!tail
+        && kv > 1
+        && v.strides[1] > 0
+        && v.strides[2] > 0
+        && v.strides[2] % v.strides[1] == 0)
+        .then(|| (v.strides[2] / v.strides[1]) as u64)
+        .filter(|&cap| {
+            cap >= width
+                && cap.is_multiple_of(TAIL_KEYS)
+                && (kv - 1) * cap + width <= MAX_KEYS
+                && (cap - width) * (kv - 1) <= width
+        });
+    let stacked = value_cap.filter(|_| {
+        batch * queries == 1
+            && group <= crate::compiler::native_softmax::VECTOR_HEADS
+    });
+    let value_span = value_cap.map_or(width, |cap| (kv - 1) * cap + width);
+    let span = if stacked.is_some() { value_span } else { width };
+    let space = AttendSpace::of(
+        form,
+        stacked.map(|_| span),
+        value_cap.map(|_| value_span),
+    )
+    .ok_or("Attend operands")?;
     if space.width != width {
         return Err(String::from("Attend score columns"));
     }
     let base = scratch(space.bytes);
-    let pitch = 2 * width;
+    let pitch = 2 * span;
+    let value_pitch = 2 * value_span;
+    // The first score column and the first `Vᵀ` column of KV head g.
+    let lane = |g: u64| stacked.map_or(0, |cap| g * cap);
+    let value_lane = |g: u64| value_cap.map_or(0, |cap| g * cap);
     let scores = batch * queries * heads;
     let transposed = base.offset(space.transposed as i64);
     let length_table = base.offset(space.lengths as i64);
@@ -2137,6 +2304,11 @@ pub(crate) fn attend(
             )?;
         }
     }
+    // Stacked KV heads: every score row zero first, so `P·V` reads zero
+    // probabilities off each head's own columns.
+    if stacked.is_some() {
+        schedule::fill_run(&mut plan.schedule, [0; 32], base, scores * pitch)?;
+    }
     for b in 0..batch {
         // The image's runs move together, then one WAIT.
         let before = staged.get();
@@ -2176,7 +2348,7 @@ pub(crate) fn attend(
                     let output = |column: u64| {
                         Matrix::of(
                             s_at(row_of(b, query, g * group))
-                                .offset(2 * column as i64),
+                                .offset(2 * (lane(g) + column) as i64),
                             if group > 1 { pitch } else { 0 },
                         )
                     };
@@ -2355,19 +2527,24 @@ pub(crate) fn attend(
         }
     }
     // Softmax blocks: the most rows up to the vector row Mains' limit that
-    // divide the score rows.
+    // divide the score rows; stacked KV heads take one block of each KV
+    // head's rows over its own columns.
     let block_rows = (1..=crate::compiler::native_softmax::VECTOR_HEADS
         .min(scores))
         .rev()
         .find(|rows| scores % rows == 0)
         .unwrap_or(1);
+    let (block_rows, block_stride) = match stacked {
+        Some(cap) => (group, group * pitch + 2 * cap),
+        None => (block_rows, block_rows * pitch),
+    };
     schedule::softmax(
         &mut plan.schedule,
         &Matrix::of(base, pitch),
         block_rows,
         width,
         scores / block_rows,
-        block_rows * pitch,
+        block_stride,
         pes,
     )?;
     plan.walks.push(format!("softmax {scores}x{width}"));
@@ -2377,13 +2554,75 @@ pub(crate) fn attend(
         stride: 2 * IDENTITY,
         align: 256,
     };
+    if stacked.is_some() {
+        // Vᵀ of every KV head: DV rows of the stacked columns, 64-column
+        // blocks; then every head's row of `Y = P·V` over them.
+        let mut column = 0;
+        while column < value_depth {
+            let block = (value_depth - column).min(IDENTITY);
+            let t = Product {
+                rows: block,
+                channels: span,
+                columns: block,
+                input: unit,
+                weights: Matrix::of(
+                    v_at(0, 0).offset((2 * column) as i64),
+                    (2 * v.strides[1]) as u64,
+                ),
+                output: Matrix::of(
+                    transposed.offset((column * pitch) as i64),
+                    pitch,
+                ),
+                element: MatrixOutput::Bf16,
+                post: [None; 3],
+            };
+            product(&mut plan, &t, pes)?;
+            column += block;
+        }
+        let product_of = Product {
+            rows: heads,
+            channels: value_depth,
+            columns: span,
+            input: Matrix::of(s_at(row_of(0, 0, 0)), pitch),
+            weights: Matrix::of(transposed, pitch),
+            output: Matrix::of(y_at(0, 0, 0), (y_bytes * y.strides[2]) as u64),
+            element,
+            post: [None; 3],
+        };
+        product(&mut plan, &product_of, pes)?;
+        return Ok(plan);
+    }
     for b in 0..batch {
+        // Stacked values: `Vᵀ` of every KV head of the image, DV rows of the
+        // stacked columns, 64-column blocks.
+        let mut column = 0;
+        while value_cap.is_some() && column < value_depth {
+            let block = (value_depth - column).min(IDENTITY);
+            let t = Product {
+                rows: block,
+                channels: value_span,
+                columns: block,
+                input: unit,
+                weights: Matrix::of(
+                    v_at(b, 0).offset((2 * column) as i64),
+                    (2 * v.strides[1]) as u64,
+                ),
+                output: Matrix::of(
+                    transposed.offset((column * value_pitch) as i64),
+                    value_pitch,
+                ),
+                element: MatrixOutput::Bf16,
+                post: [None; 3],
+            };
+            product(&mut plan, &t, pes)?;
+            column += block;
+        }
         for g in 0..kv {
             // Vᵀ of the KV head: DV rows of the score columns, 64-column
             // blocks; the tail flit's columns from its staged values.
             let va = v_at(b, g);
             let mut column = 0;
-            while column < value_depth {
+            while value_cap.is_none() && column < value_depth {
                 let block = (value_depth - column).min(IDENTITY);
                 if full > 0 {
                     let t = Product {
@@ -2396,8 +2635,8 @@ pub(crate) fn attend(
                             (2 * v.strides[1]) as u64,
                         ),
                         output: Matrix::of(
-                            transposed.offset((column * pitch) as i64),
-                            pitch,
+                            transposed.offset((column * value_pitch) as i64),
+                            value_pitch,
                         ),
                         element: MatrixOutput::Bf16,
                         post: [None; 3],
@@ -2415,9 +2654,10 @@ pub(crate) fn attend(
                             2 * value_depth,
                         ),
                         output: Matrix::of(
-                            transposed
-                                .offset((column * pitch + 2 * full) as i64),
-                            pitch,
+                            transposed.offset(
+                                (column * value_pitch + 2 * full) as i64,
+                            ),
+                            value_pitch,
                         ),
                         element: MatrixOutput::Bf16,
                         post: [None; 3],
@@ -2435,7 +2675,10 @@ pub(crate) fn attend(
                 channels: value_depth,
                 columns: width,
                 input: Matrix::of(p, if rows > 1 { stride } else { 0 }),
-                weights: Matrix::of(transposed, pitch),
+                weights: Matrix::of(
+                    transposed.offset((2 * value_lane(g)) as i64),
+                    value_pitch,
+                ),
                 output: Matrix::of(out, if rows > 1 { out_stride } else { 0 }),
                 element,
                 post: [None; 3],
@@ -2475,6 +2718,192 @@ pub(crate) fn attend(
                     product(&mut plan, &product_of, pes)?;
                 }
             }
+        }
+    }
+    Ok(plan)
+}
+
+pub(crate) fn transpose_program(
+    form: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
+    if form.row != Opcode::Convert {
+        return Ok(false);
+    }
+    let pes = usize::from(unit.pes());
+    let Ok(plan) = transpose(form, pes, &mut |bytes| unit.constant(bytes))
+    else {
+        return Ok(false);
+    };
+    plan.schedule.write_into(unit)?;
+    Ok(true)
+}
+
+/// The indices of `axes` (the first the fastest) at the flat point `point`.
+fn digits(view: &View, axes: &[usize], point: u64) -> Vec<(usize, u64)> {
+    let mut rest = point;
+    axes.iter()
+        .map(|&axis| {
+            let index = rest % view.extents[axis];
+            rest /= view.extents[axis];
+            (axis, index)
+        })
+        .collect()
+}
+
+/// The element offset of `indices` in `view`.
+fn offset_of(view: &View, indices: &[(usize, u64)]) -> i64 {
+    indices
+        .iter()
+        .map(|&(axis, index)| index as i64 * view.strides[axis])
+        .sum()
+}
+
+/// The static schedule of one element-transposing `Convert` row as
+/// selection products on the DPE.
+///
+/// X (BF16) holds a dense block of K elements per row (its axes of the least
+/// strides, K in whole flits up to [`STATIONARY_K`]) and Y (BF16 or FP32)
+/// walks one of the block's axes at unit stride other than X's: the element
+/// transpose a DMA moves one fragment per element. Y's dense axes inside the
+/// block form the channels, the block's other axes and every row axis past
+/// the one of X's least stride enumerate the products (at most
+/// [`TRANSPOSE_PRODUCTS`]); each product reads its block rows against a BF16
+/// selection matrix, one unit a channel at the block element it takes, a
+/// stage constant. Every sum holds one product with 1, so each element lands
+/// as it is (a −0 lands as +0) where the block holds finite values, the rule
+/// of the identity products. Rows of 32-byte boundaries on both sides,
+/// [`TRANSPOSE_ELEMENTS`] elements or more a product: each product stands in
+/// for that many element fragments.
+pub(crate) fn transpose(
+    form: &RowForm,
+    pes: usize,
+    constant: &mut dyn FnMut(&[u8]) -> Address,
+) -> Result<Plan, String> {
+    let (Some(&x), Some(&y)) = (form.operand(0), form.operand(1)) else {
+        return Err(String::from("Convert operands"));
+    };
+    if form.operand(2).is_some()
+        || x.encoding != Encoding::Bf16
+        || x.rank != y.rank
+        || x.extents[..x.rank] != y.extents[..y.rank]
+    {
+        return Err(String::from("Convert off BF16 rows of one shape"));
+    }
+    let element = output_of(y.encoding)
+        .ok_or_else(|| format!("Convert output {:?}", y.encoding))?;
+    let y_bytes = if element == MatrixOutput::F32 { 4 } else { 2 };
+    let axes = (0..x.rank)
+        .filter(|&axis| x.extents[axis] > 1)
+        .collect::<Vec<_>>();
+    if axes
+        .iter()
+        .any(|&axis| x.strides[axis] <= 0 || y.strides[axis] <= 0)
+    {
+        return Err(String::from("Convert of broadcast or reversed axes"));
+    }
+    let mut by_x = axes.clone();
+    by_x.sort_by_key(|&axis| x.strides[axis]);
+    let mut by_y = axes.clone();
+    by_y.sort_by_key(|&axis| y.strides[axis]);
+    let lead = *by_y
+        .first()
+        .filter(|&&axis| y.strides[axis] == 1)
+        .ok_or("Convert without a unit axis in Y")?;
+    if by_x.first() == Some(&lead) {
+        return Err(String::from("Convert along X's unit axis"));
+    }
+    // The block: X's dense axes from its unit axis, up to Y's unit axis and
+    // whole flits.
+    let (mut block, mut columns) = (Vec::new(), 1_u64);
+    for &axis in &by_x {
+        if x.strides[axis] as u64 != columns {
+            break;
+        }
+        block.push(axis);
+        columns *= x.extents[axis];
+        if block.contains(&lead) && columns.is_multiple_of(16) {
+            break;
+        }
+    }
+    if !block.contains(&lead)
+        || !columns.is_multiple_of(16)
+        || columns > STATIONARY_K
+    {
+        return Err(String::from("Convert block off whole flits"));
+    }
+    // The channels: Y's dense axes inside the block from its unit axis.
+    let (mut lanes, mut channels) = (Vec::new(), 1_u64);
+    for &axis in &by_y {
+        if y.strides[axis] as u64 != channels || !block.contains(&axis) {
+            break;
+        }
+        lanes.push(axis);
+        channels *= x.extents[axis];
+    }
+    let groups = block
+        .iter()
+        .copied()
+        .filter(|axis| !lanes.contains(axis))
+        .collect::<Vec<_>>();
+    let row_axis = by_x.iter().copied().find(|axis| !block.contains(axis));
+    let outer = by_x
+        .iter()
+        .copied()
+        .filter(|&axis| !block.contains(&axis) && Some(axis) != row_axis)
+        .collect::<Vec<_>>();
+    let points = |list: &[usize]| {
+        list.iter().map(|&axis| x.extents[axis]).product::<u64>()
+    };
+    let products = points(&groups) * points(&outer);
+    if products > TRANSPOSE_PRODUCTS
+        || x.elements() < products * TRANSPOSE_ELEMENTS
+    {
+        return Err(String::from("Convert off the transposing products"));
+    }
+    let (rows, x_row, y_row) = match row_axis {
+        Some(axis) => (
+            x.extents[axis],
+            2 * x.strides[axis] as u64,
+            y_bytes * y.strides[axis] as u64,
+        ),
+        None => (1, 0, 0),
+    };
+    let mut plan = Plan::default();
+    for group in 0..points(&groups) {
+        let at_group = digits(&x, &groups, group);
+        let mut bytes = vec![0_u8; (2 * channels * columns) as usize];
+        for lane in 0..channels {
+            let mut indices = digits(&x, &lanes, lane);
+            indices.extend_from_slice(&at_group);
+            let column = offset_of(&x, &indices) as u64;
+            bytes[(2 * (lane * columns + column)) as usize..][..2]
+                .copy_from_slice(&0x3f80_u16.to_le_bytes());
+        }
+        let weights = Matrix::of(constant(&bytes), 2 * columns);
+        for point in 0..points(&outer) {
+            let at_outer = digits(&x, &outer, point);
+            let product_of = Product {
+                rows,
+                channels,
+                columns,
+                input: Matrix::of(
+                    x.at.offset(2 * offset_of(&x, &at_outer)),
+                    x_row,
+                ),
+                weights,
+                output: Matrix::of(
+                    y.at.offset(
+                        y_bytes as i64
+                            * (offset_of(&y, &at_outer)
+                                + offset_of(&y, &at_group)),
+                    ),
+                    y_row,
+                ),
+                element,
+                post: [None; 3],
+            };
+            product(&mut plan, &product_of, pes)?;
         }
     }
     Ok(plan)

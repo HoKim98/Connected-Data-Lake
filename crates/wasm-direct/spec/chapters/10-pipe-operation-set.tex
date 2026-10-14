@@ -1,1 +1,995 @@
 \chapter{Pipe Operation Set}\label{ch:pipe-operation-set}
+A pipe operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:pp-ops} lists the pipe operations that each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+The writing guest owns the format of the bytes of a pipe.
+The reading guest reads those bytes in the same format.
+The file operation set opens the files that the pipe operations read and write.
+Section~\ref{ch:file-system-operation-set} defines those operations.
+The socket operation set opens the sockets, as Section~\ref{ch:socket-operation-set} defines.
+
+A guest submits pipe operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all pipe operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+
+The eDMA processes each pipe operation as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+To order two operations on a single descriptor, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+
+Figure~\ref{fig:pp-ops} defines all pipe operations.
+
+\begin{spectable}{Pipe Operations}{|L{96bp}|L{96bp}|C{80bp}|L{88bp}|C{54.08bp}|}{\spechd{Operation} & \spechd{Descriptors Named} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on Pipes}\label{fig:pp-ops}}\tabularnewline\cline{1-5}
+
+Pipe Open & Zero Descriptors & Zero Transfers & Pipe Descriptor List &\ref{sec:pp-open}\tabularnewline\cline{1-5}
+
+Pipe Size & Pipe Descriptor & Zero Transfers & Pipe Capacity &\ref{sec:pp-size}\tabularnewline\cline{1-5}
+
+Pipe Size Limit & Zero Descriptors & Zero Transfers & Pipe Size Limit &\ref{sec:pp-size-limit}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on Descriptors}}\tabularnewline\cline{1-5}
+
+Pipe Close & File Descriptor & Zero Transfers & Status Alone &\ref{sec:pp-close}\tabularnewline\cline{1-5}
+
+Pipe Read & File Descriptor & Runtime to Guest & Bytes Read &\ref{sec:pp-read}\tabularnewline\cline{1-5}
+
+Pipe Write & File Descriptor & Guest to Runtime & Bytes Written &\ref{sec:pp-write}\tabularnewline\cline{1-5}
+
+Positional Read & File Descriptor & Runtime to Guest & Bytes Read &\ref{sec:pp-pread}\tabularnewline\cline{1-5}
+
+Positional Write & File Descriptor & Guest to Runtime & Bytes Written &\ref{sec:pp-pwrite}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on Two Descriptors}}\tabularnewline\cline{1-5}
+
+Splice & Source and Destination Descriptors & Zero Transfers & Bytes Moved &\ref{sec:pp-splice}\tabularnewline\cline{1-5}
+
+Pipe Copy & Source and Destination Descriptors & Zero Transfers & Bytes Copied &\ref{sec:pp-copy}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
+Guest to Runtime: the runtime reads a region of the guest memory.
+Runtime to Guest: the runtime writes a buffer of the guest.}
+\end{spectable}
+
+Each file descriptor of a guest names an open file, a socket, a pipe end, or a device of the node.
+Section~\ref{sec:ds-fd} describes the format of a file descriptor.
+The Pipe Read, Pipe Write, Positional Read, and Positional Write operations serve every descriptor of these kinds.
+The Pipe Close operation closes every descriptor of these kinds.
+
+The guest owns each descriptor that an operation of the guest opens.
+The guest closes each descriptor through the Pipe Close operation.
+A drop of an owned descriptor by the guest submits the Pipe Close operation.
+
+A pipe carries an ordered stream of bytes within the node, from a writing end to a reading end.
+The pipe holds the written bytes up to the capacity of the pipe.
+The reading end takes those bytes in the sequence of the writes.
+Section~\ref{sec:ds-pipe-list} defines the two ends of a pipe.
+A file holds bytes at offsets, and the positional operations name those offsets.
+A socket carries the bytes of a connection with a remote peer.
+A device serves reads and writes at the offsets of the registers or the memory of the device.
+
+Figure~\ref{fig:pp-errors} defines the error kinds common to each pipe operation.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{Pipe Operations – Common Error Kinds}\label{fig:pp-errors}
+
+14 & \textbf{Interrupted:} a signal interrupted the operation.
+The guest repeats the request.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} a File Descriptor argument holds the value minus 1.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the operation requires memory beyond the free memory of the node.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every eDMA kind serves every pipe operation with the same fields and the same completions.
+Figure~\ref{fig:pp-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – Pipe Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:pp-kinds}
+
+Pipe Open & The pipe call and the capacity call of the blocking kind. & A pipe call and a capacity call within the submission. & The calls of the blocking kind, within the work of the operation.{} \tabularnewline\cline{1-4}
+
+Pipe Size & The capacity query call of the blocking kind. & A capacity query call within the submission. & The call of the blocking kind, within the work of the operation.{} \tabularnewline\cline{1-4}
+
+Pipe Size Limit & The limit read of the blocking kind. & A read of the kernel setting, once for each thread. & The limit read of the blocking kind.{} \tabularnewline\cline{1-4}
+
+Pipe Close & A close entry of the kernel ring interface. & A close call within the submission. & The close call of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Pipe Read & Each step on a separate read entry of the kernel ring interface. & Each step on a read call, with a readiness wait after each call with zero bytes ready. & Read calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Pipe Write & Each step on a separate write entry of the kernel ring interface. & Each step on a write call, with a readiness wait after each call with zero room. & Write calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Positional Read & Each step on a separate read entry, at the offset of the step. & Each step on a positional read call, with a readiness wait after each call with zero bytes ready. & Positional read calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Positional Write & Each step on a separate write entry, at the offset of the step. & Each step on a positional write call, with a readiness wait after each call with zero room. & Positional write calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Splice & Each step on a separate splice entry of the kernel ring interface. & Each step on a splice call with the immediate return flag, with a pause after each call with zero bytes ready. & Splice calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Pipe Copy & Splice entries through an intermediate pipe. & Splice calls through an intermediate pipe. & The splice calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The blocking kind polls each pipe operation once within the submission.
+The Pipe Open, Pipe Size, Pipe Size Limit, and Pipe Close operations complete in that poll.
+The runtime answers such a submission with a zero work identifier.
+The return slot then holds the completion, as Figure~\ref{fig:ds-answer} defines.
+A transfer that waits after that poll runs on as a work of the local runtime.
+
+With the Direct Calls setting, the ring kind hands a part of the transfers to the blocking kind.
+Each transfer with the Partial Transfer bit at `1' takes that route.
+Section~\ref{sec:arch-settings} defines the Direct Calls setting.
+
+The blocking kind waits for the readiness of a descriptor in slices of 20 microseconds.
+A splice call with zero bytes ready waits for a pause of 20 microseconds as well.
+The other works of the thread run after each of those slices.
+Section~\ref{sec:arch-arbitration} describes the arbitration of the works of each thread.
+After each step with zero bytes ready, the ring kind submits another entry for the remaining bytes.
+
+Before the runtime serves a pipe operation, each Machine of the guest writes back the ranges of the operation.
+Figure~\ref{fig:off-ranges} defines those ranges, and Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+\section{Pipe Open operation}\label{sec:pp-open}
+The Pipe Open operation opens a pipe with a capacity in bytes.
+The completion of the operation carries a Pipe Descriptor List for the two ends of the pipe.
+Section~\ref{sec:ds-pipe-list} defines the Pipe Descriptor List.
+The guest owns both descriptors of the list.
+
+The runtime opens both ends with the kernel flag for closing at a program start.
+A process started by the runtime thus inherits zero pipe ends.
+Section~\ref{ch:process-operation-set} defines the processes of a guest.
+Both ends also carry the immediate return flag of the kernel.
+Each kernel call on such an end returns with the bytes ready at the call.
+Each eDMA kind serves each wait of a transfer, as Figure~\ref{fig:pp-kinds} shows.
+
+The Capacity argument selects the capacity of the pipe.
+A Capacity of 0 selects the pipe size limit of the node.
+Section~\ref{sec:pp-size-limit} defines the pipe size limit.
+For each Capacity above 0, the runtime raises the Capacity to the next power of two.
+The runtime then sets the capacity of the pipe to that count of bytes.
+The kernel of the node raises each capacity to a whole count of memory pages.
+
+The Pipe Open operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Open – Operation Arguments}\label{fig:pp-open-args}
+
+11:08 & \textbf{Capacity:} this field specifies the capacity of the pipe in bytes.
+The field holds a signed 32-bit number.
+The value 0 selects the pipe size limit of the node.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Pipe Open operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Open operation.
+The Value field holds the Pipe Descriptor List of the opened pipe, as Figure~\ref{fig:pp-open-value} defines.
+The value spans 8 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 12 bytes.
+
+\begin{specbytes}{Pipe Open – Completion Value}\label{fig:pp-open-value}
+
+03:00 & \textbf{Read Descriptor:} this field holds the file descriptor of the reading end.
+\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Write Descriptor:} this field holds the file descriptor of the writing end.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:pp-open-err} defines the error kinds specific to the Pipe Open operation.
+
+\begin{specvalues}{Pipe Open – Operation Specific Error Kinds}\label{fig:pp-open-err}
+
+15 & \textbf{Encoding Error:} the Capacity field holds a count above the pipe size limit of the node.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the kernel of the node set a capacity below the requested count.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other:} the runtime process holds the open file limit of the process.
+A node at the open file limit of the node gives the same error kind.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the pipes of the runtime user hold the pipe memory limit of the node.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Size operation}\label{sec:pp-size}
+The Pipe Size operation reads the capacity of a pipe.
+The Pipe Descriptor argument names either end of the pipe.
+The completion of the operation carries the capacity in bytes.
+A pipe from the Pipe Open operation holds a power of two as the capacity.
+The capacity bounds the bytes that the pipe holds before a write step waits for room.
+
+The Pipe Size operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Size – Operation Arguments}\label{fig:pp-size-args}
+
+11:08 & \textbf{Pipe Descriptor:} this field names an end of the pipe.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Pipe Size operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Size operation.
+The Value field holds the capacity of the pipe, as Figure~\ref{fig:pp-size-value} defines.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+
+\begin{specbits}{Pipe Size – Completion Value}\label{fig:pp-size-value}
+
+31:00 & \textbf{Pipe Capacity:} this field holds the capacity of the pipe in bytes.
+The field holds a signed 32-bit number.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pp-size-err} defines the error kinds specific to the Pipe Size operation.
+
+\begin{specvalues}{Pipe Size – Operation Specific Error Kinds}\label{fig:pp-size-err}
+
+25 & \textbf{Other:} the Pipe Descriptor field names an open file, a socket, or a device.
+A Pipe Descriptor of minus 1 gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Size Limit operation}\label{sec:pp-size-limit}
+The Pipe Size Limit operation reads the pipe size limit of the node.
+The pipe size limit names the largest capacity that the kernel of the node sets for a pipe of a user-mode process.
+The Pipe Open and Pipe Copy operations take the same limit.
+
+The runtime reads the limit once for each thread, from the kernel setting of the node.
+The thread keeps the first answer for each request of the thread after it.
+That answer holds the limit or an error.
+The kernel setting holds the limit as a decimal number in text.
+
+The operation reserves all operation specific fields.
+
+Upon completion of the Pipe Size Limit operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Size Limit operation.
+The Value field holds the pipe size limit of the node, as Figure~\ref{fig:pp-limit-value} defines.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+
+\begin{specbits}{Pipe Size Limit – Completion Value}\label{fig:pp-limit-value}
+
+31:00 & \textbf{Pipe Size Limit:} this field holds the pipe size limit of the node in bytes.
+The field holds a positive signed 32-bit number.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pp-limit-err} defines the error kinds specific to the Pipe Size Limit operation.
+
+\begin{specvalues}{Pipe Size Limit – Operation Specific Error Kinds}\label{fig:pp-limit-err}
+
+15 & \textbf{Encoding Error:} the kernel setting holds a text outside a positive decimal number.
+A text of 64 bytes or more gives the same error kind.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Entities:} the node holds zero kernel settings for the pipe size limit.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the runtime process holds zero read permissions on the kernel setting.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Close operation}\label{sec:pp-close}
+The Pipe Close operation closes a file descriptor of the guest.
+The descriptor names a pipe end, an open file, a socket, or a device.
+After each completion of the operation, the descriptor names zero open files.
+The kernel of the node then hands the descriptor value to the next open of the runtime process.
+A guest thus submits a single Pipe Close operation for each descriptor.
+That rule holds for each completion with the Interrupted kind as well.
+
+The close of the last writing end of a pipe marks the end of the stream for the reading end.
+After the close of the last reading end, each write to the pipe completes with the Pipe Closed kind.
+The close of a socket ends the connection of the socket.
+The close releases each lock that the descriptor holds, as Section~\ref{sec:fs-lock} describes.
+
+The Pipe Close operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Close – Operation Arguments}\label{fig:pp-close-args}
+
+11:08 & \textbf{File Descriptor:} this field names the descriptor to close.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Pipe Close operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Close operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:pp-close-err} defines the error kinds specific to the Pipe Close operation.
+
+\begin{specvalues}{Pipe Close – Operation Specific Error Kinds}\label{fig:pp-close-err}
+
+25 & \textbf{Other:} the File Descriptor field names zero open files.
+A write error of the device of a file, reported at the close, gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Read operation}\label{sec:pp-read}
+The Pipe Read operation reads bytes from a file descriptor into a buffer of the guest.
+The operation starts at the file position of the descriptor, and each step advances that position.
+Before the runtime writes the buffer, the runtime maps the buffer into the runtime address space.
+The operation runs as a sequence of steps.
+Each step takes the bytes that the descriptor holds, up to the count of bytes that remain.
+The Value field gives the count of bytes read.
+
+With the Partial Transfer bit at `0', the operation repeats the steps until the buffer holds Count bytes.
+A step that takes zero bytes ends the operation as well.
+Such a step marks the end of the file, or the close of every writing end of a pipe.
+With the Partial Transfer bit at `1', the operation completes after the first step with 1 byte or more.
+
+A Count of 0 completes the operation with zero steps and zero bytes read.
+After each step with zero bytes ready, the operation waits for the descriptor to hold bytes.
+A step on a descriptor of zero open files ends the operation as well.
+A descriptor opened for writes alone ends the operation likewise.
+The operation then completes with success.
+The Value field then gives the count of bytes of the steps before that step.
+
+The Pipe Read operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Read – Operation Arguments}\label{fig:pp-read-args}
+
+11:08 & \textbf{File Descriptor:} this field names the descriptor to read.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes read to the buffer.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Count:} this field specifies the count of bytes to read.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+
+35:32 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:pp-options} defines this field.
+\tabularnewline\cline{1-2}
+
+39:36 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:pp-options} defines each bit of the Transfer Options field.
+The Pipe Write, Positional Read, Positional Write, and Splice operations use the same field.
+
+\begin{specbits}{Pipe Read – Transfer Options}\label{fig:pp-options}
+
+31:01 & Reserved
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Partial Transfer:} the end condition of the transfer.
+If this bit holds `1', then the operation completes after the first step that moves 1 byte or more.
+If this bit holds `0', then the operation completes after Count bytes.
+A step that moves zero bytes completes the operation as well.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Before the runtime serves a Pipe Read operation, each Machine of the guest writes back the buffer.
+Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+Upon completion of the Pipe Read operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Read operation.
+The Value field holds the count of bytes read, as Figure~\ref{fig:pp-read-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Pipe Read – Completion Value}\label{fig:pp-read-value}
+
+63:00 & \textbf{Bytes Read:} this field holds the count of bytes the runtime writes into the buffer.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pp-read-err} defines the error kinds specific to the Pipe Read operation.
+
+\begin{specvalues}{Pipe Read – Operation Specific Error Kinds}\label{fig:pp-read-err}
+
+7 & \textbf{Connection Reset:} the descriptor names a socket, and the remote peer reset the connection.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the descriptor names a file opened with the Direct bit.
+The buffer, the Count, or the file position stands outside the alignment of the device.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Directory Named:} the descriptor names a directory.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Write operation}\label{sec:pp-write}
+The Pipe Write operation writes bytes from a buffer of the guest through a file descriptor.
+The operation starts at the file position of the descriptor, and each step advances that position.
+On a descriptor with the Append bit, each step places the bytes at the end of the file.
+Before the runtime reads the buffer, the runtime maps the buffer into the runtime address space.
+The operation runs as a sequence of steps.
+Each step hands the descriptor the bytes that the descriptor takes, up to the count of bytes that remain.
+The Value field gives the count of bytes written.
+
+The Partial Transfer bit selects the end condition of the operation, as Figure~\ref{fig:pp-options} defines.
+With the bit at `0', the operation repeats the steps until the descriptor takes Count bytes.
+A step that moves zero bytes ends the operation as well.
+With the bit at `1', the operation completes after the first step with 1 byte or more.
+
+A step to a pipe with zero reading ends completes the operation with the Pipe Closed kind.
+The runtime process receives zero signals for such a step.
+
+A Count of 0 completes the operation with zero steps and zero bytes.
+After each step with zero room, the operation waits for room in the descriptor.
+A step on a descriptor of zero open files ends the operation as well.
+A descriptor opened for reads alone ends the operation likewise.
+The operation then completes with success.
+The Value field then gives the count of bytes of the steps before that step.
+
+The Pipe Write operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Write – Operation Arguments}\label{fig:pp-write-args}
+
+15:08 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes of the buffer to the descriptor.
+\tabularnewline\cline{1-2}
+
+19:16 & \textbf{File Descriptor:} this field names the descriptor to write.
+\tabularnewline\cline{1-2}
+
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Count:} this field specifies the count of bytes to write.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+
+35:32 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:pp-options} defines this field.
+\tabularnewline\cline{1-2}
+
+39:36 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime serves a Pipe Write operation, each Machine of the guest writes back the buffer.
+The bytes of the guest thus reach the descriptor with every write of each Machine.
+
+Upon completion of the Pipe Write operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Write operation.
+The Value field holds the count of bytes written, as Figure~\ref{fig:pp-write-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Pipe Write – Completion Value}\label{fig:pp-write-value}
+
+63:00 & \textbf{Bytes Written:} this field holds the count of bytes the descriptor takes from the buffer.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pp-write-err} defines the error kinds specific to the Pipe Write operation.
+
+\begin{specvalues}{Pipe Write – Operation Specific Error Kinds}\label{fig:pp-write-err}
+
+4 & \textbf{Pipe Closed:} the descriptor names a pipe with zero reading ends.
+A socket with a closed receiving direction gives the same error kind.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Connection Reset:} the descriptor names a socket, and the remote peer reset the connection.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{File Too Large:} the operation reaches beyond the size limit of the file.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the operation exceeds the quota of the runtime user on the volume.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the volume of the file holds zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Positional Read operation}\label{sec:pp-pread}
+The Positional Read operation reads bytes at an offset of a file into a buffer of the guest.
+The Offset argument names the offset of the first byte.
+Each step reads at the Offset plus the count of bytes of the steps before that step.
+The operation keeps the file position of the descriptor in place.
+
+An Offset of minus 1 reads at the file position of the descriptor, and each step advances that position.
+A Positional Read operation with an Offset of minus 1 thus acts as a Pipe Read operation.
+A pipe and a socket hold zero offsets.
+On such a descriptor, an Offset of 0 or more completes the operation with the Sequential File kind.
+
+The steps, the Partial Transfer bit, and the end of the operation follow the Pipe Read operation.
+Section~\ref{sec:pp-read} defines those rules.
+The File Read procedure of the file operation set reads a whole file through this operation.
+Section~\ref{sec:fs-read} describes that procedure.
+
+The Positional Read operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Positional Read – Operation Arguments}\label{fig:pp-pread-args}
+
+11:08 & \textbf{File Descriptor:} this field names the descriptor to read.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Offset:} this field specifies the offset of the first byte to read.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the descriptor.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes read to the buffer.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Count:} this field specifies the count of bytes to read.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+
+43:40 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:pp-options} defines this field.
+\tabularnewline\cline{1-2}
+
+47:44 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime serves a Positional Read operation, each Machine of the guest writes back the buffer.
+
+Upon completion of the Positional Read operation, the runtime fills the return slot.
+The completion indicates the status for the Positional Read operation.
+The Value field holds the count of bytes read, as Figure~\ref{fig:pp-read-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+Figure~\ref{fig:pp-pread-err} defines the error kinds specific to the Positional Read operation.
+
+\begin{specvalues}{Positional Read – Operation Specific Error Kinds}\label{fig:pp-pread-err}
+
+17 & \textbf{Parameter Range Error:} the Offset field holds a value below minus 1, outside the defined offsets.
+For a file opened with the Direct bit, each offset outside the alignment of the device gives the same error kind.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Directory Named:} the descriptor names a directory.
+\tabularnewline\cline{1-2}
+
+24 & \textbf{Sequential File:} the descriptor names a pipe or a socket, and the Offset field holds 0 or more.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Positional Write operation}\label{sec:pp-pwrite}
+The Positional Write operation writes bytes from a buffer of the guest at an offset of a file.
+The Offset argument names the offset of the first byte.
+Each step writes at the Offset plus the count of bytes of the steps before that step.
+The operation keeps the file position of the descriptor in place.
+On a descriptor with the Append bit, each step places the bytes at the end of the file, at every Offset.
+
+An Offset of minus 1 writes at the file position of the descriptor, and each step advances that position.
+A Positional Write operation with an Offset of minus 1 thus acts as a Pipe Write operation.
+On a pipe or a socket, an Offset of 0 or more completes the operation with the Sequential File kind.
+
+The steps, the Partial Transfer bit, and the end of the operation follow the Pipe Write operation.
+Section~\ref{sec:pp-write} defines those rules.
+The File Write procedure of the file operation set writes into a file through this operation.
+Section~\ref{sec:fs-write} describes that procedure.
+
+The Positional Write operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Positional Write – Operation Arguments}\label{fig:pp-pwrite-args}
+
+15:08 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes of the buffer to the descriptor.
+\tabularnewline\cline{1-2}
+
+19:16 & \textbf{File Descriptor:} this field names the descriptor to write.
+\tabularnewline\cline{1-2}
+
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Offset:} this field specifies the offset of the first byte to write.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the descriptor.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Count:} this field specifies the count of bytes to write.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+
+43:40 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:pp-options} defines this field.
+\tabularnewline\cline{1-2}
+
+47:44 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime serves a Positional Write operation, each Machine of the guest writes back the buffer.
+
+Upon completion of the Positional Write operation, the runtime fills the return slot.
+The completion indicates the status for the Positional Write operation.
+The Value field holds the count of bytes written, as Figure~\ref{fig:pp-write-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+Figure~\ref{fig:pp-pwrite-err} defines the error kinds specific to the Positional Write operation.
+
+\begin{specvalues}{Positional Write – Operation Specific Error Kinds}\label{fig:pp-pwrite-err}
+
+12 & \textbf{File Too Large:} the operation reaches beyond the size limit of the file.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the Offset field holds a value below minus 1, outside the defined offsets.
+\tabularnewline\cline{1-2}
+
+24 & \textbf{Sequential File:} the descriptor names a pipe or a socket, and the Offset field holds 0 or more.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the operation exceeds the quota of the runtime user on the volume.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the volume of the file holds zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Splice operation}\label{sec:pp-splice}
+The Splice operation moves bytes from a source descriptor to a destination descriptor within the kernel of the node.
+The source or the destination names a pipe end.
+The bytes cross zero bytes of the linear memory of the guest.
+Each step asks the kernel to move the memory pages of the bytes with zero copies, where the kernel permits.
+Each step also marks more bytes after the step for the destination.
+
+The Source Offset argument names the offset of the first byte in the source.
+A Source Offset of minus 1 reads at the file position of the source descriptor.
+The Destination Offset argument names the offset in the destination likewise.
+A pipe end takes the offset minus 1 alone.
+An offset of 0 or more on a pipe end completes the operation with the Sequential File kind.
+
+The operation runs as a sequence of steps.
+Each step moves the bytes that the source holds, up to the count of bytes that remain.
+Each step advances each Offset of 0 or more by the count of bytes of the steps before that step.
+The Value field gives the count of bytes moved.
+
+With the Partial Transfer bit at `0', the operation repeats the steps until the destination takes Count bytes.
+A step that moves zero bytes ends the operation as well.
+Such a step marks the end of the source.
+With the Partial Transfer bit at `1', the operation completes after the first step with 1 byte or more.
+A Count of 0 completes the operation with zero steps and zero bytes moved.
+A step on a descriptor of zero open files ends the operation with success.
+
+The Splice operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Splice – Operation Arguments}\label{fig:pp-splice-args}
+
+11:08 & \textbf{Source Descriptor:} this field names the descriptor to read.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Source Offset:} this field specifies the offset of the first byte in the source.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the source descriptor.
+\tabularnewline\cline{1-2}
+
+27:24 & \textbf{Destination Descriptor:} this field names the descriptor to write.
+\tabularnewline\cline{1-2}
+
+31:28 & Reserved
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Destination Offset:} this field specifies the offset of the first byte in the destination.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the destination descriptor.
+\tabularnewline\cline{1-2}
+
+47:40 & \textbf{Count:} this field specifies the count of bytes to move.
+\tabularnewline\cline{1-2}
+
+51:48 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:pp-options} defines this field.
+\tabularnewline\cline{1-2}
+
+55:52 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Splice operation, the runtime fills the return slot.
+The completion indicates the status for the Splice operation.
+The Value field holds the count of bytes moved, as Figure~\ref{fig:pp-splice-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Splice – Completion Value}\label{fig:pp-splice-value}
+
+63:00 & \textbf{Bytes Moved:} this field holds the count of bytes the destination takes from the source.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pp-splice-err} defines the error kinds specific to the Splice operation.
+
+\begin{specvalues}{Splice – Operation Specific Error Kinds}\label{fig:pp-splice-err}
+
+4 & \textbf{Pipe Closed:} the destination names a pipe with zero reading ends.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the two descriptors name zero pipe ends.
+Two ends of a single pipe give the same error kind.
+A destination file opened with the Append bit gives the same error kind as well.
+\tabularnewline\cline{1-2}
+
+24 & \textbf{Sequential File:} an offset of 0 or more names a pipe end.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Copy operation}\label{sec:pp-copy}
+The Pipe Copy operation copies bytes from a source descriptor to a destination descriptor within the node.
+Each descriptor names an open file, a socket, or a pipe end.
+The runtime moves the bytes through an intermediate pipe of the runtime with Splice steps.
+The bytes thus cross zero bytes of the linear memory of the guest.
+
+Both offsets follow the rules of the Splice operation, as Section~\ref{sec:pp-splice} defines.
+Each Splice step advances each Offset of 0 or more by the bytes of the steps before that step on the same side.
+A Count of 0 completes the operation with zero bytes copied.
+
+For each Count above 0, the runtime takes these steps:
+
+\begin{steps}
+\item The runtime reads the pipe size limit of the node, as the Pipe Size Limit operation reads the limit.
+\item The runtime opens an intermediate pipe with that limit as the capacity, as the Pipe Open operation opens a pipe.
+\item The runtime repeats the two steps below until the destination takes Count bytes.
+\begin{steps}
+\item If the bytes read stay below Count, then the runtime splices source bytes into the intermediate pipe.
+Each such Splice step moves up to the capacity of the pipe, with the Partial Transfer bit at `1'.
+\item The runtime splices the bytes of the intermediate pipe into the destination.
+Each such Splice step moves up to the capacity of the pipe, with the Partial Transfer bit at `1'.
+\end{steps}
+\item The runtime closes the writing end and then the reading end of the intermediate pipe.
+\end{steps}
+
+A source step that moves zero bytes marks the end of the source.
+The operation then completes after the destination takes the bytes of the intermediate pipe.
+A destination step that moves zero bytes completes the operation as well.
+If a Splice step completes with an error, then the runtime closes the intermediate pipe and posts that error.
+If a close of the intermediate pipe completes with an error, then the runtime posts the error of that close.
+
+The runtime first reads the pipe size limit of the node.
+Next the runtime opens the intermediate pipe.
+The runtime then splices each chunk of the bytes through the intermediate pipe.
+Figure~\ref{fig:pp-copy-flow} shows a ladder diagram that describes the copy process of a Pipe Copy operation.
+
+\def\wdpipecopyflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {INTERMEDIATE PIPE OPEN};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Pipe Size Limit Read};
+    \node at (222.47, 35.85) {Pipe Size Limit};
+    \node at (222.47, 64.72) {Intermediate Pipe Open};
+    \node at (222.47, 85.10) {Pipe Descriptor List};
+    \node at (222.47, 145.86) {Source Splice};
+    \node at (222.47, 165.44) {Bytes in Pipe};
+    \node at (222.47, 213.66) {Destination Splice};
+    \node at (222.47, 233.96) {Bytes Moved};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Descriptors and};
+    \node at (45.89, 102.97) {capacity returned};
+    \node[anchor=base east, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (121.89, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {NODE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {For each chunk};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Pipe Copy Flow\label{fig:pp-copy-flow}}
+\wdpipecopyflow%
+\end{specdrawing}
+
+The Gateway command copies the file of a response to the connection of the request through this operation.
+Section~\ref{sec:gw-send} describes that use.
+The File Copy procedure of the file operation set copies a file through this operation as well.
+Section~\ref{sec:fs-copy} describes that procedure.
+
+The Pipe Copy operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Pipe Copy – Operation Arguments}\label{fig:pp-copy-args}
+
+11:08 & \textbf{Source Descriptor:} this field names the descriptor to read.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Source Offset:} this field specifies the offset of the first byte in the source.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the source descriptor.
+\tabularnewline\cline{1-2}
+
+27:24 & \textbf{Destination Descriptor:} this field names the descriptor to write.
+\tabularnewline\cline{1-2}
+
+31:28 & Reserved
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Destination Offset:} this field specifies the offset of the first byte in the destination.
+The field holds a signed 64-bit number.
+The value minus 1 selects the file position of the destination descriptor.
+\tabularnewline\cline{1-2}
+
+47:40 & \textbf{Count:} this field specifies the count of bytes to copy.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Pipe Copy operation, the runtime fills the return slot.
+The completion indicates the status for the Pipe Copy operation.
+The Value field holds the count of bytes copied, as Figure~\ref{fig:pp-copy-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Pipe Copy – Completion Value}\label{fig:pp-copy-value}
+
+63:00 & \textbf{Bytes Copied:} this field holds the count of bytes the destination takes from the intermediate pipe.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The operation completes with each error kind in Figure~\ref{fig:pp-open-err} and Figure~\ref{fig:pp-splice-err}.
+Figure~\ref{fig:pp-copy-err} defines the remaining error kinds specific to the Pipe Copy operation.
+
+\begin{specvalues}{Pipe Copy – Operation Specific Error Kinds}\label{fig:pp-copy-err}
+
+4 & \textbf{Pipe Closed:} the destination names a socket with a closed receiving direction.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Directory Named:} the source names a directory.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the volume of the destination file holds zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Pipe Atomic Operations}\label{sec:pp-atomic}
+This section defines the atomic operations of the pipe operation set.
+Section~\ref{sec:arch-atomic} assigns that definition to each operation set.
+
+The Pipe Atomic Write Unit indicates the size of each write step the kernel writes into a pipe as a single unit.
+The Pipe Atomic Write Unit holds 4,096 bytes.
+The bytes of the other writers of the pipe stay outside the unit.
+Each end from the Pipe Open operation carries the immediate return flag of the kernel.
+A write step of up to 4,096 bytes thus moves every byte of the step or zero bytes.
+After a step with zero bytes, the operation waits for room in the pipe.
+A Pipe Write operation of up to 4,096 bytes thus reaches the reading end as a single unit.
+
+A write step above 4,096 bytes moves the bytes in parts.
+The parts of the other writers of the pipe then mix with those parts.
+To keep each message intact, each writer of a shared pipe writes messages of up to 4,096 bytes.
+A pipe with a single writer keeps every message intact, at every message size.
+
+\section{Pipe Procedures}\label{sec:pp-procedures}
+This section describes the procedures a guest follows for fixed-size messages and whole buffers over a pipe.
+The procedures join operations of this operation set.
+Each guest carries these procedures, and a guest reaches each procedure through a single call.
+
+\subsection{Message Pipe Setup}\label{sec:pp-message-setup}
+This section describes the procedure for opening a pipe that carries messages of a fixed size.
+Each message holds a single value of the message format of the pipe.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest multiplies the message size by the count of messages of the pipe.
+\item The guest raises the product to the next power of two.
+\item If the result exceeds the largest signed 32-bit number, then the procedure ends with the Parameter Range Error kind.
+\item The guest submits a Pipe Open operation with the result as the Capacity argument.
+\item The reading end serves as the receiver of the messages, and the writing end serves as the sender.
+\end{steps}
+
+After these steps, the pipe holds up to the count of messages of the procedure.
+A drop of the receiver or of the sender by the guest submits the Pipe Close operation for that end.
+A guest sharing an end with a second work hands the descriptor value to that work as a borrowed descriptor.
+The drop of a borrowed descriptor submits zero Pipe Close operations.
+The runtime sends the messages of each worker thread of a thread pool through such a pipe.
+
+\subsection{Message Send}\label{sec:pp-message-send}
+This section describes the procedure for sending a message through the sender of a message pipe.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Pipe Write operation for the bytes of the message, with the Partial Transfer bit at `0'.
+The Count argument holds the message size.
+\item The guest takes the completion of the operation.
+\begin{steps}
+\item If the operation completes with success, then the receiver of the pipe owns the message.
+The guest releases the memory of the message with zero drops of the message.
+\item If the operation completes with an error, then the guest drops the message.
+The procedure then ends with that error.
+\end{steps}
+\end{steps}
+
+The message moves as the bytes of the value, and the receiver takes the value with every resource of the value.
+Section~\ref{sec:pp-atomic} defines the messages that reach the receiver as a single unit.
+
+\subsection{Message Receive}\label{sec:pp-message-receive}
+This section describes the procedure for receiving a message from the receiver of a message pipe.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Pipe Read operation into the memory of a single message, with the Partial Transfer bit at `0'.
+The Count argument holds the message size.
+\item The guest compares the Bytes Read field of the completion with the message size.
+\begin{steps}
+\item If the two counts match, then the guest takes the message.
+\item If the Bytes Read field holds 0, then the procedure ends with the Connection Reset kind.
+\item For each other count, the procedure ends with the Pipe Closed kind.
+\end{steps}
+\end{steps}
+
+A Bytes Read field of 0 marks the close of every sender of the pipe.
+The receiver then holds zero messages of the pipe.
+A Bytes Read field below the message size marks a sender that closed within a message.
+
+\subsection{Buffer Transfers}\label{sec:pp-buffer}
+This section describes the procedures for buffer reads and buffer writes of a guest.
+To read into a growing buffer, the guest takes these steps:
+
+\begin{steps}
+\item The guest reserves room for Count bytes after the bytes of the buffer.
+\item The guest submits a Pipe Read or Positional Read operation into that room.
+\item The guest extends the length of the buffer by the Bytes Read field of the completion.
+\end{steps}
+
+After these steps, the buffer holds the bytes from before the procedure, followed by the bytes read.
+If the operation completes with an error, then the buffer keeps the length from before the procedure.
+
+To write the bytes of the buffer, the guest takes these steps:
+
+\begin{steps}
+\item The guest takes the smaller count of the requested Count and the length of the buffer.
+\item The guest submits a Pipe Write or Positional Write operation with that count.
+\item The guest takes the Bytes Written field of the completion.
+\end{steps}
+
+A guest writing a part of a buffer names a Count below the length of the buffer.
+The runtime then hands the first Count bytes of the buffer to the descriptor alone.

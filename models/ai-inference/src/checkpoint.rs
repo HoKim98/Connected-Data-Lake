@@ -179,8 +179,8 @@ fn document(bytes: &[u8]) -> Result<&str, AssetError> {
 /// order.
 async fn shards(directory: &Path) -> Result<Vec<String>, AssetError> {
     let Ok(index) = open(directory, INDEX_FILE).await else {
-        // 원문 artifact.json:/model/pipelines/*/param_files/*/{format,path}.
-        // CPU: 공식 shard 경로를 읽는다. 가중치는 shard, RNGD 명령은 forward에서 정의한다.
+        // artifact.json /model/pipelines/*/param_files/*/{format,path}
+        // CPU: the shard paths of the official artifact.
         if let Some(artifact) = json(directory, "artifact.json").await {
             let mut names = Vec::new();
             for pipeline in artifact["model"]["pipelines"]

@@ -256,6 +256,14 @@ pub(crate) mod target {
     pub(crate) const TLS_IE: [u8; 12] = [
         0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x48, 0x03, 0x05,
     ];
+
+    /// Slots one thread-local index takes: the image whose thread-local
+    /// block it names and the offset inside that block, one word each.
+    pub(crate) const TLS_INDEX_SLOTS: usize = 2;
+
+    /// Bytes one line of a thread-local block holds, the widest alignment a
+    /// block stands at.
+    pub(crate) const TLS_LINE_BYTES: usize = 64;
 }
 
 pub(crate) mod walk {

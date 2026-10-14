@@ -1,2 +1,1165 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+The file store interface addresses the needs of guests that keep files on a node.
+The interface provides optimized command submission and completion paths.
+It includes support for parallel operation through 64 flushes and 32 publishes in flight.
+The interface also carries end-to-end object keys, a statistics row per command, and group commits.
+The interface has the following key attributes:
+
+\begin{itemize}
+\item Zero status calls.
+\item A flush per small write.
+\item Group commits.
+\item Directory locks.
+\item Statistics records.
+\item Shared objects.
+\end{itemize}
+
+The read path of a file makes zero file status calls.
+The write path of a small file spends a single flush.
+A group commit takes any count of files.
+Each table directory holds a lock, and commands take those locks in path order.
+The row of a small file holds all information to complete a read of that file.
+The interface offers a compact command set.
+The statistics record of the interface comes in batches of 256 rows.
+The interface supports two roots or more and gives an error kind for every command.
+Guests on PolyASM targets and processes of the node run the file store from the same source.
+The interface collects the objects outside every row and supports shared objects and root sharing.
+
+This specification defines a set of settings that configure the root of each instance.
+These settings have an access specific mechanism.
+A guest names the root once the guest opens the file store.
+A work reads the root from each request.
+A process of the node attaches a single root.
+Examples of capabilities in settings include the following:
+
+\begin{itemize}
+\item The root directory.
+\item The default root.
+\item The cache directory.
+\item The statistics record.
+\end{itemize}
+
+Two models define the communication of a caller with a root: the call model plus the message model.
+Every root requires the eDMA of the runtime to deliver each command and the data of that command.
+The eDMA forms an abstract protocol layer over the services of the kernel.
+Figure~\ref{fig:fs-to-models} shows a taxonomy of access models, along with examples.
+A caller reaches a root through the call model or through the message model.
+The message model has two subtypes: the work subtype and the store subtype.
+
+In the call model, the commands, the answers, and the data travel through the memory of the guest.
+A linked guest reaches the root through the call model.
+In the message model, requests and answers travel from a caller to a root in messages.
+A work on a pipe reaches the root through the message model.
+The two subtypes of the message model differ in the way data travels from a caller to a root.
+The work subtype carries the data in requests and answers alone.
+The store subtype carries the data in messages and in the memory of the process.
+This specification names both subtypes the message model where a description covers both subtypes.
+
+A root holds three areas: the table area, the object area, and the statistics area.
+Section~\ref{ch:architecture} describes the areas.
+A root lives in a directory of the node.
+The disks of the node keep the stored bytes of that directory.
+Instances expose the stored bytes to callers through a namespace of files.
+Each instance opens a single root.
+A process of the node attaches a single root for every store command of that process.
+
+\begin{specdrawing}{Taxonomy of Access Models\label{fig:fs-to-models}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,179.47);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k1) at (220.41,11.84) {File Store Access Models};
+
+\draw[spectree] (220.41,21.44) -- (220.41,55.29);
+
+\draw[spectree] (206.91,22.59) -- (62.54,57.41);
+
+\draw[spectree] (233.90,22.59) -- (383.05,52.91);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k2) at (59.31,70.06) {Call};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k3) at (220.41,67.96) {Message};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k4) at (384.17,67.96) {Message / Thread};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k5) at (59.31,81.36) {Commands/Answers \& Data};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k6) at (220.41,79.26) {Commands/Answers use Requests};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k7) at (384.17,79.26) {Commands/Answers use Messages};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k8) at (59.31,92.23) {use Guest Memory};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k9) at (220.41,90.11) {Data rides in Requests or Answers};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k10) at (384.17,90.11) {Data rides in};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k11) at (384.17,100.98) {Messages or Process Memory};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k12) at (59.31,149.40) {Example Caller};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k13) at (220.41,149.40) {Example Callers};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k14) at (384.17,149.40) {Example Callers};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.1bp}{11bp}\selectfont] (k15) at (59.31,162.06) {Linked Guest};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k16) at (220.41,160.70) {Works};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k17) at (220.41,172.93) {over Pipes};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k18) at (384.17,160.70) {Node Processes};
+
+\node[anchor=base, text=specsteel, font=\fontsize{10.44bp}{12.5bp}\selectfont] (k19) at (384.17,172.93) {(Gateway, Compiler, Offload)};
+
+\draw[spectree] (59.31,98.17) -- (59.31,136.55);
+
+\draw[spectree] (220.41,98.17) -- (220.41,136.55);
+
+\draw[spectree] (384.17,104.97) -- (384.17,136.55);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The root setting and the default root settings give the settings of an instance.
+Section~\ref{ch:data-structures} defines these settings.
+
+A file forms a set of bytes that a caller reaches by name, such as a Parquet table.
+A file has an associated name that a caller gives to reach that file.
+The bytes of a file live in the row of that file or in an object of the object area.
+
+Each file holds a row.
+The row names the object key and the size of the file.
+The row also names the creation instant and the modification instant of the file.
+A root supports two files or more.
+Callers create files through the write command and remove files through the delete command.
+The metadata command and the stat command give the row of a particular file.
+Section~\ref{ch:filesystem-command-set} defines these commands.
+
+The file store interface rests on a paired staging and publishing mechanism.
+An instance places the bytes of each write command into a staged file.
+A rename places each staged file under the published name of that file.
+
+The file store defines three types of commands.
+Figure~\ref{fig:fs-to-sets} shows these different command types.
+
+\begin{specdrawing}{Types of File Store Command Sets\label{fig:fs-to-sets}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,121.22);
+
+\filldraw[specset, fill=specdeepnavy] (58.24,1.69) rectangle (413.72,37.35);
+
+\filldraw[specset, fill=specmidblue] (57.55,38.47) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specmidblue] (156.75,38.47) rectangle (313.82,74.13);
+
+\filldraw[specset, fill=specmidblue] (314.51,38.47) rectangle (413.72,74.13);
+
+\filldraw[specset, fill=specpaleblue] (205.45,127.63) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specpaleblue] (207.46,74.13) rectangle (261.64,127.63);
+
+\filldraw[specset, fill=specpaleblue] (265.13,74.13) rectangle (313.82,127.63);
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s1) at (235.98,22.92) {File Store Command Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s2) at (107.15,52.71) {Work};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s3) at (107.15,67.03) {Command Set};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s4) at (235.29,52.71) {File};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s5) at (235.29,67.03) {Command Set};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s6) at (364.12,52.71) {Store};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s7) at (364.12,67.03) {Command Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s8) at (181.10,93.01) {Name};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s9) at (181.10,103.76) {Command};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s10) at (181.10,114.51) {Group};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s11) at (234.55,93.01) {Data};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s12) at (234.55,103.76) {Command};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s13) at (234.55,114.51) {Group};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s14) at (289.48,93.01) {Column};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s15) at (289.48,103.76) {Command};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s16) at (289.48,114.51) {Group};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The Work Command Set serves callers outside the guest.
+Examples include the put of a file, the read of a file, and the import of a node tree.
+Each work reads a single request from the standard input of that work.
+The work then writes a single answer to the standard output of that work.
+
+The File Command Set acts on the files of a root.
+This specification defines common file commands.
+Section~\ref{ch:filesystem-command-set} defines the File Command Set.
+The example command groups in Figure~\ref{fig:fs-to-sets} serve the names, the data, and the columns.
+The name commands list a directory and read the row of a file.
+The data commands read, write, rename, and delete files.
+The column commands find each column of a stored Parquet file and read the values of a column.
+
+The Store Command Set belongs to processes of the node.
+Store commands serve code outside the runtime, calling the file store from plain functions.
+Examples include the attachment of a root, the read of a file, and the streamed write of a file.
+The store handle runs each command on a thread of the handle, on a runtime of that thread.
+Callers within a runtime and callers outside a runtime wait for each answer the same way.
+
+\section{Call Model}\label{sec:fs-to-call}
+In the call model, the guest calls each command in the linear memory of that guest.
+Guest tasks run commands side by side, up to the width that the caller names.
+The count of commands in flight follows that width and the workload of the guest.
+For example, a guest with four tasks holds a staged set and an answer set for each task.
+The four tasks share zero staged files.
+Figure~\ref{fig:fs-to-pair} gives a graphical representation of the staging mechanism.
+That figure shows a 1:1 mapping of staged sets to answer sets.
+The two statistics batches of an instance also keep a 1:1 mapping.
+
+\begin{specdrawing}{Staged Set and Answer Set Example, 1:1 Mapping\label{fig:fs-to-pair}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,176.61);
+
+\filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81,0.97) rectangle (467.15,116.09);
+
+\node[anchor=base, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r1) at (233.98,16.34) {Guest};
+
+\fill[specpanelA] (8.61,25.33) rectangle (117.26,113.15);
+
+\fill[specpanelB] (122.64,25.33) rectangle (231.29,113.15);
+
+\fill[specpanelC] (236.67,25.33) rectangle (344.78,113.15);
+
+\fill[specpanelD] (350.16,25.33) rectangle (458.81,113.15);
+
+\node[specpanel, anchor=base, text=black] (r2) at (62.94,36.22) {Statistics Mgmt};
+
+\node[specpanel, anchor=base] (r3) at (176.97,36.22) {Task 0};
+
+\node[specpanel, anchor=base] (r4) at (290.73,36.22) {Task 1};
+
+\node[specpanel, anchor=base] (r5) at (404.49,36.22) {Task \textit{N}-1};
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (36.58,77.28) rectangle (45.72,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (83.91,77.28) rectangle (92.52,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (151.15,77.28) rectangle (159.75,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (196.87,77.28) rectangle (206.01,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (264.64,77.28) rectangle (273.24,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (310.36,77.28) rectangle (318.96,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (377.59,77.28) rectangle (386.74,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (424.39,77.28) rectangle (433.53,101.91);
+
+\draw[line width=1.07bp] (36.58,91.73) -- (45.72,91.73);
+
+\draw[line width=1.07bp] (151.15,91.73) -- (159.75,91.73);
+
+\draw[line width=1.07bp] (264.64,91.73) -- (273.24,91.73);
+
+\draw[line width=1.07bp] (377.59,91.73) -- (386.74,91.73);
+
+\draw[line width=1.07bp] (36.58,94.95) -- (45.72,94.95);
+
+\draw[line width=1.07bp] (151.15,94.95) -- (159.75,94.95);
+
+\draw[line width=1.07bp] (264.64,94.95) -- (273.24,94.95);
+
+\draw[line width=1.07bp] (377.59,94.95) -- (386.74,94.95);
+
+\draw[line width=1.07bp] (36.58,98.69) -- (45.72,98.69);
+
+\draw[line width=1.07bp] (151.15,98.69) -- (159.75,98.69);
+
+\draw[line width=1.07bp] (264.64,98.69) -- (273.24,98.69);
+
+\draw[line width=1.07bp] (377.59,98.69) -- (386.74,98.69);
+
+\draw[line width=1.07bp] (83.91,81.02) -- (92.52,81.02);
+
+\draw[line width=1.07bp] (196.87,81.02) -- (206.01,81.02);
+
+\draw[line width=1.07bp] (310.36,81.02) -- (318.96,81.02);
+
+\draw[line width=1.07bp] (424.39,81.02) -- (433.53,81.02);
+
+\draw[line width=1.07bp] (83.91,84.24) -- (92.52,84.24);
+
+\draw[line width=1.07bp] (196.87,84.24) -- (206.01,84.24);
+
+\draw[line width=1.07bp] (310.36,84.24) -- (318.96,84.24);
+
+\draw[line width=1.07bp] (424.39,84.24) -- (433.53,84.24);
+
+\draw[line width=1.07bp] (83.91,87.99) -- (92.52,87.99);
+
+\draw[line width=1.07bp] (196.87,87.99) -- (206.01,87.99);
+
+\draw[line width=1.07bp] (310.36,87.99) -- (318.96,87.99);
+
+\draw[line width=1.07bp] (424.39,87.99) -- (433.53,87.99);
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r6) at (41.15,55.41) {Statistics};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r7) at (88.22,55.41) {Statistics};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r8) at (155.45,55.41) {Staged};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r9) at (201.44,55.41) {Command};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r10) at (268.94,55.41) {Staged};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r11) at (314.66,55.41) {Command};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r12) at (382.17,55.41) {Staged};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r13) at (428.96,55.41) {Command};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r14) at (41.15,64.55) {Batch};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r15) at (88.22,64.55) {Batch};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r16) at (155.45,64.55) {Files};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r17) at (201.44,64.55) {Answers};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r18) at (268.94,64.55) {Files};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r19) at (314.66,64.55) {Answers};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r20) at (382.17,64.55) {Files};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r21) at (428.96,64.55) {Answers};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r22) at (41.15,74.21) {A};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r23) at (88.22,74.21) {B};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r24) at (155.45,74.21) {Set 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r25) at (201.44,74.21) {Set 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r26) at (268.94,74.21) {Set 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r27) at (314.66,74.21) {Set 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r28) at (382.17,74.21) {Set \textit{N}};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r29) at (428.96,74.21) {Set \textit{N}};
+
+\filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81,140.73) rectangle (467.15,176.60);
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r30) at (233.98,170.75) {Root};
+
+\draw[specsignal] (41.69,104.85) -- (41.69,140.73);
+
+\draw[specsignal] (155.18,104.85) -- (155.18,140.73);
+
+\draw[specsignal] (269.21,104.85) -- (269.21,140.73);
+
+\draw[specsignal] (383.24,104.85) -- (383.24,140.73);
+
+\draw[specsignal] (87.41,140.73) -- (87.41,104.85);
+
+\draw[specsignal] (201.44,140.73) -- (201.44,104.85);
+
+\draw[specsignal] (315.47,140.73) -- (315.47,104.85);
+
+\draw[specsignal] (428.96,140.73) -- (428.96,104.85);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A staged set forms the staged files of a single group commit of an instance.
+The instance draws a random token for each group commit.
+Each staged file takes a name from that token and an index.
+Objects and rows take separate index letters.
+The first 256 files take staged objects and staged rows from the instance.
+The group commit takes the locks and reads the standing rows side by side with that staging.
+A single barrier then flushes every staged file, with up to 64 flushes in flight.
+Each object then takes the published name of that object through a rename.
+Each row takes the published name of that row after the objects.
+
+Every staged row holds the row of a single file.
+The row of a small file carries the contents of that file.
+A small file holds up to 4,096 bytes.
+If a file holds over 4,096 bytes, then an object holds the bytes, and the row names that object.
+If a read spans over 1,048,576 bytes, then the instance reads that span in parts of that size.
+
+An answer set forms the answers that an instance posts for completed commands.
+The name of each file and the object key of the row identify each answer.
+In the call model, every task also posts statistics rows into the statistics batch of the instance.
+A single statistics batch takes the statistics rows of every task of the instance.
+The instance publishes a statistics batch as a statistics file at 256 rows or at the batch age.
+A published statistics batch returns cleared and serves as the spare batch of the next turn.
+The two batches let each statistics row land in room that the instance holds ready.
+
+\section{Message Model}\label{sec:fs-to-message}
+The message model of the works has the following differences from the call model:
+
+\begin{itemize}
+\item A request per work.
+\item Answers on standard output.
+\item A root per request.
+\item Encoded contents.
+\item Store handles.
+\end{itemize}
+
+Each work instance reads a single request and writes a single answer.
+The caller of a work reads the answer from the standard output of that work.
+Every work instance opens the root named in the request.
+At the end of the command, a work instance publishes the statistics rows of that instance.
+A request carries the contents of a write command as text or as encoded bytes.
+An answer holds the outcome of a command.
+A success field carries a completed command, and an error field carries the error kind.
+In the store subtype, the store handle runs each command on a thread of the handle.
+
+\subsection{Works and Pipes}\label{sec:fs-to-works}
+The message model follows the protocol layering in Figure~\ref{fig:fs-to-layering}.
+This specification defines core aspects of the architecture for every access model.
+The Work Command Set binds the services of the file store interface onto the works of the runtime.
+The kernel protocol and the storage physical layers in Figure~\ref{fig:fs-to-layering} belong to the node.
+The file store reaches those layers through the eDMA of the runtime alone.
+
+A work reads the request from a pipe and writes the answer to a pipe.
+The runtime runs each work as a guest on the PolyASM targets.
+The file store exports every work of the Work Command Set under a single work namespace.
+The gateway of the runtime serves the same works over web routes.
+Each work publishes the statistics rows of the instance before the answer.
+The kernel ring of the node, blocking calls, and runtime tasks serve the eDMA of each work.
+The caller names the eDMA kind, and the kernel ring serves each work by default.
+
+\begin{specdrawing}{File Store Message Layering\label{fig:fs-to-layering}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,381.43);
+
+\filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l1) at (289.81,32.64) {File Store Architecture, Table Rows,};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l2) at (289.81,45.40) {File \& Work Command Sets,};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l3) at (289.81,58.17) {Settings};
+
+\filldraw[specstack, fill=speclayerB] (412.74,124.37) rectangle (166.87,69.74);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l4) at (289.81,93.74) {Work Specific Requests,};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l5) at (289.81,106.51) {Text Answers and Encoded Contents};
+
+\filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l6) at (289.81,154.85) {Work Binding Services};
+
+\filldraw[specstack, fill=speclayerD] (412.74,233.65) rectangle (166.87,179.01);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l7) at (289.81,209.56) {wasm-direct eDMA};
+
+\filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l8) at (288.67,258.71) {Kernel Protocol};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l9) at (288.67,271.48) {(Kernel Ring, Blocking Calls, or Tasks)};
+
+\filldraw[specstack, fill=speclayerF] (411.60,370.60) rectangle (165.73,315.97);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l10) at (288.67,340.32) {Storage Physical};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l11) at (288.67,353.09) {(Drives, Arrays, and Network Mounts)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,15.10) -- (150.66,15.10);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l12) at (109.68,32.64) {File Store};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l13) at (109.68,45.40) {(Message};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l14) at (109.68,58.17) {Model)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,69.74) -- (150.66,69.74);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l15) at (109.68,121.10) {Work Binding};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l16) at (109.68,133.87) {Specification};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,179.01) -- (150.66,179.01);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l17) at (109.68,209.56) {wasm-direct eDMA};
+
+\draw[draw=speclayerrule, line width=0.57bp] (150.66,233.65) -- (68.70,233.65);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l18) at (109.68,305.67) {Node};
+
+\draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+
+\fill (279.54,303.76) circle[radius=1.8bp];
+
+\fill (288.66,303.76) circle[radius=1.8bp];
+
+\fill (297.78,303.76) circle[radius=1.8bp];
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Roots and Instances}\label{sec:fs-to-instances}
+A root presents a collection of instances, and callers reach files through those instances.
+Callers reach the instances through access paths.
+An access path forms a protocol interface from a caller to an instance.
+An access path spans a single pipe or more that together act as a single protocol interface.
+A gateway that serves two works or more over a single route counts as a single access path.
+
+A root holds a single access path or more.
+The root directory and the access path identify each instance.
+The access paths of a root support different access models.
+A gateway that runs works and store commands supports two access models on a single access path.
+A root binds each instance to the access path that opens that instance.
+Each instance keeps that access path for the life of the instance.
+
+An instance belongs to a single caller at a time.
+Two callers reach a single root through two instances on the same access path.
+Section~\ref{sec:fs-to-shared} describes the other aspects of root sharing.
+
+\subsection{Root Service}\label{sec:fs-to-root-service}
+The store subtype defines a root mechanism for the processes of a node.
+Each process finds the root of that process through that mechanism.
+The root service provides a process of the node with the following capabilities:
+
+\begin{itemize}
+\item Root attachment.
+\item The attached root.
+\item A default root.
+\item Object paths.
+\end{itemize}
+
+A process of the node attaches a single root for every caller of that process.
+A second attachment keeps the first root.
+The default root lives in the cache directory of the user.
+The root service also gives the path of each published object on the node.
+The process names the root through an implementation specific method.
+The command line of the gateway names the root of that gateway.
+A process that names zero roots attaches the default root in the cache directory of the user.
+The settings of the process name that cache directory.
+Every store command of the process then runs on the attached root.
+Callers of a single process share that root.
+Loaders of the node open each published object through the path of that object.
+
+\subsection{Requests and Data Transfer}\label{sec:fs-to-requests}
+A request forms the unit of information exchange of the work subtype.
+A message carries a request or an answer.
+A request holds the fields of a command.
+A request for a write command also holds the contents of the file.
+An answer holds the outcome of a command and the row, the contents, or the entries of that command.
+Data names any bytes that travel from a caller to a root, such as the contents of a file.
+Requests and pipe writes form separate units, and a single request spans a single pipe write or more.
+
+Requests travel from a caller to a work.
+The request names the root and the fields of the command.
+The size of a request follows the contents of that request.
+Figure~\ref{fig:fs-to-request} shows the format of a request.
+
+\begin{specdrawing}{Request Format\label{fig:fs-to-request}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (q1) at (97.68,44.73) {Root and Command Fields};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (q2) at (302.10,44.73) {Contents as Text or Encoded Bytes (if present)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q3) at (21.90,14.87) {Byte 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q4) at (136.63,13.89) {(\textit{F}-1)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q5) at (166.48,13.89) {\textit{F}};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q6) at (427.59,14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q7) at (238.04,89.12) {Request of Size \textit{N} Bytes};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Answers travel from a work to a caller.
+The answer holds the outcome of the command of a single request.
+The size of an answer follows the row, the contents, or the entries of that answer.
+Figure~\ref{fig:fs-to-answer} shows the format of an answer.
+
+\begin{specdrawing}{Answer Format\label{fig:fs-to-answer}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c1) at (97.68,44.73) {Outcome};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c2) at (302.10,44.73) {Row, Contents, or Entries (if present)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c3) at (21.90,14.87) {Byte 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c4) at (136.63,13.89) {(\textit{K}-1)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c5) at (166.48,13.89) {\textit{K}};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c6) at (427.59,14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c7) at (238.04,89.12) {Answer of Size \textit{N} Bytes};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The work subtype carries every byte of a write command within the request.
+The store subtype hands the contents of a write command to the store handle in process memory.
+A writer of the store handle streams a file to a staged object in parts of 1,048,576 bytes.
+That writer publishes the file at the end and answers the object key of that file.
+
+\subsection{Conditions and Locks}\label{sec:fs-to-conditions}
+The message model supports both directory locks and conditional writes.
+A caller names a condition key in a conditional write, a conditional delete, or both.
+A conditional write with zero condition keys requires a name outside the table.
+A conditional command runs once the row names the condition key.
+The answer of a conditional command names a busy resource once the row names another key.
+
+A mutating command holds the lock of the parent table directory.
+The lock spans the read of the standing row up to the last rename.
+A rename across two directories takes both locks in path order.
+A group commit locks every table directory of the rows of that group commit.
+The group commit takes those locks in path order.
+The conditional commands match the condition key under that lock.
+A lock releases with the close of the descriptor of that lock.
+
+Readers take zero locks.
+A read opens a single row for the object key.
+Each object keeps the bytes under the key of that object.
+A read thus answers a single moment of a file.
+
+\section{Storage Model}\label{sec:fs-to-storage}
+This section describes the entities of a root and the relations of those entities.
+
+\subsection{Storage Entities}\label{sec:fs-to-entities}
+The storage model includes the following entities:
+
+\begin{itemize}
+\item Roots.
+\item Areas.
+\item Table directories and buckets.
+\item Rows.
+\item Objects and shards.
+\item Statistics files.
+\end{itemize}
+
+The entities hold the following relations:
+
+\begin{itemize}
+\item Areas in a root.
+\item Table directories in the table area.
+\item Rows in buckets.
+\item Objects in shards.
+\end{itemize}
+
+Each area belongs to a single root.
+Every table directory belongs to the table area.
+A row belongs to a single bucket of a single table directory.
+An object belongs to a single shard of the object area.
+The statistics area holds every statistics file.
+
+A table directory mirrors a directory of the user namespace.
+The bucket of a name segment follows from the bytes of that segment.
+A table directory thus holds up to 32 bucket directories.
+An object holds the bytes of a larger file, and a row carries the bytes of a small file.
+A root stands on a storage device of the node.
+Polylogy holds that storage device in the availability of the node.
+Every control of that storage device runs through Polylogy alone.
+For clarity, the examples in this section show zero statistics files.
+
+Figure~\ref{fig:fs-to-carried} shows the hierarchical relationships of these entities within a basic root.
+That root has the following parts:
+
+\begin{itemize}
+\item A single table area.
+\item A single table directory.
+\item A single bucket.
+\item A row with carried contents.
+\end{itemize}
+
+\begin{specdrawing}{Basic Storage Hierarchy with Carried Contents\label{fig:fs-to-carried}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,247.20);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,246.58);
+
+\filldraw[specnest, fill=specdomain] (161.56,14.40) rectangle (309.76,223.59);
+
+\filldraw[specnest, fill=specgroup] (180.15,34.05) rectangle (291.30,200.60);
+
+\filldraw[specnest, fill=specset] (190.68,44.15) rectangle (280.77,182.21);
+
+\filldraw[specnest, fill=white] (198.74,62.25) rectangle (272.71,163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b1) at (235.72,115.61) {Row 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b2) at (235.72,175.59) {Bucket};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b3) at (235.72,194.01) {Table Directory};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b4) at (235.72,217.02) {Table Area};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (b5) at (235.72,239.12) {Root};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:fs-to-object} shows the hierarchical relationships in a basic root with an object.
+That root has the following parts:
+
+\begin{itemize}
+\item A single object area.
+\item A single shard.
+\item A single object.
+\end{itemize}
+
+The size of each write command directs the place of the bytes of a file.
+A small file keeps the bytes in the row, and a larger file keeps the bytes in an object.
+
+\begin{specdrawing}{Basic Storage Hierarchy with One Object\label{fig:fs-to-object}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,247.20);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,246.58);
+
+\filldraw[specnest, fill=specdomain] (161.56,14.40) rectangle (309.76,223.59);
+
+\filldraw[specnest, fill=specgroup] (180.15,34.05) rectangle (291.30,200.60);
+
+\filldraw[specnest, fill=white] (198.74,62.25) rectangle (272.71,163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (o1) at (235.72,115.61) {Object};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (o2) at (235.72,194.01) {Shard};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (o3) at (235.72,217.02) {Object Area};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (o4) at (235.72,239.12) {Root};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Write commands create the directories of a root on demand.
+Common changes to a root include file writes and file deletes.
+
+\subsection{Command Sets}\label{sec:fs-to-commands}
+File commands act on files, and each file holds a single row.
+For example, the data commands reach the bytes of a file as a whole or as a range.
+The column commands reach the bytes of a stored Parquet file as columns.
+A write command fixes the object key of the file.
+Each object keeps the bytes of that object for the lifetime of that object.
+
+An instance supports every command group.
+A caller sends commands to a file, and the instance reads those commands through the row of that file.
+Every command of a root posts a statistics row into the statistics area.
+Section~\ref{ch:work-command-set} defines the Work Command Set.
+Section~\ref{ch:store-command-set} defines the Store Command Set.
+
+\subsection{Root Examples}\label{sec:fs-to-examples}
+Figure~\ref{fig:fs-to-single} illustrates a basic root with a single instance of each storage entity.
+
+\begin{specdrawing}{Single-File Root\label{fig:fs-to-single}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+
+\filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specgroup] (291.30,248.90) rectangle (180.15,96.25);
+
+\filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+
+\filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+
+\draw[specnest] (235.73,74.18) -- (235.73,121.26);
+
+\filldraw[specnest, fill=specset] (209.72,0.62) rectangle (261.72,28.21);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g1) at (235.72,17.50) {Gateway};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g2) at (235.72,63.53) {Instance};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g3) at (235.72,169.61) {Row 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g4) at (235.72,223.89) {Bucket 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g5) at (235.72,242.31) {Table Directory 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g6) at (235.72,265.32) {Table Area};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (g7) at (235.72,287.42) {Root (Node Directory)};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item A gateway and a table area.
+\item An instance and a table directory.
+\item A bucket in that directory.
+\item A row in that bucket.
+\end{itemize}
+
+The root holds a single gateway and a single table area.
+The table area holds an instance and the table directories.
+A single table directory holds every row.
+That table directory places every row in a single bucket.
+That bucket holds a single row.
+
+Figure~\ref{fig:fs-to-two} shows a root with two rows.
+
+\begin{specdrawing}{Two-File Root\label{fig:fs-to-two}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (102.60,0.62) rectangle (368.85,294.88);
+
+\filldraw[specnest, fill=specdomain] (121.06,37.40) rectangle (350.26,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specset] (209.72,0.62) rectangle (261.72,28.21);
+
+\filldraw[specnest, fill=specgroup] (139.65,96.25) rectangle (331.80,248.90);
+
+\filldraw[specnest, fill=specset] (150.18,103.15) rectangle (321.27,230.51);
+
+\filldraw[specnest, fill=white] (158.24,121.25) rectangle (232.21,212.12);
+
+\filldraw[specnest, fill=white] (239.24,121.25) rectangle (313.21,212.12);
+
+\draw[specnest] (195.23,121.26) -- (195.23,96.25);
+
+\draw[specnest] (235.73,74.18) -- (235.73,96.25);
+
+\draw[specnest] (276.23,96.25) -- (276.23,121.26);
+
+\draw[specnest] (195.23,96.25) -- (276.23,96.25);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h1) at (235.72,17.50) {Gateway};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h2) at (235.72,63.53) {Instance};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h3) at (195.23,169.61) {Row 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h4) at (276.23,169.61) {Row 2};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h5) at (235.72,223.89) {Bucket 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h6) at (235.72,242.31) {Table Directory 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h7) at (235.72,265.32) {Table Area};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (h8) at (235.72,287.42) {Root (Node Directory)};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A root holds two table directories or more, two rows or more, and two gateways or more.
+Section~\ref{sec:fs-to-shared} describes roots with two instances or more.
+
+\section{Extended Capabilities Theory}\label{sec:fs-to-extended}
+This section describes the capabilities of a root with two files or more and two instances or more.
+
+\subsection{Shared Objects and Root Sharing}\label{sec:fs-to-shared}
+This section gives an outline of shared objects and root sharing.
+A shared object holds the bytes of two files or more under a single object key.
+Root sharing names the access of two instances or more to a single root.
+Root sharing requires a root with two instances or more.
+A root with shared objects also shows heterogeneous access behavior.
+Section~\ref{sec:fs-to-hetero} describes that behavior.
+Concurrent writes of two instances to a shared file take a conditional write on the object key.
+
+Figure~\ref{fig:fs-to-one-instance} shows a root with a single instance behind a single gateway.
+An instance reaches two objects or more.
+The instance in Figure~\ref{fig:fs-to-one-instance} reaches two objects.
+Each object has an associated name.
+The instance reaches a specific object through that name.
+The name stays distinct from the object itself.
+A caller and an instance name a particular file in a command through that name.
+Both objects belong to that single instance.
+This configuration holds every object on that instance.
+In this example, the instance reaches Object X through Name 1 and Object Y through Name 2.
+
+\begin{specdrawing}{Instance with Two Files\label{fig:fs-to-one-instance}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,152.00);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79,49.70) rectangle (278.47,94.54);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70,36.25) rectangle (285.30,151.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79,94.54) rectangle (233.63,110.24);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (233.63,94.54) rectangle (278.47,110.24);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (m1) at (233.63,69.70) {Instance 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (m2) at (233.63,80.51) {File Store Instance};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (188.79,110.24) rectangle (233.63,141.63);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m3) at (233.63,9.55) {Gateway};
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,110.24) rectangle (278.47,141.63);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m4) at (211.21,105.18) {Name 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m5) at (256.05,105.18) {Name 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m6) at (211.21,124.03) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m7) at (256.05,124.03) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m8) at (211.21,133.60) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m9) at (256.05,133.60) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:fs-to-two-instances} shows a root with a single gateway and two instances.
+Instance 0 serves a work, and Instance 1 serves a second work.
+Each instance reaches a private object and the shared Object Y through a name of that instance.
+Every row that names a shared object carries the same object key.
+In this example, both instances reach shared Object Y through Name 2.
+
+\begin{specdrawing}{Root with Two Instances and One Gateway\label{fig:fs-to-two-instances}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w1) at (233.63,9.55) {Gateway};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w2) at (182.06,78.67) {Instance 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w3) at (182.06,89.48) {Work Instance};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w4) at (282.95,78.67) {Instance 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w5) at (282.95,89.48) {Work Instance};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w6) at (159.64,114.15) {Name 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w7) at (204.48,114.15) {Name 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w8) at (260.53,114.15) {Name 3};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w9) at (305.37,114.15) {Name 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w10) at (159.64,133.00) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w11) at (260.53,133.00) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w12) at (159.64,142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w13) at (260.53,142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w14) at (256.05,184.72) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w15) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Each file holds a single row, and each object holds a single object key.
+Every instance with access to a shared file answers the same row for that file.
+The object key of an object follows from the bytes of that object.
+Equal keys thus mark two files with the same bytes.
+
+Instances of a shared root operate on that root concurrently.
+Each command of an instance publishes the result through a rename.
+A read opens a single row, and a read thus answers a single moment of a file.
+If two instances order their writes to a shared file, then each instance names a condition key.
+
+Figure~\ref{fig:fs-to-two-gateways} illustrates a root with two gateways, each with an instance.
+Each gateway in this example stands apart and runs the instance of that gateway.
+A restart of a gateway reaches the instance of that gateway alone.
+The other instance keeps the shared object, along with the commands of that instance on that object.
+The functional behavior of this example matches Figure~\ref{fig:fs-to-two-instances} in other respects.
+
+\begin{specdrawing}{Root with Two Instances and Two Gateways\label{fig:fs-to-two-gateways}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (182.06,13.83) -- (182.06,58.67);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (282.95,13.83) -- (282.95,58.67);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n1) at (182.06,9.55) {Gateway \textit{x}};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n2) at (282.95,9.55) {Gateway \textit{y}};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n3) at (182.06,78.67) {Instance 0};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n4) at (182.06,89.48) {Work Instance};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n5) at (282.95,78.67) {Instance 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n6) at (282.95,89.48) {Store Instance};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n7) at (159.64,114.15) {Name 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n8) at (204.48,114.15) {Name 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n9) at (260.53,114.15) {Name 3};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n10) at (305.37,114.15) {Name 2};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n11) at (159.64,133.00) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n12) at (260.53,133.00) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n13) at (159.64,142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n14) at (260.53,142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n15) at (256.05,184.72) {Object};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n16) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The two gateways in Figure~\ref{fig:fs-to-two-gateways} run on a single node and open the same root.
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a root holds two gateways or more with two instances or more behind each gateway.
+
+\subsection{Heterogeneous Access Behavior}\label{sec:fs-to-hetero}
+A root shows heterogeneous access behavior where the access cost of a file varies by the following:
+
+\begin{itemize}
+\item The size of the file.
+\item The access model of the caller.
+\item The Machine that serves a marked function.
+\end{itemize}
+
+A row carries the bytes of a small file, and a read of that file reads the row alone.
+A larger file takes a read of the row and a read of the object.
+The call model reaches the root through the eDMA of the guest.
+The message model adds the request and the answer of each command.
+The key of an object runs through a marked function.
+A Runtime admitting that function serves the call on the processor of the node.
+Every other Runtime runs the guest body of that function, and both paths give the same key.
+
+Roots with heterogeneous access behavior report every command in the statistics area.
+Section~\ref{ch:extended-capabilities} describes that report.
+Every storage access of a guest goes through the file store.
+The statistics rows of a root name the usage pattern of each file.
+The acceleration of a root follows the usage pattern of that root.
+The dynamic routing of the file store sends each command along the path of lowest cost.
+The Placement role of Polytime reads the availability of Polylogy and chooses the Machine for each record.
+The same guest source runs on every Machine with zero changes to the guest.

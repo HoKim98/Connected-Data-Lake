@@ -1,1 +1,352 @@
 \chapter{Clock Operation Set}\label{ch:clock-operation-set}
+A clock operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:ck-ops} lists the clock operations that each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+The clock operation set covers the clock of the node and the random source of the node.
+The clock of the node gives the timestamp of each instant, as Section~\ref{sec:ds-timestamp} defines.
+The random source of the node gives bytes for the keys and the names of a guest.
+The time operation set covers the waits of a guest, as Section~\ref{ch:time-operation-set} defines.
+
+A guest submits clock operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all clock operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+
+The eDMA processes each clock operation as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+To order two operations, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+
+Figure~\ref{fig:ck-ops} defines all clock operations.
+
+\begin{spectable}{Clock Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on the Random Source}\label{fig:ck-ops}}\tabularnewline\cline{1-5}
+
+Random Fill & Runtime to Guest & Status Alone & Bytes of the random source in a guest buffer. &\ref{sec:ck-random}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on the Clock}}\tabularnewline\cline{1-5}
+
+Wall Clock Read & Zero Transfers & Timestamp & The timestamp of the clock of the node. &\ref{sec:ck-wall}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
+Runtime to Guest: the runtime writes a buffer of the guest.}
+\end{spectable}
+
+Each clock operation carries the Force Blocking option, as Figure~\ref{fig:ds-options} defines.
+The runtime blocks the submission of a clock operation until the operation completes.
+The runtime then fills the return slot and answers the submission with a zero work identifier.
+The guest thus finds the completion in the return slot upon the answer to the submission.
+Section~\ref{sec:ds-ready-mark} describes the Ready Mark of that completion.
+
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+The runtime maps the error code of each kernel call to an error kind, as Section~\ref{sec:ds-status} describes.
+
+Every eDMA kind serves every clock operation with the same fields and the same completions.
+Figure~\ref{fig:ck-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – Clock Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:ck-kinds}
+
+Random Fill & The random calls of the blocking kind, within the submission. & Random calls in steps of up to 256 bytes, within the submission. & The random calls of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+Wall Clock Read & The clock call of the blocking kind, within the submission. & A single clock call within the submission. & The clock call of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The runtime hands each clock operation of the ring kind to the calls of the blocking kind.
+The task kind takes the same route.
+Each clock operation thus reaches the node through the same calls for every eDMA kind.
+The submitting work holds the thread of the work for the span of those calls.
+The other works of the thread run after the completion of the clock operation.
+Section~\ref{sec:arch-arbitration} describes the arbitration of the works of each thread.
+
+Before the runtime serves a clock operation, each Machine of the guest writes back the ranges of the operation.
+Figure~\ref{fig:off-ranges} defines those ranges, and Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+\section{Random Fill operation}\label{sec:ck-random}
+The Random Fill operation fills a buffer of the guest with bytes from the random source of the node.
+Before the runtime writes the buffer, the runtime maps the buffer into the runtime address space.
+The operation runs as a sequence of steps.
+Each step reads up to 256 bytes from the random source, up to the count of bytes that remain.
+The runtime writes the bytes of each step into the buffer, after the bytes of the steps before that step.
+The operation completes after the buffer holds Length bytes from the random source.
+
+The runtime reads the random source of the kernel of the node.
+On a Linux target, each step reads the source through the random call of the kernel.
+On the other targets of the build, each step reads the source through the entropy call of the kernel.
+Each call waits for the seeding of the source by the kernel.
+The kernel seeds the source once for each start of the node.
+
+If a signal interrupts a step, then the runtime repeats the step for the same part of the buffer.
+A step that reads zero bytes ends the operation with an error.
+A step that reports a count beyond the requested count ends the operation with an error as well.
+Figure~\ref{fig:ck-random-err} defines the error kinds of both steps.
+After an error, the bytes of the buffer hold values specific to the implementation.
+A Length of 0 completes the operation with zero steps and zero mapped bytes.
+
+The Random Fill operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Random Fill – Operation Arguments}\label{fig:ck-random-args}
+
+15:08 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes of the random source to the buffer.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Length:} this field specifies the count of bytes to fill.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+For a buffer of 600 bytes, the runtime takes three steps of 256, 256, and 88 bytes.
+A signal interrupts the third step in this example, and the runtime repeats that step.
+Figure~\ref{fig:ck-random-flow} shows a ladder diagram that describes the steps of that Random Fill operation.
+
+\def\wdrandomfillflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {512 BYTES FILLED};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Random Call, 256 Bytes};
+    \node at (222.47, 35.85) {256 Bytes};
+    \node at (222.47, 64.72) {Random Call, 256 Bytes};
+    \node at (222.47, 85.10) {256 Bytes};
+    \node at (222.47, 145.86) {Random Call, 88 Bytes};
+    \node at (222.47, 165.44) {Interrupted};
+    \node at (222.47, 213.66) {Random Call, 88 Bytes};
+    \node at (222.47, 233.96) {88 Bytes};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Buffer offset};
+    \node at (45.89, 102.97) {advanced to 512};
+    \node[anchor=base east, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (121.89, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {NODE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {Step repeated};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Random Fill Flow\label{fig:ck-random-flow}}
+\wdrandomfillflow%
+\end{specdrawing}
+
+Before the runtime serves a Random Fill operation, each Machine of the guest writes back the buffer.
+Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+Upon completion of the Random Fill operation, the runtime fills the return slot.
+The completion indicates the status for the Random Fill operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:ck-random-err} defines the error kinds specific to the Random Fill operation.
+
+\begin{specvalues}{Random Fill – Operation Specific Error Kinds}\label{fig:ck-random-err}
+
+15 & \textbf{Encoding Error:} a step of the random source reports a count beyond the requested count.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the Length field holds a count beyond the address width of the runtime.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} a step of the random source reads zero bytes.
+\tabularnewline\cline{1-2}
+
+36 & \textbf{Platform Limit:} the target of the build holds zero random calls of the kernel.
+The kernel of the node gives the same error kind for a kernel with zero random calls.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Wall Clock Read operation}\label{sec:ck-wall}
+The Wall Clock Read operation reads the timestamp of the clock of the node.
+The kernel of the node advances that clock with the passage of time.
+The completion reports the timestamp of the clock at the processing of the operation.
+The operation reads the wall clock of the kernel through a single clock call.
+
+The node sets the clock of the node, such as through a time synchronization service of the node.
+A change of the clock by the node raises or lowers the timestamp.
+A second Wall Clock Read operation thus reports a lower timestamp after such a change.
+The accuracy of a timestamp follows the clock source of the node.
+To measure an interval, a guest takes two timestamps of the clock with zero changes of the clock in the interval.
+
+The epoch of the clock of the node stands at the first instant of 1970 in Coordinated Universal Time.
+A clock before the epoch gives a Seconds field below zero.
+The Nanoseconds field then holds the fraction after that second, from 0 to 999,999,999.
+
+The operation reserves all operation specific fields.
+
+Upon completion of the Wall Clock Read operation, the runtime fills the return slot.
+The completion indicates the status for the Wall Clock Read operation.
+The Value field holds the timestamp of the clock, as Figure~\ref{fig:ck-wall-value} defines.
+The value spans 16 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 24 bytes.
+Figure~\ref{fig:ck-wall-layout} describes the layout of that return slot.
+
+\def\wdclockslotlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 77.14);
+  \fill[specyellow] (15.86, 10.66) rectangle (51.14, 20.96);
+  \fill[specyellow] (15.86, 21.68) rectangle (51.14, 31.98);
+  \fill[specyellow] (15.86, 32.70) rectangle (51.14, 43.00);
+  \fill[specyellow] (15.86, 43.72) rectangle (51.14, 54.02);
+  \fill[specyellow] (15.86, 54.74) rectangle (51.14, 65.04);
+  \fill[specyellow] (15.86, 65.76) rectangle (51.14, 76.06);
+  \fill[specshade] (51.86, 10.66) rectangle (226.47, 20.96);
+  \fill[specshade] (51.86, 21.68) rectangle (452.11, 31.98);
+  \fill[specshade] (51.86, 65.76) rectangle (452.11, 76.06);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (452.47, 10.30);
+  \draw[line width=0.72bp] (15.50, 21.32) -- (452.47, 21.32);
+  \draw[line width=0.72bp] (15.50, 32.34) -- (452.47, 32.34);
+  \draw[line width=0.72bp] (15.50, 43.36) -- (452.47, 43.36);
+  \draw[line width=0.72bp] (15.50, 54.38) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (15.50, 65.40) -- (452.47, 65.40);
+  \draw[line width=0.72bp] (15.50, 76.42) -- (452.47, 76.42);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 76.42);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 76.42);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 76.42);
+  \draw[line width=0.72bp] (137.92, -0.36) -- (137.92, 10.30);
+  \draw[line width=0.72bp] (209.91, -0.36) -- (209.91, 10.30);
+  \draw[line width=0.72bp] (226.83, -0.36) -- (226.83, 21.32);
+  \draw[line width=0.72bp] (313.25, -0.36) -- (313.25, 10.30);
+  \draw[line width=0.72bp] (339.65, 10.30) -- (339.65, 21.32);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (94.71, 8.40) {31};
+    \node at (179.92, 8.40) {23};
+    \node at (270.04, 8.40) {15};
+    \node at (364.80, 8.40) {7};
+    \node at (400.84, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+    \node at (33.50, 63.50) {DW4};
+    \node at (33.50, 74.52) {DW5};
+  \end{scope}
+  \node at (139.17, 19.42) {Reserved};
+  \node at (283.24, 19.42) {Error Kind};
+  \node at (396.06, 19.42) {Ready Mark};
+  \node at (251.99, 30.44) {Reserved};
+  \node at (251.99, 41.46) {Seconds Bits 31:00};
+  \node at (251.99, 52.48) {Seconds Bits 63:32};
+  \node at (251.99, 63.50) {Nanoseconds};
+  \node at (251.99, 74.52) {Reserved};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Wall Clock Read – Return Slot Layout\label{fig:ck-wall-layout}}
+\wdclockslotlayout%
+\end{specdrawing}
+
+\begin{specbytes}{Wall Clock Read – Completion Value}\label{fig:ck-wall-value}
+
+07:00 & \textbf{Seconds:} this field holds the whole seconds from the epoch of the clock of the node.
+The field holds a signed 64-bit number.
+\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Nanoseconds:} this field holds the fraction of a second in nanoseconds.
+The field holds a signed 32-bit number from 0 to 999,999,999.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The bytes of the Value field start at byte 8 of the return slot, as Figure~\ref{fig:ck-wall-layout} shows.
+Section~\ref{sec:ds-timestamp} defines the same format for each timestamp of the interface.
+Figure~\ref{fig:ck-wall-err} defines the error kinds specific to the Wall Clock Read operation.
+
+\begin{specvalues}{Wall Clock Read – Operation Specific Error Kinds}\label{fig:ck-wall-err}
+
+17 & \textbf{Parameter Range Error:} the kernel of the node holds zero system clocks for the clock call.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Clock Atomic Operations}\label{sec:ck-atomic}
+This section defines the atomic operations of the clock operation set.
+Section~\ref{sec:arch-atomic} assigns that definition to each operation set.
+
+The Wall Clock Read operation reads both fields of the timestamp through a single clock call.
+Both fields of each completion thus name a single instant of the clock of the node.
+
+Each Random Fill step of up to 256 bytes takes the bytes of a single call to the random source.
+After the seeding of the source, the kernel of the node fills each such call with every requested byte.
+A step of up to 256 bytes thus moves every byte of the step as a single unit.
+A Random Fill operation of 257 bytes or more moves the bytes in steps.
+Each of those steps forms a separate unit, beside the steps of other works of the node.
+
+\section{Clock Procedures}\label{sec:ck-procedures}
+This section describes the procedures a guest follows for random bytes and for timestamps.
+The procedures join operations of this operation set.
+Each guest carries these procedures, and a guest reaches each procedure through a single call.
+
+\subsection{Random Buffer Fill}\label{sec:ck-buffer-fill}
+This section describes the procedure for filling a buffer of the guest with random bytes.
+The guest takes these steps:
+
+\begin{steps}
+\item If the buffer spans zero bytes, then the procedure completes with success and with zero operations.
+\item The guest submits a Random Fill operation with the address and the length of the buffer.
+\item The guest takes the completion of the operation.
+\begin{steps}
+\item If the operation completes with success, then the buffer holds bytes of the random source over the whole length.
+\item If the operation completes with an error, then the procedure ends with that error.
+\end{steps}
+\end{steps}
+
+A guest naming a time-ordered identifier joins this procedure with the Timestamp Read procedure.
+The guest then places the bytes of the timestamp before the random bytes of the identifier.
+
+\subsection{Timestamp Read}\label{sec:ck-timestamp-read}
+This section describes the procedure for reading the timestamp of the clock of the node.
+The procedure gives a timestamp of the guest.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Wall Clock Read operation.
+\item An error of the operation ends the procedure with that error.
+\item The guest builds a timestamp of the guest from both fields of the Value field.
+\begin{steps}
+\item A value within the range of Figure~\ref{fig:ck-range} gives the instant of the completion.
+\item Each other value ends the procedure with the Parameter Range Error kind.
+\end{steps}
+\end{steps}
+
+Figure~\ref{fig:ck-range} defines the range of the timestamps of the guest.
+The range holds every instant from the lowest instant to the highest instant of the figure.
+The Nanoseconds field of the kernel holds a value from 0 to 999,999,999.
+The range of the Seconds field thus selects the instants of the procedure.
+
+\begin{spectable}{Timestamp Read – Guest Timestamp Range}{|L{100bp}|C{140bp}|D{185.68bp}|}{\spechd{Bound} & \spechd{Seconds} & \spechd{Description}}\label{fig:ck-range}
+
+Lowest instant & minus 377,705,023,201 & The first second of the range with each value of the Nanoseconds field.\tabularnewline\cline{1-3}
+
+Highest instant & 253,402,207,200 & The last second of the range with each value of the Nanoseconds field.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The timestamp of the guest gives the instant in seconds, in milliseconds, in microseconds, and in nanoseconds.
+A guest with a count of milliseconds takes the whole milliseconds of the instant.
+A guest takes an interval as the difference of the timestamp at the end and the timestamp at the start.
+The interval holds the changes of the clock by the node within the interval, as Section~\ref{sec:ck-wall} describes.

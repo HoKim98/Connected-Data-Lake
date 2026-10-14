@@ -1,10 +1,14 @@
-//! 원문 별칭: COMPLETIONS=furiosa_llm/server/serving_completions.py,
-//! PARAMS=furiosa_llm/sampling_params.py, BACKEND=furiosa/models/core/attention/backends/llm.py.
-//! SDK 2026.3.0의 NPU 패치본을 사용한다. NATIVE3는 같은 SDK의
-//! furiosa/llm_native.cpython-312-x86_64-linux-gnu.so 가상주소다.
-//! Python이 공개한 정책과 Rust 저장공간·상태 어댑터를 구분한다.
-//! NPU 채택은 해당 실행의 stage·bucket에 따른다. 명령 기능·전체 출력·성능은 각각 판정한다.
-//! 공식 host sampler의 CPU 명령은 RNGD 텐서 명령과 구분한다.
+//! Source coordinates of the line notes: the furiosa-llm 2026.3.0 serving
+//! code the generation follows.
+//! COMPLETIONS = furiosa_llm/server/serving_completions.py.
+//! PARAMS = furiosa_llm/sampling_params.py.
+//! LOGITS = furiosa/models/core/layers/logits_processor.py.
+//! Q2 = furiosa/models/language/architecture/qwen2.py.
+//!
+//! The second line of each note names where the call runs: `CPU` is the
+//! host, which selects every token as the official host sampler does, and
+//! `RNGD` names the model call whose stage the card runs (the notes of each
+//! model's `model.rs`).
 
 //! The generation loop: one prefill over the prompt, then one decode step per
 //! token, the selection of each token under the template's grammar (greedy,
@@ -68,51 +72,52 @@ pub struct Generation<'a, M: Model, G> {
 
 /// The last row of `logits` as `[vocab]`.
 fn last_row(logits: Tensor) -> Option<Tensor> {
-    // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-    // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+    // LOGITS:106 logits[..., : self.org_vocab_size]  (the vocabulary)
+    // CPU: the last extent.
     let width = *logits.sizes().last()?;
-    // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-    // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+    // Q2:600 model_output[:, -1:, :]  (the rows of the logits)
+    // CPU: the product of the extents.
     let rows = logits.sizes().iter().product::<usize>() / width;
     if rows == 1 {
-        // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-        // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+        // Q2:600 the logits of the last position
+        // CPU: view metadata.
         return Some(logits.reshaped(&[width]));
     }
-    // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-    // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+    // Q2:600 the logits of the last position
+    // CPU: allocation of the row.
     let mut row = Tensor::empty(code::BF16, &[width]);
-    // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-    // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+    // Q2:600 the logits of the last position
+    // CPU: one copy row of the host.
     op::copy(
-        // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-        // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+        // Q2:600 the logits row  (the output)
+        // CPU: the output view.
         row.out(),
-        // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-        // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+        // Q2:600 logits  ([rows, vocab])
+        // CPU: view metadata.
         logits
             .view()
             .view(&[rows, width])
-            // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-            // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+            // Q2:600 the last row
+            // CPU: view metadata.
             .select(0, rows.checked_sub(1)?),
     )
+    // Q2:600 the logits of the last position
+    // CPU: the call's answer.
     .ok()?;
-    // 원문 NATIVE3:0x27f4cb9-0x27f4cfd의 마지막 logits 행 선택.
-    // CPU: 형상·소유권 어댑터; copy가 stage에 포함되면 RNGD DMA_W→WAIT.
+    // Q2:600 return self.compute_logits(model_output)
     Some(row)
 }
 
 /// `torch.argmax(scores, dim=-1)`.
 fn argmax(scores: View) -> Option<usize> {
-    // 원문 PARAMS:119-121의 temperature=0 선택 정책; Rust BF16 선택 어댑터.
-    // CPU: 최초 최댓값 선택. NPU 경로의 채택·명령은 실행 stage에 기록한다.
+    // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
+    // CPU: allocation of the token id.
     let mut next_tokens = Tensor::empty(code::I64, &[]);
-    // 원문 PARAMS:119-121의 temperature=0 선택 정책; Rust BF16 선택 어댑터.
-    // CPU: 최초 최댓값 선택. NPU 경로의 채택·명령은 실행 stage에 기록한다.
+    // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
+    // CPU: one argmax row of the host over the vocabulary.
     op::argmax(next_tokens.out(), scores, &[0], false).ok()?;
-    // 원문 PARAMS:119-121의 temperature=0 선택 정책; Rust BF16 선택 어댑터.
-    // CPU: 최초 최댓값 선택. NPU 경로의 채택·명령은 실행 stage에 기록한다.
+    // PARAMS:121 the greedy token id
+    // CPU: one conversion.
     usize::try_from(*next_tokens.integers().first()?).ok()
 }
 
@@ -130,21 +135,21 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         stops: &'a [usize],
         probabilities: Option<usize>,
     ) -> Option<Self> {
-        // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-        // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+        // COMPLETIONS:114 self.async_llm_engine.generate(prompt, ...)
+        // CPU: the KV cache of the request, notes in each model.rs.
         let mut cache = model.cache(prompt.len().checked_add(limit)?)?;
-        // 원문 COMPLETIONS:114의 native generate; 호출 모델의 Python forward 좌표는 model.rs.
-        // CPU 호출→채택된 RNGD stage의 DMA_W/LOADSFR/EXEC/WAIT; 반환 logits를 다음 선택에 쓴다.
+        // COMPLETIONS:114 self.async_llm_engine.generate(prompt, ...)
+        // RNGD: the prefill stage of the model, notes in each model.rs.
         let logits = last_row(model.forward(prompt, &mut cache, 0)?)?;
-        // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-        // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+        // COMPLETIONS:114 self.async_llm_engine.generate(...)  (its state)
+        // CPU: the generation state of one request.
         Some(Self {
-            // 원문 COMPLETIONS:97-114의 native 생성 상태; 빌린 모델 참조는 Rust 수명 어댑터.
-            // CPU: run 3781755 stage-00007의 borrowed [0,312,1,0]으로 NPU 반환 뒤 guest 주소를 연결한다.
+            // COMPLETIONS:114 self.async_llm_engine  (the served model)
+            // CPU: a borrow of the model.
             model,
             cache,
-            // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-            // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+            // COMPLETIONS:99 prompt_tokens=len(tokens_prompt[...])
+            // CPU: the positions the cache holds.
             past: prompt.len(),
             logits,
             pending: None,
@@ -153,20 +158,20 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             stops,
             limit,
             produced: 0,
-            // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-            // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+            // PARAMS:149 logprobs: Number of log probabilities to return ...
+            // CPU: the report table of the request.
             report: probabilities
-                // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-                // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+                // PARAMS:149 logprobs  (the alternatives per token)
+                // CPU: allocation of the report table.
                 .map(|count| (Bf16Table::allocated(TOP_LOGPROBS), count)),
-            // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-            // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+            // PARAMS:121 Zero means greedy sampling.
+            // CPU: the greedy policy.
             sampling: Sampling::greedy(),
-            // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-            // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+            // PARAMS:105 SamplingParams  (the seed of the draws)
+            // CPU: the draw state.
             draws: Draws::new(0),
-            // 원문 COMPLETIONS:97-114의 generate 진입; BACKEND:324-348의 KV 구성.
-            // CPU: 요청 상태 구성; model.forward의 텐서 명령은 각 model.rs에 대응한다.
+            // PARAMS:115 repetition_penalty  (the tokens it covers)
+            // CPU: an empty set.
             seen: BTreeSet::new(),
         })
     }
@@ -178,16 +183,16 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         sampling: Sampling,
         prompt: &[usize],
     ) -> Self {
-        // 원문 PARAMS:115-128의 sampling 정책; 시드 보관은 Rust 고유 상태 어댑터.
-        // CPU: 시드·기존 토큰·요청 상태를 보관한다.
+        // PARAMS:105 SamplingParams  (seed)
+        // CPU: the draw state from the seed.
         self.draws = Draws::new(sampling.seed.unwrap_or(0));
         self.seen = if sampling.repetition_penalty == 1.0 {
-            // 원문 PARAMS:115-128의 sampling 정책; 시드 보관은 Rust 고유 상태 어댑터.
-            // CPU: 시드·기존 토큰·요청 상태를 보관한다.
+            // PARAMS:115 repetition_penalty  (1.0 keeps the set empty)
+            // CPU: an empty set.
             BTreeSet::new()
         } else {
-            // 원문 PARAMS:115-128의 sampling 정책; 시드 보관은 Rust 고유 상태 어댑터.
-            // CPU: 시드·기존 토큰·요청 상태를 보관한다.
+            // PARAMS:116 they appear in the prompt and the generated text
+            // CPU: the prompt's tokens.
             prompt.iter().copied().collect()
         };
         self.sampling = sampling;
@@ -197,8 +202,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
     /// Whether the selection is the plain argmax: zero temperature, no
     /// penalty, and no stop token held back.
     fn argmax_only(&self) -> bool {
-        // 원문 PARAMS:27,119-121,146-147의 greedy·최소 토큰 조건.
-        // CPU: 선택 경로의 조건 판단.
+        // PARAMS:121 Zero means greedy sampling.; PARAMS:146 min_tokens
+        // CPU: three comparisons.
         sampling::greedy(&self.sampling)
             && self.sampling.repetition_penalty == 1.0
             && self.produced >= self.sampling.min_tokens
@@ -206,32 +211,31 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
 
     /// `scores.masked_fill(~allowed, -inf)` over the grammar's tokens.
     fn masked(&self, grammar: &G) -> Option<Tensor> {
-        // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-        // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+        // PARAMS:38 StructuredOutputsParams  (the allowed tokens)
+        // CPU: allocation of the Bool8 mask.
         let mut allowed = Tensor::empty(code::BOOL8, self.logits.sizes());
-        // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-        // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+        // PARAMS:39 One of these fields will be used to build a logit ...
+        // CPU: the grammar writes the mask.
         grammar.allowed(allowed.out())?;
-        // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-        // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+        // PARAMS:39 a logit processor  (masked scores)
+        // CPU: allocation of the scores.
         let mut scores = Tensor::empty(code::BF16, self.logits.sizes());
-        // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-        // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+        // PARAMS:39 a logit processor: scores.masked_fill(~allowed, -inf)
+        // CPU: one select row of the host.
         op::where_scalar_other(
-            // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-            // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+            // PARAMS:39 the masked scores  (the output)
+            // CPU: the output view.
             scores.out(),
-            // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-            // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+            // PARAMS:39 the allowed tokens
+            // CPU: a view of the mask.
             allowed.view(),
-            // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-            // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+            // LOGITS:106 logits
+            // CPU: a view of the logits.
             self.logits.view(),
             f64::NEG_INFINITY,
         )
         .ok()?;
-        // 원문 PARAMS:38-49의 구조화 출력 정책; Rust grammar 마스크 어댑터.
-        // CPU: 문법 상태; where가 채택되면 RNGD LOADSFR→EXEC(vector)→WAIT.
+        // PARAMS:39 the masked scores
         Some(scores)
     }
 
@@ -239,29 +243,29 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
     /// vocabulary's scores: stop tokens held back below `min_tokens`, the
     /// repetition penalty on every token seen, then the draw.
     fn drawn(&mut self, masked: Option<&Tensor>) -> Option<usize> {
-        // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-        // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+        // PARAMS:105 SamplingParams  (the scores the policy reads)
+        // CPU: the width of the open vocabulary.
         let extent = self.extent.min(self.logits.halves().len());
         let row = match masked {
-            // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-            // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+            // PARAMS:39 the masked scores
+            // CPU: the BF16 scores.
             Some(masked) => masked.halves(),
-            // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-            // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+            // LOGITS:106 logits[..., : self.org_vocab_size]
+            // CPU: the BF16 scores.
             None => self.logits.halves().get(..extent)?,
         };
-        // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-        // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+        // PARAMS:105 SamplingParams  (FP32 scores)
+        // CPU: one widening per score.
         let mut scores = row
             .iter()
-            // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-            // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+            // PARAMS:105 SamplingParams  (FP32 scores)
+            // CPU: one widening per score.
             .map(|&bits| sampling::widened(bits))
             .collect::<Vec<_>>();
         if self.produced < self.sampling.min_tokens {
             for &stop in self.stops {
-                // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-                // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+                // PARAMS:146 min_tokens ... before EOS or stop_token_ids
+                // CPU: one store per stop token.
                 if let Some(score) = scores.get_mut(stop) {
                     *score = f32::NEG_INFINITY;
                 }
@@ -270,8 +274,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         let penalty = self.sampling.repetition_penalty;
         if penalty != 1.0 {
             for &token in &self.seen {
-                // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-                // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+                // PARAMS:115 repetition_penalty: Float that penalizes ...
+                // CPU: one divide or multiply per seen token.
                 if let Some(score) = scores.get_mut(token) {
                     *score = if *score > 0.0 {
                         *score / penalty
@@ -281,8 +285,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
                 }
             }
         }
-        // 원문 PARAMS:115-128,146-147의 penalty·temperature·top-k/p/min-p 정책.
-        // CPU: 정책 적용과 추출; 난수열은 Rust SplitMix64 어댑터다.
+        // PARAMS:119 temperature, PARAMS:122 top_p, PARAMS:124 top_k
+        // CPU: the draw, notes in sampling.rs.
         sampling::draw(&scores, &self.sampling, &mut self.draws)
     }
 
@@ -290,92 +294,90 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
     /// step. The caller stops at the first [`Step::Finish`].
     pub fn step(&mut self) -> Option<Step> {
         if self.produced == self.limit {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:144 max_tokens: Maximum number of tokens to generate
+            // CPU: the finish reason length.
             return Some(Step::Finish(Finish::Length));
         }
-        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+        // COMPLETIONS:161 async for prompt_idx, output in result_generator:
+        // CPU: the decode step of the pending token.
         if let Some(token) = self.pending.take() {
-            // 원문 COMPLETIONS:114의 native generate; 호출 모델의 Python forward 좌표는 model.rs.
-            // CPU 호출→채택된 RNGD stage의 DMA_W/LOADSFR/EXEC/WAIT; 반환 logits를 다음 선택에 쓴다.
+            // COMPLETIONS:114 self.async_llm_engine.generate(...)  (one decode)
+            // RNGD: the decode stage of the model, notes in each model.rs.
             let logits = self.model.forward(
-                // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                // COMPLETIONS:114 the one input id of the decode step
+                // CPU: a slice of one token.
                 core::slice::from_ref(&token),
                 &mut self.cache,
                 self.past,
             )?;
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // Q2:600 the logits of the last position
+            // CPU: view metadata, rows == 1.
             self.logits = last_row(logits)?;
             self.past += 1;
         }
-        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+        // PARAMS:121 Zero means greedy sampling.
+        // CPU: three comparisons.
         let argmax_only = self.argmax_only();
         let masked = match &self.grammar {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:39 a logit processor  (the grammar's mask)
+            // CPU: one select row of the host.
             Some(grammar) => Some(self.masked(grammar)?),
             None => None,
         };
         let token = if argmax_only {
             match &masked {
-                // scores.masked_fill(~allowed, -inf), then torch.argmax.
-                // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                // PARAMS:121 greedy over the masked scores  (torch.argmax)
+                // CPU: one argmax row of the host.
                 Some(scores) => argmax(scores.view())?,
                 None => {
-                    // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                    // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                    // LOGITS:106 logits[..., : self.org_vocab_size]
+                    // CPU: the width of the open vocabulary.
                     let extent = self.extent.min(self.logits.halves().len());
-                    // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                    // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                    // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
+                    // CPU: one argmax row of the host.
                     argmax(View::of(
-                        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                        // LOGITS:106 logits[..., : self.org_vocab_size]
+                        // CPU: a view of the BF16 logits.
                         self.logits.halves().get(..extent)?,
                         code::BF16,
                     ))?
                 }
             }
         } else {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:119 temperature  (a draw of the request's policy)
+            // CPU: the draw, notes in sampling.rs.
             self.drawn(masked.as_ref())?
         };
-        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+        // PARAMS:129 stop_token_ids: Token IDs that stop the generation
+        // CPU: one search of the stop tokens.
         if self.stops.contains(&token) {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:129 stop_token_ids  (the finish reason stop)
             return Some(Step::Finish(Finish::Stop));
         }
-        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+        // LOGITS:106 logits[..., : self.org_vocab_size]
+        // CPU: the width of the open vocabulary.
         let extent = self.extent.min(self.logits.halves().len());
         let sample = match (&mut self.report, masked) {
             (Some((table, count)), Some(masked)) => {
-                // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                // PARAMS:149 logprobs  (over the masked scores)
+                // CPU: the log-probability report, notes in sampling.rs.
                 Some(table.report(masked.halves(), token, *count)?)
             }
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:149 logprobs  (of the greedy token)
+            // CPU: the log-probability report, notes in sampling.rs.
             (Some((table, count)), None) if argmax_only => Some(table.greedy(
-                // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                // LOGITS:106 logits
+                // CPU: the BF16 logits.
                 self.logits.halves(),
                 token,
                 *count,
                 extent,
             )?),
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:149 logprobs  (of a drawn token)
+            // CPU: the log-probability report, notes in sampling.rs.
             (Some((table, count)), None) => Some(table.report(
-                // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-                // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+                // LOGITS:106 logits[..., : self.org_vocab_size]
+                // CPU: the BF16 logits.
                 self.logits.halves().get(..extent)?,
                 token,
                 *count,
@@ -383,20 +385,19 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             (None, _) => None,
         };
         if self.sampling.repetition_penalty != 1.0 {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:116 the generated text so far
+            // CPU: one set insertion.
             self.seen.insert(token);
         }
         if let Some(grammar) = &mut self.grammar {
-            // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-            // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+            // PARAMS:39 the grammar's next state
+            // CPU: the grammar advances by the token.
             grammar.advance(token);
         }
         self.produced += 1;
         self.pending = Some(token);
-        // 원문 COMPLETIONS:114,161-163의 generate 결과 반복; Rust 생성 상태 어댑터.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
-        // CPU: 상태 전이; model.forward만 해당 모델의 RNGD 텐서 경로로 연결한다.
+        // COMPLETIONS:161 async for prompt_idx, output in result_generator:
+        // CPU: the step's token and report.
         Some(Step::Token { token, sample })
     }
 }

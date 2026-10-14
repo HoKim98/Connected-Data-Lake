@@ -125,8 +125,9 @@ impl<'a> HttpRequestBuilder<'a> {
     #[inline]
     fn append_headers(&mut self) {
         // format the numeric values
+        let content_length = self.state.content_length;
         let buf = &mut self.state.buf_u64;
-        let length = self.state.spec.content_length.format_into(buf).as_bytes();
+        let length = content_length.format_into(buf).as_bytes();
 
         // header: content-length
         self.state.buf.extend_from_slice(b"Content-Length");

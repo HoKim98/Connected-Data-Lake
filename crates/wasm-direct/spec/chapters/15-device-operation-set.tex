@@ -1,1 +1,1307 @@
 \chapter{Device Operation Set}\label{ch:device-operation-set}
+The Device Operation Set defines the operations of the core layer on a device of the node.
+Section~\ref{sec:dv-common} describes device operations common to all buses.
+The device operations specific to the PCIe bus follow in Section~\ref{sec:dv-pcie}.
+Section~\ref{sec:dv-nvme} describes device operations specific to an NVMe device.
+The procedures that join the device operations follow in Section~\ref{sec:dv-procedures}.
+
+A device holds a PCIe function that Polylogy grants to the runtime through the availability.
+Section~\ref{sec:arch-devices} describes the devices of a node.
+Each operation of this set acts as a privileged action of Section~\ref{sec:arch-privileged}.
+Polylogy holds the single path for every privileged action on a device.
+The runtime holds zero fixed device addresses.
+The bus address of each operation comes from the availability of Polylogy.
+
+A guest names zero devices and issues zero device operations.
+A component of the core layer issues each device operation for the work of a guest.
+The elements of an element graph on an NVMe device give an example of such a component.
+Section~\ref{sec:eg-nvme-source} and Section~\ref{sec:eg-nvme-command} define those elements.
+The offload of Polytime reaches each other device through the Machine of that device.
+Section~\ref{ch:offload-operation-set} defines the offload.
+
+The device operations stay off the eDMA rings of a guest.
+A full completion ring of a guest delays zero device operations.
+The common device operations proceed for every condition of the queues of a device.
+For example, a full completion queue of an NVMe device delays zero register reads.
+
+The register fields of a device follow the published specification of that device.
+The PCIe Base Specification defines the configuration space of every device of this set.
+The NVMe Base Specification defines the controller, the queues, and the commands of an NVMe device.
+This section defines the use of those fields by the core layer.
+
+Figure~\ref{fig:dv-ops} defines all device operations.
+
+\begin{spectable}{Device Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common Device Operations}\label{fig:dv-ops}}\tabularnewline\cline{1-4}
+
+Read Register & Device to Runtime & The value of a register of the device. &\ref{sec:dv-read-register}\tabularnewline\cline{1-4}
+
+Write Register & Runtime to Device & The register holds the written value. &\ref{sec:dv-write-register}\tabularnewline\cline{1-4}
+
+Identify Device & Zero Transfers & The bus address and the identifiers of the device. &\ref{sec:dv-identify-device}\tabularnewline\cline{1-4}
+
+Buffer Attachment & Zero Transfers & The device address of the buffer. &\ref{sec:dv-buffer-attachment}\tabularnewline\cline{1-4}
+
+Set Control & Zero Transfers & A control of the device holds the requested value. &\ref{sec:dv-set-control}\tabularnewline\cline{1-4}
+
+Set Driver & Zero Transfers & The device holds the requested driver of the kernel. &\ref{sec:dv-set-driver}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{PCIe Device Operations}}\tabularnewline\cline{1-4}
+
+Open & Zero Transfers & The register map, the configuration space, and the driver. &\ref{sec:dv-open}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{NVMe Device Operations}}\tabularnewline\cline{1-4}
+
+Initialize & Both Directions & The controller takes commands. &\ref{sec:dv-initialize}\tabularnewline\cline{1-4}
+
+Identify Controller & Device to Runtime & The identity of the controller. &\ref{sec:dv-identify-controller}\tabularnewline\cline{1-4}
+
+Create Queue Pair & Zero Transfers & A queue pair of the controller. &\ref{sec:dv-create-queue}\tabularnewline\cline{1-4}
+
+Delete Queue Pair & Zero Transfers & The controller holds zero entries of the queue pair. &\ref{sec:dv-delete-queue}\tabularnewline\cline{1-4}
+
+Storage Area Attachment & Zero Transfers & The queue pair holds or drops the storage area. &\ref{sec:dv-attachment}\tabularnewline\cline{1-4}
+
+Read Blocks & Device to Runtime & The bytes of the logical blocks in the buffer. &\ref{sec:dv-read-blocks}\tabularnewline\cline{1-4}
+
+Write Blocks & Runtime to Device & The logical blocks hold the bytes of the buffer. &\ref{sec:dv-write-blocks}\tabularnewline\cline{1-4}
+
+Submit Entries & Runtime to Device & The controller fetches the submitted entries. &\ref{sec:dv-submit}\tabularnewline\cline{1-4}
+
+Poll Completion & Device to Runtime & The next completion of a queue pair. &\ref{sec:dv-poll}\tabularnewline\cline{1-4}
+
+Release & Zero Transfers & The controller stops the processing of commands. &\ref{sec:dv-release}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Zero Transfers: the operation moves zero bytes by direct memory access.}
+\end{spectable}
+
+A single device serves two components or more.
+The operations on the administrative queue pair of an NVMe device run under a lock of the device.
+Each queue pair for blocks belongs to a single component.
+That component issues every operation on the queue pair.
+Section~\ref{sec:dv-nvme} describes the queue pairs of an NVMe device.
+
+Figure~\ref{fig:dv-errors} defines the error kinds of all operations of this set.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{Device Operations – Generic Error Kinds}\label{fig:dv-errors}
+23 & \textbf{Zero Entities:} the kernel holds zero attributes of the requested name.
+The attributes belong to the PCIe tree of the kernel.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} the controller of an NVMe device reports a fatal status.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero privileges for the device.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the runtime build carries zero modules of this set.
+Every operation of this set on such a runtime completes with this kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Common Device Operations}\label{sec:dv-common}
+This section describes device operations common to all buses.
+Every bus of a runtime build serves these operations with the same parameters and the same completions.
+The PCIe bus serves every operation of this section.
+Section~\ref{sec:dv-pcie} defines the PCIe fields that each operation reaches.
+
+A device presents a register map, a configuration space, and a driver of the kernel to the runtime.
+The register map holds the registers that the published specification of the device defines.
+The configuration space holds the identifiers of the device and the controls of the device.
+The driver of the kernel holds the device for the runtime and maps the registers of the device.
+
+The two register operations reach the register map alone.
+The Identify Device operation reads the identifiers from the configuration space.
+The Set Control operation writes the controls to the configuration space.
+The Buffer Attachment operation reaches the kernel, as the Set Driver operation does.
+Each section below defines a single common device operation.
+
+\subsection{Read Register operation}\label{sec:dv-read-register}
+The Read Register operation reads a register of a device from the register map.
+The operation names the offset of the register and the width of the register.
+The core layer reads all bytes of the register together, at the width of the register.
+Each read reaches the device within the operation.
+The core layer keeps zero copies of a register value across reads.
+Each read of a status register thus returns the value of the register at that read.
+
+The offset plus the width stays within the length of the register map.
+The access follows the alignment, the width, and the rules of the register.
+The published specification of the device defines those rules.
+For an NVMe device, the NVMe Base Specification defines the alignment and the width of each property.
+
+The register map views the registers of a device mapping.
+The owner of the mapping keeps the mapping for every use of the register map.
+Each copy of the register map views the same mapping.
+Section~\ref{sec:arch-devices} describes the ownership of a register map.
+
+The Read Register operation uses the parameters of Figure~\ref{fig:dv-read-par}.
+
+\begin{spectable}{Read Register – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:dv-read-par}
+
+Offset & Specifies the byte offset of the register from the base of the register map.{} \tabularnewline\cline{1-2}
+
+Width & Specifies the width of the register in bytes.
+The core layer reads registers of 4 bytes and registers of 8 bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Read Register operation, the core layer returns the value of the register.
+The value holds the least significant byte of the register first.
+The operation completes within the issue, with zero waits.
+The operation moves zero bytes by direct memory access.
+
+\subsection{Write Register operation}\label{sec:dv-write-register}
+The Write Register operation writes a value into a register of a device.
+The operation names the offset of the register, the width of the register, and the value.
+The core layer writes all bytes of the register together, at the width of the register.
+Each write reaches the device within the operation, in the sequence of the operations.
+The core layer keeps zero copies of a written value.
+
+To change a field, the issuing component reads the whole register first.
+The component then replaces the bits of the field and writes the register.
+The other fields of the register keep the read value through that write.
+The Initialize operation changes the Enable field of the Controller Configuration property thus.
+Section~\ref{sec:dv-initialize} defines that operation.
+
+Writing a doorbell register signals a queue of the device.
+The device then reads the entries that the doorbell names.
+The NVMe Base Specification defines the doorbell registers of an NVMe device.
+Section~\ref{sec:dv-submit} describes the doorbell writes of the core layer.
+
+The offset plus the width stays within the length of the register map.
+The access follows the alignment, the width, and the rules of the register.
+The Write Register operation uses the parameters of Figure~\ref{fig:dv-write-par}.
+
+\begin{spectable}{Write Register – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:dv-write-par}
+
+Offset & Specifies the byte offset of the register from the base of the register map.{} \tabularnewline\cline{1-2}
+
+Width & Specifies the width of the register in bytes.
+The core layer writes registers of 4 bytes and registers of 8 bytes.{} \tabularnewline\cline{1-2}
+
+Value & Specifies the value of the register, with the least significant byte first.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Write Register operation, the register holds the written value.
+The operation completes within the issue, with zero waits, and returns zero values.
+
+\subsection{Identify Device operation}\label{sec:dv-identify-device}
+The Identify Device operation returns the bus address and the identifiers of a device.
+The identifiers name the vendor of the device, the device, and the class of the device.
+The core layer reads the identifiers from the copy of the configuration space.
+The Open operation reads that copy from the device.
+Section~\ref{sec:dv-open} defines the Open operation.
+
+The vendor identifier names the vendor of the device.
+The PCIe Base Specification defines the assignment of each vendor identifier.
+The device identifier names the device within the devices of the vendor.
+The class code names the function of the device.
+The upper byte of the class code holds the base class.
+The lower byte holds the subclass.
+An NVMe device holds base class 1 for mass storage and subclass 8 within that class.
+The Initialize operation reads the class code before each other step.
+Section~\ref{sec:dv-initialize} defines the Initialize operation.
+
+Figure~\ref{fig:dv-identify-value} defines the completion value of the Identify Device operation.
+
+\begin{spectable}{Identify Device – Completion Value}{|L{90bp}|D{356.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:dv-identify-value}
+
+Bus Address & Names the bus address of the device.
+Section~\ref{sec:dv-bus-address} defines the format of a bus address.{} \tabularnewline\cline{1-2}
+
+Vendor Identifier & Names the vendor of the device in 16 bits.{} \tabularnewline\cline{1-2}
+
+Device Identifier & Names the device in 16 bits.{} \tabularnewline\cline{1-2}
+
+Class Code & Names the base class in the upper byte, with the subclass in the lower byte.{} \tabularnewline\cline{1-2}
+
+Register Map & Names the base address of the register map, together with the length.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The operation reads zero registers of the register map.
+The operation completes within the issue, with zero waits.
+Each Identify Device operation on a single device returns the same identifiers.
+
+\subsection{Buffer Attachment operation}\label{sec:dv-buffer-attachment}
+The Buffer Attachment operation opens a buffer of the runtime to the direct memory access of a device.
+The operation names the address of the buffer and the length of the buffer.
+The operation returns the device address of the buffer.
+The device reaches the buffer at that device address for reads and for writes.
+
+The runtime builds each buffer for direct memory access as a memory mapping.
+That mapping locks the span into memory and populates the span at the build.
+The mapping takes large pages of the kernel.
+Section~\ref{sec:arch-memory} describes the memory mappings of the core layer.
+For a buffer of typed items, the length equals the count of items times the size of each item.
+The length stays within the address range of the runtime.
+
+Under the pass-through driver, the core layer maps the buffer into the device address space.
+The mapping request names the buffer, the length, and the device address.
+The request grants both read access and write access.
+The device address comes from a counter of the device.
+The counter starts at 4,096 bytes into the device address space.
+A runtime build with random numbers starts the counter at 1,048,576 plus a random value.
+Each attachment advances the counter by the length of the buffer.
+Each buffer of a device thus holds a separate range of device addresses.
+
+Under the generic driver, the attachment keeps the buffer as built.
+The device reaches the buffer through the physical address of the memory mapping.
+A locked, shared memory mapping of a file reads that physical address from the page map of the process.
+Section~\ref{sec:dv-driver-selection} describes the two drivers.
+
+The Buffer Attachment operation uses the parameters of Figure~\ref{fig:dv-attach-par}.
+
+\begin{spectable}{Buffer Attachment – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:dv-attach-par}
+
+Buffer Address & Specifies the address of the buffer in the address space of the runtime.{} \tabularnewline\cline{1-2}
+
+Length & Specifies the length of the buffer in bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Buffer Attachment operation, the buffer holds the device address of the buffer.
+The issuing component writes that device address into each command naming the buffer.
+If the kernel completes the mapping request with an error, then the operation completes with an error.
+The error kind follows the code of that kernel completion.
+
+\subsection{Set Control operation}\label{sec:dv-set-control}
+The Set Control operation sets a control of a device to a requested value.
+A control holds a single bit that steers the device on the bus.
+Figure~\ref{fig:dv-controls} defines the controls of a device.
+The operation names the control and the value.
+A value of `1' turns the control on, and a value of `0' turns the control off.
+
+The core layer reads the register of the control from the copy of the configuration space.
+The core layer replaces the bit of the control with the requested value.
+The core layer then writes the register to the configuration space of the device.
+After that write, the copy of the configuration space holds the written register.
+The other bits of the register keep the read value.
+
+The Open operation turns the Bus Mastering control on.
+The Open operation turns the Interrupts control off.
+The device then reaches the buffers of the runtime by direct memory access.
+The device raises zero interrupts on the interrupt line.
+The core layer polls the completion queues of each device.
+
+\begin{spectable}{Set Control – Control Values}{|L{110bp}|D{336.48bp}|}{\spechd{Control} & \spechd{Description}}\label{fig:dv-controls}
+
+Bus Mastering & Turns the direct memory access of the device on or off.
+The device issues reads and writes on the bus with this control on.{} \tabularnewline\cline{1-2}
+
+Interrupts & Turns the interrupt line of the device on or off.{} \tabularnewline\cline{1-2}
+
+Input and Output Space & Turns the answers to input and output space accesses on or off.{} \tabularnewline\cline{1-2}
+
+Memory Space & Turns the answers to memory space accesses on or off.{} \tabularnewline\cline{1-2}
+
+Parity Error Response & Turns the response of the device to parity errors on or off.{} \tabularnewline\cline{1-2}
+
+Error Signal & Turns the error signal of the device on or off.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Set Control operation, the control holds the requested value.
+If the kernel completes the configuration write with an error, then the operation completes with an error.
+The error kind follows the code of that kernel completion.
+
+\subsection{Set Driver operation}\label{sec:dv-set-driver}
+The Set Driver operation binds a device to a driver of the kernel or unbinds the device.
+The operation names a driver or zero drivers, together with the Override bit.
+Figure~\ref{fig:dv-driver-par} defines the parameters of the operation.
+The core layer reads the bound driver of the device within the Open operation.
+The driver link of the device in the PCIe tree of the kernel names that driver.
+A device with zero driver links holds zero drivers.
+
+\begin{spectable}{Set Driver – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:dv-driver-par}
+
+Driver Name & Specifies the name of the requested driver of the kernel.
+A request with zero names unbinds the device.{} \tabularnewline\cline{1-2}
+
+Override & If this bit holds `1', then the core layer writes the driver name first.
+That write goes into the driver override attribute of the device.
+The kernel then binds the device to the named driver alone.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:dv-driver-changes} defines the action for each bound driver and each requested driver.
+
+\begin{spectable}{Set Driver – Driver Changes}{|L{110bp}|L{110bp}|D{215.68bp}|}{\spechd{Bound Driver} & \spechd{Requested Driver} & \spechd{Action}}\label{fig:dv-driver-changes}
+
+Zero drivers & Zero names & Zero actions.{} \tabularnewline\cline{1-3}
+
+Zero drivers & A driver name & Bind.{} \tabularnewline\cline{1-3}
+
+A driver & Zero names & Unbind.{} \tabularnewline\cline{1-3}
+
+A driver & The name of the bound driver & Zero actions.{} \tabularnewline\cline{1-3}
+
+A driver & The name of another driver & Unbind, then bind.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+To bind a device, the core layer writes the bus address into the bind attribute of the requested driver.
+To unbind a device, the core layer writes the bus address into the unbind attribute of the bound driver.
+The kernel exposes both attributes in the PCIe tree of the kernel.
+Upon completion of the Set Driver operation, the device holds the requested driver.
+The core layer records the requested driver as the bound driver of the device.
+
+\section{PCIe Device Operations}\label{sec:dv-pcie}
+This section describes device operations specific to the PCIe bus.
+The PCIe Base Specification defines the bus, the functions, and the configuration space of each device.
+The core layer names each PCIe function through a bus address.
+The format of a bus address follows in Section~\ref{sec:dv-bus-address}.
+Section~\ref{sec:dv-config} names the configuration space fields of the core layer.
+The Open operation follows in Section~\ref{sec:dv-open}.
+
+The core layer reaches each PCIe function through the PCIe tree of the kernel.
+That tree holds an attribute for each part of the function.
+The configuration space and the first register region each take an attribute.
+The driver and the translation group of the function each take a link.
+The translation unit of the node translates the device addresses of each function in a translation group.
+
+\subsection{Bus Address}\label{sec:dv-bus-address}
+A bus address names a PCIe function on the PCIe bus of the node.
+The bus address holds four fields: the domain, the bus, the device, and the function.
+Each field holds hexadecimal digits.
+The text form of a bus address holds 12 bytes of text.
+Figure~\ref{fig:dv-bus-text} shows the text form.
+
+\def\wddvbustext{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (264.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (265.11, 18.65) rectangle (365.70, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (366.81, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Domain and Colon};
+    \node[anchor=base, text=white] at (213.70, 44.73) {Bus and Colon};
+    \node[anchor=base, text=white] at (315.41, 44.73) {Device and Dot};
+    \node[anchor=base, text=white] at (403.80, 44.73) {Function};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (154.50, 13.89) {4};
+    \node at (166.48, 13.89) {5};
+    \node at (256.20, 13.89) {7};
+    \node at (268.19, 13.89) {8};
+    \node at (351.90, 13.89) {10};
+    \node at (369.89, 13.89) {11};
+    \node at (168.29, 89.12) {Bus Address of 12 Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Bus Address Text Format\label{fig:dv-bus-text}}
+\wddvbustext%
+\end{specdrawing}
+
+Figure~\ref{fig:dv-bus-fields} defines each byte of the text form.
+Each hexadecimal digit of the text holds a lowercase letter, an uppercase letter, or a numeral.
+
+\begin{spectable}{Bus Address – Text Fields}{|C{60bp}|D{386.48bp}|}{\spechd{Bytes} & \spechd{Description}}\label{fig:dv-bus-fields}
+
+03:00 & \textbf{Domain:} this field names the domain of the function in four digits.{} \tabularnewline\cline{1-2}
+
+04 & A colon.{} \tabularnewline\cline{1-2}
+
+06:05 & \textbf{Bus:} this field names the bus of the function in two digits.{} \tabularnewline\cline{1-2}
+
+07 & A colon.{} \tabularnewline\cline{1-2}
+
+09:08 & \textbf{Device:} this field names the device of the function in two digits.
+The field holds a value of 31 or below.{} \tabularnewline\cline{1-2}
+
+10 & A dot.{} \tabularnewline\cline{1-2}
+
+11 & \textbf{Function:} this field names the PCIe function in a single digit.
+The field holds a value of 7 or below.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A text of 7 bytes holds the short form.
+The short form holds the bus, a colon, the device, a dot, and the function.
+The short form takes 0 as the domain.
+The core layer reads a text of each other length as a Parameter Range Error.
+A device field beyond 31 gives the same error kind.
+A function field beyond 7 gives the same error kind as well.
+The core layer writes each bus address as 12 bytes of text with lowercase hexadecimal digits.
+The kernel names each PCIe function through that text.
+For example, the text 0000:41:00.0 names function 0 of device 0 on bus 65, within domain 0 of the node.
+
+\subsection{Configuration Space}\label{sec:dv-config}
+The configuration space of a PCIe function holds the header of the function.
+The PCIe Base Specification defines every field of that header.
+The Open operation reads the whole configuration space into a copy of the core layer.
+The Identify Device operation reads the identifiers from that copy.
+The Set Control operation writes the Command register of the function.
+After that write, the copy holds the written value.
+Figure~\ref{fig:dv-config} defines the fields that the core layer reads and writes.
+
+\begin{specbytes}{Configuration Space – Fields}\label{fig:dv-config}
+01:00 & \textbf{Vendor Identifier:} this field names the vendor of the function.
+\tabularnewline\cline{1-2}
+03:02 & \textbf{Device Identifier:} this field names the device within the devices of the vendor.
+\tabularnewline\cline{1-2}
+05:04 & \textbf{Command:} this field holds the control bits of the function.
+Figure~\ref{fig:dv-command} defines those bits.
+\tabularnewline\cline{1-2}
+11:10 & \textbf{Class Code:} this field holds the subclass in the lower byte.
+The upper byte holds the base class.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each field of 2 bytes holds the least significant byte first.
+The core layer reads each field from the copy and writes the Command field to the function.
+Under the pass-through driver, the configuration region of the pass-through device carries each write.
+Under the generic driver, the configuration attribute of the function carries each write.
+Each write lands at the offset of the field within the configuration space.
+Figure~\ref{fig:dv-command} defines the bits that the Set Control operation writes.
+
+\begin{specbits}{Configuration Space – Command Register}\label{fig:dv-command}
+00 & \textbf{Input and Output Space:} at `1', the function answers such accesses.
+The Input and Output Space control writes this bit.
+\tabularnewline\cline{1-2}
+01 & \textbf{Memory Space:} at `1', the function answers memory space accesses.
+The Memory Space control writes this bit.
+\tabularnewline\cline{1-2}
+02 & \textbf{Bus Mastering:} at `1', the function issues requests on the bus.
+The Bus Mastering control writes this bit.
+\tabularnewline\cline{1-2}
+06 & \textbf{Parity Error Response:} at `1', the function answers parity errors.
+The PCIe Base Specification defines that answer.
+The Parity Error Response control writes this bit.
+\tabularnewline\cline{1-2}
+08 & \textbf{Error Signal:} at `1', the function reports errors on the bus.
+The Error Signal control writes this bit.
+\tabularnewline\cline{1-2}
+10 & \textbf{Interrupt Mask:} at `1', the interrupt line of the function stays idle.
+The Interrupts control writes the inverse of the control value into this bit.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The core layer keeps each other bit of the Command register at the read value.
+The PCIe Base Specification defines those bits.
+
+\subsection{Open operation}\label{sec:dv-open}
+The Open operation opens a PCIe function for the device operations of the core layer.
+The operation names the bus address of the function.
+Upon completion, the core layer holds the register map, the configuration space copy, and the driver.
+The other device operations of the device follow the Open operation.
+
+The Open operation takes these steps:
+
+\begin{steps}
+\item The core layer reads the translation group of the function from the group link of the function.
+\item The core layer selects the driver of the function, as Section~\ref{sec:dv-driver-selection} describes.
+\item The core layer binds the function to the selected driver through a Set Driver operation.
+That operation carries the Override bit at `1'.
+\item For a function in a translation group, the core layer opens the pass-through device.
+Section~\ref{sec:dv-passthrough} describes that step.
+\item The core layer maps the first register region of the function as the register map, with shared access.
+\item The core layer reads the whole configuration space of the function into the copy of the core layer.
+\item The core layer turns the Bus Mastering control on and turns the Interrupts control off.
+\end{steps}
+
+After these steps, the device answers the other device operations of this set.
+
+Under the pass-through driver, the pass-through device answers the offset and the size of each region.
+The register map then maps the first region at that offset through the pass-through device.
+The configuration space copy comes from the configuration region of the pass-through device.
+
+Under the generic driver, the core layer maps the first region attribute of the function.
+The core layer opens the configuration attribute of the function for reads and writes.
+The core layer then takes an exclusive lock of that attribute with zero waits.
+A second Open operation on the same function then completes with the Wait Required kind.
+The core layer reads the size of the configuration space from the attribute.
+
+\subsubsection{Driver Selection requirements}\label{sec:dv-driver-selection}
+The core layer selects the driver of a function from the translation group of the function.
+Figure~\ref{fig:dv-drivers} defines the driver for each function.
+The kernel names the translation group of each function through the group link of the function.
+The name of the link target holds the group number.
+A function with zero group links stays outside every translation group.
+
+\begin{spectable}{Open – Driver Values}{|L{110bp}|L{130bp}|D{195.68bp}|}{\spechd{Translation Group} & \spechd{Driver} & \spechd{Device Addresses}}\label{fig:dv-drivers}
+
+A translation group & The pass-through driver of the kernel. & The translation unit maps each buffer at the device address of the attachment.{} \tabularnewline\cline{1-3}
+
+Zero translation groups & The generic user space driver of the kernel. & The device reaches each buffer at the physical address of the buffer.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Set Driver operation of the Open operation carries the Override bit at `1'.
+The kernel thus binds the function to the selected driver alone.
+The selected driver replaces each other driver of the function, as Figure~\ref{fig:dv-driver-changes} defines.
+After the binding, the selected driver holds the function for the runtime.
+The other drivers of the kernel reach zero registers of the function.
+Polylogy grants the function to the runtime before the Open operation.
+Section~\ref{sec:arch-privileged} names the binding of a driver as a privileged action.
+
+\subsubsection{Pass-Through Setup requirements}\label{sec:dv-passthrough}
+The pass-through driver presents a container, a group, and a device for the core layer.
+The container holds the translations of the device address space.
+The group holds the functions of a translation group.
+The core layer prepares these three parts.
+The core layer takes these steps:
+
+\begin{steps}
+\item The core layer opens the container for reads and writes.
+\item The core layer requests the interface level, and the container answers level zero.
+\item The core layer requests translation model 1, and the container answers with support for that model.
+\item The core layer opens the group of the translation group number for reads and writes.
+\item The core layer reads the status of the group, and the Usable bit of the status holds `1'.
+\item The core layer joins the group to the container.
+\item The core layer sets translation model 1 on the container.
+\item The core layer requests the device descriptor of the function from the group.
+\end{steps}
+
+After these steps, the core layer holds the device descriptor, the group, and the container.
+The core layer releases the device descriptor first, the group next, and the container last.
+The group stays joined to the container up to the release of the group.
+
+A group holds the Usable bit at `1' when every function of the group holds the pass-through driver.
+The Set Driver operation of each function of the group establishes that condition.
+The translation unit then keeps the functions of the group within the translations of the container.
+Each device address of a function of the group reaches the buffers of the container alone.
+Figure~\ref{fig:dv-open-errors} defines the error kinds of each step.
+
+\subsubsection{Operation Completion}\label{sec:dv-open-completion}
+Upon completion of the Open operation, the core layer holds the device.
+The device holds the register map, the configuration space copy, and the bound driver.
+Under the pass-through driver, the device also holds the device descriptor, the group, and the container.
+The device address counter of the Buffer Attachment operation belongs to the same device.
+Figure~\ref{fig:dv-open-errors} defines the error kinds specific to the Open operation.
+
+\begin{specvalues}{Open – Operation Specific Error Kinds}\label{fig:dv-open-errors}
+17 & \textbf{Parameter Range Error:} the bus address departs from the text form.
+Figure~\ref{fig:dv-bus-fields} defines the text form.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the kernel holds zero functions at that address.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the container answers an interface level beyond zero.
+A container that answers 0 for translation model 1 gives the same error kind.
+A group with the Usable bit at `0' gives the same error kind as well.
+\tabularnewline\cline{1-2}
+37 & \textbf{Wait Required:} another holder keeps the lock of the configuration.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{NVMe Device Operations}\label{sec:dv-nvme}
+This section describes device operations specific to an NVMe device.
+The NVMe Base Specification defines the controller, the properties, and the queues of an NVMe device.
+The same specification defines the commands of an NVMe device.
+The core layer reaches the controller through the register map of the PCIe function.
+Each NVMe device of this set holds a single controller.
+Figure~\ref{fig:dv-nvme-device} shows an NVMe device with two storage areas.
+
+\def\wddvdevice{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 165.07);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 164.61);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (219.78, 9.55) {PCIe Port};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22, 58.67) -- (137.22, 49.70) -- (327.79, 49.70) -- (327.79, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (282.95, 119.21) rectangle (327.79, 150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (232.51, 78.67) {PCIe Function 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (232.51, 89.48) {NVMe Controller};
+    \node at (159.64, 114.15) {ID 1};
+    \node at (305.37, 114.15) {ID 2};
+    \node at (159.64, 133.00) {Area};
+    \node at (159.64, 142.57) {A};
+    \node at (305.37, 133.00) {Area};
+    \node at (305.37, 142.57) {B};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{NVMe Device with Two Storage Areas\label{fig:dv-nvme-device}}
+\wddvdevice%
+\end{specdrawing}
+
+The controller holds the storage areas of the device.
+Each storage area holds logical blocks of a single size.
+A storage identifier names each storage area, and storage identifier 0 names zero storage areas.
+The core layer holds three parts for each device.
+Those parts hold the administrative queue pair, a data buffer, and the list of storage areas.
+Each component reading or writing blocks creates a queue pair of the device.
+The component attaches each storage area of the work to that queue pair.
+
+The submission queue entry of each command spans 64 bytes.
+The completion queue entry of each command spans 16 bytes.
+The NVMe Base Specification defines both entries.
+Figure~\ref{fig:dv-opcodes} defines the opcodes of the commands that the core layer issues.
+The Submit Entries operation carries every opcode of the NVMe Base Specification as written.
+
+\begin{spectable}{Opcodes for NVMe Commands}{|L{156.28bp}|C{60bp}|L{94bp}|C{66bp}|C{48bp}|}{\spechd{Command} & \spechd{Opcode} & \spechd{Data Transfer} & \spechd{Storage Identifier} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Administrative Commands}\label{fig:dv-opcodes}}\tabularnewline\cline{1-5}
+
+Delete Submission Queue & 0 & Zero Transfers & Holds 0. &\ref{sec:dv-delete-queue}\tabularnewline\cline{1-5}
+
+Create Submission Queue & 1 & Runtime to Controller & Holds 0. &\ref{sec:dv-create-queue}\tabularnewline\cline{1-5}
+
+Delete Completion Queue & 4 & Zero Transfers & Holds 0. &\ref{sec:dv-delete-queue}\tabularnewline\cline{1-5}
+
+Create Completion Queue & 5 & Runtime to Controller & Holds 0. &\ref{sec:dv-create-queue}\tabularnewline\cline{1-5}
+
+Identify & 6 & Controller to Runtime & Names the area for the area identity. &\ref{sec:dv-identify-controller}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Block Commands}}\tabularnewline\cline{1-5}
+
+Write & 1 & Runtime to Controller & Names the area. &\ref{sec:dv-write-blocks}\tabularnewline\cline{1-5}
+
+Read & 2 & Controller to Runtime & Names the area. &\ref{sec:dv-read-blocks}\tabularnewline\cline{1-5}
+
+\end{spectable}
+
+The figure lists the opcodes that the core layer issues.
+The NVMe Base Specification defines every opcode.
+The administrative commands go to the administrative queue pair.
+The block commands go to the queue pair of the issuing component.
+
+\subsection{Controller Properties}\label{sec:dv-properties}
+The register map of the PCIe function holds the controller properties of an NVMe device.
+The core layer reads the properties through the Read Register operation.
+The core layer writes the properties through the Write Register operation.
+Figure~\ref{fig:dv-properties} defines the properties that the core layer reaches.
+The NVMe Base Specification defines every field of each property.
+
+The doorbell registers start at offset 4,096.
+The Doorbell Stride field of the Controller Capabilities property sets the spacing of the doorbells.
+The stride holds 4 bytes for a field value of 0, and each step of the value doubles the stride.
+Each submission queue holds a tail doorbell.
+Each completion queue holds a head doorbell.
+The administrative queue pair holds identifier 0.
+
+\begin{spectable}{NVMe Controller Properties}{|C{88bp}|L{130bp}|C{36bp}|L{170.88bp}|}{\spechd{Offset} & \spechd{Property} & \spechd{Size} & \spechd{Use by the Core Layer}}\label{fig:dv-properties}
+
+0 & Controller Capabilities & 8 & Reads the Doorbell Stride field in bits 35:32.{} \tabularnewline\cline{1-4}
+
+20 & Controller Configuration & 4 & Writes the fields of Figure~\ref{fig:dv-cc}.{} \tabularnewline\cline{1-4}
+
+28 & Controller Status & 4 & Reads the fields of Figure~\ref{fig:dv-csts}.{} \tabularnewline\cline{1-4}
+
+36 & Administrative Queue Attributes & 4 & Writes the queue sizes.{} \tabularnewline\cline{1-4}
+
+40 & Administrative Submission Queue Base Address & 8 & Writes the address of the submission queue.{} \tabularnewline\cline{1-4}
+
+48 & Administrative Completion Queue Base Address & 8 & Writes the address of the completion queue.{} \tabularnewline\cline{1-4}
+
+$4096 + 2y \times S$ & Submission Queue Tail Doorbell & 4 & Writes the tail of the submission queue.{} \tabularnewline\cline{1-4}
+
+$4096 + (2y + 1) \times S$ & Completion Queue Head Doorbell & 4 & Writes the head of the completion queue.{} \tabularnewline\cline{1-4}
+
+\specnotes{4}{\item In each doorbell offset, $S$ holds the doorbell stride in bytes, and $y$ holds the queue identifier.}
+\end{spectable}
+
+Figure~\ref{fig:dv-cc} defines the fields of the Controller Configuration property that the core layer writes.
+
+\begin{specbits}{Controller Configuration – Fields}\label{fig:dv-cc}
+23:20 & \textbf{Completion Entry Size:} this field holds the entry size as a power of two.
+The core layer writes 4, for entries of 16 bytes.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Submission Entry Size:} this field holds the entry size as a power of two.
+The core layer writes 6, for entries of 64 bytes.
+\tabularnewline\cline{1-2}
+00 & \textbf{Enable:} with this field at `1', the controller processes commands.
+With this field at `0', the controller resets the queues.
+The controller also clears the Ready field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The core layer keeps each other bit of the Controller Configuration property at the read value.
+Figure~\ref{fig:dv-csts} defines the fields of the Controller Status property that the core layer reads.
+
+\begin{specbits}{Controller Status – Fields}\label{fig:dv-csts}
+01 & \textbf{Controller Fatal Status:} the controller sets this field to `1' after a fatal error.
+The controller reports that error outside every completion queue.
+\tabularnewline\cline{1-2}
+00 & \textbf{Ready:} the controller sets this field to `1' to take submission queue entries.
+That value follows the Enable field at `1'.
+The controller clears this field to `0' after the Enable field reaches `0'.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Administrative Queue Attributes property holds two sizes.
+Bits 27:16 hold the size of the administrative completion queue.
+Bits 11:00 hold the size of the administrative submission queue.
+Both sizes hold zero-based values.
+
+\subsection{Initialize operation}\label{sec:dv-initialize}
+The Initialize operation readies the controller of an opened NVMe device for commands.
+The operation names a device that the Open operation opened.
+The core layer takes these steps:
+
+\begin{steps}
+\item The core layer reads the class code of the device through the Identify Device operation.
+A class code outside the NVMe class completes the operation with the Encoding Error kind.
+\item The core layer reads the Controller Capabilities property and keeps the Doorbell Stride field.
+\item The core layer clears the Enable field of the Controller Configuration property to `0'.
+The core layer then waits for the Ready field of the Controller Status property to reach `0'.
+\item The core layer reserves queue identifier 0 for the administrative queue pair.
+\item The core layer builds the administrative queue pair with 1,024 entries in each queue.
+The core layer attaches both queues to the device through the Buffer Attachment operation.
+\item The core layer writes the administrative queue pair into the controller.
+Section~\ref{sec:dv-admin-queue} describes that step.
+\item The core layer sets the Enable field to `1' and waits for the Ready field to reach `1'.
+\item The core layer reads the Controller Fatal Status field, and the field holds `0'.
+\item The core layer builds the data buffer of the device and attaches the buffer to the device.
+\item The core layer reads the list of active storage identifiers.
+The Identify command with structure value 2 returns that list.
+\item The core layer reads the identity of each storage area of that list.
+The Identify command with structure value 0 returns each identity.
+\end{steps}
+
+After these steps, the controller takes commands from the core layer.
+The core layer keeps the identity of each storage area in the list of storage areas of the device.
+
+Each wait reads the Controller Status property in a loop.
+The work of the operation yields after each read.
+The other works of the thread run through each wait.
+At the enable step, a Controller Configuration property reading 0 completes the operation.
+That completion carries the Other kind.
+
+\subsubsection{Administrative Queue requirements}\label{sec:dv-admin-queue}
+The administrative queue pair holds a submission queue together with a completion queue.
+Each queue holds 1,024 entries in the buffer of that queue.
+The core layer writes the queue pair into the controller with these steps:
+
+\begin{steps}
+\item The core layer writes the device address of the submission queue.
+That address goes into the Administrative Submission Queue Base Address property.
+\item The core layer writes the device address of the completion queue.
+That address goes into the Administrative Completion Queue Base Address property.
+\item The core layer writes 1,023 into both size fields of the Administrative Queue Attributes property.
+\item The core layer writes 6 into the Submission Entry Size field.
+The core layer writes 4 into the Completion Entry Size field.
+\end{steps}
+
+The core layer repeats the last step until the property returns the written fields.
+Each repeat yields the work of the operation.
+The data buffer of the device spans the larger of 4,096 bytes and the page size of the node.
+Each Identify command of the device writes the identity into that data buffer.
+
+\subsubsection{Operation Completion}\label{sec:dv-initialize-completion}
+Upon completion of the Initialize operation, the core layer holds the controller of the device.
+The controller holds the Enable field at `1' together with the Ready field at `1'.
+The administrative queue pair stays with the core layer up to the Release operation.
+Each component of the device shares the initialized device.
+The data buffer of the device stays attached up to the Release operation.
+The list of storage areas holds the identity of each active storage area of the controller.
+A component reaches that list through the Storage Area Attachment operation.
+The Doorbell Stride field sets the doorbell offsets of every queue pair of the device.
+Figure~\ref{fig:dv-initialize-errors} defines the error kinds specific to the Initialize operation.
+
+\begin{specvalues}{Initialize – Operation Specific Error Kinds}\label{fig:dv-initialize-errors}
+15 & \textbf{Encoding Error:} the class code of the device names a class outside NVMe.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} the Controller Fatal Status field holds `1' after the enable step.
+A Controller Configuration property reading 0 at the enable step gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Identify Controller operation}\label{sec:dv-identify-controller}
+The Identify Controller operation returns the identity of the controller of an NVMe device.
+The core layer issues the Identify command with structure value 1 on the administrative queue pair.
+The controller writes the Identify Controller data structure into the data buffer of the device.
+The core layer keeps the first 256 bytes of that structure as the identity of the controller.
+The first Identify Controller operation of a device issues the Identify command.
+Every other Identify Controller operation of the device returns the kept identity with zero commands.
+
+Figure~\ref{fig:dv-identify-command} defines the fields of each Identify command of the core layer.
+
+\begin{spectable}{Identify – Command Fields}{|L{110bp}|D{336.48bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:dv-identify-command}
+
+Opcode & 6.{} \tabularnewline\cline{1-2}
+
+Storage Identifier & Holds 0 for the identity of the controller and for the list of active storage identifiers.
+For the identity of a storage area, holds the storage identifier of the area.{} \tabularnewline\cline{1-2}
+
+Data Pointer & The device address of the data buffer of the device.{} \tabularnewline\cline{1-2}
+
+Command Double Word 10 & The structure value in bits 07:00 and controller identifier 0 in bits 31:16.{} \tabularnewline\cline{1-2}
+
+Command Double Word 11 & Holds set identifier 0 for every Identify command.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:dv-controller-identity} defines the fields of the controller identity that the core layer reads.
+
+\begin{specbytes}{Identify Controller – Fields}\label{fig:dv-controller-identity}
+23:04 & \textbf{Serial Number:} this field holds the serial number of the controller in text.
+The core layer drops the spaces at the end of the field.
+\tabularnewline\cline{1-2}
+63:24 & \textbf{Model Number:} this field holds the model number of the controller in text.
+\tabularnewline\cline{1-2}
+71:64 & \textbf{Firmware Label:} this field holds the label of the firmware of the controller in text.
+\tabularnewline\cline{1-2}
+77 & \textbf{Data Transfer Size Limit:} this field holds the data transfer limit as a power of two.
+The unit of that power holds the smallest memory page size of the controller.
+A value of 0 places zero limits on the transfer size.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Initialize operation keeps the first 192 bytes of the identity of each storage area.
+Figure~\ref{fig:dv-area-identity} defines the fields of that identity that the core layer reads.
+
+\begin{specbytes}{Storage Area Identity – Fields}[40bp]\label{fig:dv-area-identity}
+07:00 & \textbf{Size:} this field holds the count of logical blocks of the storage area.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Capacity:} this field holds the count of allocated logical blocks.
+\tabularnewline\cline{1-2}
+26 & \textbf{Formatted Size:} bits 02:00 of this field select the format of the logical blocks.
+\tabularnewline\cline{1-2}
+191:128 & \textbf{Logical Block Formats:} this field holds 16 formats of 4 bytes each.
+The format with index $y$ starts at byte $128 + 4y$ of the identity.
+Bits 15:00 of each format hold the metadata size.
+Bits 23:16 hold the data size as a power of two.
+Bits 25:24 hold the relative performance of the format.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The selected format of a storage area sets the block size of the area.
+The block size equals 2 raised to the power of the data size of that format.
+The Storage Area Attachment operation records that block size for the queue pair.
+
+\subsection{Create Queue Pair operation}\label{sec:dv-create-queue}
+The Create Queue Pair operation creates a queue pair for blocks on an NVMe device.
+The queue pair holds a completion queue together with a submission queue.
+The operation names the capacity of the queue pair in entries.
+The core layer raises the capacity to the next power of two.
+The core layer takes a queue identifier from the free identifiers of the device.
+Both queues of the pair share that identifier.
+The core layer takes these steps:
+
+\begin{steps}
+\item The core layer builds both queues in buffers for direct memory access.
+The core layer attaches both buffers to the device.
+\item The core layer issues the Create Completion Queue command on the administrative queue pair.
+\item The core layer issues the Create Submission Queue command on the administrative queue pair.
+\end{steps}
+
+After these steps, the queue pair takes block commands.
+If a step completes with an error, then the core layer returns the queue identifier to the free identifiers.
+Figure~\ref{fig:dv-create-fields} defines the fields of both commands.
+
+\begin{spectable}{Create Queue Pair – Command Fields}{|L{120bp}|L{130bp}|D{185.68bp}|}{\spechd{Command} & \spechd{Field} & \spechd{Value}}\label{fig:dv-create-fields}
+
+Create Completion Queue & Data Pointer & The device address of the completion queue.{} \tabularnewline\cline{1-3}
+
+& Queue Size & The capacity of the queue pair minus 1.{} \tabularnewline\cline{1-3}
+
+& Queue Identifier & The queue identifier of the queue pair.{} \tabularnewline\cline{1-3}
+
+& Interrupt Vector & 0.{} \tabularnewline\cline{1-3}
+
+& Interrupts Enabled & `0'.{} \tabularnewline\cline{1-3}
+
+& Physically Contiguous & `1'.{} \tabularnewline\cline{1-3}
+
+Create Submission Queue & Data Pointer & The device address of the submission queue.{} \tabularnewline\cline{1-3}
+
+& Queue Size & The capacity of the queue pair minus 1.{} \tabularnewline\cline{1-3}
+
+& Queue Identifier & The queue identifier of the queue pair.{} \tabularnewline\cline{1-3}
+
+& Completion Queue Identifier & The queue identifier of the queue pair as well.{} \tabularnewline\cline{1-3}
+
+& Queue Priority & 10b, the medium priority class.{} \tabularnewline\cline{1-3}
+
+& Physically Contiguous & `1'.{} \tabularnewline\cline{1-3}
+
+& Set Identifier & 0.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The controller raises zero interrupts for the queue pair.
+The core layer polls the completion queue through the Poll Completion operation.
+The controller reads the queue priority under the weighted arbitration of the NVMe Base Specification alone.
+Each queue spans a single physically contiguous buffer.
+
+Upon completion of the Create Queue Pair operation, the issuing component holds the queue pair.
+The queue pair holds zero attached storage areas.
+Figure~\ref{fig:dv-create-errors} defines the error kinds specific to the Create Queue Pair operation.
+
+\begin{specvalues}{Create Queue Pair – Operation Specific Error Kinds}\label{fig:dv-create-errors}
+28 & \textbf{Quota Exceeded:} the device holds zero free queue identifiers.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Delete Queue Pair operation}\label{sec:dv-delete-queue}
+The Delete Queue Pair operation deletes the queue pair of a component from an NVMe device.
+The operation names the queue pair.
+The core layer returns the queue identifier to the free identifiers of the device.
+The core layer detaches every storage area of the queue pair.
+The core layer then takes these steps:
+
+\begin{steps}
+\item The core layer issues the Delete Submission Queue command with the queue identifier.
+\item The core layer issues the Delete Completion Queue command with the queue identifier.
+\end{steps}
+
+After these steps, the controller holds zero entries of the queue pair.
+The NVMe Base Specification sets the deletion of each submission queue first.
+The completion queue of that submission queue follows.
+Upon completion of the Delete Submission Queue command, the controller holds zero commands of that queue.
+Before that completion, the controller completes or aborts each command of the queue.
+
+Both commands carry the queue identifier in bits 15:00 of Command Double Word 10 of the entry.
+The core layer issues both commands on the administrative queue pair.
+The lock of the device covers both commands.
+If either command completes with an error, then the issuing work ends with a panic.
+
+The component deletes each queue pair before the Release operation of the device.
+After the Delete Queue Pair operation, the component issues zero operations on the queue pair.
+The next Create Queue Pair operation of the device takes the returned queue identifier.
+
+\subsection{Storage Area Attachment operation}\label{sec:dv-attachment}
+The Storage Area Attachment operation attaches a storage area to a queue pair or detaches the area.
+The operation names the queue pair, the storage identifier, and the select value.
+Figure~\ref{fig:dv-select} defines the select values.
+
+\begin{specvalues}{Storage Area Attachment – Select Values}\label{fig:dv-select}
+0 & \textbf{Attach:} the queue pair takes the storage area.
+\tabularnewline\cline{1-2}
+1 & \textbf{Detach:} the queue pair drops the storage area.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+To attach, the core layer looks up the storage identifier in the list of storage areas of the device.
+The core layer adds 1 to the count of attachments of the storage area.
+The queue pair then records the block size of the storage area.
+Attaching a storage area twice keeps the queue pair as the operation finds it.
+
+To detach, the core layer subtracts 1 from the count of attachments of the storage area.
+The queue pair then drops the record of the storage area.
+Detaching a storage area outside the queue pair keeps the queue pair as the operation finds it.
+
+The two block operations reach the attached storage areas of a queue pair alone.
+The release of a device follows the detachment of every storage area.
+The operation issues zero commands to the controller.
+Each specific error kind completes the operation with zero changes to the queue pair.
+Figure~\ref{fig:dv-attachment-errors} lists the kinds.
+
+\begin{specvalues}{Storage Area Attachment – Operation Specific Error Kinds}\label{fig:dv-attachment-errors}
+23 & \textbf{Zero Entities:} zero areas match.
+The device holds zero storage areas of the storage identifier.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Read Blocks operation}\label{sec:dv-read-blocks}
+The Read Blocks operation reads logical blocks of a storage area into the buffer of the operation.
+The operation names the queue pair, a command identifier, the storage identifier, and the first block.
+The operation also names the block count and the buffer.
+The buffer holds a device address from the Buffer Attachment operation.
+
+The core layer takes these steps:
+
+\begin{steps}
+\item The core layer reads the block size of the storage area from the queue pair.
+\item The core layer sets the count of blocks to the smaller of the block count and the blocks of the buffer.
+\item The core layer issues the Read command on the queue pair with the fields of Figure~\ref{fig:dv-io-fields}.
+\item The core layer waits for the completion of the command.
+\end{steps}
+
+After these steps, the buffer holds the bytes of the logical blocks.
+The operation returns the first part of the buffer.
+That part spans the count of blocks times the block size.
+
+The blocks of the buffer equal the length of the buffer divided by the block size, rounded down.
+A count of blocks beyond 65,535 completes the operation with the Parameter Range Error kind.
+
+\begin{spectable}{Read Blocks – Command Fields}{|L{110bp}|D{336.48bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:dv-io-fields}
+
+Opcode & 2 for the Read command, 1 for the Write command.{} \tabularnewline\cline{1-2}
+
+Command Identifier & The command identifier of the operation.{} \tabularnewline\cline{1-2}
+
+Storage Identifier & The storage identifier of the operation.{} \tabularnewline\cline{1-2}
+
+Data Pointer & The device address of the buffer, in the first page entry.{} \tabularnewline\cline{1-2}
+
+Starting Logical Block & Command Double Words 10 to 11 hold the first logical block.{} \tabularnewline\cline{1-2}
+
+Block Count & The count of blocks minus 1, a zero-based value.
+Bits 15:00 of Command Double Word 12 hold that count.{} \tabularnewline\cline{1-2}
+
+Other Fields & Bits 31:16 of Command Double Word 12 hold `0' in every bit.
+Bit 31 holds `0' for the Limited Retry field.
+Bit 30 holds `0' for the Force Unit Access field.
+Bits 29:26 hold 0 for the protection information.
+Command Double Words 13 to 15 hold `0' in every bit.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The issuing work yields up to the completion of the command.
+The other works of the thread run through that wait.
+Figure~\ref{fig:dv-io-errors} lists the specific error kinds.
+
+\begin{specvalues}{Read Blocks – Operation Specific Error Kinds}\label{fig:dv-io-errors}
+17 & \textbf{Parameter Range Error:} the count exceeds the limit.
+The limit holds 65,535 blocks, the 16-bit count of a single command.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the queue pair holds zero storage areas with the storage identifier.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Write Blocks operation}\label{sec:dv-write-blocks}
+The Write Blocks operation writes the bytes of the buffer of the operation into logical blocks.
+The operation names the queue pair, a command identifier, the storage identifier, and the first block.
+The operation also names the block count and the buffer.
+The buffer holds a device address from the Buffer Attachment operation.
+
+The core layer takes these steps:
+
+\begin{steps}
+\item The core layer reads the block size of the storage area from the queue pair.
+\item The core layer sets the count of blocks to the smaller of the block count and the blocks of the buffer.
+\item The core layer issues the Write command on the queue pair with the fields of Figure~\ref{fig:dv-io-fields}.
+\item The core layer waits for the completion of the command.
+\end{steps}
+
+After these steps, the logical blocks hold the bytes of the buffer.
+The operation returns zero values.
+The Write Blocks operation uses the error kinds of Figure~\ref{fig:dv-io-errors}.
+
+The Write command takes opcode 1, and every other field matches the fields of the Read command.
+The controller reads the buffer by direct memory access within the processing of the command.
+The buffer keeps the bytes in place up to the completion of the command.
+The issuing work yields up to the completion of the command, and the other works of the thread run.
+
+The Force Unit Access field holds `0'.
+The controller thus completes the command with the bytes in the volatile write cache or on the media.
+The NVMe Base Specification defines the volatile write cache of a controller.
+
+\subsection{Submit Entries operation}\label{sec:dv-submit}
+The Submit Entries operation places submission queue entries on the submission queue of a queue pair.
+The operation names the queue pair and the entries.
+The issuing component writes every field of each entry.
+The core layer carries each entry to the controller as the component writes the entry.
+
+The core layer takes these steps:
+
+\begin{steps}
+\item For each entry, the core layer copies the 64 bytes of the entry into the submission queue at the tail.
+\item For each entry, the core layer advances the tail by 1, and the tail returns to 0 at the capacity.
+\item The core layer writes the tail into the Submission Queue Tail Doorbell of the queue pair.
+\end{steps}
+
+After these steps, the controller fetches the entries from the submission queue.
+The operation returns the tail of the submission queue after the last entry.
+The component keeps the count of pending entries at or below the capacity of the queue pair.
+The NVMe Command element of an element graph issues the entries of each buffer through this operation.
+Each block operation places the command of the operation through the same steps.
+
+\subsection{Poll Completion operation}\label{sec:dv-poll}
+The Poll Completion operation takes the next completion queue entry of a queue pair.
+The operation names the queue pair.
+The core layer reads the entry at the head of the completion queue.
+Figure~\ref{fig:dv-cqe} defines the fields of a completion queue entry.
+
+\begin{specbytes}{Completion Queue Entry – Fields}\label{fig:dv-cqe}
+03:00 & \textbf{Command Specific:} this field holds the command specific result.
+\tabularnewline\cline{1-2}
+07:04 & Reserved
+\tabularnewline\cline{1-2}
+09:08 & \textbf{Submission Queue Head Pointer:} this field holds the head of the submission queue.
+\tabularnewline\cline{1-2}
+11:10 & \textbf{Submission Queue Identifier:} this field names the submission queue of the command.
+\tabularnewline\cline{1-2}
+13:12 & \textbf{Command Identifier:} this field names the command of the completion.
+\tabularnewline\cline{1-2}
+15:14 & \textbf{Status:} bit 0 of this field holds the toggle bit of the entry.
+Bits 15:01 hold the status of the command.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The controller writes each entry with a toggle bit.
+On the first pass through the completion queue, the toggle bit of each entry holds `1'.
+The controller inverts the toggle bit on each next pass.
+The core layer holds a reference toggle value, `1' at the start.
+An entry holds a posted completion when the toggle bit equals the reference value.
+
+After taking the posted entries, the core layer writes the head into the Completion Queue Head Doorbell.
+When the head returns to 0, the core layer inverts the reference value.
+If bits 15:01 of the Status field hold a value beyond 0, then the issuing work ends with a panic.
+
+A poll with waits holds the issuing work up to a posted entry.
+The issuing work yields at each read that finds zero posted entries.
+A poll with zero waits returns Pending for a queue with zero posted entries.
+Figure~\ref{fig:ds-poll} defines the Pending value.
+
+\subsection{Release operation}\label{sec:dv-release}
+The Release operation ends the use of an NVMe device by the core layer.
+The core layer releases the device after the last component of the device releases the device.
+Each component deletes each queue pair of the component before that release.
+Each component detaches each storage area of the component as well.
+
+The core layer clears the Enable field of the Controller Configuration property to `0'.
+The controller then resets the queues and clears the Ready field.
+The core layer then releases the administrative queue pair.
+The data buffer of the device follows.
+
+The core layer then releases the PCIe function.
+The core layer drops the mapping of the register map and closes the configuration space.
+Under the pass-through driver, the core layer releases the device descriptor, the group, and the container.
+The driver of the function stays bound after the release.
+Polylogy then reports the device as available to the next holder.
+Section~\ref{sec:arch-devices} describes the return of each device to Polylogy.
+
+The Release operation returns zero values.
+After the Release operation, the core layer issues zero operations on the device.
+The next holder of the device starts with the Open operation.
+Section~\ref{sec:dv-release-procedure} describes the procedure that leads to the Release operation.
+
+\section{Device Procedures}\label{sec:dv-procedures}
+This section describes the procedures that a component of the core layer follows for an NVMe device.
+The procedures bring up the device, read blocks, and release the device.
+The procedures join the operations of this set in the sequence of each procedure.
+Every component of the core layer on an NVMe device follows these procedures.
+
+\subsection{Device Bring-Up}\label{sec:dv-bring-up}
+This section describes the procedure for bringing up an NVMe device for a component.
+The component takes these steps:
+
+\begin{steps}
+\item The component takes the bus address of the device from the availability of Polylogy.
+\item The component opens the device through the Open operation.
+\item The component initializes the controller through the Initialize operation.
+\item The component reads the identity of the controller through the Identify Controller operation.
+\item The component creates a queue pair through the Create Queue Pair operation.
+\item The component attaches each storage area of the work through the Storage Area Attachment operation.
+\item The component builds each data buffer of the work and attaches each buffer to the device.
+The Buffer Attachment operation carries each attachment.
+\end{steps}
+
+After performing these steps, the queue pair takes block commands from the component.
+The fourth step stays optional for a component reading zero fields of the identity.
+A device serving two components or more takes a single Open operation.
+The same device takes a single Initialize operation as well.
+Each other component starts at the fifth step.
+The other components share the initialized device.
+
+\subsection{Block Read}\label{sec:dv-block-read}
+This section describes the procedure for reading logical blocks through a queue pair.
+Figure~\ref{fig:dv-flow} shows a ladder diagram that describes the flow of the procedure.
+The component takes these steps:
+
+\begin{steps}
+\item The component issues the Read Blocks operation for the first range of blocks.
+\item The component takes the bytes of the range from the buffer.
+\item The component advances the first logical block by the count of blocks of the range.
+\item The component repeats these steps for each next range.
+\end{steps}
+
+After these steps, the buffers of the component hold the bytes of every range.
+
+\def\wddvflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {QUEUE PAIR READY};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Create Completion Queue};
+    \node at (222.47, 35.85) {Completion};
+    \node at (222.47, 64.72) {Create Submission Queue};
+    \node at (222.47, 85.10) {Completion};
+    \node at (222.47, 145.86) {Initial Read};
+    \node at (222.47, 165.44) {Completion};
+    \node at (222.47, 213.66) {Final Read};
+    \node at (222.47, 233.96) {Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node[anchor=base east] at (124.50, 90.96) {Queue identifier};
+    \node[anchor=base east] at (124.50, 102.97) {on both completions};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (76.18, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {CONTROLLER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {Each range};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Block Read Flow\label{fig:dv-flow}}
+\wddvflow%
+\end{specdrawing}
+
+The runtime first creates the queue pair through the two administrative commands.
+The Create Queue Pair operation issues those commands.
+The runtime then reads each range through a Read command on the queue pair.
+Each Read command completes before the next Read command of the procedure.
+
+Figure~\ref{fig:dv-example} shows an example of the queue values for a single Read command.
+The queue pair holds identifier 1 and 1,024 entries in each queue.
+Each queue starts at the first entry.
+
+\begin{spectable}{Block Read Example}{|C{35.4bp}|D{320.28bp}|C{80bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Condition} & \spechd{Tail and Head}}\label{fig:dv-example}
+0 & The component holds an attached storage area and buffer.
+& 0 and 0
+\tabularnewline\cline{1-3}
+1 & The core layer places the Read command at the first entry.
+& 1 and 0
+\tabularnewline\cline{1-3}
+2 & The core layer writes the tail into the tail doorbell.
+& 1 and 0
+\tabularnewline\cline{1-3}
+3 & The controller fetches the entry and fills the buffer.
+& 1 and 0
+\tabularnewline\cline{1-3}
+4 & The controller posts the completion with the toggle bit at `1'.
+& 1 and 0
+\tabularnewline\cline{1-3}
+5 & The core layer takes the entry at the reference toggle value.
+& 1 and 1
+\tabularnewline\cline{1-3}
+6 & The core layer writes the head into the head doorbell.
+& 1 and 1
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 1, the core layer copies the 64 bytes of the command into the submission queue.
+The doorbell write of step 2 signals the controller.
+At step 3, the controller moves the bytes of the blocks into the buffer by direct memory access.
+The completion of step 4 carries zero status bits beyond the toggle bit.
+At step 5, the core layer reads the completion queue entry and advances the head.
+The final step hands the head of the completion queue to the controller.
+
+\subsection{Device Release}\label{sec:dv-release-procedure}
+This section describes the procedure for releasing an NVMe device.
+Each component of the device takes these steps:
+
+\begin{steps}
+\item The component stops issuing commands on the queue pair of the component.
+The component waits for each pending command to complete.
+\item The component detaches each storage area through the Storage Area Attachment operation.
+\item The component deletes the queue pair through the Delete Queue Pair operation.
+That operation deletes the submission queue before the completion queue.
+\item The component releases the device.
+\end{steps}
+
+After the last component releases the device, the core layer issues the Release operation.
+The Release operation clears the Enable field of the controller to `0'.
+The core layer then closes the PCIe function, and Polylogy reports the device as available.
+The next holder brings up the device through the procedure of Section~\ref{sec:dv-bring-up}.
+Each pending command of a deleted queue pair completes or aborts before the deletion completes.
+The controller thus holds zero commands of the component at the Release operation.
+The data buffers of the component stay with the component up to that point.
+The component then releases each data buffer, and the device reaches zero buffers of the component.

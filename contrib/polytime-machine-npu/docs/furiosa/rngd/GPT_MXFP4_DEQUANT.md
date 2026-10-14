@@ -14,22 +14,22 @@
 
 ## VRF 적재(opcode 13) operand
 
-| operand | 필드                                                                   |
-| ------- | ---------------------------------------------------------------------- |
-| 0       | `(256 B 단위 수) << 32 \| slice SRAM 주소`                             |
-| 1       | `4 << 32 \| log2(fused slice 수) << 8`(PE 4개 `0x800`, PE 1개 `0x600`) |
-| 2       | `(row 수) << 16 \| 첫 VRF row`(row = 32 B, 단위 하나 = 8 row)          |
+| operand | 필드                     |
+| ------- | ------------------------ |
+| 0       | `(256 B 단위 수) << 32 \ |
+| 1       | `4 << 32 \               |
+| 2       | `(row 수) << 16 \        |
 
 공급 묶음은 96 row를 row 160·64에 싣고 dequant Main reader base `+0x458`를 `row·32`(`0x1400`·`0x800`)로 둔다. 적재 뒤 WAIT ctx1(Sub context)이 Main reader 앞에 온다.
 
 ## 자체 vector dequant (`native_matmul::schedule`의 dequant pass)
 
-| 단계         | 설정                                                                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DMA          | code row 하나·exponent span 하나·BF16 row 하나가 fragment 하나                                                                                       |
-| 지수 Main    | Int8→Int32, Logic route `0x00401006`(AND ← ClusterIo, Lshift ← AND, ClusterIo ← Lshift), AND `0xff`, Lshift 23, commit 32/32 B → slice SRAM `0xa000` |
-| VRF          | opcode 13 operand 위 표, row 0부터 최대 192 row(1536 word)                                                                                           |
-| dequant Main | fetch mode `0x900042000002`, E4M3→FP32, FMA `0x00010003`·reader0 FpFma op `0x25`(broadcast), indexer `[2,4,B,R]`·`[0,0,4,pitch·B·4]`, Commit BF16    |
-| pair 표      | byte b → E4M3(low code), E4M3(high code): table fetch는 entry byte 순서로 낸다                                                                       |
+| 단계         | 설정                                                                                                                                                                                                           |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DMA          | code row 하나·exponent span 하나·BF16 row 하나가 fragment 하나                                                                                                                                                 |
+| 지수 Main    | Int8→Int32, Logic route `0x00401006`(AND ← ClusterIo, Lshift ← AND, ClusterIo ← Lshift), AND `0xff`, Lshift 23, commit 32/32 B → slice SRAM `0xa000`                                                           |
+| VRF          | opcode 13 operand 위 표, row 0부터 최대 192 row(1536 word)                                                                                                                                                     |
+| dequant Main | fetch mode `0x900042000002`, E4M3→FP32, Logic AND `0x7fffffff`, FXP Add ← reader0 FxpAdd(op `0x25` broadcast), indexer `[4,1,B,R]`·`[0,0,4,stride·4]`, Clip(부호·0·최대), BF16 cast `0x26`, 32 B Commit packet |
+| pair 표      | byte b → E4M3(low code), E4M3(high code): table fetch는 entry byte 순서로 낸다                                                                                                                                 |
 
-Logic route 단어의 nibble i는 unit i의 입력이다(unit u = u+1, ClusterIo = 6). 장치 W'는 E2M1·2^(e−127)과 원소마다 같다(pitch 1·2). 2880×2880은 258 µs이고 시간은 W' 쓰기 대역(약 94 GB/s)을 따른다. 지수·dequant Main image와 pair 표는 `native_mxfp4::{scale_main, dequant_main, pair_table}`, 같은 pass로 BF16 row를 slice SRAM에 두고 grouped GEMV Main(`native_mxfp4::gemv_block`)이 그 row를 TRF의 입력 row와 곱하는 형식은 [DPE_SCHEDULES](DPE_SCHEDULES.md)의 fused MXFP4 GEMV다. 수치: `benchmarks/rngd-gpt-dequant-*`.
+지수 Main과 dequant Main은 공급 묶음처럼 Main1에 싣고(LOADSFR `0xff1800`, SETSFR `0xff1a30` ← `0x201`·`0x2111`) EXEC `0x2001002b`로 돌린다. Logic route 단어의 nibble i는 unit i의 입력이다(unit u = u+1, ClusterIo = 6). 장치 W'는 E2M1·2^(e−127)과 원소마다 같다(pitch 1·2). 2880×2880은 258 µs이고 시간은 W' 쓰기 대역(약 94 GB/s)을 따른다. 지수·dequant Main image와 pair 표는 `native_mxfp4::{scale_main, dequant_main, pair_table}`, 같은 pass로 BF16 row를 slice SRAM에 두고 grouped GEMV Main(`native_mxfp4::gemv_block`)이 그 row를 TRF의 입력 row와 곱하는 형식은 [DPE_SCHEDULES](DPE_SCHEDULES.md)의 fused MXFP4 GEMV다. 수치: `benchmarks/rngd-gpt-dequant-*`.

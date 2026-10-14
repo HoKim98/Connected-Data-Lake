@@ -1,33 +1,34 @@
-//! 원문: Furiosa NPU 패치본 SDK 2026.3.0의 site-packages/furiosa/models/.
-//! 인용한 Python 21개 파일은 설치된 SDK 2026.4.0b7과 바이트 단위로 일치한다.
-//! 아래 좌표는 Python 연산 또는 그 연산의 Rust 저장공간·형상 어댑터를 가리킨다.
+//! Source coordinates of the line notes: the Furiosa SDK 2026.3.0
+//! `site-packages/furiosa/models/` (21 quoted Python files, byte-equal to
+//! SDK 2026.4.0b7), the Python operator each Rust line translates.
 //! Q2 = language/architecture/qwen2.py.
 //! ATT = core/attention/ops/scaled_dot_product.py.
 //! BACKEND = core/attention/backends/llm.py.
+//! UTILS = core/attention/ops/utils.py.
 //! ROPE = core/operators/rotary_embedding.py.
 //! NORM = core/operators/layernorm.py.
 //! LINEAR = core/operators/linear.py.
 //! EMBED = core/operators/vocab_embedding.py.
 //! MASK = core/attention/ops/attention_mask.py.
-//! FIRST = Qwen binary_bundle.zip/7482236ed330efa3c9df12377cc7f3a5.edf의 PE payload.
-//! MID = Qwen binary_bundle.zip/b0377e65585f5c0f9658b0978b5ddf50.edf의 PE payload.
-//! RNGD는 runner plan.json.cards의 할당 장치다. RNGD 주석은 stage 채택·bucket
-//! 일치 조건의 경로다. CPU는 그 밖의 본체 실행과 메타데이터를 담당한다.
-//! Tensor/View/Option은 메타데이터·저장공간 어댑터다. CPU가 호출하고, stage 내부
-//! 주소·분기 계산은 NPU PE(AArch64) 또는 컴파일 상수로 표현한다. 텐서 ISA는 아래 op가 결정한다.
-//! EXEC(...) 값은 subunits mask: TRF=0x141, DPE=0x27/0x2f, vector=0x2b/0x20b.
-//! TUC opcode: EXEC=16, WAIT=17, DMA_W=22, LOADSFR=4 (isa.rs).
-//! 명령 소스 루트: contrib/polytime-machine-npu/src/compiler/; TucCommand는
-//! isa.rs에 정의한다. 기능 동일 판정은 공식 EDF와 실행 stage의 명령·Main/Sub
-//! SFR·자료형·누산 순서 및 출력 비교를 함께 요구한다. 명령 계열 대응은 아래에
-//! 표시하며, 모델별 실행 판정은 examples/furiosa-inference의 benchmark 결과에
-//! 둔다.
-
-//! Qwen 명령 대조: benchmarks/furiosa-fields-20261013T122400/qwen-result.json.
-//! 이 대조의 동일 범위는 TUC 명령 기능이며, 전체 텐서 프로그램·출력은 별도 판정한다.
-//! FP32 Qwen 실행 대조: benchmarks/furiosa-serving-commit-20261013T182500/qwen-instructions.json.
-//! run 3794433의 RNGD 0000:9d:00.0, PE 0–3에서 16/16 요청·64 토큰 완료.
-//! 토큰열 14/16, logprob 비트열 0/16 일치; 아래 원시 연산의 일치 범위와 함께 읽는다.
+//! FIRST = Qwen binary_bundle.zip 7482236ed330efa3c9df12377cc7f3a5.edf and
+//! MID = b0377e65585f5c0f9658b0978b5ddf50.edf; a Main offset names the PE
+//! payload of that EDF.
+//!
+//! The second line of each note names where the call runs: `RNGD` is the
+//! card of the runner's `plan.json.cards`, and a line there names the step
+//! program the gateway log prints for the call's row (`stage-*: schedule
+//! cluster 0 step N <program> <row>`, `contrib/polytime-machine-npu/src/
+//! compiler/lower/rngd`) and its TUC commands: DMA_W (opcode 22) tensor
+//! descriptors, LOADSFR (4) of Main0, Main1, Sub and TRF images, EXEC (16)
+//! on the subunits mask (DPE 0x27/0x2f, TRF 0x141, vector 0x2b/0x20b) and
+//! WAIT (17). `CPU` is the host: shapes, views, allocations, checkpoint loading
+//! and the calls of a work that keeps its CPU body. An allocation inside a
+//! device stage is an arena place in device linear memory and takes zero
+//! commands. A note naming a FIRST or MID Main names the official Main
+//! whose field values the row's Main takes; the official tasks run the
+//! operator in the tokenwise T = 128 bucket with Main0 and Main1 images,
+//! and the model notes name the remaining command composition
+//! (`benchmarks/furiosa-fields-*/qwen-result.json`).
 
 //! The building blocks every decoder of the `transformers` family repeats,
 //! one `wasm_direct_core::math::op` call per reference operator, in the
@@ -51,22 +52,21 @@ use crate::{
 
 /// One published tensor by name.
 pub fn parameter(tensors: &Tensors, name: &str) -> Option<View> {
-    // 원문 core/layers/linear.py:117-118; 등록한 parameter의 이름→View 바인딩 어댑터.
-    // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+    // LINEAR:134 F.linear(x, weight, bias)  (the bound parameter)
+    // CPU: the checkpoint view of one name.
     tensors.get(name).copied()
 }
 
 /// A BF16 tensor of zeros (`torch.zeros`): one `Fill` row writes every
 /// element of fresh storage.
 pub fn zeros(extents: &[usize]) -> Option<Tensor> {
-    // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // BACKEND:312 key_cache, value_cache = kv_cache  (zeroed storage)
+    // CPU: allocation of the cache storage.
     let mut tensor = Tensor::empty(code::BF16, extents);
-    // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-    // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+    // BACKEND:312 key_cache, value_cache = kv_cache  (zeroed storage)
+    // CPU: one Fill row on the host at session start.
     op::full(tensor.out(), 0.0).ok()?;
-    // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // BACKEND:312 the zeroed cache tensor
     Some(tensor)
 }
 
@@ -82,17 +82,17 @@ impl Linear {
     /// Binds `{name}.weight` and, when `bias` holds, `{name}.bias`.
     pub fn new(tensors: &Tensors, name: &str, bias: bool) -> Option<Self> {
         let bias = if bias {
-            // 원문 core/layers/linear.py:109-118.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LINEAR:128 bias (Optional[torch.Tensor])
+            // CPU: binds {name}.bias.
             Some(parameter(tensors, &alloc::format!("{name}.bias"))?)
         } else {
             None
         };
-        // 원문 core/layers/linear.py:109-118.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LINEAR:127 weight (torch.Tensor): (output_size, input_size)
+        // CPU: the module binds its checkpoint views.
         Some(Self {
-            // 원문 core/layers/linear.py:109-118.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LINEAR:127 weight (torch.Tensor): (output_size, input_size)
+            // CPU: binds {name}.weight.
             weight: parameter(tensors, &alloc::format!("{name}.weight"))?,
             bias,
         })
@@ -100,39 +100,37 @@ impl Linear {
 
     /// `F.linear(x, weight, bias)`.
     pub fn forward(&self, x: View) -> Option<Tensor> {
-        // 원문 LINEAR:134.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // LINEAR:134 F.linear(x, weight, bias)  (the shape of x)
+        // CPU: the extents of x.
         let mut shape = x.sizes().to_vec();
-        // 원문 LINEAR:134.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LINEAR:131 (batch_size, sequence_length, output_size)
+        // CPU: the output width from the weight rows.
         *shape.last_mut()? = self.weight.extents[0];
-        // 원문 LINEAR:134.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LINEAR:134 F.linear(x, weight, bias)  (its BF16 output)
+        // CPU: allocation; arena place inside a stage.
         let mut y = Tensor::empty(code::BF16, &shape);
-        // 원문 LINEAR:134; FIRST PC 0xfbc ↔ run 3794433 stage-00003 PC 0xb34의 TUC 쓰기.
-        // RNGD DPE EXEC(0x20000027) 기능 동일; 타일·누산·출력 차이는 FP32 Qwen 대조 참조.
+        // LINEAR:134 return F.linear(x, weight, bias)
+        // RNGD dpe gemm: TRF 0x141, DPE 0x27/0x2f; bias Clip Add or pair 0x2b.
         op::linear(y.out(), x, self.weight, self.bias).ok()?;
-        // 원문 LINEAR:134.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LINEAR:134 return F.linear(x, weight, bias)
         Some(y)
     }
 
     /// Projection kept in FP32 through the caller's activation or residual.
     pub fn forward_f32(&self, x: View) -> Option<Tensor> {
-        // 원문 LINEAR:134; Qwen MID의 gate·O·down은 다음 연산까지 FP32를 유지한다.
-        // CPU: 출력 extent 계산. 실제 dtype·commit은 아래 linear의 출력 View가 결정한다.
+        // LINEAR:134 F.linear(x, weight, bias)  (the shape of x)
+        // CPU: the extents of x.
         let mut shape = x.sizes().to_vec();
-        // 원문 LINEAR:134; [*,in]→[*,out]의 Rust 형상 어댑터.
-        // CPU: weight의 출력 행 수를 출력 형상에 기록한다.
+        // LINEAR:131 (batch_size, sequence_length, output_size)
+        // CPU: the output width from the weight rows.
         *shape.last_mut()? = self.weight.extents[0];
-        // 원문 Q2:101,224,319,324; MID Main 0xfb50·0xbc70·0x114a8의 FP32 입력 경계.
-        // CPU 할당; 채택 stage는 RNGD DPE의 FP32 결과를 activation·residual에 전달한다.
+        // LINEAR:134 F.linear(...) kept FP32 into MID's activation, residual
+        // CPU: allocation; arena place inside a stage.
         let mut y = Tensor::empty(code::F32, &shape);
-        // 원문 LINEAR:134; MID Main 0xfb50·0xbc70·0x114a8에 들어가는 dot 값.
-        // RNGD DMA_W/LOADSFR→EXEC(TRF/DPE)→WAIT; FP32 유지, 최종 BF16 저장은 호출자가 지정한다.
+        // LINEAR:134 return F.linear(x, weight, bias)  (FP32 sums)
+        // RNGD dpe gemm, FP32 commit: TRF 0x141, DPE 0x27/0x2f; WAIT.
         op::linear(y.out(), x, self.weight, self.bias).ok()?;
-        // 원문 LINEAR:134의 결과를 소유한 Rust 반환값.
-        // CPU: 소유권 전달; NPU 결과의 실제 수치 판정은 모델의 serving 비교에 기록한다.
+        // LINEAR:134 return F.linear(x, weight, bias)
         Some(y)
     }
 }
@@ -146,11 +144,11 @@ pub struct Embedding {
 impl Embedding {
     /// Binds `{name}.weight`.
     pub fn new(tensors: &Tensors, name: &str) -> Option<Self> {
-        // 원문 EMBED:98-103.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // EMBED:98 "weight": nn.Parameter(torch.empty(num_embeddings, ...))
+        // CPU: the module binds its checkpoint views.
         Some(Self {
-            // 원문 EMBED:98-103.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // EMBED:100 torch.empty(num_embeddings, embedding_dim, ...)
+            // CPU: binds {name}.weight.
             weight: parameter(tensors, &alloc::format!("{name}.weight"))?,
         })
     }
@@ -158,20 +156,19 @@ impl Embedding {
     /// The rows of `input_ids` (any shape of integer ids), one hidden row
     /// each.
     pub fn forward(&self, input_ids: View) -> Option<Tensor> {
-        // 원문 EMBED:118.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // EMBED:118 F.embedding(x, weight)  (the shape of x)
+        // CPU: the extents of the ids.
         let mut shape = input_ids.sizes().to_vec();
-        // 원문 EMBED:118.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // EMBED:116 (batch_size, sequence_length, embedding_dim)
+        // CPU: the row width from the table.
         shape.push(self.weight.extents[1]);
-        // 원문 EMBED:118.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // EMBED:118 F.embedding(x, weight)  (its BF16 rows)
+        // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, &shape);
-        // 원문 EMBED:118.
-        // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+        // EMBED:118 return F.embedding(x, weight)
+        // RNGD dma Gather: one table row per id at its entry index; WAIT.
         op::embedding(out.out(), self.weight, input_ids).ok()?;
-        // 원문 EMBED:118.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // EMBED:118 return F.embedding(x, weight)
         Some(out)
     }
 }
@@ -179,15 +176,15 @@ impl Embedding {
 /// The input ids of one step as `[1, tokens]` 64-bit integers.
 pub fn input_ids(tokens: &[usize]) -> Option<Tensor> {
     let ids = tokens
-        // 원문 Q2:566-591; 토큰 배열→I64 텐서는 Rust 입력 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // Q2:568 input_ids: torch.Tensor  (the request's token ids)
+        // CPU: one conversion per id.
         .iter()
-        // 원문 Q2:566-591; 토큰 배열→I64 텐서는 Rust 입력 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // Q2:568 input_ids: torch.Tensor  (I64 ids)
+        // CPU: one conversion per id.
         .map(|&token| i64::try_from(token).ok())
         .collect::<Option<Vec<_>>>()?;
-    // 원문 Q2:566-591; 토큰 배열→I64 텐서는 Rust 입력 어댑터.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // Q2:568 input_ids: torch.Tensor  ([1, tokens])
+    // CPU: the I64 tensor of the ids.
     Some(Tensor::from_i64(&[1, ids.len()], &ids))
 }
 
@@ -202,11 +199,11 @@ pub struct RmsNorm {
 impl RmsNorm {
     /// Binds `name`, the weight itself.
     pub fn new(tensors: &Tensors, name: &str, eps: f64) -> Option<Self> {
-        // 원문 NORM:61-64.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:59 weight = None; if use_weight: weight = nn.Parameter(...)
+        // CPU: the module binds its checkpoint views.
         Some(Self {
-            // 원문 NORM:61-64.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // NORM:61 weight = nn.Parameter(torch.ones(hidden_size, ...))
+            // CPU: binds the norm weight.
             weight: parameter(tensors, name)?,
             variance_epsilon: eps,
         })
@@ -215,97 +212,91 @@ impl RmsNorm {
     /// `hidden_states * torch.rsqrt(hidden_states.pow(2).mean(-1,
     /// keepdim=True) + eps)` in binary32.
     fn normalized(&self, hidden_states: View) -> Option<Tensor> {
-        // 원문 NORM:84-88.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // NORM:84 orig_dtype = x.dtype  (and the shape of x)
+        // CPU: the extents of x.
         let shape = hidden_states.sizes();
-        // 원문 NORM:84-88.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:87 mean(dim=-1, ...)
+        // CPU: the last axis.
         let last = shape.len() - 1;
-        // 원문 NORM:84-88.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:87 mean(dim=-1, keepdim=True)
+        // CPU: the extents the mean keeps.
         let mut kept = shape.to_vec();
         kept[last] = 1;
-        // hidden_states = hidden_states.to(torch.float32)
-        // 원문 NORM:84-88.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:85 x_f32 = x.to(torch.float32)
+        // CPU: allocation; arena place inside a stage.
         let mut hidden = Tensor::empty(code::F32, shape);
-        // 원문 NORM:84-88.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // NORM:85 x_f32 = x.to(torch.float32)
+        // RNGD vector: the Normalize row's FP32 fetch, zero own commands.
         op::copy(hidden.out(), hidden_states).ok()?;
-        // variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        // 원문 NORM:87.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:87 var = x_f32.pow(2).mean(dim=-1, keepdim=True)
+        // CPU: allocation; arena place inside a stage.
         let mut squared = Tensor::empty(code::F32, shape);
-        // 원문 NORM:87.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0(x,x)→WAIT
+        // NORM:87 x_f32.pow(2)
+        // RNGD vector: the Normalize row's Mul0(x, x), EXEC 0x2b.
         op::pow_scalar(squared.out(), hidden.view(), 2.0).ok()?;
-        // 원문 NORM:87.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:87 var = ... .mean(dim=-1, keepdim=True)
+        // CPU: allocation; arena place inside a stage.
         let mut variance = Tensor::empty(code::F32, &kept);
-        // 원문 NORM:87; FP32 mean. fold는 입력·출력의 FP32 누산 descriptor를 유지.
-        // RNGD: LOADSFR→EXEC(0x20b/0x2b), VRU(Add)→Div→WAIT.
+        // NORM:87 var = x_f32.pow(2).mean(dim=-1, keepdim=True)
+        // RNGD vector: the Normalize row's VRU add and divide, EXEC 0x20b.
         op::fold(variance.out(), squared.view(), &[last], true, fold::MEAN)
             .ok()?;
-        // hidden_states = hidden_states * torch.rsqrt(variance +
-        // self.variance_epsilon)
-        // 원문 NORM:88.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:88 var + eps
+        // CPU: allocation; arena place inside a stage.
         let mut shifted = Tensor::empty(code::F32, &kept);
-        // 원문 NORM:88.
-        // RNGD: LOADSFR→EXEC(0x2b), FMA(Add)/stream Clip(AddF)→WAIT
+        // NORM:88 var + eps
+        // RNGD vector: the Normalize row's FMA add of eps, EXEC 0x2b.
         op::add_scalar(
-            // 원문 NORM:88.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // NORM:88 var + eps  (the output)
+            // CPU: the output view.
             shifted.out(),
-            // 원문 NORM:88.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // NORM:88 var
+            // CPU: a view of the mean.
             variance.view(),
             self.variance_epsilon,
             1.0,
         )
-        // 원문 NORM:88.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:88 var + eps
+        // CPU: the call's answer.
         .ok()?;
-        // 원문 NORM:88.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:88 torch.rsqrt(var + eps)
+        // CPU: allocation; arena place inside a stage.
         let mut inverse = Tensor::empty(code::F32, &kept);
-        // 원문 NORM:88; FIRST Main 0x9468 ↔ run 3794433 stage-00016 상수 Main 0x2dd1500.
-        // RNGD FP32 fetch·FPU_SQRT(mode 2) 기능 동일; 뒤의 Div·누산·FP32 저장은 FP32 Qwen 대조 참조.
+        // NORM:88 torch.rsqrt(var + eps); FIRST Main 0x9468
+        // RNGD vector-normalize: FPU √ mode 2 and Div of FIRST's Main.
         op::rsqrt(inverse.out(), shifted.view()).ok()?;
-        // 원문 NORM:88.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
+        // CPU: allocation; arena place inside a stage.
         let mut scaled = Tensor::empty(code::F32, shape);
-        // 원문 NORM:88.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
+        // RNGD vector: the Normalize row's Mul0 by the inverse, EXEC 0x2b.
         op::mul(scaled.out(), hidden.view(), inverse.view()).ok()?;
-        // 원문 NORM:88.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:88 y  (FP32)
         Some(scaled)
     }
 
     /// RMS normalization with the weight applied after the cast back:
     /// `self.weight * hidden_states.to(input_dtype)`.
     pub fn forward(&self, hidden_states: View) -> Option<Tensor> {
-        // 원문 NORM:97-98.
-        // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+        // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
+        // RNGD vector: one Normalize row, notes in normalized.
         let scaled = self.normalized(hidden_states)?;
-        // 원문 NORM:97-98.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // NORM:84 orig_dtype = x.dtype  (and the shape of x)
+        // CPU: the extents of x.
         let shape = hidden_states.sizes();
-        // 원문 NORM:97-98.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:97 y = y.to(orig_dtype)
+        // CPU: allocation; arena place inside a stage.
         let mut narrowed = Tensor::empty(code::BF16, shape);
-        // 원문 NORM:97-98.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // NORM:97 y = y.to(orig_dtype)
+        // RNGD vector: the Normalize row's BF16 commit.
         op::copy(narrowed.out(), scaled.view()).ok()?;
-        // 원문 NORM:97-98.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:98 return y * weight
+        // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, shape);
-        // 원문 NORM:97-98.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // NORM:98 return y * weight
+        // RNGD vector: the Normalize row's Mul0 by the weight, EXEC 0x2b.
         op::mul(out.out(), self.weight, narrowed.view()).ok()?;
-        // 원문 NORM:97-98.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:98 return y * weight
         Some(out)
     }
 
@@ -313,26 +304,25 @@ impl RmsNorm {
     /// `(self.weight * hidden_states).to(input_dtype)`, the weight multiplied
     /// in binary32.
     pub fn forward_wide(&self, hidden_states: View) -> Option<Tensor> {
-        // 원문 NORM:93-95.
-        // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+        // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
+        // RNGD vector: one Normalize row, notes in normalized.
         let scaled = self.normalized(hidden_states)?;
-        // 원문 NORM:93-95.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // NORM:84 orig_dtype = x.dtype  (and the shape of x)
+        // CPU: the extents of x.
         let shape = hidden_states.sizes();
-        // 원문 NORM:93-95.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:94 y = y * weight.to(torch.float32)
+        // CPU: allocation; arena place inside a stage.
         let mut weighted = Tensor::empty(code::F32, shape);
-        // 원문 NORM:93-95.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // NORM:94 y = y * weight.to(torch.float32); FIRST Main 0x9990
+        // RNGD vector: the Normalize row's FP32 Mul0 by the weight, 0x2b.
         op::mul(weighted.out(), self.weight, scaled.view()).ok()?;
-        // 원문 NORM:93-95.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // NORM:95 return y.to(orig_dtype)
+        // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, shape);
-        // 원문 NORM:93-95.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // NORM:95 return y.to(orig_dtype)
+        // RNGD vector: the Normalize row's BF16 commit.
         op::copy(out.out(), weighted.view()).ok()?;
-        // 원문 NORM:93-95.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // NORM:95 return y.to(orig_dtype)
         Some(out)
     }
 }
@@ -381,68 +371,73 @@ impl Rope {
     /// Reads `rope_theta` and `rope_scaling` (or `rope_parameters`).
     pub fn parse(value: &Value) -> Option<Self> {
         let rope = value
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // Q2:257 rope_scaling = getattr(config, "rope_scaling", None)
+            // CPU: one field of config.json.
             .get("rope_scaling")
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // Q2:257 rope_scaling  (rope_parameters of a newer config.json)
+            // CPU: one field of config.json.
             .or_else(|| value.get("rope_parameters"))
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // Q2:257 rope_scaling  (None where the field holds null)
+            // CPU: one comparison.
             .filter(|rope| !rope.is_null());
-        // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // Q2:256 rope_theta = get_rope_theta(config)
+        // CPU: one field of config.json.
         let theta = real(value, "rope_theta")
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // Q2:256 get_rope_theta(config)  (from rope_scaling)
+            // CPU: one field of config.json.
             .or_else(|| rope.and_then(|rope| real(rope, "rope_theta")))?;
-        // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:762 rope_scaling.get(...)  (the rope_type)
+        // CPU: one field of config.json.
         let kind = rope.and_then(|rope| {
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:762 rope_scaling  ("rope_type")
+            // CPU: one field of config.json.
             rope.get("rope_type")
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:762 rope_scaling  ("type")
+                // CPU: one field of config.json.
                 .or_else(|| rope.get("type"))
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:762 rope_scaling  (the type name)
+                // CPU: one string field.
                 .and_then(Value::as_str)
         });
-        // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:735 YaRNScalingRotaryEmbeddingOp, ROPE:659 Llama3...Op
+        // CPU: one match of the rope type.
         let scaling = match (rope, kind) {
-            // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:735 YaRNScalingRotaryEmbeddingOp._compute_inv_freq
+            // CPU: the YaRN parameters.
             (Some(rope), Some(ROPE_YARN)) => Scaling::Yarn {
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:762 scaling_factor = rope_scaling.get("factor")
+                // CPU: one field of config.json.
                 factor: real(rope, "factor")?,
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:775 beta_fast = rope_scaling.get("beta_fast", 32.0)
+                // CPU: one field of config.json.
                 beta_fast: real(rope, "beta_fast").unwrap_or(YARN_BETA_FAST),
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:776 beta_slow = rope_scaling.get("beta_slow", 1.0)
+                // CPU: one field of config.json.
                 beta_slow: real(rope, "beta_slow").unwrap_or(YARN_BETA_SLOW),
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:768 orig_max_position = rope_scaling.get(...)
+                // CPU: one field of config.json.
                 original_max_position_embeddings: real(
                     rope,
                     "original_max_position_embeddings",
                 )?,
-                // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:785 truncate = rope_scaling.get("truncate", True)
+                // CPU: one field of config.json.
                 truncate: flag(rope, "truncate").unwrap_or(true),
             },
-            // 원문 ROPE:659-662; CPU: 모델 설정을 읽는 초기화 단계.
+            // ROPE:659 Llama3RotaryEmbeddingOp._compute_inv_freq
+            // CPU: the Llama3 parameters.
             (Some(rope), Some("llama3")) => Scaling::Llama3 {
-                // 원문 ROPE:660; CPU JSON 필드, NPU 명령 없음.
+                // ROPE:660 scaling_factor = rope_scaling.get("factor", 1.0)
+                // CPU: one field of config.json.
                 factor: real(rope, "factor").unwrap_or(1.0),
-                // 원문 ROPE:661; CPU JSON 필드, NPU 명령 없음.
+                // ROPE:661 low_freq_factor = rope_scaling.get(..., 1.0)
+                // CPU: one field of config.json.
                 low_freq_factor: real(rope, "low_freq_factor").unwrap_or(1.0),
-                // 원문 ROPE:662; CPU JSON 필드, NPU 명령 없음.
+                // ROPE:662 high_freq_factor = rope_scaling.get(..., 1.0)
+                // CPU: one field of config.json.
                 high_freq_factor: real(rope, "high_freq_factor").unwrap_or(1.0),
-                // 원문 ROPE:659; CPU JSON 필드, NPU 명령 없음.
+                // ROPE:659 orig_max_position = rope_scaling["original_max_..."]
+                // CPU: one field of config.json.
                 original_max_position_embeddings: real(
                     rope,
                     "original_max_position_embeddings",
@@ -450,13 +445,14 @@ impl Rope {
             },
             _ => Scaling::Default,
         };
-        // 원문 ROPE:762-785; JSON 파싱은 Rust 설정 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // Q2:256 rope_theta, Q2:257 rope_scaling
+        // CPU: the parsed parameters.
         Some(Self { theta, scaling })
     }
 }
 
-// 원문 ROPE:664-687; called by the CPU checkpoint initializer.
+// ROPE:664 inv_freq = super()._compute_inv_freq(base, rotary_dim)
+// CPU: frequencies at checkpoint load, FP32.
 fn llama3_frequencies(
     inv: View,
     factor: f64,
@@ -464,66 +460,96 @@ fn llama3_frequencies(
     high: f64,
     original: f64,
 ) -> Option<Tensor> {
-    // 원문 ROPE:664; CPU 초기화: 모든 주파수 중간값은 FP32.
+    // ROPE:664 inv_freq  (FP32 frequencies)
+    // CPU: allocation at load.
     let tensor = || Tensor::empty(code::F32, inv.sizes());
-    // 원문 ROPE:669; CPU 초기화: 분자 2π의 FP32 상수 공간.
+    // ROPE:669 wave_len = 2 * math.pi / inv_freq  (2 * math.pi)
+    // CPU: allocation at load.
     let mut numerator = tensor();
-    // 원문 ROPE:669; CPU 초기화: PyTorch 스칼라를 FP32 텐서로 표현.
+    // ROPE:669 2 * math.pi
+    // CPU: one Fill row at load.
     op::full(numerator.out(), 2.0 * core::f64::consts::PI).ok()?;
-    // 원문 ROPE:669; CPU 초기화: wavelength 결과 공간.
+    // ROPE:669 wave_len = 2 * math.pi / inv_freq
+    // CPU: allocation at load.
     let mut wavelength = tensor();
-    // 원문 ROPE:669; CPU FP32 Div(2π, inv_freq), NPU 실행 전 cache 구성.
+    // ROPE:669 wave_len = 2 * math.pi / inv_freq
+    // CPU: one FP32 divide row at load.
     op::div(wavelength.out(), numerator.view(), inv).ok()?;
-    // 원문 ROPE:672-676; CPU 초기화: 전이 구간 보간 계수.
+    // ROPE:672 smooth = (orig_max_position / wave_len - low) / (...)
+    // CPU: allocation at load.
     let mut smooth = tensor();
+    // ROPE:671 if low_freq_factor != high_freq_factor:
     if low == high {
-        // 원문 ROPE:676; CPU 초기화: 동일 경계의 smooth=0.
+        // ROPE:676 smooth = 0
+        // CPU: one Fill row at load.
         op::full(smooth.out(), 0.0).ok()?;
     } else {
-        // 원문 ROPE:672; CPU 초기화: original 문맥 길이의 FP32 값.
+        // ROPE:672 orig_max_position
+        // CPU: one Fill row at load.
         op::full(numerator.out(), original).ok()?;
-        // 원문 ROPE:672; CPU 초기화: original/wavelength 저장공간.
+        // ROPE:672 orig_max_position / wave_len
+        // CPU: allocation at load.
         let mut cycles = tensor();
-        // 원문 ROPE:672; CPU FP32 Div.
+        // ROPE:672 orig_max_position / wave_len
+        // CPU: one FP32 divide row at load.
         op::div(cycles.out(), numerator.view(), wavelength.view()).ok()?;
-        // 원문 ROPE:672; CPU 초기화: 차이 저장공간.
+        // ROPE:672 orig_max_position / wave_len - low_freq_factor
+        // CPU: allocation at load.
         let mut shifted = tensor();
-        // 원문 ROPE:672; CPU FP32 Sub; Python의 괄호 순서 유지.
+        // ROPE:672 orig_max_position / wave_len - low_freq_factor
+        // CPU: one FP32 subtract row at load.
         op::sub_scalar(shifted.out(), cycles.view(), low, 1.0).ok()?;
-        // 원문 ROPE:672-674; CPU FP32 Div로 smooth 계산.
+        // ROPE:672 smooth = (...) / (high_freq_factor - low_freq_factor)
+        // CPU: one FP32 divide row at load.
         op::div_scalar(smooth.out(), shifted.view(), high - low).ok()?;
     }
-    // 원문 ROPE:683; CPU 초기화: 저주파수 구간 결과 공간.
+    // ROPE:683 inv_freq / scaling_factor
+    // CPU: allocation at load.
     let mut stretched = tensor();
-    // 원문 ROPE:683; CPU FP32 Div(inv_freq, factor).
+    // ROPE:683 inv_freq / scaling_factor
+    // CPU: one FP32 divide row at load.
     op::div_scalar(stretched.out(), inv, factor).ok()?;
-    // 원문 ROPE:684; CPU 초기화: 1-smooth 저장공간.
+    // ROPE:684 (1 - smooth)
+    // CPU: allocation at load.
     let mut complement = tensor();
-    // 원문 ROPE:684; CPU FP32 Sub(1, smooth).
+    // ROPE:684 (1 - smooth)
+    // CPU: one FP32 subtract row at load.
     op::rsub_scalar(complement.out(), smooth.view(), 1.0, 1.0).ok()?;
-    // 원문 ROPE:684; CPU 초기화: 첫 곱의 FP32 결과 공간.
+    // ROPE:684 (1 - smooth) * inv_freq
+    // CPU: allocation at load.
     let mut first = tensor();
-    // 원문 ROPE:684; CPU FP32 Mul, 나눗셈 앞의 중간 반올림 유지.
+    // ROPE:684 (1 - smooth) * inv_freq
+    // CPU: one FP32 multiply row at load.
     op::mul(first.out(), complement.view(), inv).ok()?;
-    // 원문 ROPE:684; CPU 초기화: 첫 항의 FP32 결과 공간.
+    // ROPE:684 (1 - smooth) * inv_freq / scaling_factor
+    // CPU: allocation at load.
     let mut first_scaled = tensor();
-    // 원문 ROPE:684; CPU FP32 Div; 곱셈 뒤의 나눗셈과 중간 반올림을 유지.
+    // ROPE:684 (1 - smooth) * inv_freq / scaling_factor
+    // CPU: one FP32 divide row at load.
     op::div_scalar(first_scaled.out(), first.view(), factor).ok()?;
-    // 원문 ROPE:684; CPU 초기화: 둘째 항의 FP32 결과 공간.
+    // ROPE:684 smooth * inv_freq
+    // CPU: allocation at load.
     let mut second = tensor();
-    // 원문 ROPE:684; CPU FP32 Mul(smooth, inv_freq).
+    // ROPE:684 smooth * inv_freq
+    // CPU: one FP32 multiply row at load.
     op::mul(second.out(), smooth.view(), inv).ok()?;
-    // 원문 ROPE:684; CPU 초기화: 전이 구간 결과 공간.
+    // ROPE:684 (1 - smooth) * inv_freq / scaling_factor + smooth * ...
+    // CPU: allocation at load.
     let mut blend = tensor();
-    // 원문 ROPE:684; CPU FP32 Add, 각 곱의 반올림 뒤 합산.
+    // ROPE:684 (1 - smooth) * inv_freq / scaling_factor + smooth * ...
+    // CPU: one FP32 add row at load.
     op::add(blend.out(), first_scaled.view(), second.view(), 1.0).ok()?;
-    // 원문 ROPE:682; CPU 초기화: long wavelength 선택 마스크.
+    // ROPE:682 wave_len > low_freq_wavelen
+    // CPU: allocation at load.
     let mut longer = Tensor::empty(code::BOOL8, inv.sizes());
-    // 원문 ROPE:666,682; CPU 비교: wavelength > original/low.
+    // ROPE:682 wave_len > low_freq_wavelen; ROPE:666 low_freq_wavelen
+    // CPU: one compare row at load.
     op::gt_scalar(longer.out(), wavelength.view(), original / low).ok()?;
-    // 원문 ROPE:681-685; CPU 초기화: 내부 where 결과 공간.
+    // ROPE:681 torch.where(wave_len > low_freq_wavelen, ...)
+    // CPU: allocation at load.
     let mut low_band = tensor();
-    // 원문 ROPE:681-685; CPU: stretched 또는 blend 선택.
+    // ROPE:681 torch.where(wave_len > low_freq_wavelen, ...)
+    // CPU: one select row at load.
     op::where_(
         low_band.out(),
         longer.view(),
@@ -531,15 +557,19 @@ fn llama3_frequencies(
         blend.view(),
     )
     .ok()?;
-    // 원문 ROPE:679; CPU 초기화: short wavelength 선택 마스크.
+    // ROPE:679 wave_len < high_freq_wavelen
+    // CPU: allocation at load.
     let mut shorter = Tensor::empty(code::BOOL8, inv.sizes());
-    // 원문 ROPE:667,679; CPU 비교: wavelength < original/high.
+    // ROPE:679 wave_len < high_freq_wavelen; ROPE:667 high_freq_wavelen
+    // CPU: one compare row at load.
     op::lt_scalar(shorter.out(), wavelength.view(), original / high).ok()?;
-    // 원문 ROPE:678-687; CPU 초기화: 최종 inv_freq 공간.
+    // ROPE:678 new_freq = torch.where(wave_len < high_freq_wavelen, ...)
+    // CPU: allocation at load.
     let mut result = tensor();
-    // 원문 ROPE:678-687; CPU: inv_freq 또는 내부 where 결과 선택.
+    // ROPE:678 new_freq = torch.where(wave_len < high_freq_wavelen, ...)
+    // CPU: one select row at load.
     op::where_(result.out(), shorter.view(), inv, low_band.view()).ok()?;
-    // 원문 ROPE:687; CPU: 결과 소유권 전달.
+    // ROPE:687 return new_freq
     Some(result)
 }
 
@@ -555,53 +585,50 @@ impl RotaryEmbedding {
     pub fn new(dim: usize, rope: &Rope) -> Option<Self> {
         let half = dim / 2;
         let base = rope.theta;
-        // 원문 ROPE:779-783.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:780 / rotary_dim
+        // CPU: an integer of the configuration.
         let width = f64::from(u32::try_from(dim).ok()?);
-        // pos_freqs = base ** (torch.arange(0, dim, 2).to(dtype=torch.float)
-        // / dim)
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:780 torch.arange(0, rotary_dim, 2, dtype=torch.float)
+        // CPU: allocation at load.
         let mut steps = Tensor::empty(code::I64, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:780 torch.arange(0, rotary_dim, 2, dtype=torch.float)
+        // CPU: one Arange row at load.
         op::arange(steps.out(), 0.0, 2.0).ok()?;
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:780 torch.arange(..., dtype=torch.float)  (FP32)
+        // CPU: allocation at load.
         let mut exponents = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:780 torch.arange(..., dtype=torch.float)  (FP32)
+        // CPU: one conversion row at load.
         op::copy(exponents.out(), steps.view()).ok()?;
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:780 torch.arange(0, rotary_dim, 2, ...) / rotary_dim
+        // CPU: allocation at load.
         let mut scaled = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:780 torch.arange(0, rotary_dim, 2, ...) / rotary_dim
+        // CPU: one FP32 divide row at load.
         op::div_scalar(scaled.out(), exponents.view(), width).ok()?;
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:779 base ** (...)  (the base)
+        // CPU: allocation at load.
         let mut bases = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:779 base
+        // CPU: one Fill row at load.
         op::full(bases.out(), base).ok()?;
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:779 pos_freqs = base ** (...)
+        // CPU: allocation at load.
         let mut pos_freqs = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:779 pos_freqs = base ** (torch.arange(...) / rotary_dim)
+        // CPU: one FP32 power row at load.
         op::pow(pos_freqs.out(), bases.view(), scaled.view()).ok()?;
-        // inv_freq_extrapolation = 1.0 / pos_freqs
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:782 inv_freq_extrapolation = 1.0 / pos_freqs
+        // CPU: allocation at load.
         let mut reciprocal = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:782 inv_freq_extrapolation = 1.0 / pos_freqs
+        // CPU: one FP32 reciprocal row at load.
         op::reciprocal(reciprocal.out(), pos_freqs.view()).ok()?;
-        // 원문 ROPE:779-783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:782 inv_freq_extrapolation
+        // CPU: allocation at load.
         let mut extrapolation = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:779-783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:782 inv_freq_extrapolation = 1.0 / pos_freqs
+        // CPU: one FP32 multiply row at load.
         op::mul_scalar(extrapolation.out(), reciprocal.view(), 1.0).ok()?;
         if let Scaling::Llama3 {
             factor,
@@ -610,8 +637,8 @@ impl RotaryEmbedding {
             original_max_position_embeddings,
         } = rope.scaling
         {
-            // 원문 ROPE:664-687; CPU 초기화: 공식 Llama3 주파수 분기와 FP32 연산 순서.
-            // 생성된 cache는 forward의 RNGD DMA_W/회전 연산이 읽는다.
+            // ROPE:664-687 Llama3RotaryEmbeddingOp._compute_inv_freq
+            // CPU: frequencies at checkpoint load.
             return Some(Self {
                 inv_freq: llama3_frequencies(
                     extrapolation.view(),
@@ -631,165 +658,161 @@ impl RotaryEmbedding {
             truncate,
         } = rope.scaling
         else {
-            // 원문 ROPE:779-783.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:782 inv_freq_extrapolation  (the default rope type)
+            // CPU: frequencies at checkpoint load.
             return Some(Self {
                 inv_freq: extrapolation,
                 attention_scaling: 1.0,
             });
         };
-        // inv_freq_interpolation = 1.0 / (factor * pos_freqs)
-        // 원문 ROPE:783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:783 scaling_factor * pos_freqs
+        // CPU: allocation at load.
         let mut stretched = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:783 scaling_factor * pos_freqs
+        // CPU: one FP32 multiply row at load.
         op::mul_scalar(stretched.out(), pos_freqs.view(), factor).ok()?;
-        // 원문 ROPE:783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:783 1.0 / (scaling_factor * pos_freqs)
+        // CPU: allocation at load.
         let mut reciprocal = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:783 1.0 / (scaling_factor * pos_freqs)
+        // CPU: one FP32 reciprocal row at load.
         op::reciprocal(reciprocal.out(), stretched.view()).ok()?;
-        // 원문 ROPE:783.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:783 inv_freq_interpolation
+        // CPU: allocation at load.
         let mut interpolation = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:783.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:783 inv_freq_interpolation = 1.0 / (scaling_factor * ...)
+        // CPU: one FP32 multiply row at load.
         op::mul_scalar(interpolation.out(), reciprocal.view(), 1.0).ok()?;
-        // low, high = find_correction_range(beta_fast, beta_slow, dim, base,
-        // original_max_position_embeddings, truncate)
+        // ROPE:786 _yarn_find_correction_range(beta_fast, beta_slow, ...)
+        // CPU: one f64 closure at load.
         let correction = |rotations: f64| {
             (width
-                // 원문 ROPE:786-788.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:366 _yarn_find_correction_dim  (dim * log(...))
+                // CPU: f64 arithmetic at load.
                 * ln64(
                     original_max_position_embeddings
                         / (rotations * 2.0 * core::f64::consts::PI),
                 ))
-                // 원문 ROPE:786-788.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:366 _yarn_find_correction_dim  (/ (2 * math.log(base)))
+                // CPU: f64 arithmetic at load.
                 / (2.0 * ln64(base))
         };
-        // 원문 ROPE:786-788.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:786 low, high = _yarn_find_correction_range(...)
+        // CPU: f64 arithmetic at load.
         let (mut low, mut high) =
-            // 원문 ROPE:786-788.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:786 low, high = _yarn_find_correction_range(...)
+            // CPU: f64 arithmetic at load.
             (correction(beta_fast), correction(beta_slow));
         if truncate {
-            // 원문 ROPE:786-788.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:388 _yarn_find_correction_range  (math.floor(low))
+            // CPU: f64 arithmetic at load.
             low = core::f64::math::floor(low);
-            // 원문 ROPE:786-788.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:388 _yarn_find_correction_range  (math.ceil(high))
+            // CPU: f64 arithmetic at load.
             high = core::f64::math::ceil(high);
         }
-        // 원문 ROPE:786-788.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:388 _yarn_find_correction_range  (max(low, 0))
+        // CPU: f64 arithmetic at load.
         let low = low.max(0.0);
-        // 원문 ROPE:786-788.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:388 _yarn_find_correction_range  (min(high, dim - 1))
+        // CPU: f64 arithmetic at load.
         let mut high = high.min(width - 1.0);
-        // linear_ramp_factor(low, high, dim // 2)
+        // ROPE:419 _yarn_linear_ramp_mask  (if low == high: high += 0.001)
         if low == high {
             high += RAMP_FLOOR;
         }
-        // 원문 ROPE:790-792.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:791 _yarn_linear_ramp_mask(low, high, rotary_dim // 2, ...)
+        // CPU: allocation at load.
         let mut positions = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:790-792.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:419 torch.arange(dim, dtype=dtype)
+        // CPU: one Arange row at load.
         op::arange(positions.out(), 0.0, 1.0).ok()?;
-        // 원문 ROPE:790-792.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:419 torch.arange(dim) - low
+        // CPU: allocation at load.
         let mut shifted = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:790-792.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:419 torch.arange(dim) - low
+        // CPU: one FP32 subtract row at load.
         op::sub_scalar(shifted.out(), positions.view(), low, 1.0).ok()?;
-        // 원문 ROPE:790-792.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:419 (torch.arange(dim) - low) / (high - low)
+        // CPU: allocation at load.
         let mut linear = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:790-792.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:419 (torch.arange(dim) - low) / (high - low)
+        // CPU: one FP32 divide row at load.
         op::div_scalar(linear.out(), shifted.view(), high - low).ok()?;
-        // 원문 ROPE:790-792.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:419 torch.clamp(linear_func, 0, 1)
+        // CPU: allocation at load.
         let mut ramp = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:790-792.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:419 ramp_func = torch.clamp(linear_func, 0, 1)
+        // CPU: one clamp row at load.
         op::clamp(ramp.out(), linear.view(), Some(0.0), Some(1.0)).ok()?;
-        // inv_freq_extrapolation_factor = 1 - ramp
-        // 원문 ROPE:790-792.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:790 inv_freq_mask = (1 - _yarn_linear_ramp_mask(...)) * ...
+        // CPU: allocation at load.
         let mut extrapolation_factor = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:790-792.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:790 inv_freq_mask = (1 - _yarn_linear_ramp_mask(...)) * ...
+        // CPU: one FP32 subtract row at load.
         op::rsub_scalar(extrapolation_factor.out(), ramp.view(), 1.0, 1.0)
-            // 원문 ROPE:790-792.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:790 inv_freq_mask
+            // CPU: the call's answer.
             .ok()?;
-        // inv_freq = interpolation * (1 - extrapolation_factor) +
-        // extrapolation * extrapolation_factor
-        // 원문 ROPE:793-796.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:794 (1 - inv_freq_mask)
+        // CPU: allocation at load.
         let mut complement = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:793-796.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:794 (1 - inv_freq_mask)
+        // CPU: one FP32 subtract row at load.
         op::rsub_scalar(
-            // 원문 ROPE:793-796.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:794 (1 - inv_freq_mask)  (the output)
+            // CPU: the output view.
             complement.out(),
-            // 원문 ROPE:793-796.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:794 inv_freq_mask
+            // CPU: a view of the mask.
             extrapolation_factor.view(),
             1.0,
             1.0,
         )
-        // 원문 ROPE:793-796.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:794 (1 - inv_freq_mask)
+        // CPU: the call's answer.
         .ok()?;
-        // 원문 ROPE:793-796.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:794 inv_freq_interpolation * (1 - inv_freq_mask)
+        // CPU: allocation at load.
         let mut first = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:793-796.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:794 inv_freq_interpolation * (1 - inv_freq_mask)
+        // CPU: one FP32 multiply row at load.
         op::mul(first.out(), interpolation.view(), complement.view()).ok()?;
-        // 원문 ROPE:793-796.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:795 inv_freq_extrapolation * inv_freq_mask
+        // CPU: allocation at load.
         let mut second = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:793-796.
-        // CPU 초기화: 아래 op의 주파수 계산. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:795 inv_freq_extrapolation * inv_freq_mask
+        // CPU: one FP32 multiply row at load.
         op::mul(
-            // 원문 ROPE:793-796.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:795 inv_freq_extrapolation * inv_freq_mask  (the output)
+            // CPU: the output view.
             second.out(),
-            // 원문 ROPE:793-796.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:795 inv_freq_extrapolation
+            // CPU: a view of the frequencies.
             extrapolation.view(),
-            // 원문 ROPE:793-796.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:795 inv_freq_mask
+            // CPU: a view of the mask.
             extrapolation_factor.view(),
         )
-        // 원문 ROPE:793-796.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:795 inv_freq_extrapolation * inv_freq_mask
+        // CPU: the call's answer.
         .ok()?;
-        // 원문 ROPE:793-796.
-        // CPU 초기화: FP32·정수 텐서 저장공간.
+        // ROPE:793 inv_freq = inv_freq_interpolation * (1 - mask) + ...
+        // CPU: allocation at load.
         let mut inv_freq = Tensor::empty(code::F32, &[half]);
-        // 원문 ROPE:793-796.
-        // CPU 초기화: 두 주파수 항의 FP32 합. 추론 stage는 완성한 주파수를 읽는다.
+        // ROPE:793 inv_freq = inv_freq_interpolation * (1 - mask) + ...
+        // CPU: one FP32 add row at load.
         op::add(inv_freq.out(), first.view(), second.view(), 1.0).ok()?;
-        // attention_factor = get_mscale(factor) = 0.1 * log(factor) + 1.0
+        // ROPE:829 mscale = float(_yarn_get_mscale(scaling_factor) * ...)
         let attention_scaling = if factor <= 1.0 {
             1.0
         } else {
-            // 원문 ROPE:829.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:441 _yarn_get_mscale: 0.1 * mscale * math.log(scale) + 1.0
+            // CPU: f64 arithmetic at load.
             YARN_MSCALE * ln64(factor) + 1.0
         };
-        // 원문 ROPE:829.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:797 return inv_freq  (with ROPE:829 mscale)
+        // CPU: the frequencies and their scale.
         Some(Self {
             inv_freq,
             attention_scaling,
@@ -798,120 +821,123 @@ impl RotaryEmbedding {
 
     /// The official initialization cache, shared by all layers with this RoPE.
     pub fn matrix_cache(&self, positions: usize) -> Option<Tensor> {
-        // 원문 ROPE:298; CPU 초기화: 모든 위치의 정수 저장공간.
+        // ROPE:298 t = torch.arange(max_position_embeddings, ...)
+        // CPU: allocation at load.
         let mut indices = Tensor::empty(code::I64, &[positions]);
-        // 원문 ROPE:298; CPU Arange. 추론 단계의 가속 명령은 cache gather와 회전 bmm.
+        // ROPE:298 t = torch.arange(max_position_embeddings, ...)
+        // CPU: one Arange row at load.
         op::arange(indices.out(), 0.0, 1.0).ok()?;
-        // 원문 ROPE:300-307; CPU 초기화: FP32 주파수·sin/cos 후 BF16 cache 값.
+        // ROPE:299 freqs = torch.einsum("i,j -> ij", t, inv_freq)
+        // CPU: cos and sin rows at load, notes in forward.
         let (cos, sin) = self.forward(indices.view().unsqueeze(0))?;
-        // 원문 ROPE:266; CPU 초기화: -sin의 BF16 저장공간.
+        // ROPE:266 -sin
+        // CPU: allocation at load.
         let mut negative = Tensor::empty(code::BF16, sin.sizes());
-        // 원문 ROPE:266; CPU 부호 반전, cache 저장 형식의 BF16 값 유지.
+        // ROPE:266 -sin
+        // CPU: one BF16 multiply row at load.
         op::mul_scalar(negative.out(), sin.view(), -1.0).ok()?;
-        // 원문 ROPE:266-267; CPU View: [1,position,pair]에서 선두 축 제거.
+        // ROPE:262 cos = cos.unsqueeze(-1)
+        // CPU: view metadata.
         let c = cos.view().select(0, 0).unsqueeze(2);
-        // 원문 ROPE:266-267; CPU View: +sin 열의 주소·stride.
+        // ROPE:263 sin = sin.unsqueeze(-1)
+        // CPU: view metadata.
         let s = sin.view().select(0, 0).unsqueeze(2);
-        // 원문 ROPE:266-267; CPU View: -sin 열의 주소·stride.
+        // ROPE:266 -sin  (unsqueezed)
+        // CPU: view metadata.
         let n = negative.view().select(0, 0).unsqueeze(2);
-        // 원문 ROPE:266-267; CPU 초기화: 행 우선 [cos,-sin,sin,cos] 공간.
+        // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
         let mut cache =
             Tensor::empty(code::BF16, &[positions, c.extents[1], 4]);
-        // 원문 ROPE:266; CPU 복사. NPU forward는 이 cache의 같은 BF16 원소를 읽는다.
+        // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
+        // CPU: one concatenation row at load.
         op::cat(cache.out(), &[c, n, s, c], 2).ok()?;
-        // 원문 ROPE:267; CPU View: [position,pair,2,2], 저장공간 소유권 유지.
+        // ROPE:267 return rot.view(*rot.shape[:2], 2, 2)
+        // CPU: view metadata.
         Some(cache.reshaped(&[positions, c.extents[1], 2, 2]))
     }
 
     /// The cosine and sine of every position of `position_ids` (`[1,
     /// positions]`), `[1, positions, dim / 2]` each.
     pub fn forward(&self, position_ids: View) -> Option<(Tensor, Tensor)> {
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:280 inv_freq (rotary_dim // 2,)  (its length)
+        // CPU: an extent of the frequencies.
         let half = self.inv_freq.sizes()[0];
         let positions = position_ids.extents[1];
-        // inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:299 torch.einsum("i,j -> ij", t, inv_freq)  ([1, D, 1])
+        // CPU: view metadata.
         let inv_freq_expanded = self.inv_freq.view().view(&[1, half, 1]);
-        // position_ids[:, None, :].float()
+        // ROPE:298 t = torch.arange(..., dtype=torch.float)  (positions)
         let mut position_ids_expanded =
-            // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-            // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+            // ROPE:298 t  (FP32 positions)
+            // CPU: allocation; arena place inside a stage.
             Tensor::empty(code::F32, &[1, 1, positions]);
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // ROPE:298 t  (FP32 positions)
+        // RNGD vector: I64 to FP32 Convert, EXEC 0x2b; WAIT.
         op::copy(position_ids_expanded.out(), position_ids.unsqueeze(1))
-            // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:298 t
+            // CPU: the call's answer.
             .ok()?;
-        // freqs = (inv_freq_expanded.float() @
-        // position_ids_expanded.float()).transpose(1, 2)
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:299 freqs = torch.einsum("i,j -> ij", t, inv_freq)
+        // CPU: allocation; arena place inside a stage.
         let mut product = Tensor::empty(code::F32, &[1, half, positions]);
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // RNGD 후보: FP32 외적의 형상·자료형 조건에 따라 벡터/DPE로 전개 (lower/rngd/dpe.rs).
+        // ROPE:299 freqs = torch.einsum("i,j -> ij", t, inv_freq)
+        // RNGD vector: depth-one FP32 outer product, EXEC 0x2b; WAIT.
         op::matmul(
-            // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:299 freqs  (the output)
+            // CPU: the output view.
             product.out(),
             inv_freq_expanded,
-            // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ROPE:299 t
+            // CPU: a view of the positions.
             position_ids_expanded.view(),
         )
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:299 torch.einsum(...)
+        // CPU: the call's answer.
         .ok()?;
-        // 원문 ROPE:298-299; 요청 위치의 FP32 외적을 계산하는 Rust 어댑터.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:299 freqs  ([1, positions, D])
+        // CPU: view metadata.
         let emb = product.view().transpose(1, 2);
         let shape = [1, positions, half];
-        // cos = emb.cos() * self.attention_scaling; sin = emb.sin() *
-        // self.attention_scaling
-        // 원문 ROPE:301; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:301 cos = freqs.cos()
+        // CPU: allocation; arena place inside a stage.
         let mut cosine = Tensor::empty(code::F32, &shape);
-        // 원문 ROPE:301; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: LOADSFR→EXEC(0x2b), 각도 축소→FPU_COS→WAIT
+        // ROPE:301 cos = freqs.cos()
+        // RNGD vector: range reduction, FPU COS, EXEC 0x2b; WAIT.
         op::cos(cosine.out(), emb).ok()?;
-        // 원문 ROPE:305; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:305 cos *= mscale
+        // CPU: allocation; arena place inside a stage.
         let mut cos = Tensor::empty(code::F32, &shape);
-        // 원문 ROPE:305; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // ROPE:305 cos *= mscale
+        // RNGD vector: EXEC 0x2b MapBinary mul; WAIT.
         op::mul_scalar(cos.out(), cosine.view(), self.attention_scaling)
-            // 원문 ROPE:305; 요청 위치만 계산하는 Rust 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ROPE:305 cos *= mscale
+            // CPU: the call's answer.
             .ok()?;
-        // 원문 ROPE:302; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:302 sin = freqs.sin()
+        // CPU: allocation; arena place inside a stage.
         let mut sine = Tensor::empty(code::F32, &shape);
-        // 원문 ROPE:302; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: LOADSFR→EXEC(0x2b), 각도 축소→FPU_SIN→WAIT
+        // ROPE:302 sin = freqs.sin()
+        // RNGD vector: range reduction, FPU SIN, EXEC 0x2b; WAIT.
         op::sin(sine.out(), emb).ok()?;
-        // 원문 ROPE:306; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:306 sin *= mscale
+        // CPU: allocation; arena place inside a stage.
         let mut sin = Tensor::empty(code::F32, &shape);
-        // 원문 ROPE:306; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // ROPE:306 sin *= mscale
+        // RNGD vector: EXEC 0x2b MapBinary mul; WAIT.
         op::mul_scalar(sin.out(), sine.view(), self.attention_scaling).ok()?;
-        // cos.to(x.dtype), sin.to(x.dtype)
-        // 원문 ROPE:308; core/layers/rotary_embedding.py:87-93; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:178 rotary_matrix.to(z.dtype)  (BF16 cos)
+        // CPU: allocation; arena place inside a stage.
         let mut cos_narrow = Tensor::empty(code::BF16, &shape);
-        // 원문 ROPE:308; core/layers/rotary_embedding.py:87-93; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // ROPE:178 rotary_matrix.to(z.dtype)  (BF16 cos)
+        // RNGD vector: FP32 to BF16 Convert, EXEC 0x2b; WAIT.
         op::copy(cos_narrow.out(), cos.view()).ok()?;
-        // 원문 ROPE:308; core/layers/rotary_embedding.py:87-93; 요청 위치만 계산하는 Rust 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:178 rotary_matrix.to(z.dtype)  (BF16 sin)
+        // CPU: allocation; arena place inside a stage.
         let mut sin_narrow = Tensor::empty(code::BF16, &shape);
-        // 원문 ROPE:308; core/layers/rotary_embedding.py:87-93; 요청 위치만 계산하는 Rust 어댑터.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // ROPE:178 rotary_matrix.to(z.dtype)  (BF16 sin)
+        // RNGD vector: FP32 to BF16 Convert, EXEC 0x2b; WAIT.
         op::copy(sin_narrow.out(), sin.view()).ok()?;
-        // 원문 ROPE:308; core/layers/rotary_embedding.py:87-93; 요청 위치만 계산하는 Rust 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:308 return _make_rotary_matrix_cache(cos, sin)  (cos, sin)
         Some((cos_narrow, sin_narrow))
     }
 }
@@ -920,58 +946,58 @@ impl RotaryEmbedding {
 /// The matrix and input use BF16; the two products accumulate before the BF16
 /// store.
 pub fn apply_rotary_emb(x: View, cos: View, sin: View) -> Option<Tensor> {
-    // 원문 ROPE:300-310의 요청 위치 cos/sin; 행렬 배치는 ROPE:266-267.
-    // CPU: [batch, position, pair] 크기를 읽어 2×2 행렬 저장공간 구성.
+    // ROPE:256 (max_position_embeddings, rotary_dim // 2)  (extents)
+    // CPU: extents of cos.
     let [batch, positions, pairs] =
         [cos.extents[0], cos.extents[1], cos.extents[2]];
-    // 원문 ROPE:266-267의 -sin. CPU: BF16 출력 저장공간 구성.
-    // RNGD의 실제 수치 명령은 아래 mul_scalar가 결정한다.
+    // ROPE:266 -sin
+    // CPU: allocation; arena place inside a stage.
     let mut negative = Tensor::empty(code::BF16, sin.sizes());
-    // 원문 ROPE:266-267의 -sin; 같은 BF16 부호 반전 식.
-    // RNGD stage: LOADSFR→EXEC(0x2b, Mul0(-1))→WAIT.
+    // ROPE:266 -sin
+    // RNGD vector: EXEC 0x2b Mul0 by -1; WAIT.
     op::mul_scalar(negative.out(), sin, -1.0).ok()?;
-    // 원문 ROPE:266-267의 첫째 행 [cos, -sin].
-    // CPU: 형상·저장공간 구성; RNGD stage: 다음 cat의 DMA_W→WAIT.
+    // ROPE:266 torch.cat((cos, -sin, ...))  (the first row)
+    // CPU: allocation; arena place inside a stage.
     let mut first = Tensor::empty(code::BF16, &[batch, positions, pairs, 2]);
-    // 원문 ROPE:266-267의 첫째 행 [cos, -sin].
-    // RNGD stage: DMA_W→WAIT로 두 열을 복사; unsqueeze/out은 CPU View 어댑터.
+    // ROPE:266 torch.cat((cos, -sin, ...), dim=-1)  (the first row)
+    // RNGD DMA_W: one copy per column; WAIT.
     op::cat(
         first.out(),
         &[cos.unsqueeze(3), negative.view().unsqueeze(3)],
         3,
     )
     .ok()?;
-    // 원문 ROPE:266-267의 둘째 행 [sin, cos].
-    // CPU: 형상·저장공간 구성; RNGD stage: 다음 cat의 DMA_W→WAIT.
+    // ROPE:266 torch.cat((..., sin, cos), dim=-1)  (the second row)
+    // CPU: allocation; arena place inside a stage.
     let mut second = Tensor::empty(code::BF16, &[batch, positions, pairs, 2]);
-    // 원문 ROPE:266-267의 둘째 행 [sin, cos].
-    // RNGD stage: DMA_W→WAIT로 두 열을 복사; unsqueeze/out은 CPU View 어댑터.
+    // ROPE:266 torch.cat((..., sin, cos), dim=-1)  (the second row)
+    // RNGD DMA_W: one copy per column; WAIT.
     op::cat(second.out(), &[sin.unsqueeze(3), cos.unsqueeze(3)], 3).ok()?;
-    // 원문 ROPE:266-267의 [position, pair, 2, 2] 행렬.
-    // CPU: 요청 batch 축을 유지한 저장공간 구성.
+    // ROPE:267 rot.view(*rot.shape[:2], 2, 2)
     let mut matrices =
         Tensor::empty(code::BF16, &[batch, positions, pairs, 2, 2]);
-    // 원문 ROPE:266-267의 행 결합.
-    // RNGD stage: DMA_W→WAIT; View 호출은 CPU에서 shape/stride만 구성.
+    // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
+    // RNGD DMA_W: one copy per row; WAIT.
     op::cat(
         matrices.out(),
         &[first.view().unsqueeze(3), second.view().unsqueeze(3)],
         3,
     )
     .ok()?;
-    // 원문 ROPE:200-209의 bmm 내보내기 분기. rotary.rs가 같은 두 항 누산과 BF16 저장 경계를 구현. RNGD stage: K=2 BF16은 EXEC(0x2b)의 FP32 Mul0/Add 후 BF16 commit.
+    // ROPE:205 torch.bmm(rot_new, z_new)  (the export branch)
+    // RNGD: the rows of rotary::apply_rotary_emb.
     let rotated = crate::rotary::apply_rotary_emb(
         x.transpose(1, 2),
         matrices.view(),
         false,
     )?;
-    // 원문 ROPE:235-238의 결과 배치; [batch, head, position, width]는 Rust KV 어댑터. CPU: 출력 저장공간과 stride를 구성.
+    // ROPE:235 z_rot = z_rot.transpose(-2, -1).contiguous()
+    // CPU: allocation; arena place inside a stage.
     let mut out = Tensor::empty(code::BF16, x.sizes());
-    // 원문 ROPE:235-238의 contiguous 결과를 Rust KV 축 순서로 전송.
-    // RNGD stage: DMA_W→WAIT; 같은 BF16 자료형의 순열 복사.
+    // ROPE:238 z_rot = z_rot.reshape(*z_rot.shape[:-2], -1)
+    // RNGD DMA_W: one strided copy descriptor; WAIT.
     op::copy(out.out(), rotated.view().transpose(1, 2)).ok()?;
-    // 원문 ROPE:240의 반환값을 Rust 소유권으로 전달.
-    // CPU: 결과 소유권 반환.
+    // ROPE:240 return z_rot
     Some(out)
 }
 
@@ -986,14 +1012,14 @@ pub fn repeat_kv(hidden_states: View, groups: usize) -> Option<Tensor> {
         hidden_states.extents[3],
     ];
     let grouped = [batch, heads, groups, positions, width];
-    // 원문 core/attention/ops/utils.py:47-48; GQA head 반복.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // UTILS:47 key = key.repeat_interleave(groups, -3)
+    // CPU: allocation; arena place inside a stage.
     let mut out = Tensor::empty(code::BF16, &grouped);
-    // 원문 core/attention/ops/utils.py:47-48; GQA head 반복.
-    // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+    // UTILS:47 key = key.repeat_interleave(groups, -3)
+    // RNGD: a B-broadcast axis of the reading row, zero commands.
     op::copy(out.out(), hidden_states.unsqueeze(2).expand(&grouped)).ok()?;
-    // 원문 core/attention/ops/utils.py:47-48; GQA head 반복.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // UTILS:49 return key, value  ([B, H * groups, S, D])
+    // CPU: view metadata.
     Some(out.reshaped(&[batch, heads * groups, positions, width]))
 }
 
@@ -1015,14 +1041,14 @@ impl Cache {
         head_dim: usize,
     ) -> Option<Self> {
         let shape = [1, key_value_heads, capacity, head_dim];
-        // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // BACKEND:312 key_cache, value_cache = kv_cache
+        // CPU: the cache pair of one layer.
         Some(Self {
-            // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-            // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+            // BACKEND:312 key_cache  ([1, kv_heads, capacity, head_dim])
+            // CPU: zeroed storage at session start.
             keys: zeros(&shape)?,
-            // 원문 BACKEND:180-217; 연속 KV 저장소 초기화는 Rust 어댑터.
-            // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+            // BACKEND:312 value_cache  ([1, kv_heads, capacity, head_dim])
+            // CPU: zeroed storage at session start.
             values: zeros(&shape)?,
         })
     }
@@ -1037,23 +1063,23 @@ impl Cache {
         cache_position: View,
         end: usize,
     ) -> Option<(View, View)> {
-        // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-        // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+        // BACKEND:209 self.attn_op.write_to_paged_cache(key_to_write, ...)
+        // RNGD dma Scatter (prefill), Convert at the entry index (decode).
         op::index_copy(self.keys.out(), 2, cache_position, key_states).ok()?;
-        // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-        // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+        // BACKEND:214 self.attn_op.write_to_paged_cache(value_to_write, ...)
+        // RNGD dma Scatter (prefill), Convert at the entry index (decode).
         op::index_copy(self.values.out(), 2, cache_position, value_states)
-            // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // BACKEND:214 write_to_paged_cache(...)
+            // CPU: the call's answer.
             .ok()?;
-        // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // BACKEND:335 key = self.attn_op.load_from_paged_cache(...) (and value)
+        // CPU: the pair of loaded views.
         Some((
-            // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:335 key = load_from_paged_cache(key_cache, ...)
+            // CPU: view metadata of positions 0..end.
             self.keys.view().slice(2, 0, end, 1),
-            // 원문 BACKEND:209-218,335-354; 페이지 KV→연속 KV 주소 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:345 value = load_from_paged_cache(value_cache, ...)
+            // CPU: view metadata of positions 0..end.
             self.values.view().slice(2, 0, end, 1),
         ))
     }
@@ -1061,17 +1087,16 @@ impl Cache {
 
 /// The cache positions of one step, `past..past + tokens`.
 pub fn cache_position(past: usize, tokens: usize) -> Option<Tensor> {
-    // 원문 Q2:566-591; 위치 배열 생성은 Rust 입력 어댑터.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // Q2:569 position_ids: torch.Tensor  (past..past + tokens)
+    // CPU: allocation of the positions.
     let mut position = Tensor::empty(code::I64, &[tokens]);
-    // 원문 Q2:566-591; 위치 배열 생성은 Rust 입력 어댑터.
-    // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+    // Q2:569 position_ids: torch.Tensor  (past..past + tokens)
+    // CPU: one Arange row on the host.
     op::arange(position.out(), f64::from(u32::try_from(past).ok()?), 1.0)
-        // 원문 Q2:566-591; 위치 배열 생성은 Rust 입력 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // Q2:569 position_ids
+        // CPU: the call's answer.
         .ok()?;
-    // 원문 Q2:566-591; 위치 배열 생성은 Rust 입력 어댑터.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // Q2:569 position_ids
     Some(position)
 }
 
@@ -1084,78 +1109,77 @@ pub fn attention_mask(
     window: Option<usize>,
 ) -> Option<Tensor> {
     let positions = cache_position.extents[0];
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // MASK:202 L, S = attn_score.shape[-2:]  (key positions 0..S)
+    // CPU: allocation of the key indices.
     let mut kv_idx = Tensor::empty(code::I64, &[end]);
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+    // MASK:203 torch.ones((L, S), dtype=torch.bool).tril(diagonal=0)
+    // CPU: one Arange row of the key indices on the host.
     op::arange(kv_idx.out(), 0.0, 1.0).ok()?;
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // MASK:205 tril(diagonal=0)  (query positions as rows)
+    // CPU: view metadata.
     let q_idx = cache_position.unsqueeze(1);
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // MASK:205 tril(diagonal=0)  (key positions as columns)
+    // CPU: view metadata.
     let kv = kv_idx.view().unsqueeze(0);
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // MASK:203 causal_mask = torch.ones((L, S), dtype=torch.bool)
+    // CPU: allocation of the Bool8 mask.
     let mut allowed = Tensor::empty(code::BOOL8, &[positions, end]);
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // RNGD: LOADSFR→EXEC(0x2b), Branch(compare)→WAIT
+    // MASK:205 causal_mask = ... .tril(diagonal=0)
+    // CPU: one compare row on the host.
     op::le(allowed.out(), kv, q_idx).ok()?;
-    // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // MASK:189 window_size  (a sliding window of the mask)
+    // CPU: a branch of the configuration.
     if let Some(window) = window {
-        // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // MASK:194 sw_mask = _generate_sliding_window_mask(L, S, ...)
+        // CPU: allocation of the window floor.
         let mut floor = Tensor::empty(code::I64, &[positions, 1]);
-        // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-        // RNGD 후보: I64 두 32-bit 절반의 정수 뺄셈·borrow 처리; FP FMA 경로와 구분.
+        // MASK:194 _generate_sliding_window_mask(L, S, window_size, ...)
+        // CPU: one subtract row on the host.
         op::sub_scalar(
-            // 원문 MASK:193-209; query 위치 오프셋은 Rust 연속 KV 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // MASK:194 sw_mask  (the floor of each query)
+            // CPU: the output view.
             floor.out(),
             q_idx,
-            // 원문 MASK:203-209.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // MASK:194 window_size
+            // CPU: an integer of the configuration.
             f64::from(u32::try_from(window).ok()?),
             1.0,
         )
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // MASK:194 _generate_sliding_window_mask(...)
+        // CPU: the call's answer.
         .ok()?;
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // MASK:194 sw_mask  (keys past the floor)
+        // CPU: allocation of the Bool8 window mask.
         let mut recent = Tensor::empty(code::BOOL8, &[positions, end]);
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // RNGD: LOADSFR→EXEC(0x2b), Branch(compare)→WAIT
+        // MASK:194 sw_mask = _generate_sliding_window_mask(L, S, ...)
+        // CPU: one compare row on the host.
         op::gt(recent.out(), kv, floor.view()).ok()?;
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // MASK:195 attn_bias.masked_fill(~sw_mask, mask_value)
+        // CPU: allocation of the joined Bool8 mask.
         let mut both = Tensor::empty(code::BOOL8, &[positions, end]);
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // RNGD: LOADSFR→EXEC(0x2b), And→WAIT
+        // MASK:195 causal and window masks together
+        // CPU: one and row on the host.
         op::bitwise_and(both.out(), allowed.view(), recent.view()).ok()?;
         allowed = both;
     }
-    // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // MASK:209 attn_bias = attn_bias.masked_fill(~causal_mask, mask_val)
+    // CPU: allocation of the BF16 bias.
     let mut mask = Tensor::empty(code::BF16, &[1, 1, positions, end]);
-    // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-    // RNGD: LOADSFR→EXEC(0x2b), Branch(select)→WAIT
+    // MASK:209 attn_bias.masked_fill(~causal_mask, mask_val)
+    // CPU: one select row on the host.
     op::where_scalars(
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // MASK:209 attn_bias  (BF16 zeros and mask_value)
+        // CPU: the output view.
         mask.out(),
-        // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // MASK:209 ~causal_mask  ([1, 1, L, S])
+        // CPU: view metadata.
         allowed.view().view(&[1, 1, positions, end]),
         0.0,
         MASKED,
     )
-    // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // MASK:209 masked_fill(...)
+    // CPU: the call's answer.
     .ok()?;
-    // 원문 MASK:194-195,203-209; sliding/causal mask 구성.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // MASK:210 return attn_score + attn_bias  (the bias the scores add)
     Some(mask)
 }

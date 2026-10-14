@@ -11,8 +11,9 @@
 //!
 //! - weights and input rows reach slice SRAM by DMA_W tensor descriptors;
 //! - the TRF load (EXEC mask `0x141`, context 1) and the DPE pass (EXEC mask
-//!   `0x27`, or `0x2f` with the vector route's group accumulator) run on the
-//!   Main and Sub images LOADSFR places;
+//!   `0x2f`: route 11 through the vector route's group accumulator and VRD, as
+//!   the supplied projection Mains) run on the Main and Sub images LOADSFR
+//!   places;
 //! - the committed packets reach Y through a gather DMA and a row DMA;
 //! - conversions of factors, the alpha product and the bias sum, MXFP4
 //!   dequantization and row softmax run on the vector units (EXEC mask `0x2b`,
@@ -120,6 +121,9 @@ impl Product {
 pub(crate) enum Post {
     Add(Run),
     Mul(Run),
+    /// `x · sigmoid(x)`: the arithmetic unit of the stationary DPE pass
+    /// takes it as the product's one step.
+    Silu,
 }
 
 /// The second operand of a [`Post`] step for every row of a product.
@@ -412,6 +416,12 @@ impl Schedule {
         self.push(TucCommand::wait(context, 0, 0), Vec::new());
     }
 
+    /// EXEC of the Main in context `main` on `mask`, and its WAIT.
+    fn exec_main(&mut self, main: u8, mask: u16) {
+        self.push(TucCommand::execute(false, main, mask), Vec::new());
+        self.push(TucCommand::wait(false, 0, 0), Vec::new());
+    }
+
     /// LOADSFR of `bytes` bytes of `block` from `offset` into SFR `sfr`.
     fn load_sfr(
         &mut self,
@@ -480,6 +490,15 @@ impl Schedule {
 
     fn load_main(&mut self, block: BlockId) -> Result<(), String> {
         self.load_main_at(block, 0)
+    }
+
+    /// LOADSFR of a Main image into Main context `main` (0 or 1).
+    fn load_main_into(
+        &mut self,
+        main: u64,
+        block: BlockId,
+    ) -> Result<(), String> {
+        self.load_sfr(0xff_1000 + (main << 11), block, 0, MAIN_BYTES as u64)
     }
 
     fn load_main_at(
@@ -606,6 +625,50 @@ fn store_fragment(bits: u64, bytes: u64) -> u64 {
         .into_iter()
         .find(|width| (bits | bytes).is_multiple_of(*width))
         .unwrap_or(2)
+}
+
+/// Route-2 Main that writes `entries` flits of a slice's bias run at
+/// `source` (FP32 when `wide`, else BF16 widened at fetch) into the
+/// register-file rows the Sub piece names, a flit a row.
+fn bias_main(
+    source: u64,
+    entries: u64,
+    wide: bool,
+) -> Result<MainSfrImage, String> {
+    let (conversion, flit) = if wide {
+        (0x80_u32, 32_u8)
+    } else {
+        (0x0008_0080, 16)
+    };
+    let mut main = MainSfrImage::zeroed();
+    for offset in 0x10..0x18 {
+        main.set_u8(offset, 0xff)?;
+    }
+    for axis in 0..8 {
+        main.set_u16(0x20 + 2 * axis, 1)?;
+    }
+    main.set_u32(0x0c, conversion)?;
+    main.set_u32(0x18, u32::try_from(source).map_err(|_| "bias fetch base")?)?;
+    main.set_u8(0x1c, flit)?;
+    main.set_u16(0x20, u16::try_from(entries).map_err(|_| "bias flits")?)?;
+    main.set_i32(0x30, i32::from(flit))?;
+    main.set_u32(0x50, u32::try_from(entries).map_err(|_| "bias flits")?)?;
+    main.set_u16(0x54, u16::from(flit / 4))?;
+    main.set_u8(0x59, 8)?;
+    main.set_u8(0x5c, 1)?;
+    main.set_u8(0x80, 2)?;
+    // Vector route: IO ← VAU, Arithmetic ← DataPath; every cluster passes.
+    main.set_u16(0x160, 0x1005)?;
+    main.set_u8(0x164, 0xff)?;
+    main.set_u32(0x1c8, 0x0005_0000)?;
+    main.set_u32(0x250, 0x0060_0000)?;
+    main.set_u32(0x2d0, 0x0005_0000)?;
+    main.set_u32(0x338, 0x0060_0000)?;
+    main.set_u32(0x3f8, 0x4000)?;
+    // A flit a row: the concat layer joins both 16-byte halves.
+    main.set_u8(0x3f2, 1)?;
+    main.set_u8(0x3f3, 1)?;
+    Ok(main)
 }
 
 /// Main image of `template` for `rows` rows of `flits` feed flits each.
@@ -766,6 +829,11 @@ fn epilogue_rows(
         let (pair, run) = match *step {
             Post::Add(run) => (crate::compiler::native_stream::Pair::Add, run),
             Post::Mul(run) => (crate::compiler::native_stream::Pair::Mul, run),
+            Post::Silu => {
+                return Err(String::from(
+                    "a SiLU step rides the stationary DPE pass alone",
+                ));
+            }
         };
         let mut slots = [None; MAX_PES];
         let mut widen = false;
@@ -1146,7 +1214,8 @@ fn even_fragment(bits: u64) -> u64 {
 /// to `to` (runs `to_stride` bytes apart) in linear memory, in the widest
 /// even fragments both ends, both strides and the run share (fragments
 /// below 32 bytes write exactly their bytes), on the lead PE's engine under
-/// tag 7, then WAIT.
+/// tag 7, then WAIT. Runs that continue one another on both sides move as
+/// one run where its fragments come out wider.
 pub(crate) fn copy_runs(
     schedule: &mut Schedule,
     from: Address,
@@ -1161,6 +1230,17 @@ pub(crate) fn copy_runs(
     }
     let steps = if rows > 1 { from_stride | to_stride } else { 0 };
     let width = even_fragment(from.align() | to.align() | steps | bytes);
+    let whole = even_fragment(from.align() | to.align() | (rows * bytes));
+    let (rows, bytes, width) = if rows > 1
+        && from_stride == bytes
+        && to_stride == bytes
+        && whole > width
+        && rows * bytes / whole <= u64::from(u16::MAX)
+    {
+        (1, rows * bytes, whole)
+    } else {
+        (rows, bytes, width)
+    };
     let mut slots = [None; MAX_PES];
     let copy = Transfer::new(from, to).fragments(width, bytes).axis(
         2,
@@ -1293,15 +1373,35 @@ pub(crate) fn stationary(
             "stationary walk takes K ≤ 1024 in whole flits, the call gives {k}"
         ));
     }
+    // A leading constant product rides the DPE pass through the reduce
+    // unit's multiplier, and a lone SiLU step or a lone channel bias through
+    // the arithmetic unit; the steps past them stay epilogue steps.
+    let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
+    let (fused, rest) = match steps.as_slice() {
+        [step @ Post::Mul(Run::Constant(_)), rest @ ..] => (Some(*step), rest),
+        [step @ Post::Silu] => (Some(*step), &[][..]),
+        [step @ Post::Add(Run::Channels { .. })] if n.is_multiple_of(16) => {
+            (Some(*step), &[][..])
+        }
+        _ => (None, steps.as_slice()),
+    };
+    let biased = matches!(fused, Some(Post::Add(_)));
+    let mut post = [None; 3];
+    for (slot, step) in post.iter_mut().zip(rest) {
+        *slot = Some(*step);
+    }
+    let product = &Product { post, ..*product };
     // Epilogue steps take the FP32 sums through the vector units.
     let staged = product.staged();
     // Short rows over many row blocks take eight accumulator entries: 64
     // channels per slice, so each row's packets leave a slice as one
     // 256-byte piece (FP32) and the gather moves a quarter of the pieces.
-    let wide_entries =
-        (!staged && product.rows >= WIDE_ENTRY_ROWS && k <= WIDE_ENTRY_COLUMNS)
-            .then(|| Shape::with_entries(k, WIDE_ENTRIES))
-            .flatten();
+    let wide_entries = (!staged
+        && !biased
+        && product.rows >= WIDE_ENTRY_ROWS
+        && k <= WIDE_ENTRY_COLUMNS)
+        .then(|| Shape::with_entries(k, WIDE_ENTRIES))
+        .flatten();
     let shape = wide_entries
         .or_else(|| Shape::of(k, product.element))
         .ok_or("stationary shape")?;
@@ -1315,7 +1415,8 @@ pub(crate) fn stationary(
     let element = element_bytes(commit);
     let out_element = element_bytes(product.element);
     let row_bytes = 2 * k;
-    let input_end = if staged {
+    // The bias stages at the epilogue run area, past the input rows.
+    let input_end = if staged || biased {
         EPILOGUE_INPUT_END
     } else {
         stationary::SRAM_END
@@ -1344,7 +1445,39 @@ pub(crate) fn stationary(
         stationary::trf_image_at(shape, stationary::WEIGHTS_B)?,
     ]
     .map(|image| schedule.place(&image, 256));
-    let template = stationary::main_template(shape, commit)?;
+    let (template, dpe) = match fused {
+        Some(Post::Mul(Run::Constant(scale))) => {
+            (stationary::scaled_template(shape, commit, scale)?, 0x2f)
+        }
+        Some(Post::Silu) => {
+            (stationary::activated_template(shape, commit)?, 0x2f)
+        }
+        Some(Post::Add(_)) => {
+            (stationary::biased_template(shape, commit, 0)?, 0x2f)
+        }
+        _ => (stationary::summed_template(shape, commit)?, 0x2f),
+    };
+    // The bias fill: the Sub piece naming register-file rows 0.. of the
+    // entries, and the route-2 Main that widens the slice's bias run into
+    // them.
+    let bias_fill = match fused {
+        Some(Post::Add(Run::Channels { wide, .. })) => {
+            let mut piece = [0_u8; 64];
+            piece[0x12..0x14].copy_from_slice(
+                &u16::try_from(shape.entries)
+                    .map_err(|_| "bias entries")?
+                    .to_le_bytes(),
+            );
+            Some((
+                schedule.place(&piece, 64),
+                schedule.place(
+                    bias_main(EPILOGUE_RUN, shape.entries, wide)?.bytes(),
+                    256,
+                ),
+            ))
+        }
+        _ => None,
+    };
     let mut mains = BTreeMap::new();
     let mut main_of =
         |schedule: &mut Schedule, rows: u64| -> Result<BlockId, String> {
@@ -1352,6 +1485,10 @@ pub(crate) fn stationary(
                 return Ok(offset);
             }
             let mut main = rows_main(&template, rows, shape.feed_flits())?;
+            if biased {
+                // Reader 0 takes the bias rows anew for every block row.
+                main.set_u16(0x46c, u16::try_from(rows).map_err(|_| "rows")?)?;
+            }
             if group > 1 {
                 main.set_u16(0x22, (chunk / 32) as u16)?;
                 main.set_u32(0x3c, chunk as u32)?;
@@ -1368,6 +1505,7 @@ pub(crate) fn stationary(
     // and takes its own share of each row block.
     let row_steps = product.post.iter().flatten().all(|step| match step {
         Post::Add(run) | Post::Mul(run) => !matches!(run, Run::Phased { .. }),
+        Post::Silu => true,
     });
     let split_rows = pes > 1
         && row_steps
@@ -1578,8 +1716,53 @@ pub(crate) fn stationary(
             if !resident {
                 schedule.exec(true, 0x141);
             }
+            // The panel's bias: each slice's channels into the epilogue run
+            // area, then into the register file through Main1.
+            if let (
+                Some(Post::Add(Run::Channels { at, wide })),
+                Some((piece, fill)),
+            ) = (fused, bias_fill)
+                && (!resident || block == 0)
+            {
+                let bytes = if wide { 4 } else { 2 };
+                let run = cps * bytes;
+                let mut slots = [None; MAX_PES];
+                for pe in 0..pes {
+                    if counts[pe] == 0 {
+                        continue;
+                    }
+                    let channel = first + channel_of(pe, per);
+                    let transfer = Transfer::new(
+                        at.offset((channel * bytes) as i64),
+                        Address::zero(SLICE_WINDOW + EPILOGUE_RUN),
+                    )
+                    .fragments(
+                        run_fragment(
+                            at.align() | (channel * bytes) | run,
+                            run,
+                        )?,
+                        run,
+                    )
+                    .axis(
+                        2,
+                        counts[pe].div_ceil(cps),
+                        run,
+                        SLICE_STRIDE,
+                    );
+                    slots[pe] = Some(schedule.descriptor(
+                        &transfer,
+                        pe,
+                        &mut shared,
+                    )?);
+                }
+                schedule.dma(slots, 7)?;
+                schedule.wait_dma(7);
+                schedule.load_sfr(0xff_0180, piece, 0, 64)?;
+                schedule.load_main_into(1, fill)?;
+                schedule.exec_main(1, 0x20b);
+            }
             schedule.wait_dma(0);
-            schedule.exec(false, 0x27);
+            schedule.exec(false, dpe);
             // The pass has left the input buffer: the next block's rows
             // enter (every pass of a resident panel, the last pass of a
             // block otherwise), and the previous pass's stores, which read
@@ -2997,7 +3180,7 @@ pub(crate) fn dequantize_mxfp4(
         )?;
         dequant.set_u16(
             0x110,
-            u16::try_from(8 * code_flits).map_err(|_| "MXFP4 packets")?,
+            u16::try_from(4 * code_flits).map_err(|_| "MXFP4 packets")?,
         )?;
         dequant.set_u16(0x46c, blocks as u16)?;
         dequant.set_u16(0x46e, per as u16)?;
@@ -3055,10 +3238,12 @@ pub(crate) fn dequantize_mxfp4(
         schedule.wait_dma(0);
         schedule.dma(scale_slots, 0)?;
         schedule.wait_dma(0);
-        schedule.load_main(scale)?;
+        // The exponent and dequantization Mains take Main1, as the supplied
+        // mid_tokenwise_moe passes do (EXEC 0x2001002b).
+        schedule.load_main_into(1, scale)?;
         // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent ranges.
-        schedule.set_sfr(0xff_1230, 8, 0x201)?;
-        schedule.exec(false, 0x2b);
+        schedule.set_sfr(0xff_1a30, 8, 0x201)?;
+        schedule.exec_main(1, 0x2b);
         schedule.load_main(shift)?;
         schedule.exec(false, 0x2b);
         schedule.push(
@@ -3071,10 +3256,10 @@ pub(crate) fn dequantize_mxfp4(
             ],
         );
         schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
-        schedule.load_main(dequant)?;
+        schedule.load_main_into(1, dequant)?;
         // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
-        schedule.set_sfr(0xff_1230, 8, 0x2111)?;
-        schedule.exec(false, 0x2b);
+        schedule.set_sfr(0xff_1a30, 8, 0x2111)?;
+        schedule.exec_main(1, 0x2b);
         schedule.dma(out_slots, 0)?;
         schedule.wait_dma(0);
         row += used * per;
@@ -3230,7 +3415,7 @@ pub(crate) fn mxfp4_gemv(
         )?;
         dequant.set_u16(
             0x110,
-            u16::try_from(8 * code_flits).map_err(|_| "MXFP4 packets")?,
+            u16::try_from(4 * code_flits).map_err(|_| "MXFP4 packets")?,
         )?;
         dequant.set_u16(0x46c, blocks as u16)?;
         dequant.set_u16(0x46e, pass_rows as u16)?;
@@ -3291,10 +3476,12 @@ pub(crate) fn mxfp4_gemv(
         schedule.wait_dma(0);
         schedule.dma(scale_slots, 0)?;
         schedule.wait_dma(0);
-        schedule.load_main(scale)?;
+        // The exponent and dequantization Mains take Main1, as the supplied
+        // mid_tokenwise_moe passes do (EXEC 0x2001002b).
+        schedule.load_main_into(1, scale)?;
         // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent ranges.
-        schedule.set_sfr(0xff_1230, 8, 0x201)?;
-        schedule.exec(false, 0x2b);
+        schedule.set_sfr(0xff_1a30, 8, 0x201)?;
+        schedule.exec_main(1, 0x2b);
         schedule.load_main(shift)?;
         schedule.exec(false, 0x2b);
         schedule.push(
@@ -3307,10 +3494,10 @@ pub(crate) fn mxfp4_gemv(
             ],
         );
         schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
-        schedule.load_main(dequant)?;
+        schedule.load_main_into(1, dequant)?;
         // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
-        schedule.set_sfr(0xff_1230, 8, 0x2111)?;
-        schedule.exec(false, 0x2b);
+        schedule.set_sfr(0xff_1a30, 8, 0x2111)?;
+        schedule.exec_main(1, 0x2b);
         first_row += pass_rows;
     }
     // The GEMV Main in both Main contexts and its TRF image.

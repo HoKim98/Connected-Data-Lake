@@ -1,2 +1,1721 @@
-\chapter{Placement Operation Set}
-\label{ch:placement-operation-set}
+\chapter{Placement Operation Set}\label{ch:placement-operation-set}
+This operation set defines the operations a holder submits to the placement of a node.
+Section~\ref{sec:pos-model} describes the model operations common to all node kinds.
+The demand operations of a grant follow in Section~\ref{sec:pos-grant}.
+Section~\ref{sec:pos-calib} describes the operations that write and read the calibration of a node.
+The placement capability follows in Section~\ref{sec:pos-placements}.
+Section~\ref{sec:pos-works} describes the works of the images that carry these operations.
+
+The demand record with the fields common to all placement operations follows in Section~\ref{sec:pds-demand}.
+Section~\ref{sec:pds-placement} defines the placement record with the fields common to every answer.
+This section defines the parameters and the answer of each placement operation.
+
+Each placement operation reads the graph, the leases, and the calibration of the node.
+Every placement operation outside Section~\ref{sec:pos-calib} writes zero records.
+For example, a Place operation over a machine with held devices leaves the lease of each device intact.
+The Lease operation of the ledger takes the placed devices of a placement.
+Section~\ref{ch:lease-operation-set} defines the Lease operation.
+
+\newenvironment{positems}{\itemize}{\enditemize}%
+\newenvironment{posletters}{\enumerate}{\endenumerate}%
+\newenvironment{possteps}{\steps}{\endsteps}%
+\newcommand{\posnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:pos-operations} defines all placement operations.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Placement Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\posnote{1} & \spechd{Data Transfer}\posnote{2} & \spechd{Inputs}\posnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\posnote{4}}
+\multicolumn{6}{|c|}{\textbf{Model Operations}\label{fig:pos-operations}}\tabularnewline\cline{1-6}
+
+Library & 11b & 4 & Route Answer & Route: the route of the traffic from a vertex to another vertex. &\ref{sec:pos-route}\tabularnewline\cline{1-6}
+
+Library & 11b & 3 & Count Fields & Count Range: the fewest count and the largest count of a demand. &\ref{sec:pos-range}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 4 & Candidate List & Rank: the ranked ring orders of a count of devices. &\ref{sec:pos-rank}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Offload Reading & Offload Efficiency: the offload efficiency of a call on a device. &\ref{sec:pos-offload}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Demand Operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Placement Report & Place: the placement of a single demand over a graph. &\ref{sec:pos-place}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Group List & Plan: the groups of a step over each class with a runtime target. &\ref{sec:pos-plan}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Calibration Operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Calibration Report & Calibrate: the samples of a node, folded into the calibration on file. &\ref{sec:pos-calibrate}\tabularnewline\cline{1-6}
+
+Library & 10b & 0 & Calibration Record & Calibration: the calibration on file in the runtime directory. &\ref{sec:pos-calibration}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Lease Report & Lease: a lease on the placed devices of a placement. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Held Devices & Grant: a grant over the leases of the placed machines. &\ref{ch:namespace-operation-set}\tabularnewline\cline{1-6}
+
+Library & 11b & 3 & Held Groups & Deployment: a lease on each group of a plan. &\ref{ch:namespace-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Graph and Gateways & Graph: the graph of this machine, joined with each peer graph. &\ref{ch:graph-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the node.
+10b names a transfer from the node to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item The model operations sit in Section~\ref{sec:pos-model}.
+Section~\ref{sec:pos-grant} holds the demand operations.
+The calibration operations sit in Section~\ref{sec:pos-calib}.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+A holder places each demand of a device class over the graph of the namespace.
+The placement reads the free devices of each class from the availability of each device.
+A placement holds zero devices.
+The Lease operation holds the placed devices under the ledger lock of the placed machine.
+Each Lease operation reads the placed devices ahead of every other free device of the class.
+
+Figure~\ref{fig:pos-groups} shows the three groups of placement operations.
+Model operations answer routes, count ranges, ranked rings, and offload efficiency.
+Demand operations place a demand or the tasks of a step: the Place and Plan operations.
+Calibration operations write and read the calibration of a node.
+
+\def\posdrawgroups{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Placement Operation};
+    \node at (81.90,86.05) {Model Operations};
+    \node at (221.80,86.05) {Demand Operations};
+    \node at (371.20,86.05) {Calibration Operations};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement Operation Groups\label{fig:pos-groups}}
+\posdrawgroups%
+\end{specdrawing}
+
+A model operation reads a graph and a calibration and writes zero records.
+Each demand operation reads the graph of the namespace with the leases of each ledger.
+A calibration operation writes the calibration record of a node or reads that record.
+
+\section{Model Operations}\label{sec:pos-model}
+This section describes the model operations common to all node kinds.
+
+A model operation answers a figure of the link model of a graph.
+The link model keeps a load for each tree edge in each direction of the traffic.
+A PCIe link carries the traffic of both directions in parallel.
+Each direction takes the rate of the link.
+A route from a vertex to another vertex climbs to the vertex where the traffic turns.
+The route then descends from that vertex to the last vertex.
+
+Ahead of each model operation, the node marks the devices of each class through the class match.
+The node then adds the Access Control edges of each switch, and the node sorts the graph.
+Section~\ref{ch:graph-operation-set} defines the Access Control edges with the class match.
+Each device of a class with the Free availability joins the free devices of the class.
+Every other device of the class joins the held devices of the class.
+Section~\ref{sec:pds-avail} defines the availability of each device.
+
+The calibration of a node holds the rate of each route class with the latency of that class.
+That calibration also holds the rate of each directed edge on file.
+Section~\ref{sec:pos-record} defines the calibration record.
+
+\subsection{Route operation}\label{sec:pos-route}
+The Route operation answers the route of the traffic from a vertex to another vertex of a graph.
+The answer names the turn of the traffic and each hop of the route.
+The answer also holds the rate and the latency of the route.
+The Rank operation, the Plan operation, and the Offload Efficiency operation read these routes.
+Section~\ref{sec:pa-switches} describes the turn of the traffic within a machine.
+
+The Route operation uses four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-route-par} defines the First Vertex, Last Vertex, Translated, and Calibration parameters.
+
+\begin{spectable}{Route \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-route-par}
+
+1 & \textbf{First Vertex:} this parameter specifies the vertex identifier of the first end of the route.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Last Vertex:} this parameter specifies the vertex identifier of the last end of the route.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Translated:} if this parameter holds true, then the peer traffic uses translated addresses.
+A direct translated request keeps translated traffic within a switch.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this parameter specifies the calibration of the route.
+Section~\ref{sec:pos-record} defines the calibration record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Turn requirements}\label{sec:pos-turn}
+This section describes the procedure for finding the turn of a route.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement lists the enclosures of each end, from that end to the root of the domain tree.
+\item If the two ends sit on two machines, then the route takes the Network turn class.
+That route climbs to the first machine, crosses the network, and descends to the last end.
+\item For two ends on a single machine, the placement takes the lowest enclosure of both ends.
+\item If that enclosure forms a switch port toward the root complex, then the turn sits at that port.
+A redirect setting on the port of the first end moves the turn to the root complex.
+\item For a root port, a switch port toward the devices, or a function, the turn sits at the root complex.
+\item A bridge to a parallel bus holds the turn at that bridge.
+\item Every other enclosure holds the turn at that enclosure, as a memory domain or a machine does.
+\item Last, the placement lists each hop from the first end to the turn, then each hop to the last end.
+\end{possteps}
+
+At the end of this procedure, the route names the turn, the turn class, and each hop of the traffic.
+A port with a set request redirect bit sends the peer requests of that port to the root complex.
+For translated traffic, the direct translated setting of the port keeps that traffic in the switch.
+Figure~\ref{fig:pos-turn-classes} defines the turn class of each route.
+
+\begin{specvalues}{Route \textendash{} Turn Class Values}[Description][70bp]\label{fig:pos-turn-classes}
+Local & The route runs from a vertex to that same vertex.
+\tabularnewline\cline{1-2}
+Switch & The traffic turns at a port of a PCIe switch.
+\tabularnewline\cline{1-2}
+Root Complex & The traffic turns at a root complex.
+\tabularnewline\cline{1-2}
+Memory Domain & The traffic turns at a memory domain, across two root complexes of that domain.
+\tabularnewline\cline{1-2}
+Machine & The traffic turns at a machine, across two memory domains of that machine.
+\tabularnewline\cline{1-2}
+Network & The traffic crosses the network from a machine to another machine.
+\tabularnewline\cline{1-2}
+Enclosure & The traffic turns at a vertex of another kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The turn class of each route keys the calibration of that route.
+A route from processor memory to a device takes the processor key of the turn class.
+Figure~\ref{fig:pos-keys} defines each key of the calibration.
+
+\subsubsection{Link Rate requirements}\label{sec:pos-rate}
+This section describes the rate and the latency of each hop and of each route.
+The rate of a PCIe link in gigabytes per second starts from the transfer rate of the link.
+That rate takes the billions of transfers per second times the lanes, over the 8 bits of a byte.
+The encoding share of Figure~\ref{fig:pos-encoding} scales that product.
+The payload share scales the product as well: the payload bytes over the payload and framing bytes.
+
+The smaller largest payload of the two ends of the link gives the payload bytes.
+The Framing Bytes field of the calibration gives the framing bytes of each transaction layer packet.
+A calibration with zero text for that field takes 26 framing bytes.
+These bytes count the start token, the sequence number, a header of four dwords, and the link code.
+
+\begin{spectable}{Route \textendash{} Link Encoding}{|C{150bp}|C{120bp}|D{165.68bp}|}{\spechd{Transfer Rate} & \spechd{Encoding} & \spechd{Encoding Share}}\label{fig:pos-encoding}
+
+Up to 5 billion transfers per second & 8 of 10 bits & The share of 8 over 10.
+\tabularnewline\cline{1-3}
+
+Over 5 and up to 32 billion transfers per second & 128 of 130 bits & The share of 128 over 130.
+\tabularnewline\cline{1-3}
+
+Over 32 billion transfers per second & 242 of 256 bytes & The share of 242 over 256.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Edges field of the calibration gives the rate of a directed edge on file.
+That rate replaces the link rate of that hop in that direction.
+A hop from a root complex to the memory domain of that root complex takes the fabric edge of the graph.
+A graph with zero fabric edges for that hop takes the Fabric Rate field of the calibration.
+A hop from a memory domain to the machine takes the fabric edge, or the Socket Rate field.
+A hop with zero rates on file leaves the rate of the route to the other hops.
+
+The rate of a route takes the rate of the slowest hop of the route.
+The rate on file for the turn class of the route caps that rate.
+A route of the Network class also takes the slowest network interface along the network path.
+The speed of an interface in megabits per second, divided by 8,000, gives the rate in gigabytes per second.
+The bottleneck of a route names the hop, the network path, or the turn class with the lowest rate.
+
+The latency of a route takes the latency on file for the turn class of the route.
+For a Network route with zero latency on file, the echo delays of the network path give the latency.
+Every other route takes the Hop Latency field of the calibration for each hop of the route.
+The seconds of a transfer over a route take the bytes over the rate, plus the latency of the route.
+
+\subsubsection{Operation Completion}\label{sec:pos-route-completion}
+Upon completion of the Route operation, the node posts an answer to the holder.
+The answer indicates the status for the Route operation.
+Figure~\ref{fig:pos-route-answer} defines the parts of the answer.
+
+\begin{spectable}{Route Operation \textendash{} Route Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:pos-route-answer}
+
+1 & \textbf{First Vertex:} this part holds the vertex identifier where the traffic starts.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Last Vertex:} this part holds the vertex identifier where the traffic ends.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Turn:} this part holds the vertex identifier where the traffic turns.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Turn Class:} this part holds the turn class of Figure~\ref{fig:pos-turn-classes}.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Hops:} this part lists each hop of the route in route order.
+Each hop names the vertex below the edge of the hop and the direction of the hop.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Rate:} this part holds the rate of the route in gigabytes per second, if present.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Latency:} this part holds the latency of the route in seconds.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Bottleneck:} this part names the hop, the network path, or the turn class with the lowest rate.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A route over hops with zero rates on file holds zero text in the Rate part.
+Figure~\ref{fig:pos-route-status} defines the operation specific status values of the Route operation.
+
+\begin{spectable}{Route \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:pos-route-status}
+
+Vertex Outside the Graph & A parameter names a vertex identifier outside the graph.
+The message names that identifier.
+\tabularnewline\cline{1-2}
+
+Route Outside the Graph & The two ends share zero enclosures of the domain tree.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status value, the answer holds zero routes.
+
+\subsection{Count Range operation}\label{sec:pos-range}
+The Count Range operation answers the count range of a demand against the free devices of a class.
+The count range names the fewest count, the largest count, and the granted count of the demand.
+Section~\ref{sec:pa-capacity-overview} describes the capacity model of a grant.
+
+The Count Range operation uses three parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-range-par} defines the Demand, Class Record, and Free Devices parameters.
+
+\begin{spectable}{Count Range \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-range-par}
+
+1 & \textbf{Demand:} this parameter specifies the demand record of the count range.
+Figure~\ref{fig:pds-cdf} defines the demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Class Record:} this parameter specifies the device class record of the demand.
+Figure~\ref{fig:pds-dcr} defines the device class record.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Free Devices:} this parameter specifies the count of free devices of the class.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Count Range requirements}\label{sec:pos-range-reqs}
+This section describes the procedure for computing the count range of a demand.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement divides the Footprint Bytes value by the Device Bytes field of the class.
+The ceiling of that quotient gives the footprint count.
+\item A demand with zero footprint bytes takes 1 as the footprint count.
+A class with zero device bytes takes 1 as well.
+\item The fewest count takes the largest of three values: 1, the Request value, and the footprint count.
+\item The limit takes the Limit value, raised to the Request value.
+A demand with zero text for the Limit field takes the fewest count as the limit.
+\item Next, the largest count takes the limit, lowered to the count of free devices.
+\item Last, the granted count takes the highest count from the fewest count to the largest count.
+A demand with listed counts takes the highest listed count within that range.
+\end{possteps}
+
+At the end of this procedure, the count range holds the fewest count and the largest count.
+A range with zero counts in the range holds zero text in the granted count.
+
+For example, a request of three devices with a limit of four takes four of four free devices.
+With three free devices, the same demand takes three devices.
+With two free devices, the range runs from three to two, and the range holds zero granted counts.
+
+\subsubsection{Operation Completion}\label{sec:pos-range-completion}
+Upon completion of the Count Range operation, the node posts an answer to the holder.
+The answer holds the count fields that Figure~\ref{fig:pos-range-answer} defines.
+
+\begin{spectable}{Count Range Operation \textendash{} Count Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-range-answer}
+
+1 & \textbf{Fewest Count:} the Request value, raised to the footprint count.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Largest Count:} the Limit value, lowered to the count of free devices.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Granted Count:} the highest listed count from the fewest count to the largest count, if present.
+A demand with zero listed counts lists every count from the fewest count to the largest count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Count Range operation completes with a successful status for every demand.
+Both count fields of the placement record copy the fields of this answer.
+Each group of a Place operation takes a count range over the free devices of that group.
+The Placement Report of the Place operation holds the count range over every free device of the class.
+
+A holder reads the count range ahead of a lease to size the work.
+A range with zero granted counts marks a demand that awaits the return of held devices.
+A granted count over the Request value spreads the work over the extra devices.
+The Counts field of the demand names the device counts that the work runs on.
+For example, a work with the counts 2, 4, and 8 runs on powers of two, with a limit of eight devices.
+With six free devices, such a demand takes four devices, and two devices stay free for other holders.
+
+\subsection{Rank operation}\label{sec:pos-rank}
+The Rank operation ranks the ring orders of a count of devices over a list of devices.
+Each ring order names a device set and the ring sequence of those devices.
+The rank of a ring order follows the modeled seconds of a single step of the work on that ring.
+The Place operation ranks the free devices of each group through this operation.
+Section~\ref{sec:pa-step-cost} describes the arbitration by step cost.
+
+The Rank operation uses four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-rank-par} defines the four parameters.
+
+\begin{spectable}{Rank \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-rank-par}
+
+1 & \textbf{Devices:} the vertex identifiers of the devices of the ranking.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Count:} this parameter specifies the count of devices of each ring.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Demand:} this parameter specifies the demand record of the ranking.
+The Workload field, the Processor Memory Domain field, and the Translated field drive the step model.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this parameter specifies the calibration of the ranking.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Step Model requirements}\label{sec:pos-step}
+This section describes the procedure for computing the seconds of a single step on a ring of \textit{K} devices.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement takes the ring bytes of each ring hop.
+The ring bytes add twice the All-Reduce Bytes value to the All-Gather Bytes value.
+That sum, times \textit{K} minus 1, divided by \textit{K}, gives the ring bytes.
+\item For each device, the placement routes the traffic from that device to the next device of the ring.
+The last device of the ring order routes the traffic to the first device.
+\item Each hop of each ring route adds the ring bytes to the load of that hop, in the hop direction.
+\item For each device, the placement routes the traffic from processor memory to the device.
+Each hop of that route adds the Processor to Device Bytes value to the load toward the device.
+The same hop adds the Device to Processor Bytes value to the load toward processor memory.
+\item Next, the placement divides the load of each directed hop by the rate of that hop.
+The largest quotient gives the edge seconds of the step, and that hop forms the bottleneck.
+\item The rate on file for the turn class of each ring route caps the seconds of the ring bytes.
+The rate on file for the processor key of each processor route caps the seconds of the processor bytes.
+\item The link seconds take the larger value of the edge seconds and the capped seconds.
+\item The ring passes count 2 times \textit{K} minus 1 for a step with all-reduce bytes.
+A step with all-gather bytes adds \textit{K} minus 1 ring passes.
+\item The traffic seconds add the link seconds to the ring passes times the largest latency of the ring routes.
+\item The compute seconds take the Compute Seconds value of the workload over the \textit{K} devices.
+\item Last, the seconds per step add the compute seconds to the traffic seconds.
+\end{possteps}
+
+At the end of this procedure, the candidate fields of Figure~\ref{fig:pds-cand} describe the ring order.
+A ring of a single device moves zero ring bytes and runs zero ring passes.
+The Efficiency field takes the compute seconds over the seconds per step.
+A step of zero seconds takes 1 in the Efficiency field.
+The Turns field counts the ring hops of each turn class.
+That ring also takes the tree hops of every ring route in the Hops field.
+The Root Complexes field counts the distinct root complexes of the ring.
+The Memory Domains field counts the distinct memory domains of the ring.
+
+The processor memory of a device sits in the memory domain of the Processor Memory Domain field.
+A demand with zero text for that field takes the memory domain of the device.
+For a device with zero memory domains, the root complex of the device holds the processor memory.
+
+\subsubsection{Set Search requirements}\label{sec:pos-search}
+This section describes the device sets that the Rank operation scores, with the ring orders of each set.
+The Rank operation scores the device sets of the following list:
+
+\begin{positems}
+\item Every set of \textit{K} devices of the Devices parameter, for a count of sets up to 4,096 sets.
+\item Over that bound, a set built device by device from each device of the list.
+\end{positems}
+
+Each building pass adds the device with the lowest Seconds per Step value to the set.
+The tree order lists the devices of a set in the depth first order of the domain tree.
+That order crosses each tree edge in each direction a single time.
+
+Within a set of four to seven devices, the Rank operation scores every ring order of the set.
+A ring order and the reverse order load the same hops, each hop in the opposite direction.
+The Rank operation scores a single order of the two.
+Each set of up to three devices takes the tree order as the ring order.
+A set of eight devices or more takes the tree order as the ring order as well.
+Figure~\ref{fig:pos-bounds} defines the search bounds of the Rank operation.
+
+\begin{spectable}{Rank \textendash{} Search Bounds}{|L{110bp}|C{70bp}|D{255.68bp}|}{\spechd{Bound} & \spechd{Value} & \spechd{Description}}\label{fig:pos-bounds}
+
+Set Bound & 4,096 & The largest count of device sets that the Rank operation scores whole.
+\tabularnewline\cline{1-3}
+
+Order Bound & 7 & The largest count of devices of a set with every ring order scored.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsubsection{Rank Order requirements}\label{sec:pos-order}
+The Rank operation orders the scored rings by the following fields, in field order:
+
+\begin{positems}
+\item The Seconds per Step field, with the lowest value first.
+\item The Root Complexes field, with the smallest count first.
+\item The Memory Domains field, with the smallest count first.
+\item The Hops field, with the smallest count first.
+\item The device vertex identifiers of the ring, in text order.
+\end{positems}
+
+The first ring of that order forms the first-ranked ring of the count.
+Rings of equal seconds go to the ring with the smallest count of root complexes.
+
+\subsubsection{Operation Completion}\label{sec:pos-rank-completion}
+Upon completion of the Rank operation, the node posts an answer to the holder.
+The answer holds the candidate list that Figure~\ref{fig:pos-candidates} defines.
+
+\begin{spectable}{Rank Operation \textendash{} Candidate List}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:pos-candidates}
+
+0 & \textbf{Candidate 0:} the first-ranked ring of the count.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Candidate 1:} the second-ranked ring of the count, if present.
+\tabularnewline\cline{1-2}
+
+\dots & \dots
+\tabularnewline\cline{1-2}
+
+\textit{N} & \textbf{Candidate \textit{N}:} the last-ranked ring of the count, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each entry holds the candidate fields of Figure~\ref{fig:pds-cand}.
+A count of zero devices answers a list of zero entries.
+A count over the size of the device list answers a list of zero entries as well.
+
+Figure~\ref{fig:pos-ring} shows a ring of three devices on a machine with two switches.
+The dashed outline marks the machine, and the arrow marks the root complex of the two switches.
+The ring order names the devices 0, 1, and 2 with the ordinals of the same numbers.
+
+\def\posdrawring{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,160.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,160.00);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63,9.55) {Root Complex};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (182.06,119.21) rectangle (226.90,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,78.67) {Switch 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,89.48) {Two Device Ports};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,78.67) {Switch 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,89.48) {Two Device Ports};
+    \node at (159.64,114.15) {Ordinal 0};
+    \node at (204.48,114.15) {Ordinal 1};
+    \node at (260.53,114.15) {Ordinal 2};
+    \node at (159.64,133.00) {Device};
+    \node at (159.64,142.57) {0};
+    \node at (204.48,133.00) {Device};
+    \node at (204.48,142.57) {1};
+    \node at (260.53,133.00) {Device};
+    \node at (260.53,142.57) {2};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Ring Order Example\label{fig:pos-ring}}
+\posdrawring%
+\end{specdrawing}
+
+The ring hop from Device 0 to Device 1 turns within Switch 0 of the figure.
+The hop from Device 1 to Device 2 turns at the root complex.
+That root complex also turns the closing hop of the ring, from Device 2 to the first device.
+The Turns field of that ring counts a Switch hop and two Root Complex hops.
+A ring of Device 0 and Device 1 alone keeps every hop within the first switch.
+A demand with the Peer Direct field takes that ring of two devices.
+
+\subsection{Offload Efficiency operation}\label{sec:pos-offload}
+The Offload Efficiency operation answers the offload efficiency of a single call on a single device.
+The offload efficiency divides the processor seconds of the call by the offload seconds of the call.
+The offload seconds add the device seconds, the transfer seconds, and the launch seconds of the call.
+An efficiency value over 1 admits the offload of the call to the device.
+The Polylogy Placement reads this efficiency for each call of a placed record.
+The Polytime Base Specification defines the Polylogy Placement.
+
+The Offload Efficiency operation uses five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-offload-par} defines the five parameters.
+
+\begin{spectable}{Offload Efficiency \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-offload-par}
+
+1 & \textbf{Device:} this parameter specifies the vertex identifier of the device of the call.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Processor Memory Domain:} this parameter specifies the memory domain of the processor memory of the call.
+A request with zero text for this parameter takes the memory domain of the device.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Offload Call:} this parameter specifies the seconds and the bytes of the call.
+Figure~\ref{fig:pos-call} defines the offload call fields.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this parameter specifies the calibration of the routes of the call.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Graph:} this parameter specifies the graph that holds the device.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Offload Efficiency \textendash{} Offload Call Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-call}
+
+00 & \textbf{Processor Seconds:} this field specifies the seconds of the call on the processor.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Device Seconds:} this field specifies the seconds of the call on the device.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Upload Bytes:} this field specifies the bytes the call moves from processor memory to the device.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Download Bytes:} this field specifies the bytes the call moves from the device to processor memory.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Launch Seconds:} this field specifies the fixed seconds of a single device call.
+\tabularnewline\cline{1-2}
+
+05 & \textbf{Reuse:} this field specifies the count of calls that read the uploaded bytes.
+A Reuse value up to 1 charges the whole upload to this call.
+\tabularnewline\cline{1-2}
+
+06 & \textbf{Refill Seconds:} this field specifies the processor seconds that the uploaded pages add.
+The processor pays these seconds upon the next processor write to each uploaded page.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Efficiency requirements}\label{sec:pos-offload-reqs}
+This section describes the procedure for computing the offload efficiency of a call.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement takes the processor vertex: the memory domain of the processor memory of the call.
+For a device with zero memory domains, the root complex of the device forms the processor vertex.
+\item The placement routes the traffic from the processor vertex to the device.
+\item For each direction of the route, the placement takes the slowest hop of that direction.
+\item The rate on file for the processor key of the route caps the rate of each direction.
+\item The shared seconds add the upload bytes over the rate toward the device to the refill seconds.
+That sum, divided by the Reuse value raised to 1, gives the shared seconds.
+\item The transfer seconds add the shared seconds to the download bytes over the rate toward the processor.
+The transfer seconds also add the latency on file for the processor key.
+\item Next, the offload seconds add the device seconds, the transfer seconds, and the launch seconds.
+\item Last, the efficiency takes the processor seconds over the offload seconds.
+An offload of zero seconds takes zero efficiency.
+\end{possteps}
+
+At the end of this procedure, an efficiency value over 1 admits the call to the device.
+The bottleneck names the slowest hop of the two directions.
+A runtime folds each timed upload into the processor key of the route.
+That fold follows the Calibrate requirements of Section~\ref{sec:pos-calibrate-reqs}.
+
+\subsubsection{Operation Completion}\label{sec:pos-offload-completion}
+Upon completion of the Offload Efficiency operation, the node posts an answer to the holder.
+The answer holds the offload reading that Figure~\ref{fig:pos-offload-answer} defines.
+
+\begin{spectable}{Offload Efficiency Operation \textendash{} Offload Reading}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-offload-answer}
+
+1 & \textbf{Device:} this field holds the vertex identifier of the device.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Processor Vertex:} this field holds the vertex identifier of the processor vertex.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Transfer Seconds:} this field holds the transfer seconds of the call.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Offload Seconds:} this field holds the offload seconds of the call.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Efficiency:} this field holds the processor seconds over the offload seconds.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Admitted:} if this field holds true, then the efficiency of the call exceeds 1 and admits the offload.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Bottleneck:} this field names the directed edge with the lowest rate of the route, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Offload Efficiency operation adds the status values of Figure~\ref{fig:pos-route-status}.
+A device outside the graph ends the operation with the Vertex Outside the Graph status.
+
+\section{Demand Operations}\label{sec:pos-grant}
+This section describes the placement operations that place a demand or the tasks of a step.
+Each operation of this section reads the graph of the namespace with the leases of each ledger held.
+The namespace marks each device of a lease of the ledger as held ahead of each placement.
+A placement then names devices, and the Lease operation takes those devices.
+
+A demand operation runs with zero holds of the ledger lock.
+The Lease operation takes the ledger lock and reads the free devices of the class a second time.
+A grant of another holder ahead of the lease drops devices from that reading.
+The Lease operation then takes the free placed devices ahead of the other free devices.
+Section~\ref{ch:lease-operation-set} describes the Lease operation with a placement.
+
+Both operations of this section read the device class records of the namespace.
+The Place operation reads the class record of the Class field of the demand.
+The Plan operation reads every class record with a runtime target.
+Both operations read the calibration of the node for the link model of each route.
+Each answer names devices by vertex identifier, with the PCIe address of each function.
+A cluster device of the answer carries the cluster, the node, and the device name of the cluster.
+Figure~\ref{fig:pds-placed} defines the placed device entry of each answer.
+
+\subsection{Place operation}\label{sec:pos-place}
+The Place operation places a single demand over the graph of a node.
+The answer names the count range, the free devices, the held devices, and the placement record.
+The placement record names the machine of the grant with the devices of the grant in ring order.
+The Place operation changes zero devices.
+Section~\ref{sec:pa-arbitration} describes the arbitration of a placement.
+
+The Place operation uses five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-place-par} defines the Demand, Scope, Calibration, Open Group Reading, and Graph parameters.
+
+\begin{spectable}{Place \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-place-par}
+
+1 & \textbf{Demand:} this parameter specifies the demand record of the placement.
+Figure~\ref{fig:pds-cdf} defines the demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scope:} this parameter specifies the reach of the placement.
+\begin{specsubvalues}[Definition][70bp]
+Local & The placement takes the graph of this machine alone.
+\tabularnewline\cline{1-2}
+Cluster & The placement takes the graph of this machine, joined with the graph of each peer gateway.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this parameter takes the Scope setting of the node.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} this parameter specifies the calibration of the placement, if present.
+A request with zero text for this parameter takes the calibration on file.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Open Group Reading:} if this parameter holds true, then the walk opens the device node of each translation group.
+A request with zero text for this parameter takes true.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Graph:} this parameter specifies a graph for the placement, if present.
+A request with a graph places over that graph and walks zero machines.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Selector requirements}\label{sec:pos-select}
+This section describes the procedure for picking the free devices of a demand.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement reads the class record of the Class field of the demand.
+\item The placement marks the devices of the class, adds the Access Control edges, and sorts the graph.
+\item For each device of the class, the placement reads the availability of that device.
+A device of the Free availability joins the free devices, and every other device joins the held devices.
+\item Each device under the Outside Vertices field of the demand leaves the free devices.
+\item If the demand names a machine, then each device on another machine leaves the free devices.
+\item Each device outside the enclosing vertex of the demand leaves the free devices.
+\item Last, each device with a label value outside the Labels field leaves the free devices.
+\end{possteps}
+
+At the end of this procedure, the free devices hold each free device of the class within the selectors.
+The Machine field names the machine by vertex identifier, machine identifier, or computer name.
+Each node name of the machine names that machine as well.
+Each address of the machine names that machine too.
+A label of the machine or of an enclosure of a device applies to that device.
+The enclosing vertex of a demand names a machine, a cluster, a switch, or a memory domain.
+
+\subsubsection{Group requirements}\label{sec:pos-group}
+This section describes the procedure for placing the free devices of a demand into a grant.
+The placement takes the following steps:
+
+\begin{possteps}
+\item The placement sorts the free devices into groups, a group for each machine.
+\item If the Memory Domain Local field holds true, then each group holds the devices of a single memory domain.
+A device with zero memory domains leaves the groups.
+\item For each group, the placement takes the count range of Section~\ref{sec:pos-range-reqs}.
+\item A group with zero counts in the count range leaves the placement, and the answer names the reason.
+\item The placement ranks the rings of each count, from the granted count to the fewest count, in descending order.
+Each count outside the listed counts of the demand leaves the search.
+\item If the Peer Direct field holds true, then each ring with a hop outside the Switch turn class leaves the ranking.
+The first count with a remaining ring gives the grant count of the group.
+\item The first-ranked ring of the grant count gives the score of the group.
+The next ranked rings, up to the Candidates field of the demand, fill the Alternatives field.
+\item Last, the placement orders the groups by the grant count, with the largest grant count first.
+For groups of equal grant count, the group with the lowest Seconds per Step value comes first.
+\end{possteps}
+
+At the end of this procedure, the placement record names the first group in that group order.
+The Ordinal field of each placed device counts from 0 in the ring order of the score.
+The Form field of the placement takes the first form of the Forms field of the demand.
+A demand with zero forms takes the Physical form.
+A group of a single memory domain names the machine and the memory domain in the reason of that group.
+
+\subsubsection{Peer Placement requirements}\label{sec:pos-peer}
+A Place operation with the Cluster scope reads the graph of each peer gateway.
+The graph of the namespace then joins each peer graph by vertex identity.
+Each machine of that graph keeps the peer gateway that serves that machine.
+Section~\ref{ch:graph-operation-set} defines the joined graph.
+
+The answer names the peer gateway that serves the placed machine.
+A placement on this machine names zero peer gateways.
+The Lease operation forwards a lease request with that placement to the named peer gateway.
+Section~\ref{ch:lease-operation-set} describes the lease on a peer machine.
+
+\subsubsection{Operation Completion}\label{sec:pos-place-completion}
+Upon completion of the Place operation, the node posts an answer to the holder.
+The answer indicates the status for the Place operation.
+Figure~\ref{fig:pos-place-answer} defines the parts of the answer.
+
+\begin{spectable}{Place Operation \textendash{} Placement Report}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:pos-place-answer}
+
+1 & \textbf{Count Range:} this part holds the count range of the demand over every free device of the class.
+Figure~\ref{fig:pos-range-answer} defines the count fields of the count range.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Free Devices:} this part lists the vertex identifier of each free device of the class.
+The list holds zero devices of the Outside Vertices field.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Held Devices:} this part lists each held device and each device of the Outside Vertices field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Placement Record:} this part holds the placement record of the demand.
+Figure~\ref{fig:pds-placement} defines the placement record.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Peer Gateway:} this part names the peer gateway that serves the placed machine.
+A placement on this machine holds zero text in this part.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:pos-place-status} defines the operation specific status values of the Place operation.
+
+\begin{spectable}{Place \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:pos-place-status}
+
+Class Outside the Ledger & The node holds zero class records of the class name of the demand.
+The message names the class.
+\tabularnewline\cline{1-2}
+
+Count Range Outside the Free Devices & Every group of free devices leaves the placement.
+The message names the free devices, the held devices, the count range, the request, and the limit.
+The message also names the reason of each group.
+\tabularnewline\cline{1-2}
+
+Graph Format Error & The Graph parameter holds text outside the graph format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With any of these status values, the answer holds zero placement records.
+The reason of a group names the free devices of the group and the count range of the group.
+For a demand with the Peer Direct field, the reason also names the rings with a hop outside a single switch.
+Next, the holder places another demand or awaits the return of held devices.
+
+\subsection{Plan operation}\label{sec:pos-plan}
+The Plan operation places the tasks of a single step on groups of devices and on the processor lane.
+The plan reads every device class with a runtime target.
+The answer names the groups of the step, the group of each task, and the transfers of each step.
+A holder uses the Plan operation to place a work by the costs of each task on each group shape.
+Figure~\ref{fig:pds-plan} defines the plan demand record.
+
+The Plan operation uses five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-plan-par} defines the five parameters.
+
+\begin{spectable}{Plan \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-plan-par}
+
+1 & \textbf{Plan Demand:} this parameter specifies the plan demand record of the step.
+Figure~\ref{fig:pds-plan} defines the plan demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Cost Table:} this parameter specifies the costs of each task on each group shape.
+Figure~\ref{fig:pos-cost} defines the cost table.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Classes:} the device class records of the plan.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this parameter specifies the calibration of the plan.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Graph:} this parameter specifies the graph of the plan.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A Plan operation through the namespace takes parameters 3 to 5 from the namespace.
+That operation takes the class records on file, the calibration on file, and the graph of the namespace.
+The processor lane of that operation runs on this machine.
+The physical form of that operation runs on every machine with a gateway.
+The text of a plan demand in the Processor Machine field comes first.
+The text of a plan demand in the Gateways field comes first as well.
+
+A shape names a class, a device count \textit{K}, and a count of processing element clusters for each device.
+The cost table answers the costs of each task on each shape.
+Figure~\ref{fig:pos-cost} defines the cost table.
+
+\begin{spectable}{Plan \textendash{} Cost Table Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-cost}
+
+00 & \textbf{Device Rows:} the device rows of the table.
+Each row names a task, a class, a device count, a cluster count, and the cost fields of Figure~\ref{fig:pos-cost-fields}.
+A row with zero text for the task answers every task.
+A row names the class by the class name or by the runtime target of the class.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Processor Rows:} the processor rows of the table.
+Each row names a task, a machine, and the seconds of a single call on the processor lane.
+A row with zero text for the task answers every task.
+A row with zero text for the machine answers every machine.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Plan \textendash{} Cost Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-cost-fields}
+
+00 & \textbf{Seconds:} this field specifies the device seconds of a single call of the task.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Workload:} this field specifies the traffic of a single call within the group.
+Figure~\ref{fig:pds-cdf} defines the workload fields.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Per-Device Bytes:} this field specifies the bytes each device holds for the task.
+A value of zero splits the constants of the task over the \textit{K} devices of the group.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A device row that names the task comes ahead of a row for every task.
+For the processor lane, a row that names the task comes ahead of a row that names the machine.
+
+\subsubsection{Pool requirements}\label{sec:pos-pool}
+This section describes the procedure for building the pools of a plan.
+The plan takes the following steps:
+
+\begin{possteps}
+\item The plan sorts the tasks by the Order field, then by the Task Identifier field.
+\item For each class with a runtime target, the plan lists the free devices of the class.
+The selectors of the plan demand pick the listed devices, as Section~\ref{sec:pos-select} describes.
+\item The plan sorts the listed devices by machine.
+\item For each machine and each shape of the class in the cost table, the plan builds a pool.
+\item A shape of zero devices, of zero clusters, or over the Peer Group Limit field of the class leaves the plan.
+\item Each device with a free cluster count under the cluster count of the shape leaves the pool.
+\item Next, the plan ranks the rings of \textit{K} devices of the pool through the Rank operation.
+The first-ranked ring forms a group of the pool, and the list drops the devices of that ring.
+\item The plan takes step 7 up to a group for each task, and stops once the list holds under \textit{K} devices.
+\item Last, the plan picks the form of each group, as Section~\ref{sec:pos-form} describes.
+\end{possteps}
+
+At the end of this procedure, each pool holds disjoint groups in ring order, the first-ranked group first.
+The free clusters of a device take the free processing elements, divided by the Cluster Width field.
+The workload of each ranking adds the workload of each task of the shape, times the calls of that task.
+A pool with zero groups leaves the plan, and the answer names the reason of that pool.
+A shape with zero costs for every task leaves the plan as well.
+
+\subsubsection{Form requirements}\label{sec:pos-form}
+Each group of a pool runs in a single form.
+The plan admits each form that meets every condition of Figure~\ref{fig:pos-forms}.
+The class and the plan demand also bound the admitted forms through the Forms fields of both.
+
+\begin{spectable}{Plan \textendash{} Form Conditions}{|L{80bp}|D{235.68bp}|D{100bp}|}{\spechd{Form} & \spechd{Condition} & \spechd{Calibration Keys}}\label{fig:pos-forms}
+
+Physical & Every device of the group names a PCIe function.
+The machine runs a gateway.
+The module of the class names the kernel build of the machine. & Physical Launch and Physical Call.
+\tabularnewline\cline{1-3}
+
+Virtual & Every device of the group names a PCIe function alone in the translation group of that function. & Virtual Launch and Virtual Call.
+\tabularnewline\cline{1-3}
+
+Container & Every device of the group names a cluster device of a writable cluster.
+A plan demand that names the Container form admits that form as well. & Container Launch and Container Call.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+For each admitted form, the plan takes the setup seconds over the Served Steps value.
+The plan adds the call seconds times the calls of a step to that quotient.
+The Launch key of the form gives the setup seconds, and the Call key gives the call seconds.
+The admitted form with the lowest sum gives the form of the group.
+A group with zero admitted forms leaves the pool.
+
+\subsubsection{Segment requirements}\label{sec:pos-segment}
+This section describes the procedure for cutting a step into segments.
+Each segment holds a run of tasks in task order.
+The segments of a pool run on the groups of that pool in group order.
+
+For each task of a segment, the plan takes the lower of two values.
+The device seconds give the first value, and the processor seconds give the second value.
+The device seconds add the seconds of the cost row, the ring seconds, and the inbound seconds.
+The plan multiplies that sum by the calls of the task.
+The processor seconds take the seconds of the processor row times the calls of the task.
+A processor task also adds the transfer seconds of the buffers of each call.
+A task with zero cost rows for the shape runs on the processor lane.
+The ring seconds follow the workload of the cost row over the ring of the group.
+The reads and the writes of a processor task cross the links from processor memory to the group.
+
+Each buffer that a task of the same segment writes adds zero inbound seconds.
+Each buffer that a task of a segment ahead writes crosses the path of Figure~\ref{fig:pos-paths}.
+Buffers that zero tasks of the step write cross the link from processor memory to the group.
+
+\begin{specvalues}{Plan \textendash{} Path Values}[Description][70bp]\label{fig:pos-paths}
+Peer & The bytes move device to device over the route joining the two groups.
+The Peer Transfer field of the class selects this path.
+\tabularnewline\cline{1-2}
+Processor & The bytes move through processor memory, over the links of both groups.
+\tabularnewline\cline{1-2}
+Network & The bytes move across two machines over the network route.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Processor path takes the reciprocal of the sum of the reciprocal rates of the two links.
+The latency of that path adds the latency of each link.
+
+The resident bytes of a segment add the device bytes of each task of the segment on each device.
+Each device holds the Per-Device Bytes value of a task, or the constants of the task over the \textit{K} devices.
+The resident bytes plus the largest scratch bytes fit within the Device Bytes field.
+For a task over that bound, the Stream field picks the tier of the constants of the task.
+With the Stream field true, those constants stream from processor memory.
+A streamed task adds the seconds of the constant bytes over the link to the group for each call.
+With the Stream field false, the task runs on the processor lane.
+A task with zero processor rows ends the segment ahead of that task.
+
+The seconds of a segment add the seconds of each task of the segment.
+The segment adds the setup seconds of the form over the Served Steps value.
+That segment also adds the call seconds of the form times the calls of the segment.
+The Cost Basis field of the plan demand sets the cost of a step from the segments.
+The Latency basis adds the seconds of every segment, and the Throughput basis takes the slowest segment.
+
+The plan cuts the tasks of each pool through a dynamic program over the task order.
+Of two cuts with equal cost, the cut with the smaller largest resident bytes comes first.
+For two cuts of equal cost and two segment counts, the cut of the smaller count comes first.
+Each pool then takes the cost of the lowest cut of that pool.
+
+The plan orders the pools by cost, lowest first, and the first pool gives the plan.
+For equal costs, the pool with the smaller count of segments comes first.
+If the cost table names processor seconds for every task, then the processor lane alone forms a plan too.
+The processor lane takes the plan from every pool of a higher cost.
+Every other pool joins the Alternatives part of the plan, in cost order.
+
+\subsubsection{Operation Completion}\label{sec:pos-plan-completion}
+Upon completion of the Plan operation, the node posts an answer to the holder.
+The answer holds the group list that Figure~\ref{fig:pos-plan-answer} defines.
+
+\begin{spectable}{Plan Operation \textendash{} Group List}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:pos-plan-answer}
+
+1 & \textbf{Groups:} this part lists each group of the plan in segment order.
+Figure~\ref{fig:pos-group-entry} defines the group entry.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Assignments:} this part lists the assignment of each task, in task order.
+Figure~\ref{fig:pos-assignment} defines the assignment entry.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Transfers:} this part lists the bytes each step moves into each group.
+Figure~\ref{fig:pos-transfer} defines the transfer entry.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Cost Basis:} this part holds the Cost Basis field of the plan demand.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Seconds per Step:} this part holds the cost of a step.
+The Latency basis adds the seconds of each group, and the Throughput basis takes the slowest group.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Bottleneck:} this part names the slowest group, with the bottleneck of that group, if present.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Alternatives:} this part lists every other pool, with the lowest Seconds per Step value first.
+Each entry names the class, the machine, the shape, the count of groups, and the seconds per step.
+The processor lane takes the class name Processor and a shape of zero devices.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Pool Reasons:} this part lists each pool that leaves the plan, with the reason of that pool.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Plan Operation \textendash{} Group Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-group-entry}
+
+00 & \textbf{Group Identifier:} the segment number of the group, counted from zero.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Shape:} this field names the class, the device count, and the cluster count of the group.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Runtime Target:} this field names the runtime target of the class.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Machine:} this field holds the vertex identifier of the machine of the group.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Form:} this field holds the form of the group.
+\tabularnewline\cline{1-2}
+
+05 & \textbf{Devices:} this field holds the placed device entries of the group, in ring order.
+Figure~\ref{fig:pds-placed} defines the placed device entry.
+\tabularnewline\cline{1-2}
+
+06 & \textbf{Score:} this field holds the candidate fields of the ring of the group.
+\tabularnewline\cline{1-2}
+
+07 & \textbf{Seconds:} this field holds the seconds that a step spends on the segment of the group.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Plan Operation \textendash{} Assignment Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-assignment}
+
+00 & \textbf{Task:} the task identifier of the assignment.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Group:} this field holds the group identifier of the task, if present.
+An assignment with zero text in this field runs the task on the processor lane.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Constants Tier:} this field names the memory tier of the constants of the task.
+\begin{specsubvalues}[Definition][100bp]
+Device & The constants sit on the devices of the group.
+\tabularnewline\cline{1-2}
+Guest & The processor lane reads the constants in guest memory.
+\tabularnewline\cline{1-2}
+Processor Memory & The constants stream from the memory of a memory domain for each call.
+\tabularnewline\cline{1-2}
+Memory Expander & The constants stream from the memory of a memory expander for each call.
+\tabularnewline\cline{1-2}
+Storage & The constants stream from a storage root for each call.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Seconds:} this field holds the seconds that a step spends on the task.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Plan Operation \textendash{} Transfer Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-transfer}
+
+00 & \textbf{Bytes per Step:} the bytes that each step moves into the group.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{From:} this field holds the group identifier of the source, if present.
+A transfer with zero text in this field starts in processor memory.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{To:} this field holds the group identifier of the destination.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Path:} this field holds the path of Figure~\ref{fig:pos-paths}.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Seconds:} this field holds the seconds of the transfer of each step.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A plan with zero pools places every task on the processor lane.
+The Pool Reasons part of that plan names the reason of each pool.
+The Plan operation completes with a successful status for each plan demand in the plan demand format.
+
+\section{Calibration Operations}\label{sec:pos-calib}
+This section describes the placement operations that write and read the calibration of a node.
+The calibration supplies the link model with the rate and the latency of each link of the node.
+The calibration record sits in the runtime directory of the node.
+A Calibrate operation writes that record under the ledger lock.
+A Calibration operation reads the record with zero waits on the ledger lock.
+
+The link model of Section~\ref{sec:pos-rate} reads the rate of each link from the graph.
+That rate follows the transfer rate, the width, and the encoding of the link.
+The calibration caps each rate with the rate that the transfers of the node reach.
+A route class with samples on file takes the mean rate of those samples as the cap of that class.
+The calibration also gives the latency of each route class, and of each tree hop.
+A node with zero calibration files places each demand by the link model alone.
+
+A tool of the device vendor times the transfers of each route class of the node.
+Each tool prints a sample for each timed transfer, a line of the tool output for each sample.
+The Calibrate operation runs such tools and folds every sample into the calibration on file.
+A runtime folds the uploads of each device call into the processor key of the route as well.
+Section~\ref{sec:pos-calibrate-reqs} describes the fold of a sample.
+
+\subsection{Calibrate operation}\label{sec:pos-calibrate}
+The Calibrate operation folds samples, edge rates, and global terms into the calibration on file.
+The operation also runs the tools of the request and reads a sample from each line of their output.
+Each placement after the operation reads the calibration that this operation writes.
+
+The Calibrate operation uses five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:pos-calibrate-par} defines the Reset, Samples, Edges, Global Terms, and Tools parameters.
+
+\begin{spectable}{Calibrate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:pos-calibrate-par}
+
+1 & \textbf{Reset:} if this parameter holds true, then the operation starts from a calibration of zero entries.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Samples:} the sample entries of the request.
+Figure~\ref{fig:pos-sample} defines the sample entry.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Edges:} the rate of each directed edge in gigabytes per second.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Global Terms:} the framing bytes, the fabric rate, the socket rate, and the hop latency.
+Each term with text in the request replaces the term on file.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Tools:} the tools of the request.
+Each tool names a program with the arguments of that program.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Calibrate \textendash{} Sample Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-sample}
+
+00 & \textbf{Class:} the key of the route class of the sample.
+Figure~\ref{fig:pos-keys} defines each key.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Bytes:} this field specifies the bytes of the transfer of the sample.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Seconds:} this field specifies the seconds of the transfer of the sample.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Latency:} this field specifies the latency of the route class in microseconds, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Calibrate requirements}\label{sec:pos-calibrate-reqs}
+This section describes the procedure for folding the samples of a request into the calibration on file.
+The node takes the following steps:
+
+\begin{possteps}
+\item If the Reset parameter holds true, then the node starts from a calibration of zero entries.
+For a Reset parameter of false, the node reads the calibration on file.
+\item For each tool, the node runs the program of the tool with the arguments of the tool.
+The Run operation of the control operation set carries each tool run.
+\item Each line of the standard output that starts with an opening brace holds a sample entry.
+Each sample entry of the output joins the samples of the request.
+\item For each sample with seconds over zero, the node folds the rate of the sample into the class.
+\item Next, the node writes each edge rate of the request over the rate on file for that edge.
+\item Each global term of the request replaces the global term on file.
+\item Last, the node writes the calibration record whole: a staging file first, a rename second.
+\end{possteps}
+
+At the end of this procedure, the calibration on file holds every sample of the request.
+A node with zero calibration files starts from a calibration of zero entries.
+Section~\ref{ch:control-operation-set} defines the Run operation.
+
+The rate of a sample takes the bytes over the seconds, in gigabytes per second.
+The fold of a rate into a class keeps the mean rate of the class.
+The folded mean rate takes the mean rate times the samples on file, plus the rate of the sample.
+That sum, divided by the samples on file plus 1, gives the mean rate.
+A sample with a latency folds that latency into the mean latency of the class by the same rule.
+The class then counts the sample.
+
+\subsubsection{Calibration Record}\label{sec:pos-record}
+Figure~\ref{fig:pos-calibration} defines the calibration record.
+The calibration record holds six fields.
+
+\begin{spectable}{Calibration Record Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:pos-calibration}
+
+00 & \textbf{Framing Bytes:} the framing bytes of each transaction layer packet, if present.
+A record with zero text for this field takes 26 framing bytes.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Classes:} this field holds the rate and the latency of each route class, by the key of the class.
+Each class entry holds the rate in gigabytes per second, the latency in microseconds, and the sample count.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Edges:} the rate of each directed edge in gigabytes per second.
+Each edge key joins the identifiers of the source vertex and of the destination vertex.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Fabric Rate:} the rate from a root complex to the memory domain of that root complex, if present.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Socket Rate:} the rate from a memory domain to another memory domain, if present.
+\tabularnewline\cline{1-2}
+
+05 & \textbf{Hop Latency:} the latency of each tree hop in microseconds, if present.
+A route class with zero latency on file takes this latency for each hop.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:pos-keys} defines each key of the Classes field.
+
+\begin{spectable}{Calibration Record \textendash{} Class Keys}{|L{150bp}|D{285.68bp}|}{\spechd{Key} & \spechd{Description}}\label{fig:pos-keys}
+
+Switch & The device routes that turn at a switch.
+\tabularnewline\cline{1-2}
+
+Processor Switch & The processor routes that turn at a switch.
+\tabularnewline\cline{1-2}
+
+Root Complex & The device routes that turn at a root complex.
+\tabularnewline\cline{1-2}
+
+Processor Root Complex & The processor routes that turn at a root complex.
+\tabularnewline\cline{1-2}
+
+Memory Domain & The device routes that turn at a memory domain.
+\tabularnewline\cline{1-2}
+
+Processor Memory Domain & The processor routes that turn at a memory domain.
+\tabularnewline\cline{1-2}
+
+Machine & The device routes that turn at a machine.
+\tabularnewline\cline{1-2}
+
+Processor Machine & The processor routes that turn at a machine.
+\tabularnewline\cline{1-2}
+
+Network & The routes across two machines, and the network tier of a plan.
+\tabularnewline\cline{1-2}
+
+Memory Expander & The memory expander tier of a plan.
+\tabularnewline\cline{1-2}
+
+Storage & The storage tier of a plan.
+\tabularnewline\cline{1-2}
+
+Physical Launch & The latency of the setup of a group in the physical form.
+\tabularnewline\cline{1-2}
+
+Virtual Launch & The latency of the setup of a group in the virtual form.
+\tabularnewline\cline{1-2}
+
+Container Launch & The latency of the setup of a group in the container form.
+\tabularnewline\cline{1-2}
+
+Physical Call & The latency that each call adds in the physical form.
+\tabularnewline\cline{1-2}
+
+Virtual Call & The latency that each call adds in the virtual form.
+\tabularnewline\cline{1-2}
+
+Container Call & The latency that each call adds in the container form.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A processor route runs from processor memory to a device.
+Each device route runs from a device to another device.
+
+\subsubsection{Operation Completion}\label{sec:pos-calibrate-completion}
+Upon completion of the Calibrate operation, the node posts an answer to the holder.
+The answer indicates the status for the Calibrate operation.
+Figure~\ref{fig:pos-calibrate-answer} defines the parts of the answer.
+
+\begin{spectable}{Calibrate Operation \textendash{} Calibration Report}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:pos-calibrate-answer}
+
+1 & \textbf{Calibration:} this part holds the calibration record after the operation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Sample Count:} this part holds the count of samples of the request and of the tools.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Tool Runs:} this part lists each tool run with the program and the arguments.
+Each entry also holds the milliseconds of the run and the samples of the run.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:pos-calibrate-status} defines the operation specific status values of the Calibrate operation.
+
+\begin{spectable}{Calibrate \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:pos-calibrate-status}
+
+Tool Exit Error & A tool of the request ends with an error status.
+The message names the program and the status.
+\tabularnewline\cline{1-2}
+
+Calibration Format Error & The calibration file holds text outside the calibration record format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status value, the calibration on file keeps every entry.
+The Calibrate operation adds the status values of the Run operation.
+
+\subsection{Calibration operation}\label{sec:pos-calibration}
+The Calibration operation answers the calibration record of a node.
+The size of the calibration record follows the count of route classes and edges on file.
+The Calibration operation takes zero parameters.
+
+Upon completion of the Calibration operation, the node posts an answer to the holder.
+The answer holds the calibration record of Figure~\ref{fig:pos-calibration}.
+A node with zero calibration files answers a calibration of zero entries.
+A calibration file outside the record format ends the operation with the Calibration Format Error status.
+Figure~\ref{fig:pos-calibrate-status} defines that status.
+
+The gateway of a node answers the same calibration record to each peer.
+The Open operation of the namespace reads the calibration of the node as well.
+Every placement of the namespace then reads that calibration.
+Section~\ref{ch:gateway-operation-set} defines the routes of the gateway.
+
+A holder reads the calibration ahead of a Calibrate operation.
+The Classes field names each route class with samples on file.
+A route class outside the Classes field takes the link model of the graph alone.
+The holder runs the tools of each such route class through a Calibrate operation.
+The node daemon of each node hands the calibration of that node to the shim, with the topology of the node.
+The scheduler of the shim reads that calibration to place each pod in ring order.
+Section~\ref{ch:kubernetes-shim-operation-set} defines the scheduler of the shim.
+
+\section{Placements}\label{sec:pos-placements}
+Polylogy placement provides capabilities for a holder to align a work with the topology of the devices.
+Each holder picks the demand, the plan demand, and the cost table of each work.
+
+A placement of the Local scope reaches a single machine.
+For the Cluster scope, the placement reaches every machine of the namespace.
+A placement names devices and holds zero devices.
+A lease holds the placed devices, and the holder runs the work on the devices of the lease.
+
+If a node supports placement, then the node supports the following:
+
+\begin{positems}
+\item The Route operation, the Count Range operation, and the Rank operation.
+\item The Place operation over the Local scope and the Cluster scope.
+\item The Calibration operation and the calibration record in the runtime directory.
+\item The placement record in each lease record of a placed grant.
+\end{positems}
+
+If a node supports the Calibrate operation, then the node runs the tools of each Calibrate request.
+If a namespace supports plans, then each class of a plan names a runtime target.
+The class also names the cluster width and the forms of a group of the class.
+
+Figure~\ref{fig:pos-flow} shows a placement with the leases of that placement as a ladder diagram.
+The holder calibrates the node, places a demand, and takes a lease on the placed devices.
+The band of the figure marks the placement record in the hands of the holder.
+The brace on the right covers the lease of each placed group.
+
+\def\posdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PLACEMENT RECORD HELD};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Calibrate Request};
+    \node at (222.47,35.85) {Calibration Report};
+    \node at (222.47,64.72) {Place Request};
+    \node at (222.47,85.10) {Placement Report};
+    \node at (222.47,145.86) {Lease Request};
+    \node at (222.47,165.44) {Lease Report};
+    \node at (222.47,213.66) {Lease Request};
+    \node at (222.47,233.96) {Lease Report};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (52.42,90.96) {Count range and};
+    \node at (42.89,102.97) {ring order returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (93.18,270.61) {HOLDER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {NODE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Placed Group};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement Flow\label{fig:pos-flow}}
+\posdrawflow%
+\end{specdrawing}
+
+The dots of the figure stand for the lease of every other placed group.
+A placement of a single demand takes a single lease.
+A plan of three groups takes three leases, a lease on the machine of each group.
+
+\subsection{Placing a Grant (Informative)}\label{sec:pos-placing}
+The holder prepares a grant on the devices of a class through the following process:
+
+\begin{possteps}
+\item Issue a Calibration operation, and read the route classes of the node.
+\item For a route class with zero samples on file, issue a Calibrate operation for that class.
+\item Issue a Place operation with the demand of the work.
+\begin{possteps}
+\item Set the Class field to the device class of the work.
+\item Fill the Request field with the fewest device count of the work.
+\item Fill the Limit field with the largest device count of the work.
+\item Describe the traffic of a single step with the computation in the Workload field.
+\item Name the count of ranked rings that the holder reads in the Candidates field.
+\end{possteps}
+\item Read the count range, the placement record, and the peer gateway of the answer.
+\item Issue a Lease operation with the placement record in the Placement field of the lease request.
+\item Run the work on the devices of the lease in Ordinal field order.
+\end{possteps}
+
+At the end of this process, the lease holds the placed devices in ring order.
+The Grant operation of the namespace carries steps 3 to 5 in a single operation.
+Section~\ref{ch:namespace-operation-set} defines the Grant operation.
+
+\subsection{Planning a Step (Informative)}\label{sec:pos-planning}
+The holder places the tasks of a step on the devices of a namespace through the following process:
+
+\begin{possteps}
+\item Write the plan demand: the tasks of the step in step order, with the constants, reads, writes, and scratch bytes.
+\item Write the cost table: a device row for each task on each shape, and a processor row for each task.
+\item Issue a Plan operation with the plan demand and the cost table.
+\item Read the groups, the assignments, and the transfers of the plan.
+\item Issue a Deployment operation with the plan.
+\end{possteps}
+
+At the end of this process, each group of the plan holds a lease on the machine of that group.
+Each lease takes the form of that group.
+Section~\ref{sec:nos-deploy} defines the Deployment operation.
+
+\subsection{Admitting an Offload (Informative)}\label{sec:pos-admitting}
+A runtime admits each call of a placed record to a device through the following process:
+
+\begin{possteps}
+\item Hold a lease on the device.
+\item Time each call of the record on the processor and on the device.
+\item For each call, issue an Offload Efficiency operation with the upload bytes, the reuse count, and the launch seconds.
+\item Run the call on the device for an efficiency value over 1.
+\item Run every other call on the processor.
+\item Fold each timed upload into the processor key of the route.
+\end{possteps}
+
+At the end of this process, each call runs on the device or on the processor by the efficiency of that call.
+The seconds of a call on each side follow the operand bytes of the call.
+A runtime keeps the seconds per operand byte of each record on each side as a smoothed mean.
+The launch seconds keep a smoothed mean of the fixed seconds of each device call.
+The upload bytes count the bytes of the call outside the device copy of the guest memory.
+The reuse count follows the reads of an uploaded object, from each change of that object to the next change.
+A record with zero timed device calls runs the first call on the device.
+The Polylogy Placement of the Polytime Base Specification follows this process for each placed record.
+
+\section{Image Works}\label{sec:pos-works}
+This section describes the placement operations specific to the works of the images.
+
+Each work reads a single request and writes a single answer.
+The answer of each work of the Polylogy image takes the format of Figure~\ref{fig:nos-work-answer}.
+Section~\ref{sec:nos-works} describes the request and the answer of a work.
+The graph image prints the answer value alone, and an error ends the work with zero answers.
+Figure~\ref{fig:pos-works} lists the works of this section.
+
+\begin{spectable}{Placement Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:pos-works}
+
+Place & The demand, the scope, and the calibration.
+The open group reading flag and the graph. & The count range, the free and held devices, the placement record, and the peer gateway. &\ref{sec:pos-place-work}\tabularnewline\cline{1-4}
+
+Calibrate & The reset flag, the samples, and the edges.
+The global terms and the tools. & The calibration on file, the sample count, and the tool runs. &\ref{sec:pos-calibrate-work}\tabularnewline\cline{1-4}
+
+Graph Place & The graph, the class record, and the demand.
+The calibration, the counts to rank, and the offload call. & The devices of the class and the count range.
+The placement, the rankings, and the offload readings. &\ref{sec:pos-graph-place-work}\tabularnewline\cline{1-4}
+
+Graph Plan & The graph, the class records, and the calibration.
+The plan demand and the cost table. & The summary of the graph, with the plan of the step. &\ref{sec:pos-graph-plan-work}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The Polylogy image carries the Place Work with the Calibrate Work.
+Every such work takes the common fields of Figure~\ref{fig:nos-work-request}.
+The graph image carries the Graph Place Work with the Graph Plan Work.
+The graph image reads zero files of the machine.
+A guest build and a processor build of the graph image answer each request with the same bytes.
+
+\subsection{Place Work}\label{sec:pos-place-work}
+The Place Work runs the Place operation over the node of the request.
+Figure~\ref{fig:pos-place-work-request} defines the request fields of the Place Work.
+
+\begin{spectable}{Place Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-place-work-request}
+
+1 & \textbf{Demand:} the Demand parameter of Figure~\ref{fig:pos-place-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scope:} the Scope parameter of Figure~\ref{fig:pos-place-par}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} the Calibration parameter of Figure~\ref{fig:pos-place-par}.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Open Group Reading:} the Open Group Reading parameter of Figure~\ref{fig:pos-place-par}.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Graph:} the Graph parameter of Figure~\ref{fig:pos-place-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Place Work, the work prints the placement report of Figure~\ref{fig:pos-place-answer}.
+A placement on a peer machine names the peer gateway in the Peer Gateway part.
+
+\subsection{Calibrate Work}\label{sec:pos-calibrate-work}
+The Calibrate Work runs the Calibrate operation over the node of the request.
+Figure~\ref{fig:pos-calibrate-work-request} defines the request fields of the Calibrate Work.
+
+\begin{spectable}{Calibrate Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-calibrate-work-request}
+
+1 & \textbf{Reset:} the Reset parameter of Figure~\ref{fig:pos-calibrate-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Samples:} the sample entries of Figure~\ref{fig:pos-sample}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Edges:} the edge rates of Figure~\ref{fig:pos-calibrate-par}.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Framing Bytes:} the framing bytes of the Global Terms parameter.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Fabric Rate:} the fabric rate of the Global Terms parameter.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Socket Rate:} the socket rate of the Global Terms parameter.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Hop Latency:} the hop latency of the Global Terms parameter.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Tools:} the tool list of Figure~\ref{fig:pos-calibrate-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Calibrate Work, the work prints the calibration report of Figure~\ref{fig:pos-calibrate-answer}.
+
+\subsection{Graph Place Work}\label{sec:pos-graph-place-work}
+The Graph Place Work places a single demand over the graph of the request.
+The work also ranks the counts of the request and reads the offload efficiency of each device.
+Figure~\ref{fig:pos-graph-place-request} defines the request fields of the Graph Place Work.
+
+\begin{spectable}{Graph Place Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-graph-place-request}
+
+1 & \textbf{Graph:} this field specifies the graph of the placement.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Class Record:} this field specifies the device class record of the demand.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Demand:} this field specifies the demand record of the placement.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this field specifies the calibration of the placement, if present.
+A request with zero text for this field takes a calibration of zero entries.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Counts to Rank:} the device counts to rank beside the grant count.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Offload Call:} this field specifies an offload call of Figure~\ref{fig:pos-call}, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Ahead of the placement, the work marks the devices of the class through the class match.
+The work then adds the Access Control edges and sorts the graph.
+Figure~\ref{fig:pos-graph-place-answer} defines the parts of the answer of the Graph Place Work.
+
+\begin{spectable}{Graph Place Work \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:pos-graph-place-answer}
+
+1 & \textbf{Summary:} this part holds the summary of the graph.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Free Devices:} this part lists every free device of the class.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Held Devices:} this part lists every held device of the class.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Count Range:} this part holds the count range of the demand over the free devices.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Placement:} this part holds the placement record of the demand, if present.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Reason:} this part holds the status message of a placement with zero records.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Rankings:} this part lists a candidate list for each count of the Counts to Rank field.
+Each list holds candidates up to the Candidates field of the demand.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Offload Readings:} this part lists an offload reading of each device of the class.
+The free devices come first in the list.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Domain Trees:} this part holds the domain tree of each root with enclosed vertices.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Free Devices part of this work holds the devices of the Outside Vertices field as well.
+A request with zero text for the Offload Call field answers zero offload readings.
+Section~\ref{ch:graph-operation-set} defines the summary and the domain tree of a graph.
+
+\subsection{Graph Plan Work}\label{sec:pos-graph-plan-work}
+The Graph Plan Work places the tasks of a step over the graph of the request.
+Figure~\ref{fig:pos-graph-plan-request} defines the request fields of the Graph Plan Work.
+
+\begin{spectable}{Graph Plan Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:pos-graph-plan-request}
+
+1 & \textbf{Graph:} this field specifies the graph of the plan.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Class Records:} the device class records of the plan.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} this field specifies the calibration of the plan, if present.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Plan Demand:} this field specifies the plan demand record of the step.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Cost Table:} this field specifies the cost table of Figure~\ref{fig:pos-cost}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Graph Plan Work, the work prints the summary of the graph with the plan.
+Figure~\ref{fig:pos-plan-answer} defines the plan.
+Figure~\ref{fig:pos-work-status} defines the operation specific status values of the works of this section.
+
+\begin{spectable}{Placement Works \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:pos-work-status}
+
+Request Format Error & The request holds text outside the format of the request of the work.
+\tabularnewline\cline{1-2}
+
+Configuration Error & The configuration file of the node holds text outside the format of the settings.
+\tabularnewline\cline{1-2}
+
+Graph Format Error & The graph of the request holds text outside the graph format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each work adds the status values of the operation of that work.

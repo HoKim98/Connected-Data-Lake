@@ -1,2 +1,1199 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+The Polylogy interface addresses the needs of nodes that hold accelerators, network links, and clusters.
+The interface provides a single path for the demand and the return of devices.
+It includes support for parallel grants by keeping a lease for each holder of each device.
+The interface also carries ring placement, grants to virtual machines, and a Kubernetes shim.
+The interface has the following key attributes:
+
+\begin{itemize}
+\item A global namespace.
+\item Grants by condition.
+\item Return of devices at each drop.
+\item A single control path.
+\item A ledger per machine.
+\end{itemize}
+
+The namespace spans machines and clusters.
+Each holder asks the namespace for devices by condition.
+The holder returns every device of a grant once the holder drops that grant.
+Every hardware change of a machine runs through a single control path.
+A ledger on each machine keeps each lease of that machine.
+The interface places rings by the cost of each link and derives offload efficiency from the routes.
+Dotted lines mark derived links and foreign vertices of the graph.
+Kubernetes clusters join the graph as machine vertices.
+A Kubernetes shim serves the same namespace.
+
+This specification defines a set of settings that configure each machine of a namespace.
+The settings name the walk, the ledger, and the gateway of that machine.
+A configuration file on each machine carries these settings to Polylogy.
+Examples of capabilities in settings include the following:
+
+\begin{itemize}
+\item The directory of the ledger.
+\item The peer gateways.
+\item The Kubernetes contexts.
+\item The scopes of the network walk.
+\end{itemize}
+
+Two models define the reach of a namespace: the local model plus the joined model.
+Every namespace requires a graph source to deliver each vertex and each edge of that namespace.
+A graph source forms an abstract layer over the hardware, the network, and the clusters.
+Figure~\ref{fig:pl-sources} shows a taxonomy of graph sources, along with examples.
+Every graph source fills the same graph, and the graph sources differ in the reach of the namespace.
+The joined model has two subtypes: the peer subtype and the cluster subtype.
+
+In the local model, the walk of a machine reads the hardware of that machine.
+The ledger of that machine grants the devices of that machine.
+In the joined model, the namespace joins the graph of each peer gateway with the graph of each cluster.
+The two subtypes of the joined model differ in the grant path of each device.
+In the peer subtype, each peer gateway grants the devices of the machines that gateway serves.
+In the cluster subtype, the namespace reads each cluster with get calls and list calls.
+The ledger of this machine records each lease on a device of that cluster.
+This specification names both subtypes the joined model where a description covers both subtypes.
+
+A namespace holds a single machine or more, each with the devices of that machine.
+A gateway opens the graph and the ledger of each machine to the peers of that machine.
+A discovery walk reads the hardware of a machine and writes zero settings of that hardware.
+
+\begin{specdrawing}{Taxonomy of Graph Sources\label{fig:pl-sources}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,179.47);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k1) at (220.41,11.84) {Polylogy Graph Sources};
+
+\draw[spectree] (220.41,21.44) -- (220.41,55.29);
+
+\draw[spectree] (206.91,22.59) -- (62.54,57.41);
+
+\draw[spectree] (233.90,22.59) -- (383.05,52.91);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k2) at (59.31,70.06) {Local};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k3) at (220.41,67.96) {Peer};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (k4) at (384.17,67.96) {Cluster};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k5) at (59.31,81.36) {Vertices use the Hardware};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k6) at (220.41,79.26) {Graphs join by Vertex};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k7) at (384.17,79.26) {Clusters use Get and List};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k8) at (59.31,92.23) {of a Single Machine};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k9) at (220.41,90.11) {Identity and Alias};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (k10) at (384.17,90.11) {Routes use};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (k11) at (384.17,100.98) {Traced Hops};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k12) at (59.31,149.40) {Example Source};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k13) at (220.41,149.40) {Example Sources};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (k14) at (384.17,149.40) {Example Sources};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.1bp}{11bp}\selectfont] (k15) at (59.31,162.06) {PCIe Tree, Memory Nodes};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k16) at (220.41,160.70) {Peer Gateways};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k17) at (220.41,172.93) {over Web Routes};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (k18) at (384.17,160.70) {Kubernetes Clusters};
+
+\node[anchor=base, text=specsteel, font=\fontsize{10.44bp}{12.5bp}\selectfont] (k19) at (384.17,172.93) {(Internet Regions)};
+
+\draw[spectree] (59.31,98.17) -- (59.31,136.55);
+
+\draw[spectree] (220.41,98.17) -- (220.41,136.55);
+
+\draw[spectree] (384.17,104.97) -- (384.17,136.55);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The settings and the class records of a machine give the capabilities of that machine.
+Section~\ref{ch:data-structures} defines the settings and the class records.
+
+A device forms a resource of a machine that a holder reaches through a lease.
+A device has an associated vertex identifier that a holder uses to name that device.
+The identifier follows the discovered identity of the device, such as the PCIe address on the machine.
+
+Each device holds an associated device class.
+The class names the module and the memory size of each device of that class.
+A machine supports two devices or more.
+The walk marks each device of a class through the class match of that class.
+The class record gives the capabilities and settings of the devices of that class.
+
+The Polylogy interface rests on a paired demand and lease mechanism.
+A holder places a demand with the namespace.
+The namespace places the answer to that demand into a lease.
+
+This specification defines three kinds of sets for operations.
+Figure~\ref{fig:pl-sets} shows these kinds of sets.
+
+\begin{specdrawing}{Types of Polylogy Operation Sets\label{fig:pl-sets}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,121.22);
+
+\filldraw[specset, fill=specdeepnavy] (58.24,1.69) rectangle (413.72,37.35);
+
+\filldraw[specset, fill=specmidblue] (57.55,38.47) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specmidblue] (156.75,38.47) rectangle (313.82,74.13);
+
+\filldraw[specset, fill=specmidblue] (314.51,38.47) rectangle (413.72,74.13);
+
+\filldraw[specset, fill=specpaleblue] (205.45,127.63) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specpaleblue] (207.46,74.13) rectangle (261.64,127.63);
+
+\filldraw[specset, fill=specpaleblue] (265.13,74.13) rectangle (313.82,127.63);
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s1) at (235.98,22.92) {Polylogy Operation Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s2) at (107.15,52.71) {Namespace and};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s3) at (107.15,67.03) {Lease Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s4) at (235.29,52.71) {Graph};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s5) at (235.29,67.03) {Operation Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s6) at (364.12,52.71) {Gateway and};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s7) at (364.12,67.03) {Shim Sets};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s8) at (181.10,93.01) {Discovery};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s9) at (181.10,103.76) {Operation};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s10) at (181.10,114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s11) at (234.55,93.01) {Control};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s12) at (234.55,103.76) {Operation};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s13) at (234.55,114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s14) at (289.48,93.01) {Placement};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s15) at (289.48,103.76) {Operation};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s16) at (289.48,114.51) {Set};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The namespace and lease operation sets exist for the management and control of grants.
+Examples include the demand for devices, the renewal of a lease, and the return of a lease.
+A holder reaches these operations through the namespace of that holder.
+
+The graph operation sets act on the topology graph.
+This specification defines common graph operations.
+Each graph operation set has a section of this specification.
+The example graph operation sets in Figure~\ref{fig:pl-sets} serve the discovery, the control, and the placement of devices.
+The discovery operation set walks the hardware, the network, and the clusters.
+The control operation set carries every change to the hardware of a machine.
+The placement operation set orders the devices of each grant by the cost of each link.
+
+The gateway and Kubernetes shim operation sets belong to the joined model.
+The gateway operation set serves the graph, the leases, and the control actions over the web.
+The Kubernetes shim operation set serves the Kubernetes interface over the same namespace.
+The node service of each machine runs the containers of each pod on that machine.
+
+\section{Local Model}\label{sec:pl-local}
+The local model keeps demands and leases in the ledger of the machine.
+Holders place demands, up to the free devices of the machine.
+The count of leases follows the devices of the machine and the demands of the holders.
+For example, a machine with four neural processors holds a lease for each of four holders.
+Each holder drives the device of that holder, and the holders share zero devices.
+Figure~\ref{fig:pl-pair} gives a graphical representation of the demand and lease mechanism.
+That figure shows a 1:1 mapping from each demand to a single lease.
+Every demand keeps that 1:1 mapping.
+
+\begin{specdrawing}{Demand and Lease Pair Example, 1:1 Mapping\label{fig:pl-pair}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,176.61);
+
+\filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81,0.97) rectangle (467.15,116.09);
+
+\node[anchor=base, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r1) at (233.98,16.34) {Holder Processes};
+
+\fill[specpanelA] (8.61,25.33) rectangle (117.26,113.15);
+
+\fill[specpanelB] (122.64,25.33) rectangle (231.29,113.15);
+
+\fill[specpanelC] (236.67,25.33) rectangle (344.78,113.15);
+
+\fill[specpanelD] (350.16,25.33) rectangle (458.81,113.15);
+
+\node[specpanel, anchor=base, text=black] (r2) at (62.94,36.22) {Ledger Mgmt};
+
+\node[specpanel, anchor=base] (r3) at (176.97,36.22) {Holder 0};
+
+\node[specpanel, anchor=base] (r4) at (290.73,36.22) {Holder 1};
+
+\node[specpanel, anchor=base] (r5) at (404.49,36.22) {Holder \textit{N}-1};
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (36.58,77.28) rectangle (45.72,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (83.91,77.28) rectangle (92.52,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (151.15,77.28) rectangle (159.75,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (196.87,77.28) rectangle (206.01,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (264.64,77.28) rectangle (273.24,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (310.36,77.28) rectangle (318.96,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (377.59,77.28) rectangle (386.74,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (424.39,77.28) rectangle (433.53,101.91);
+
+\draw[line width=1.07bp] (36.58,91.73) -- (45.72,91.73);
+
+\draw[line width=1.07bp] (151.15,91.73) -- (159.75,91.73);
+
+\draw[line width=1.07bp] (264.64,91.73) -- (273.24,91.73);
+
+\draw[line width=1.07bp] (377.59,91.73) -- (386.74,91.73);
+
+\draw[line width=1.07bp] (36.58,94.95) -- (45.72,94.95);
+
+\draw[line width=1.07bp] (151.15,94.95) -- (159.75,94.95);
+
+\draw[line width=1.07bp] (264.64,94.95) -- (273.24,94.95);
+
+\draw[line width=1.07bp] (377.59,94.95) -- (386.74,94.95);
+
+\draw[line width=1.07bp] (36.58,98.69) -- (45.72,98.69);
+
+\draw[line width=1.07bp] (151.15,98.69) -- (159.75,98.69);
+
+\draw[line width=1.07bp] (264.64,98.69) -- (273.24,98.69);
+
+\draw[line width=1.07bp] (377.59,98.69) -- (386.74,98.69);
+
+\draw[line width=1.07bp] (83.91,81.02) -- (92.52,81.02);
+
+\draw[line width=1.07bp] (196.87,81.02) -- (206.01,81.02);
+
+\draw[line width=1.07bp] (310.36,81.02) -- (318.96,81.02);
+
+\draw[line width=1.07bp] (424.39,81.02) -- (433.53,81.02);
+
+\draw[line width=1.07bp] (83.91,84.24) -- (92.52,84.24);
+
+\draw[line width=1.07bp] (196.87,84.24) -- (206.01,84.24);
+
+\draw[line width=1.07bp] (310.36,84.24) -- (318.96,84.24);
+
+\draw[line width=1.07bp] (424.39,84.24) -- (433.53,84.24);
+
+\draw[line width=1.07bp] (83.91,87.99) -- (92.52,87.99);
+
+\draw[line width=1.07bp] (196.87,87.99) -- (206.01,87.99);
+
+\draw[line width=1.07bp] (310.36,87.99) -- (318.96,87.99);
+
+\draw[line width=1.07bp] (424.39,87.99) -- (433.53,87.99);
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r6) at (41.15,55.41) {Ledger};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r7) at (88.22,55.41) {Ledger};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r8) at (155.45,55.41) {Device};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r9) at (201.44,55.41) {Device};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r10) at (268.94,55.41) {Device};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r11) at (314.66,55.41) {Device};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r12) at (382.17,55.41) {Device};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r13) at (428.96,55.41) {Device};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r14) at (41.15,64.55) {Request};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r15) at (88.22,64.55) {Answer};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r16) at (155.45,64.55) {Demand};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r17) at (201.44,64.55) {Lease};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r18) at (268.94,64.55) {Demand};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r19) at (314.66,64.55) {Lease};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r20) at (382.17,64.55) {Demand};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r21) at (428.96,64.55) {Lease};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r22) at (41.15,74.21) {Record};
+
+\node[anchor=base, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r23) at (88.22,74.21) {Record};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r24) at (155.45,74.21) {Record 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r25) at (201.44,74.21) {Record 1};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r26) at (268.94,74.21) {Record 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r27) at (314.66,74.21) {Record 2};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r28) at (382.17,74.21) {Record \textit{N}};
+
+\node[anchor=base, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (r29) at (428.96,74.21) {Record \textit{N}};
+
+\filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81,140.73) rectangle (467.15,176.60);
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (r30) at (233.98,170.75) {Ledger};
+
+\draw[specsignal] (41.69,104.85) -- (41.69,140.73);
+
+\draw[specsignal] (155.18,104.85) -- (155.18,140.73);
+
+\draw[specsignal] (269.21,104.85) -- (269.21,140.73);
+
+\draw[specsignal] (383.24,104.85) -- (383.24,140.73);
+
+\draw[specsignal] (87.41,140.73) -- (87.41,104.85);
+
+\draw[specsignal] (201.44,140.73) -- (201.44,104.85);
+
+\draw[specsignal] (315.47,140.73) -- (315.47,104.85);
+
+\draw[specsignal] (428.96,140.73) -- (428.96,104.85);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A demand forms a record with a class, a count range, and selectors.
+A holder uses the demand to ask the namespace for devices.
+The holder renews each lease within the lifetime of that lease.
+Each renewal replaces the lifetime that the ledger holds.
+The ledger takes demands in order under the ledger lock and grants devices in ring order.
+
+Each demand names a single class.
+The count range of a demand names the smallest grant and the largest grant.
+Selectors name the machine, an enclosing vertex, or the labels of each device.
+Section~\ref{ch:data-structures} defines the fields of each demand.
+The ledger grants the largest count in the range that the free devices of the class reach.
+
+A lease forms a record of the devices that the ledger grants to a holder.
+The lease identifier and the holder process name each lease.
+In the local model, each demand pairs with a single lease.
+The lease names each device in ring order, with an ordinal for each device.
+The ledger brings each granted device up through the control path of the machine.
+Each control action writes a device where the reading of that device differs from the target.
+The action reads the device before and after each write.
+The lease records the binding of each device before the grant for the return of that device.
+The holder returns the lease once the holder drops the grant of that lease.
+The ledger reclaims the lease of a finished holder process once the lifetime of that lease passes.
+
+\section{Joined Model}\label{sec:pl-joined}
+The joined model has the following differences from the local model:
+
+\begin{itemize}
+\item Peer gateway grants.
+\item Renewed lease lifetimes.
+\item Recorded leases and holder pods.
+\item Dotted lines and foreign realms.
+\end{itemize}
+
+Peer gateways grant the devices of the machines that each gateway serves.
+A lease from a peer gateway holds for a lifetime that each renewal extends.
+A cluster with read rights takes each lease as a recorded lease.
+A cluster with write rights takes a holder pod for each lease.
+Dotted lines mark the links that the walk derives.
+A foreign realm marks each vertex under the control of another party.
+
+In the joined model, the namespace joins the graph of each peer gateway by vertex identity.
+The graph of each peer names the gateway that grants the devices of each machine of that graph.
+A demand reaches the peer gateway that serves the machine of the placement.
+The namespace also reads each Kubernetes context of the settings as a cluster of machines.
+Each cluster node becomes a machine vertex with the devices of that node.
+The namespace traces the network path to each cluster node and to each interface address.
+Each cluster reaches the namespace through the settings alone.
+
+\subsection{Graphs and Realms}\label{sec:pl-realms}
+The joined model follows the layering in Figure~\ref{fig:pl-layering}.
+This specification defines core aspects of the namespace for every graph source.
+The gateway route of each machine carries the graph, the leases, and the control actions of that machine.
+The network protocol and network physical layers in Figure~\ref{fig:pl-layering} belong to the network.
+The walk reads those layers and changes zero settings of those layers.
+
+Polylogy follows the physical topology of the network and names the network path to each machine.
+Every edge carries a line, and every vertex carries a realm.
+A solid line marks a link that the walk reads from the hardware, a cable, or a switch table.
+A dotted line marks a link that the walk derives, such as a traced route.
+The membership of a machine in a cluster also draws as a dotted line.
+The owned realm marks a vertex that Polylogy walks and controls.
+The foreign realm marks a cluster, a router, an internet region, or a machine that a cluster reports.
+Two readings of a single vertex join with the owned realm over the foreign realm.
+Two readings of a single edge join with the solid line over the dotted line.
+A path takes the fewest dotted hops first and then the fewest hops.
+
+\begin{specdrawing}{Polylogy Layering\label{fig:pl-layering}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,381.43);
+
+\filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l1) at (289.81,32.64) {Polylogy Architecture, Namespace};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l2) at (289.81,45.40) {Graph \& Lease Operation Sets,};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l3) at (289.81,58.17) {Settings};
+
+\filldraw[specstack, fill=speclayerB] (412.74,124.37) rectangle (166.87,69.74);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l4) at (289.81,93.74) {Graph Join by Vertex Identity,};
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l5) at (289.81,106.51) {Realm Specific Lines and Leases};
+
+\filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+
+\node[anchor=base, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (l6) at (289.81,154.85) {Gateway Route Services};
+
+\filldraw[specstack, fill=speclayerD] (412.74,233.65) rectangle (166.87,179.01);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l7) at (289.81,209.56) {Gateway Route};
+
+\filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l8) at (288.67,258.71) {Network Protocol};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l9) at (288.67,271.48) {(with Traced Routes and Switch Tables)};
+
+\filldraw[specstack, fill=speclayerF] (411.60,370.60) rectangle (165.73,315.97);
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l10) at (288.67,340.32) {Network Physical};
+
+\node[anchor=base, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (l11) at (288.67,353.09) {(Ethernet, InfiniBand, and Cables)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,15.10) -- (150.66,15.10);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l12) at (109.68,32.64) {Polylogy};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l13) at (109.68,45.40) {(Joined};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l14) at (109.68,58.17) {Model)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,69.74) -- (150.66,69.74);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l15) at (109.68,121.10) {Gateway Route};
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l16) at (109.68,133.87) {Specification};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,179.01) -- (150.66,179.01);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l17) at (109.68,209.56) {Gateway Route};
+
+\draw[draw=speclayerrule, line width=0.57bp] (150.66,233.65) -- (68.70,233.65);
+
+\node[anchor=base, font=\fontsize{10.83bp}{13bp}\selectfont] (l18) at (109.68,305.67) {Network};
+
+\draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+
+\fill (279.54,303.76) circle[radius=1.8bp];
+
+\fill (288.66,303.76) circle[radius=1.8bp];
+
+\fill (297.78,303.76) circle[radius=1.8bp];
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Machines and Gateways}\label{sec:pl-machines}
+Each namespace presents a collection of machines to the holders of that namespace.
+Peer gateways associate the machines with the namespace.
+A gateway acts as a protocol interface from a machine to the network.
+A gateway serves a collection of network interfaces that together act as a single interface.
+A machine with a bond of two interfaces or more routes through the active member of the bond.
+
+A namespace holds a single gateway or more.
+Each gateway listens on a network address and a port.
+The machine identifier and the gateway address identify each machine of a joined namespace.
+The graph of a peer names the gateway that serves each machine of that graph.
+Once placed, each lease belongs to the gateway of the machine of that lease.
+A cluster node joins the namespace through the cluster of that node and needs zero gateways.
+
+A lease belongs to a single holder at a time.
+Two holders reach two different devices of the same machine through the same gateway.
+Section~\ref{sec:pl-ring} describes the other aspects of grants with two devices or more.
+
+\subsection{Discovery Service}\label{sec:pl-discovery}
+Polylogy defines a discovery mechanism that a namespace uses to build the graph of each machine.
+The discovery service provides a namespace with the following capabilities:
+
+\begin{itemize}
+\item Hardware discovery.
+\item Network discovery.
+\item Route tracing.
+\item Cluster reads.
+\item Availability reports.
+\end{itemize}
+
+The hardware discovery walks each machine.
+The network discovery walks the network interfaces and the switches.
+The route tracing reaches cluster nodes and interface addresses.
+The cluster reads take each Kubernetes cluster through get calls and list calls.
+The availability reports give a single reading for each device.
+
+The discovery service reads the hardware, the network, and the clusters, and writes zero settings.
+The walk of a machine reads the PCIe tree, the memory nodes, the modules, and the network interfaces.
+The network walk reads the forwarding table of each switch in the scopes of the settings.
+The network walk also reads the cable neighbors of each switch port.
+The cluster walk reads the nodes, the pods, and the device records of each cluster.
+
+The discovery service reports the availability of each device as a single reading.
+A device reads faulted when the port link of the device goes down, or when the device answers all ones.
+A device reads held when a lease, a driver of another class, an open handle, or a busy engine holds that device.
+A device reads reduced when the link of that device trains under the top rate of that link.
+A device reads free when the walk finds zero holders, zero faults, and a full link rate.
+
+The method that a machine uses to learn the first peer gateways stays implementation specific.
+A machine reads the peers from the configuration file, a deployment record, or another mechanism.
+
+\subsection{Demands and Leases}\label{sec:pl-records}
+A record forms the unit of information that a holder exchanges with a namespace.
+A record carries a demand or a lease.
+A demand record carries a class and a count range plus the selectors of the grant.
+A lease record carries the fields of the lease plus the granted devices.
+Polylogy carries each record as text in the layout that Section~\ref{ch:data-structures} defines.
+
+Demands travel from a holder to a namespace.
+The demand names a class, a count range, and the selectors of the grant.
+The size of a demand follows the selectors of that demand.
+Figure~\ref{fig:pl-demand} shows the format of a demand.
+
+\begin{specdrawing}{Demand Format\label{fig:pl-demand}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (q1) at (97.68,44.73) {Class and Count Range};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (q2) at (302.10,44.73) {Selectors and Labels (if present)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q3) at (21.90,14.87) {Field 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q4) at (140.63,13.89) {\textit{E}-1};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q5) at (166.48,13.89) {\textit{E}};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q6) at (427.59,14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (q7) at (238.04,89.12) {Demand of \textit{N} Fields};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Leases travel from a namespace to a holder.
+The lease answers a single demand and names the granted devices in ring order.
+The size of a lease follows the count of granted devices.
+Figure~\ref{fig:pl-lease} shows the format of a lease.
+
+\begin{specdrawing}{Lease Format\label{fig:pl-lease}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c1) at (97.68,44.73) {Lease Fields};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c2) at (302.10,44.73) {Devices in Ring Order (if present)};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c3) at (21.90,14.87) {Field 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c4) at (140.63,13.89) {\textit{L}-1};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c5) at (166.48,13.89) {\textit{L}};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c6) at (427.59,14.16) {(\textit{N}-1)};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c7) at (238.04,89.12) {Lease of \textit{N} Fields};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A peer gateway carries demands and leases over the web route of that gateway.
+A lease on a peer machine holds for a lifetime that each renewal extends.
+Each lease records the form of the grant: physical, virtual, or container.
+The physical form drives each device through the class module of the machine.
+The virtual form hands each device to a virtual machine through a pass-through binding.
+The container form holds each device through a holder pod on a cluster with write rights.
+Each granted device carries the memory windows of that device beside the record attributes of the class.
+
+\subsection{Write Rights}\label{sec:pl-rights}
+Polylogy supports two write paths for a cluster: a holder pod or a recorded lease.
+The settings of each machine name the write right of each Kubernetes context.
+A writable context of the settings takes a holder pod for each lease.
+Each context with read rights takes each lease as a recorded lease in the ledger of this machine.
+A recorded lease makes zero hardware changes and zero cluster writes.
+A cluster from a fragment file or from a peer graph takes recorded leases alone.
+The namespace reads a cluster with read rights through get calls, list calls, and watch calls alone.
+
+Polylogy also serves the Kubernetes interface as a shim over a file store.
+The shim keeps each object of the interface in a file store on the machine.
+The shim scheduler places each pod by the free devices of each machine and the placement of Polylogy.
+The node service of each machine takes a Polylogy lease for each device lease of a pod.
+The node service then runs the containers of that pod and reports the status of that pod.
+The node service reaches the hardware through the control path of Polylogy alone.
+The shim touches zero hardware.
+
+\section{Topology Model}\label{sec:pl-topology}
+This section describes the entities of a topology graph and the relations of those entities.
+
+\subsection{Topology Entities}\label{sec:pl-entities}
+The topology model includes the following entities:
+
+\begin{itemize}
+\item Clusters and machines.
+\item Memory nodes.
+\item Root complexes.
+\item PCIe ports and switches.
+\item Devices.
+\item Network links and routers.
+\end{itemize}
+
+The entities hold the following relations:
+
+\begin{itemize}
+\item Machines in clusters.
+\item Memory nodes in machines.
+\item Ports under root complexes.
+\item Devices under ports.
+\end{itemize}
+
+Machines belong to clusters or stand alone, and network interfaces connect machines to switches.
+Routers and internet regions carry the routes from a machine to each cluster.
+Each memory node belongs to a single machine.
+A root complex attaches to a single memory node and holds a PCIe port or more.
+A device sits under a single PCIe port and belongs to a single machine.
+Each cluster device belongs to a single cluster node.
+The nearest enclosure holds a child that two enclosures list.
+
+The figures in this section show entities down to the device.
+Figure~\ref{fig:pl-basic} shows the hierarchical relationships of these entities within a basic machine.
+That machine has the following parts:
+
+\begin{itemize}
+\item A single memory node.
+\item A single root complex.
+\item A single PCIe port.
+\item A single device.
+\end{itemize}
+
+\begin{specdrawing}{Basic Topology Hierarchy\label{fig:pl-basic}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,247.20);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,246.58);
+
+\filldraw[specnest, fill=specdomain] (161.56,14.40) rectangle (309.76,223.59);
+
+\filldraw[specnest, fill=specgroup] (180.15,34.05) rectangle (291.30,200.60);
+
+\filldraw[specnest, fill=specset] (190.68,44.15) rectangle (280.77,182.21);
+
+\filldraw[specnest, fill=white] (198.74,62.25) rectangle (272.71,163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b1) at (235.72,115.61) {Device 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (b2) at (235.72,175.59) {PCIe Port};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b3) at (235.72,194.01) {Root Complex};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (b4) at (235.72,217.02) {Memory Node 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (b5) at (235.72,239.12) {Machine};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:pl-switch} shows the hierarchical relationships in a machine with a PCIe switch.
+That machine has the following parts:
+
+\begin{itemize}
+\item A single memory node.
+\item A PCIe switch with four ports.
+\item A device under each port.
+\end{itemize}
+
+The placement of a ring over those devices follows the turn of each route within the switch.
+Figure~\ref{fig:pl-switch} draws the PCIe switch as the third level of the machine.
+
+\begin{specdrawing}{Topology Hierarchy with a PCIe Switch\label{fig:pl-switch}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,247.20);
+
+\filldraw[specnest, fill=specouter] (27.00,0.62) rectangle (441.00,246.58);
+
+\filldraw[specnest, fill=specdomain] (45.00,14.40) rectangle (423.00,223.59);
+
+\filldraw[specnest, fill=specgroup] (63.00,34.05) rectangle (405.00,200.60);
+
+\filldraw[specnest, fill=specset] (75.00,44.15) rectangle (150.00,182.21);
+
+\filldraw[specnest, fill=specset] (156.00,44.15) rectangle (231.00,182.21);
+
+\filldraw[specnest, fill=specset] (237.00,44.15) rectangle (312.00,182.21);
+
+\filldraw[specnest, fill=specset] (318.00,44.15) rectangle (393.00,182.21);
+
+\filldraw[specnest, fill=white] (83.00,62.25) rectangle (142.00,163.82);
+
+\filldraw[specnest, fill=white] (164.00,62.25) rectangle (223.00,163.82);
+
+\filldraw[specnest, fill=white] (245.00,62.25) rectangle (304.00,163.82);
+
+\filldraw[specnest, fill=white] (326.00,62.25) rectangle (385.00,163.82);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t1) at (112.50,115.61) {Device 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t2) at (193.50,115.61) {Device 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t3) at (274.50,115.61) {Device 2};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t4) at (355.50,115.61) {Device 3};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t5) at (112.50,175.59) {Port 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t6) at (193.50,175.59) {Port 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t7) at (274.50,175.59) {Port 2};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t8) at (355.50,175.59) {Port 3};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (t9) at (234.00,194.01) {PCIe Switch};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (t10) at (234.00,217.02) {Memory Node 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (t11) at (234.00,239.12) {Machine};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The walk of each machine builds the entities of that machine from the hardware of that machine.
+The settings of a machine name the classes, and the walk marks the devices of each class.
+A namespace joins the entities of every machine into a single graph.
+Each entity keeps the identifier that the walk derives from the discovered identity of that entity.
+Two walks that reach a single entity name that entity with a single identifier.
+
+\subsection{Device Classes}\label{sec:pl-classes}
+Leases grant devices, and each device belongs to a single class.
+For example, a neural processor class names the vendor, the device identifiers, and the module.
+A class also names the memory size of each device, the health reading, and the external locks.
+The class match of a device follows the class record and holds for the lifetime of that device vertex.
+
+A machine supports a single class or more.
+The ledger of a machine grants the devices of each class on file.
+A holder places a demand for a class, and the ledger reads that demand through the class record.
+A class record also names the forms of a grant and the runtime target of the class.
+The vendor tool of each class writes the class record of that class.
+
+A cluster device matches a class through the extended resource, the driver, or the device class of the record.
+A class acts as a Kubernetes device class, and a demand acts as a resource request.
+A lease acts as the allocation that answers that request.
+A holder drops a grant as a Kubernetes holder deletes a resource request.
+
+\subsection{Topology Examples}\label{sec:pl-examples}
+Figure~\ref{fig:pl-single} illustrates a basic namespace with a single instance of each topology entity.
+
+\begin{specdrawing}{Single-Device Namespace\label{fig:pl-single}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+
+\filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specgroup] (291.30,248.90) rectangle (180.15,96.25);
+
+\filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+
+\filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+
+\draw[specnest] (235.73,74.18) -- (235.73,121.26);
+
+\filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g1) at (235.72,17.50) {Port};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (g2) at (235.72,63.53) {Ledger};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g3) at (235.72,169.61) {Device 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (g4) at (235.72,223.89) {Root Complex};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g5) at (235.72,242.31) {Memory Node 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (g6) at (235.72,265.32) {Machine};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (g7) at (235.72,287.42) {Namespace};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item A single machine and port.
+\item A ledger and a memory node.
+\item A root complex on that node.
+\item A device on that complex.
+\end{itemize}
+
+The namespace holds a single machine behind a single gateway port.
+The machine holds a ledger and a memory node.
+A single root complex attaches to that memory node.
+That root complex holds a single device, and the ledger grants that device to a single holder.
+
+The gateway port opens the ledger of the machine to the peers of the namespace.
+The ledger brings Device 0 up through the control path of the machine for each grant.
+A holder on the machine reaches the ledger of that machine with zero network hops.
+
+Figure~\ref{fig:pl-two} shows a namespace with two devices on a single machine.
+
+\begin{specdrawing}{Two-Device Namespace\label{fig:pl-two}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (102.60,0.62) rectangle (368.85,294.88);
+
+\filldraw[specnest, fill=specdomain] (121.06,37.40) rectangle (350.26,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h1) at (235.72,17.50) {Port};
+
+\filldraw[specnest, fill=specgroup] (139.65,96.25) rectangle (331.80,248.90);
+
+\filldraw[specnest, fill=specset] (150.18,103.15) rectangle (321.27,230.51);
+
+\filldraw[specnest, fill=white] (158.24,121.25) rectangle (232.21,212.12);
+
+\filldraw[specnest, fill=white] (239.24,121.25) rectangle (313.21,212.12);
+
+\draw[specnest] (195.23,96.25) -- (195.23,121.26);
+
+\draw[specnest] (235.73,74.18) -- (235.73,96.25);
+
+\draw[specnest] (276.23,96.25) -- (276.23,121.26);
+
+\draw[specnest] (195.23,96.25) -- (276.23,96.25);
+
+\node[anchor=base, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (h2) at (235.72,63.53) {Ledger};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h3) at (195.23,169.61) {Device 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h4) at (276.23,169.61) {Device 1};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h5) at (235.72,223.89) {Root Complex};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h6) at (235.72,242.31) {Memory Node 0};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h7) at (235.72,265.32) {Machine};
+
+\node[anchor=base, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (h8) at (235.72,287.42) {Namespace};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The ledger grants Device 0 and Device 1 in ring order to a single holder or to two holders.
+A namespace holds two machines or more, two gateways or more, and two memory nodes or more.
+Section~\ref{sec:pl-ring} describes namespaces with two leases or more.
+
+\section{Extended Capabilities Theory}\label{sec:pl-extended}
+This section describes the capabilities of a namespace with two devices or more.
+
+\subsection{Ring Grants and Shared Links}\label{sec:pl-ring}
+This section gives an outline of ring grants and shared links.
+A ring grant names two devices or more in ring order for a single holder.
+A shared link carries the traffic of two leases or more.
+Ring grants require a machine with two devices or more.
+A namespace with ring grants also shows heterogeneous link behavior.
+Section~\ref{sec:pl-hetero} describes that behavior.
+The placement scores every ring order of the free devices by the step cost of that ring.
+
+Figure~\ref{fig:pl-one-lease} shows a machine with a single gateway and a single lease.
+A lease supports two devices or more.
+That lease holds two devices, labeled Device X and Device Y, for a single holder.
+Each device has an ordinal, labeled Ordinal 0 and Ordinal 1, in the ring of that lease.
+The ordinal stays distinct from the device itself.
+A holder and the ledger name a device of a lease by that ordinal.
+In this example, Device X takes Ordinal 0, and Device Y takes Ordinal 1 in the ring.
+Both devices belong to that single lease, and this configuration holds every device on that lease.
+
+\begin{specdrawing}{Machine with One Gateway and One Lease\label{fig:pl-one-lease}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,152.00);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79,49.70) rectangle (278.47,94.54);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70,36.25) rectangle (285.30,151.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79,94.54) rectangle (233.63,110.24);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (233.63,94.54) rectangle (278.47,110.24);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (m1) at (233.63,69.70) {Lease 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (m2) at (233.63,80.51) {Holder 0};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (188.79,110.24) rectangle (233.63,141.63);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m3) at (233.63,9.55) {Gateway};
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,110.24) rectangle (278.47,141.63);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m4) at (211.21,105.18) {Ordinal 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m5) at (256.05,105.18) {Ordinal 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m6) at (211.21,124.03) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m7) at (256.05,124.03) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m8) at (211.21,133.60) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (m9) at (256.05,133.60) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:pl-two-leases} shows a machine with two leases and a single gateway.
+Holder 0 and Holder 1 hold Lease 0 and Lease 1 in the figure.
+Each lease holds a private device and reaches the root complex through a shared switch.
+The second tab of each lease names the link from that shared switch to the root complex.
+In this example, both leases reach the root complex through Switch Y and the link of that switch.
+
+\begin{specdrawing}{Machine with Two Leases and One Switch\label{fig:pl-two-leases}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w1) at (233.63,9.55) {Gateway};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w2) at (182.06,78.67) {Lease 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w3) at (182.06,89.48) {Holder 0};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w4) at (282.95,78.67) {Lease 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w5) at (282.95,89.48) {Holder 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w6) at (159.64,114.15) {Ordinal 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w7) at (204.48,114.15) {Switch Link};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w8) at (260.53,114.15) {Ordinal 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w9) at (305.37,114.15) {Switch Link};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w10) at (159.64,133.00) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w11) at (260.53,133.00) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w12) at (159.64,142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w13) at (260.53,142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w14) at (256.05,184.72) {Switch};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w15) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The graph holds a single vertex for each switch.
+Leases that cross a shared switch read the same vertex for that switch.
+The vertex identifier names the switch on every path through that switch.
+Leases that cross a shared switch load the link of that switch together.
+The placement weighs the load of each ring on each hop of each route.
+
+Figure~\ref{fig:pl-two-machines} illustrates a namespace with two machines, each with a gateway.
+Each machine in this example stands apart and runs the ledger of that machine.
+A reset of a device reaches the lease of that device alone.
+The other machine keeps the network switch, along with the lease on that machine.
+The functional behavior of this example matches Figure~\ref{fig:pl-two-leases} in every other respect.
+
+\begin{specdrawing}{Namespace with Two Machines and Two Gateways\label{fig:pl-two-machines}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (182.06,13.83) -- (182.06,58.67);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (282.95,13.83) -- (282.95,58.67);
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n1) at (182.06,9.55) {Gateway \textit{x}};
+
+\node[anchor=base, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n2) at (282.95,9.55) {Gateway \textit{y}};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n3) at (182.06,78.67) {Machine \textit{x}};
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n4) at (182.06,89.48) {Lease 0};
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (n5) at (282.95,78.67) {Machine \textit{y}};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (n6) at (282.95,89.48) {Lease 1};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n7) at (159.64,114.15) {Ordinal 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n8) at (204.48,114.15) {Switch Link};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n9) at (260.53,114.15) {Ordinal 0};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n10) at (305.37,114.15) {Switch Link};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n11) at (159.64,133.00) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n12) at (260.53,133.00) {Device};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n13) at (159.64,142.57) {X};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n14) at (260.53,142.57) {Z};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n15) at (256.05,184.72) {Switch};
+
+\node[anchor=base, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (n16) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The two machines in Figure~\ref{fig:pl-two-machines} share a single network switch.
+A grant on two machines follows the peer group ordinals of the placement.
+Ring grants span machines, and the holder names zero machines.
+
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a machine holds two switches or more with devices in physical form or virtual form.
+
+\subsection{Heterogeneous Link Behavior}\label{sec:pl-hetero}
+A namespace shows heterogeneous link behavior when the cost of a grant varies by the following:
+
+\begin{itemize}
+\item The turn of each route within the machine.
+\item The machine of the holder.
+\end{itemize}
+
+A namespace with that behavior places grants by cost through the placement operation set.
+Section~\ref{ch:placement-operation-set} describes that placement.
+
+A route climbs to the lowest common enclosure of two devices.
+A PCIe switch turns the traffic of two ports within that switch.
+A redirect setting on a switch port moves the turn to the root complex.
+The turn class of each route keys the calibration of that route.
+The rate of a link follows the speed, the width, and the encoding of that link.
+The step cost of a ring adds the compute share, the link load, and the ring latency.
+The placement grants the ring of lowest step cost.
+Rings of equal cost go to the ring with the fewest root complexes.
+
+Polylogy also computes the offload efficiency of a record from the routes of the graph.
+The cost of the offload adds the device seconds, the transfer seconds, and the launch seconds.
+The efficiency divides the processor seconds of the record by that cost.
+A ratio over 1 admits the offload of that record.
+The Placement role of Polytime reads the availability of Polylogy and chooses the Machine for each record.
+A record on a single device shows uniform link behavior.
+The same record on two devices or more shows heterogeneous link behavior with zero changes to the record.

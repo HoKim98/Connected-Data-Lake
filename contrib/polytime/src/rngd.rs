@@ -10,11 +10,7 @@
 
 use ::alloc::{string::String, sync::Arc};
 use ::polytime_core::Result;
-use ::polytime_machine_npu::compiler::{
-    store::FsStore, trace::gateway_placement,
-};
-pub use ::polytime_machine_npu::machine::RngdMachine;
-use ::wasm_direct_core::error::error;
+pub use ::polytime_machine_npu::RngdMachine;
 
 /// What a deployment states about the RNGD card it lowers onto.
 #[derive(Copy, Clone, Debug)]
@@ -41,11 +37,10 @@ pub fn open(deployment: &Deployment<'_>) -> Result<RngdMachine> {
         directory,
         pes,
     } = deployment;
-    RngdMachine::new(
-        Arc::from(source),
-        Arc::new(FsStore::attach(store)),
-        String::from(directory),
-        gateway_placement(pes),
-    )
-    .map_err(|stopped| error!(InvalidData, "the RNGD machine stops: {stopped}"))
+    let mut machine = RngdMachine::default();
+    machine.source = Arc::from(source);
+    machine.store = String::from(store);
+    machine.directory = String::from(directory);
+    machine.pes = pes;
+    Ok(machine)
 }

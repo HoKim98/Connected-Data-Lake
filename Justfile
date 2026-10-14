@@ -130,10 +130,15 @@ bench-scenario-nvme *ARGS:
 build-ai-inference-guests:
     rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
         -p wasm-direct-service-ai-inference-gpt-oss-120b \
+        -p wasm-direct-service-ai-inference-gpt-oss-20b \
+        -p wasm-direct-service-ai-inference-gpt-oss-20b-v2026-3 \
+        -p wasm-direct-service-ai-inference-meta-llama-3-1-8b-instruct-fp8-dynamic \
+        -p wasm-direct-service-ai-inference-llama-3-1-8b-instruct \
+        -p wasm-direct-service-ai-inference-llama-3-1-8b-instruct-v2026-3 \
         -p wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct \
         --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
         --profile nostd --no-default-features \
-        --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export,wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct/export' \
+        --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export,wasm-direct-service-ai-inference-gpt-oss-20b/export,wasm-direct-service-ai-inference-gpt-oss-20b-v2026-3/export,wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct/export,wasm-direct-service-ai-inference-llama-3-1-8b-instruct/export,wasm-direct-service-ai-inference-llama-3-1-8b-instruct-v2026-3/export,wasm-direct-service-ai-inference-meta-llama-3-1-8b-instruct-fp8-dynamic/export' \
         --config "target.$AI_INFERENCE_TARGET.rustflags=[\"-Zcodegen-backend=llvm\"]" \
         -Zbuild-std=core,alloc
 

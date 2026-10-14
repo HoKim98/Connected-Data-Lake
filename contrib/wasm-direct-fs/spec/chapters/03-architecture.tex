@@ -1,2 +1,1101 @@
-\chapter{wasm-direct-fs Architecture}
-\label{ch:architecture}
+\chapter{File Store Architecture}\label{ch:architecture}
+
+This section describes the architecture of the file store and the entities of each root.
+It also describes how a caller starts a file store and how the file store processes commands.
+Section~\ref{sec:arch-store} describes the file store models, the file store kinds, and the properties.
+The entities of a root follow in Section~\ref{sec:arch-entities}.
+Section~\ref{sec:arch-paths} describes the command path models.
+Command processing follows in Section~\ref{sec:arch-processing}.
+Section~\ref{sec:arch-initialization} describes the initialization of each file store kind.
+Shutdown processing follows in Section~\ref{sec:arch-shutdown}.
+Section~\ref{sec:arch-resets} describes the resets.
+The capacity model follows in Section~\ref{sec:arch-capacity}.
+Section~\ref{sec:arch-privileged} describes the privileged actions.
+
+The file store stands beneath every storage access of a guest.
+A guest reaches the files of a node through the file store alone, with zero change to the guest code.
+Each root holds the table area, the object area, and the statistics area of the files of the root.
+The statistics area records every command, and that record holds the pattern of use of each root.
+The routing and the acceleration of each access follow that pattern, as Section~\ref{ch:extended-capabilities} defines.
+Polylogy holds the storage devices of the node, and Polytime places the computation of each object key.
+
+\newenvironment{wdfsarchbullets}{\itemize}{\enditemize}%
+\newenvironment{wdfsarchletters}{\enumerate}{\endenumerate}%
+\newenvironment{wdfsarchsteps}{\steps}{\endsteps}%
+\section{File Store Interface Architecture}\label{sec:arch-store}
+
+A file store serves as the interface from a caller to a root.
+This specification defines two file store models.
+The static file store model keeps the root of a file store across the commands of a caller.
+The dynamic file store model opens a file store on demand for each request.
+Each file store follows a single model, and a root serves file stores of both models together.
+
+Under the static file store model, a file store keeps the following across the commands of a caller.
+
+\begin{wdfsarchbullets}
+\item The root of the file store.
+\item Buffered statistics rows of the root.
+\item A spare statistics batch of the root.
+\end{wdfsarchbullets}
+
+Under the dynamic file store model, the runtime opens a file store on demand for each request.
+That file store starts with zero buffered rows and keeps zero rows beyond the answer.
+
+\subsection{Call-Based File Store Architecture}\label{sec:arch-call}
+
+Call-based file stores follow the static file store model alone.
+A guest calls a call-based file store as a library within the guest.
+The file store reaches the kernel through the eDMA rings of that guest.
+Every task of the guest shares that file store.
+
+\subsection{Message-Based File Store Architecture}\label{sec:arch-message}
+
+Message-based file stores carry each command in a message from a caller to the file store.
+A work file store follows the dynamic file store model alone.
+Each store handle follows the static file store model alone.
+
+Under the static file store model, a process names a single root for every store handle of the process.
+An attachment forms from a process to a root once the process attaches that root.
+In the attachment, the process names the directory of the root.
+A process holds a single attachment at a time, and a second attachment keeps the first root.
+The attachment ends with the end of the process.
+
+To use the dynamic file store model, a caller runs a work of the image of the file store.
+The request of that work names the root of the command.
+Every run of a work opens the file store on the root named in the request.
+Each run starts with the same settings and with zero buffered rows.
+A change by a run reaches every other run through the root alone.
+
+\subsection{File Store Kinds}\label{sec:arch-kinds}
+
+As Figure~\ref{fig:arch-kinds} shows, three kinds of file stores serve the callers of a root.
+A guest file store serves the File commands to the code of a guest.
+Each work file store serves every Work command as a work of the image of the file store.
+The store handle serves the Store commands to the code of a process outside the runtime.
+
+\def\wdfsarchkinds{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10, 12.95) {File Store};
+    \node at (81.90, 86.05) {Guest File Store};
+    \node at (221.80, 86.05) {Work File Store};
+    \node at (371.20, 86.05) {Store Handle};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10, 23.75) -- (222.10, 68.75);
+    \draw (210.60, 23.75) -- (85.70, 68.75);
+    \draw (235.80, 23.75) -- (370.80, 68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{File Store Kinds\label{fig:arch-kinds}}
+\wdfsarchkinds%
+\end{specdrawing}
+
+The command set of a caller decides the file store kind for that caller.
+Every file store kind records each command in the statistics area of the root.
+Each kind reaches the kernel through the eDMA rings of a runtime.
+
+Under the call-based architecture, the code of a guest submits each command through a call.
+The file store submits the kernel calls of that command to the submission rings of the guest.
+
+A file store processes the commands of distinct tasks in any order.
+A group commit publishes the files of the commit in a fixed order, as Section~\ref{sec:arch-group} defines.
+Commands changing a single table directory take the lock of that directory in turn.
+Section~\ref{sec:arch-arbitration} defines the lock order.
+
+Upon completion of a command, the file store presents the answer of the command to the caller.
+Each answer carries the result, or the error kind for the command.
+A batch command answers the rows of the batch in request order.
+
+The file store creates each directory of a root on demand.
+A write command into standing directories spends zero directory creations.
+
+\subsubsection{Guest File Store}\label{sec:arch-guest}
+
+A guest file store serves the File commands of Section~\ref{ch:filesystem-command-set} to a guest.
+The guest calls the file store as a library, and the file store runs within the guest.
+Each guest file store reaches the whole table of the root.
+The same guest code builds for PolyASM targets and for a native process alike.
+
+Figure~\ref{fig:arch-three-guests} shows a root with three guest file stores.
+Through Name 1 and Name 2, the first guest file store reaches file X plus shared file Y in the root.
+In the second guest file store, Name 3 holds file Z, and Name 2 holds shared file Y in the root.
+The third guest file store names zero files.
+That store reaches shared file Y upon the first command on Name 2 of the root.
+
+\def\wdfsarchthreeguests{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 211.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (59.40, 36.25) rectangle (407.70, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.55, 13.83) -- (233.55, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.55, 9.55) {Guests};
+  \draw[speclink] (145.80, 116.96) -- (145.80, 161.81);
+  \draw[speclink] (261.00, 116.96) -- (261.00, 161.81);
+  \draw[speclink] (134.60, 161.81) -- (272.20, 161.81);
+  \draw[speclink] (203.40, 161.81) -- (203.40, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (70.20, 58.67) -- (70.20, 49.70) -- (398.70, 49.70) -- (398.70, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (70.20, 58.67) rectangle (171.00, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (185.40, 58.67) rectangle (286.20, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (297.90, 58.67) rectangle (398.70, 103.51);
+    \foreach \x in {70.20, 120.60, 185.40, 235.80} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(50.40, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (70.20, 119.21) rectangle (120.60, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (185.40, 119.21) rectangle (235.80, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (178.20, 170.77) rectangle (228.60, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (120.60, 78.67) {Guest 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (120.60, 89.48) {Guest File Store};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (235.80, 78.67) {Guest 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (235.80, 89.48) {Guest File Store};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (348.30, 78.67) {Guest 3};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (348.30, 89.48) {Guest File Store};
+    \node at (95.40, 114.15) {Name 1};
+    \node at (145.80, 114.15) {Name 2};
+    \node at (210.60, 114.15) {Name 3};
+    \node at (261.00, 114.15) {Name 2};
+    \node at (95.40, 133.00) {File};
+    \node at (95.40, 142.57) {X};
+    \node at (210.60, 133.00) {File};
+    \node at (210.60, 142.57) {Z};
+    \node at (203.40, 184.72) {File};
+    \node at (203.40, 194.32) {Y};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (70.20, 203.00) {Root};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Root with Three Guest File Stores\label{fig:arch-three-guests}}
+\wdfsarchthreeguests%
+\end{specdrawing}
+
+\subsubsection{Work File Store}\label{sec:arch-work}
+
+A work file store runs a single Work command for each run of a work.
+The image of the file store publishes the works, and a caller outside the guest runs each work.
+A work file store carries a subset of the File commands, each behind a work of the image.
+Figure~\ref{fig:arch-works} lists the works of a work file store.
+
+\begin{spectable}{Works of a Work File Store}{|L{80bp}|D{301.68bp}|C{54bp}|}{\spechd{Work} & \spechd{Details} & \spechd{Reference}}\label{fig:arch-works}
+
+Put & Writes a file, with an optional condition key.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Read & Answers the whole contents of a file.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Read Range & Answers a span of the contents of a file.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+List & Answers the entries of a directory.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Metadata & Answers the row of a file.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Columns & Answers the column extents of a stored Parquet file.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Rename & Moves a file or a directory to a different name.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Remove & Deletes a file or a directory, with an optional condition key.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Import & Copies node files into the table, from a single file up to a directory tree.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+Collect & Runs a collection over the object area.{} &\ref{ch:work-command-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A work file store reads the root from the request and holds that root for the single command of the run.
+That file store keeps zero buffered rows beyond the answer of the work.
+Figure~\ref{fig:arch-command-support} lists the commands of each file store kind.
+
+Figure~\ref{fig:arch-work-and-guests} shows a root with a work file store and two guest file stores.
+The two guest file stores name the files of Figure~\ref{fig:arch-three-guests}.
+The work file store names zero files of the two guests.
+In this example, the work file store collects the objects of the root and imports node files.
+
+\def\wdfsarchworkguests{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 211.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (59.40, 36.25) rectangle (407.70, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.55, 13.83) -- (233.55, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.55, 9.55) {Callers};
+  \draw[speclink] (145.80, 116.96) -- (145.80, 161.81);
+  \draw[speclink] (261.00, 116.96) -- (261.00, 161.81);
+  \draw[speclink] (134.60, 161.81) -- (272.20, 161.81);
+  \draw[speclink] (203.40, 161.81) -- (203.40, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (70.20, 58.67) -- (70.20, 49.70) -- (398.70, 49.70) -- (398.70, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (70.20, 58.67) rectangle (171.00, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (185.40, 58.67) rectangle (286.20, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (297.90, 58.67) rectangle (398.70, 103.51);
+    \foreach \x in {70.20, 120.60, 185.40, 235.80} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(50.40, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (70.20, 119.21) rectangle (120.60, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (185.40, 119.21) rectangle (235.80, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (178.20, 170.77) rectangle (228.60, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (120.60, 78.67) {Guest 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (120.60, 89.48) {Guest File Store};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (235.80, 78.67) {Guest 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (235.80, 89.48) {Guest File Store};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (348.30, 78.67) {Work};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (348.30, 89.48) {Work File Store};
+    \node at (95.40, 114.15) {Name 1};
+    \node at (145.80, 114.15) {Name 2};
+    \node at (210.60, 114.15) {Name 3};
+    \node at (261.00, 114.15) {Name 2};
+    \node at (95.40, 133.00) {File};
+    \node at (95.40, 142.57) {X};
+    \node at (210.60, 133.00) {File};
+    \node at (210.60, 142.57) {Z};
+    \node at (203.40, 184.72) {File};
+    \node at (203.40, 194.32) {Y};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (70.20, 203.00) {Root};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Root with One Work File Store and Two Guest File Stores\label{fig:arch-work-and-guests}}
+\wdfsarchworkguests%
+\end{specdrawing}
+
+\subsubsection{Store Handle}\label{sec:arch-handle}
+
+A store handle serves as a file store for the code of a process outside the runtime.
+A store handle lets the gateway, the compiler, and the offload runtime of a node keep files in a root.
+The handle runs each Store command on a thread of the handle, on a runtime of that thread.
+Callers within a runtime and callers outside a runtime wait for the answer alike.
+Callers on two threads or more run side by side.
+
+If a process attaches a root, then the store handle of the process serves that root.
+If a process attaches zero roots, then the store handle serves the default root of the process.
+The default root stands in the cache directory of the user.
+A process names the root of the store handle through the following methods.
+
+\begin{wdfsarchletters}
+\item A root setting of the process, such as the root of a gateway.
+\item The cache home setting of the user, holding the default root.
+\item Each home setting of the user, with the default root in the cache directory of that home.
+\end{wdfsarchletters}
+
+A store handle carries the Store commands of Section~\ref{ch:store-command-set}.
+The handle also streams the contents of a file into the root in parts.
+The process hands the bytes of a streamed file to the store thread in parts of 1,048,576 bytes.
+The store thread stages each part into a staged object as the part arrives.
+The end of the stream publishes the file and answers the object key of the contents.
+
+\subsubsection{Command Support Requirements}\label{sec:arch-command-support}
+
+Figure~\ref{fig:arch-command-support} defines the commands that each file store kind carries.
+The guest file store carries every File command.
+A work file store carries the commands behind the works of the image.
+A store handle carries the commands of Section~\ref{ch:store-command-set}.
+
+\begin{spectable}{Command Support Requirements}{|L{130bp}|D{251.68bp}|C{54bp}|}{\spechd{Command} & \spechd{Support} & \spechd{Reference}}\label{fig:arch-command-support}
+
+List & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Names & Guest file stores and store handles.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Read & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Read Range & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Metadata & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Columns & Guest file stores and work file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Read Column & Guest file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Read Object & Guest file stores and store handles.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Write & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Write Batch & Guest file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Rename & Guest file stores and work file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Delete & Every file store kind.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Import & Guest file stores and work file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Export & Guest file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Collect & Guest file stores and work file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Flush & Every file store kind, as the notes of this figure define.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Publish Rows & Guest file stores and store handles.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Publish Object & Guest file stores and store handles.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Node File Read & Guest file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+Node File Write & Guest file stores.{} &\ref{ch:filesystem-command-set}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item Every work runs the Flush command at the end of the run, before the answer.
+\item The Publish Rows command of a store handle runs the Flush command after the row file.}
+\end{spectable}
+
+\subsection{File Store Properties}\label{sec:arch-properties}
+
+A property serves as a fixed attribute of every file store, set by this specification.
+Each property holds a count of bytes or a count of another unit.
+A caller reads each property in this section and writes zero properties.
+Figure~\ref{fig:arch-properties} describes the property map of the file store.
+
+\begin{spectable}{Property Definition}{|C{58bp}|C{48bp}|L{160bp}|D{158.88bp}|}{\spechd{Value} & \spechd{Unit} & \spechd{Name} & \spechd{Support}}\label{fig:arch-properties}
+
+4,096 & bytes & Carried Contents Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+1,048,576 & bytes & Part Size & Every file store kind.{} \tabularnewline\cline{1-4}
+
+8,192 & bytes & Row Read Size & Every file store kind.{} \tabularnewline\cline{1-4}
+
+65,536 & bytes & Footer Read Size & Every file store kind.{} \tabularnewline\cline{1-4}
+
+240 & bytes & Name Segment Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+4,096 & bytes & Name Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+32 & buckets & Bucket Count & Every file store kind.{} \tabularnewline\cline{1-4}
+
+256 & rows & Statistics Batch Size & Every file store kind.{} \tabularnewline\cline{1-4}
+
+1 & seconds & Statistics Batch Age & Every file store kind.{} \tabularnewline\cline{1-4}
+
+64 & calls & Flushes in Flight & Every file store kind.{} \tabularnewline\cline{1-4}
+
+32 & calls & Publications in Flight & Every file store kind.{} \tabularnewline\cline{1-4}
+
+256 & files & Staged Files Held Open & Every file store kind.{} \tabularnewline\cline{1-4}
+
+3,600 & seconds & Object Renewal Age & Every file store kind.{} \tabularnewline\cline{1-4}
+
+7,200 & seconds & Retention Window & Every file store kind.{} \tabularnewline\cline{1-4}
+
+65,536 & bytes & Side by Side Write Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+67,108,864 & bytes & Whole Reservation Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+16 & files & Import Files in Flight & Guest and work file stores.{} \tabularnewline\cline{1-4}
+
+128 & files & Import Batch Size & Guest and work file stores.{} \tabularnewline\cline{1-4}
+
+67,108,864 & bytes & Drain Limit & Guest and work file stores.{} \tabularnewline\cline{1-4}
+
+20,000 & requests & Lock Request Limit & Every file store kind.{} \tabularnewline\cline{1-4}
+
+65,536 & bytes & Request Read Size & Work file stores.{} \tabularnewline\cline{1-4}
+
+1,048,576 & bytes & Streamed Write Part & Store handles.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The text names a property by the name of the property in Figure~\ref{fig:arch-properties}.
+For example, the text names the largest contents of a row as the Carried Contents Limit.
+The Drain Limit caps the bytes of an import from a node file reporting a size of zero.
+The Request Read Size sets the span of each read of a work from the standard input of the work.
+
+\section{Root Entities}\label{sec:arch-entities}
+
+This section describes the entities of a root, shared by every file store of the root.
+The root model includes the following entities.
+
+\begin{wdfsarchbullets}
+\item Files, each reached through a name.
+\item Areas, each holding files of a single class.
+\item Shards, each grouping objects of the object area.
+\item Table directories, each holding buckets of rows.
+\item Storage devices, each holding roots of the node.
+\end{wdfsarchbullets}
+
+Section~\ref{sec:arch-files} describes the files and the names.
+The areas follow in Section~\ref{sec:arch-areas}.
+Section~\ref{sec:arch-shards} describes the shards.
+The buckets of each table directory follow in Section~\ref{sec:arch-buckets}.
+Section~\ref{sec:arch-devices} describes the place of each root on the storage devices of a node.
+Figure~\ref{fig:arch-areas} shows the entities of a root with the areas of that root.
+
+Every entity of a root lives in a directory of the node, and the kernel serves each directory.
+The file store reaches each entity through the eDMA rings of the runtime.
+A guest names the root alone and names zero entities beneath the root.
+
+\subsection{Files and Names}\label{sec:arch-files}
+
+The file forms the central entity of a root.
+
+\subsubsection{File Overview}\label{sec:arch-file-overview}
+
+A file holds a named sequence of bytes for a caller to reach through a file store.
+A name serves as the identifier that a file store takes to provide access to a file.
+
+\subsubsection{Defined Names}\label{sec:arch-defined-names}
+
+A defined name holds 1 to 4,096 bytes of name segments, joined by a slash.
+Each name segment holds 1 to 240 bytes and differs from a single dot and from two dots.
+Each byte of a segment holds a value from 1 to 255.
+The name of zero bytes stands for the top directory of the table.
+Directory commands take that name.
+A command with a name outside the defined set completes with an error.
+
+Each defined name belongs to two pairs of classes.
+
+\begin{wdfsarchletters}
+\item A published name or a free name in the root.
+\item A carried name or an object name, for a published name.
+\end{wdfsarchletters}
+
+\subsubsection{Published and Free Names}\label{sec:arch-published-names}
+
+In the root, a defined name forms a published name or a free name.
+A published name holds a row in the table area of the root.
+A free name holds zero rows in the table area.
+Each staged file takes a name starting with a dot, outside every answer of a List command.
+
+\subsubsection{Carried and Object Names}\label{sec:arch-carried-names}
+
+For the contents of a file, every published name stands as a carried name, or as an object name.
+The row of a carried name holds the contents of the file, up to the Carried Contents Limit.
+The row of an object name holds the object key of an object in the object area.
+A write command changes the class of a name once the contents cross the Carried Contents Limit.
+
+\subsubsection{Name and File Relationships}\label{sec:arch-name-relationships}
+
+A read command on a free name completes with an error.
+A write command on a free name turns that name into a published name.
+Figure~\ref{fig:arch-name-classes} summarizes the name classes and the relationship of each class to a file.
+
+\begin{spectable}{Name Classes and Relationship to File}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Name Class} & \spechd{Name relationship to file} & \spechd{Reference}}\label{fig:arch-name-classes}
+
+Free & Names zero rows of the table area.{} &\ref{sec:arch-published-names}\tabularnewline\cline{1-3}
+
+Published & Names a row of the table area.{} &\ref{sec:arch-published-names}\tabularnewline\cline{1-3}
+
+Carried & Names a row holding the contents of the file.{} &\ref{sec:arch-carried-names}\tabularnewline\cline{1-3}
+
+Object & Names a row holding the object key of the contents.{} &\ref{sec:arch-carried-names}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsubsection{Name and Bucket Usage}\label{sec:arch-buckets-usage}
+
+Each published name maps to a single row path of the root.
+Every name segment maps to a bucket directory, then to a directory named by the segment.
+The low five bits of a 32-bit value of the segment bytes select the bucket.
+Each table directory thus holds up to 32 buckets.
+The row file of a name stands in the bucket directory of the last segment of the name.
+
+The List command answers the published names of a directory.
+A List command reads the 32 buckets of the directory side by side and answers the names in byte order.
+To learn the published names of a directory, a caller takes either of the following methods.
+
+\begin{wdfsarchsteps}
+\item Issue a List command for the directory.
+\item Issue a Names command for the directory, or a Names command for a window of the names.
+\end{wdfsarchsteps}
+
+A name stays with a file across every restart of the node.
+A Rename command gives a file a different name with a single atomic rename.
+Two names hold the same contents once the rows of the two names carry the same object key.
+Every file store reaches every published name of the root, from every task of the guest.
+
+A file serves the three command sets alike.
+A file written through a File command answers a read of a work and a read of a store handle.
+
+\subsection{Areas}\label{sec:arch-areas}
+
+An area holds files of a root, separate from the files of every other area of the root.
+Each area holds files of a single class, and each file of an area takes the layout of that area.
+Each file of a root belongs to a single area.
+
+Figure~\ref{fig:arch-areas} shows the three areas of a root.
+The table area holds three rows, and the object area holds two objects.
+The statistics area holds a single statistics file.
+Each area holds staged files as well, under staged names.
+
+\def\wdfsarchareas{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 150.62);
+  \filldraw[specnest, fill=specouter] (18.00, 0.62) rectangle (450.00, 150.00);
+  \foreach \x in {31.00, 169.00, 307.00} \filldraw[specnest, fill=specset] (\x, 10.00) rectangle +(130.00, 114.00);
+  \foreach \x/\y in {41.00/18.00, 41.00/40.00, 41.00/62.00, 179.00/18.00, 179.00/40.00, 317.00/18.00} \filldraw[specnest, fill=white] (\x, \y) rectangle +(110.00, 18.00);
+  \foreach \x/\y in {41.00/84.00, 179.00/62.00, 317.00/40.00} \filldraw[specnest, fill=specfamilygray] (\x, \y) rectangle +(110.00, 18.00);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont}]
+    \node at (96.00, 30.50) {Row A1};
+    \node at (96.00, 52.50) {Row A2};
+    \node at (96.00, 74.50) {Row A3};
+    \node at (96.00, 96.50) {Staged};
+    \node at (234.00, 30.50) {Object B1};
+    \node at (234.00, 52.50) {Object B2};
+    \node at (234.00, 74.50) {Staged};
+    \node at (372.00, 30.50) {File C1};
+    \node at (372.00, 52.50) {Staged};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (96.00, 118.00) {Table Area};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (234.00, 118.00) {Object Area};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (372.00, 118.00) {Statistics Area};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (234.00, 143.00) {Root};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Areas and Associated Files\label{fig:arch-areas}}
+\wdfsarchareas%
+\end{specdrawing}
+
+Every command of the file store reaches a subset of the areas, as Figure~\ref{fig:arch-area-commands} describes.
+
+\begin{spectable}{Area Aware Commands}{|L{100bp}|D{346.48bp}|}{\spechd{Command} & \spechd{Details}}\label{fig:arch-area-commands}
+
+Read & Takes the row of the file from the table area.
+For contents beyond the Carried Contents Limit, the object of the file follows from the object area.{} \tabularnewline\cline{1-2}
+
+Write & Stages the row in the table area and the object in the object area, then publishes both.{} \tabularnewline\cline{1-2}
+
+Rename & Moves a row, or a directory of rows, within the table area.{} \tabularnewline\cline{1-2}
+
+Delete & Removes a row, or a directory of rows, from the table area.{} \tabularnewline\cline{1-2}
+
+Collect & Gathers the object key of every row of the table area.
+Removes each object of the object area outside those keys, beyond the Retention Window.{} \tabularnewline\cline{1-2}
+
+Flush & Publishes the buffered statistics rows as a file of the statistics area.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each area takes a fixed directory under the root, as Figure~\ref{fig:arch-area-attributes} describes.
+
+\begin{spectable}{Area Attributes}{|L{90bp}|D{190bp}|D{155.68bp}|}{\spechd{Area} & \spechd{Layout} & \spechd{Publication}}\label{fig:arch-area-attributes}
+
+Table Area & A bucket directory for each name segment, and a Parquet row file for each name.{} & A rename of the staged row file.{} \tabularnewline\cline{1-3}
+
+Object Area & A shard directory for each key prefix, and a file for each object.{} & A rename of the staged object file.{} \tabularnewline\cline{1-3}
+
+Statistics Area & A partition directory, and a Parquet file for each batch.{} & A rename of the staged batch file.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Shards}\label{sec:arch-shards}
+
+A shard groups the objects whose object keys start with the same two hexadecimal digits.
+The object area holds up to 256 shards, and each shard holds a directory named by the two digits.
+Each object of the object area belongs to a single shard.
+A collection removes each object under the lock of the shard of that object.
+A write command republishing the standing object beyond the Object Renewal Age takes the same shard lock.
+
+\subsection{Table Directories and Buckets}\label{sec:arch-buckets}
+
+The logical view of each table directory takes the form of Figure~\ref{fig:arch-buckets}.
+That view holds the following parts.
+
+\begin{wdfsarchbullets}
+\item A set of up to 32 buckets, numbered from 0 to 31.
+\item Rows and child directories in each bucket, in any count.
+\end{wdfsarchbullets}
+
+A name segment selects a single bucket of the directory.
+The digits 0 to 9 and the letters a to v name the 32 bucket directories.
+Every row and every child directory of a bucket takes the name of the segment.
+A List command on the table directory reads every bucket of the directory.
+
+\def\wdfsarchbuckets{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 259.90);
+  \draw[draw=black!35, line width=0.5bp] (27.00, 4.56) rectangle (446.40, 259.40);
+  \filldraw[draw=black!45, line width=0.75bp, fill={rgb,255:red,75;green,172;blue,198}] (54.90, 10.06) rectangle (387.90, 32.56);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.5bp}{11.4bp}\selectfont] at (221.40, 25.00) {List Command on the Table Directory};
+  \foreach \x in {70.20, 171.90, 263.70, 381.60} \filldraw[draw=black!35, line width=0.5bp, fill=white] (\x, 59.56) rectangle +(58.50, 182.70);
+  \foreach \x in {98.50, 200.20, 292.00, 409.90} \draw[draw={rgb,255:red,75;green,172;blue,198}, line width=1bp, -{Triangle[length=5bp, width=4bp]}] (\x, 32.56) -- (\x, 59.56);
+  \foreach \x in {77.40, 179.10, 270.90, 388.80} {
+    \foreach \y in {66.76, 101.86, 136.96, 184.66} \filldraw[draw=black!45, line width=0.5bp, fill=white] (\x, \y) rectangle +(46.80, 24.30);
+  }
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.5bp}{10.2bp}\selectfont}]
+    \foreach \x in {100.80, 202.50, 294.30, 412.20} {
+      \node at (\x, 81.90) {Row};
+      \node at (\x, 113.00) {Child};
+      \node at (\x, 122.00) {Directory};
+      \node at (\x, 152.10) {Row};
+      \node at (\x, 174.76) {\ldots};
+      \node at (\x, 199.80) {Row};
+    }
+    \node at (99.45, 219.76) {Bucket}; \node at (99.45, 231.46) {0};
+    \node at (201.15, 219.76) {Bucket}; \node at (201.15, 231.46) {1};
+    \node at (292.95, 219.76) {Bucket}; \node at (292.95, 231.46) {2};
+    \node at (410.85, 219.76) {Bucket}; \node at (410.85, 231.46) {v};
+    \node at (345.60, 145.00) {\ldots};
+    \node at (236.70, 252.46) {Table Directory};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Table Directory Logical View\label{fig:arch-buckets}}
+\wdfsarchbuckets%
+\end{specdrawing}
+
+\subsection{Storage Devices and Roots}\label{sec:arch-devices}
+
+A node holds roots on the storage devices of the node.
+
+\subsubsection{Overview}\label{sec:arch-devices-overview}
+
+A node holds any count of roots, each root on a storage device of the node.
+Each root forms the smallest unit sharing a storage device, a barrier, and a statistics area.
+A common node holds a single root on a single storage device.
+
+The edge of each root marks a fault boundary, and each root stands separate from every other root.
+Polylogy holds each storage device of the node in the topology graph.
+Each storage device enters the node through the availability of Polylogy.
+
+A device loss names an event, such as the loss of power of a storage device, ending the use of that device.
+A command on a root of a lost device completes with an error.
+The roots on every other storage device of the node keep serving commands.
+A storage device holds zero roots or more, and a root holds file stores of every kind in any count.
+
+\subsubsection{Informative Storage Device Use}\label{sec:arch-device-use}
+
+Polylogy reports the storage device of each root through the topology graph.
+Roots on distinct storage devices stop apart, and the roots on a single device stop together.
+A caller keeps two copies of a file on roots of two storage devices to keep the file across a device loss.
+A caller with roots on two storage devices also spreads the load of the files across the devices.
+
+Each root records every command in the statistics area of that root.
+The record of each root thus holds the pattern of use of the storage device of that root.
+Section~\ref{ch:extended-capabilities} defines the routing of each access across the storage devices.
+That routing follows the pattern of use of each root.
+A guest names zero storage devices, and the same guest runs on every set of storage devices of a node.
+Every control of a storage device runs through Polylogy alone, as Section~\ref{sec:arch-privileged} defines.
+
+\section{Command Path Models}\label{sec:arch-paths}
+
+The file store interface rests on the paired submission ring and completion ring of the runtime.
+The file store places the kernel calls of each command on a submission ring.
+In turn, the runtime places each completion on the paired completion ring.
+Under the call-based path model, every task of a guest shares the ring pair of the guest.
+Under the message-based path model, each request maps to a single answer.
+
+\subsection{Call-Based Path Model}\label{sec:arch-call-path}
+
+A guest file store follows the call-based path model.
+The caller and the guest take these steps to set up the call path of a guest file store.
+
+\begin{wdfsarchsteps}
+\item The caller names the eDMA kind in the runtime settings of the command.
+\item Upon the start of the guest, the runtime builds the ring pair in the linear memory of the guest.
+\item The guest names the root directory of the file store.
+\item With the first command of the guest, the file store creates each directory of the command on demand.
+\end{wdfsarchsteps}
+
+At the end of this process, the call path stands ready, and the guest file store takes commands.
+
+The file store submits each kernel call of a command as a request on the submission ring.
+Commands of distinct tasks share the ring pair and run side by side.
+A command keeps a set of kernel calls in flight, up to the width of the command.
+The file store awaits the outputs of each width in call order.
+Section~\ref{sec:arch-attributes} defines the width of each path.
+
+\subsection{Message-Based Path Model}\label{sec:arch-message-path}
+
+Under the message-based path model, a path serves as a channel from a caller to a file store, or back.
+A caller sends each request of a work through the standard input of the work.
+A work file store sends each answer through the standard output of the work.
+The store handle hands each command to the thread of the command.
+That thread hands the answer back at the end of the thread.
+
+A request holds the root, the fields of the command, and the contents of a write command.
+The JavaScript Object Notation encodes each request and each answer.
+Each request carries the contents as text or as encoded bytes.
+An answer holds the result in a success field, or the error kind in an error field.
+The work reads the request from standard input up to the end, in reads of the Request Read Size.
+
+A store handle takes the contents of a streamed file in parts of the Streamed Write Part.
+The handle holds a single part at a time and sends each full part to the thread of the stream.
+That thread holds up to four parts in flight and stages each part into a staged object.
+The object key of the contents runs alongside the staging.
+The end of the stream publishes the file and answers the object key.
+
+\subsection{Path Attributes}\label{sec:arch-attributes}
+
+Each path holds a width, the count of kernel calls kept in flight by the path.
+Figure~\ref{fig:arch-widths} defines the width of each path of the file store.
+
+\begin{spectable}{Path Widths}{|L{150bp}|C{50bp}|D{235.68bp}|}{\spechd{Path} & \spechd{Width} & \spechd{Description}}\label{fig:arch-widths}
+
+Barrier & 64 & The flushes of the staged files of a batch.{} \tabularnewline\cline{1-3}
+
+Publication & 32 & The renames of a batch, with the row reads of the batch.{} \tabularnewline\cline{1-3}
+
+Directory List & 32 & The bucket reads of a List command.{} \tabularnewline\cline{1-3}
+
+Staged Rows & 256 & The rows of a batch staged beside the locks.{} \tabularnewline\cline{1-3}
+
+Import & 16 & The node files of an import, streamed side by side.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A width caps the memory of a command as well, with buffer room for each call in flight.
+The lock of a table directory coordinates every guest, every work, and every process on a root.
+Every holder of the lock opens a descriptor of the directory.
+The kernel orders every holder of the lock through those descriptors.
+A guest file store, a work file store, and a store handle share the root through the same locks.
+
+\section{Command Processing}\label{sec:arch-processing}
+
+This section describes the command issue and completion mechanism of the file store.
+It also describes how a caller builds commands and how the file store completes each command.
+A caller submits commands once the path of the caller stands ready on a root.
+
+\subsection{Command Ordering Requirements}\label{sec:arch-ordering}
+
+The file store processes each command outside a group commit as a separate entity.
+For example, a Read command and a Write command on the name x complete in either order.
+The Read command answers the contents before or after the Write command.
+In both orders, the Read command answers the contents of a single moment of the file.
+If two commands need an order, then the caller submits the second command after the answer of the first.
+A conditional Write command serves that purpose as well and runs once the row names the condition key.
+
+\subsection{Group Commits}\label{sec:arch-group}
+
+A group commit forms a batch command out of the Write commands of two files or more.
+Each Write command forms a group commit of a single file or of a batch of files.
+A batch draws a single random token, and each staged file takes a name from that token.
+The requirements of a group commit follow.
+
+\begin{wdfsarchbullets}
+\item The file store stages every object and every row of the batch before the barrier.
+\item A single barrier makes every staged file of the batch durable, with up to 64 flushes in flight.
+\item Each object of the batch then takes the published name of the object with a single rename.
+\item Rows of the batch take the published names after every object, with a single rename each.
+\item The batch names each file once.
+\item Upon an error, the file store removes each staged file of the batch holding a staged name.
+\item The answer holds a row for each file of the batch, in request order.
+\end{wdfsarchbullets}
+
+The rows of the first 256 files reach the staged files beside the locks of the batch.
+The reads of the standing rows run beside those locks as well.
+A staged row of a standing name takes the first write instant of the standing row, at the same length.
+Each row beyond the first 256 rows turns durable right after the staging of that row.
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+Each command publishes the result of the command with a single atomic rename.
+Section~\ref{ch:filesystem-command-set} defines the commit point of each File command.
+The contents of a file reach the disk before the name of the file.
+A published object or row holds the whole bytes of the object or row after an abrupt stop of the node.
+The kernel of the node commits renames in order, and a row names a stored object after such a stop.
+
+\subsection{Lock Arbitration}\label{sec:arch-arbitration}
+
+A command runs from the start of the command up to the answer.
+During that span, the command reaches the root through the following accesses.
+
+\begin{wdfsarchbullets}
+\item A row read.
+\item A row write.
+\item An object read.
+\item An object write.
+\end{wdfsarchbullets}
+
+A command completes once the file store posts the answer of the command.
+Upon completion, every change of the command stands visible to every command submitted after that answer.
+
+Arbitration names the method ordering the commands at the lock of a table directory.
+Every file store takes the lock of a table directory through an exclusive advisory lock on a descriptor.
+Each lock request takes the lock or ends with a busy result, with zero waits.
+The file store pauses after each busy result.
+The pause lasts 50 microseconds per busy result of the command, up to 2,000 microseconds.
+After the Lock Request Limit of busy results, the command completes with a busy resource error.
+Figure~\ref{fig:arch-arbitration} shows the commands meeting at the lock of a table directory.
+
+\def\wdfsarcharbitration{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85, \y) rectangle (222.96, \y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x, \y) -- (\x, \y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base east, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (133.00, 16.83) {Batch};
+    \node at (133.00, 48.50) {Write};
+    \node at (133.00, 80.18) {Rename};
+    \node at (133.00, 111.85) {Delete};
+  \end{scope}
+  \node[specnode] (rr) at (334.66, 61.00) {Lock};
+  \draw[specarb] (222.96, 13.60) -- (312.00, 45.80);
+  \draw[specarb] (222.96, 44.28) -- (307.80, 55.40);
+  \draw[specarb] (222.96, 75.96) -- (307.80, 66.00);
+  \draw[specarb] (222.96, 107.63) -- (311.60, 75.00);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Table Directory Lock Arbitration\label{fig:arch-arbitration}}
+\wdfsarcharbitration%
+\end{specdrawing}
+
+A command locking two directories takes the two locks in path order.
+A group commit locks every table directory of the rows of the batch, in path order.
+The close of the descriptor releases the lock.
+Readers take zero locks.
+
+\subsection{Pending Commands}\label{sec:arch-pending}
+
+A command stays pending from the submission of the command up to the end of the command.
+A batch command stays pending up to the publication of the last row of the batch.
+A submitted command exits the pending set once the caller meets the following events.
+
+\begin{wdfsarchbullets}
+\item The answer of the command reaches the caller.
+\item The run of the work ends, for a work file store.
+\item For a store handle, the thread of the command ends.
+\item A guest drops the awaited command, for a guest file store.
+\end{wdfsarchbullets}
+
+Once a command exits the pending set, the file store ends every step of that command.
+The staged files of a dropped command keep the staged names, outside every List answer.
+Each command reaching the answer records a statistics row with the outcome of the command.
+A dropped command records zero statistics rows.
+An error answer completes the command as well, and the statistics row of that command names the error kind.
+
+\section{File Store Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a file store.
+Each file store kind takes a procedure of that kind.
+
+\subsection{Guest File Store Initialization}\label{sec:arch-guest-initialization}
+
+Upon completion of the runtime initialization, the guest takes these steps to initialize the file store.
+
+\begin{wdfsarchsteps}
+\item The caller names the eDMA kind and every other runtime setting of the command.
+\item The runtime then loads the image and starts the guest.
+\item The guest names the root directory, and the file store keeps that root for the life of the guest.
+\item With the first command, the file store creates the directories of the root on demand.
+\begin{wdfsarchsteps}
+\item The first open or rename within a table directory creates that directory.
+\item A shard directory arises with the first staged object of that shard.
+\item Each statistics directory arises with the first publication of a batch.
+\end{wdfsarchsteps}
+\item Upon the first command of a root, the file store builds a statistics batch with room for 256 rows.
+\end{wdfsarchsteps}
+
+After these steps, the file store takes File commands from every task of the guest.
+
+\subsection{Work File Store Initialization}\label{sec:arch-work-initialization}
+
+The caller selects the root of each request.
+First, the caller starts a run of a work of the image.
+Next, the caller writes the request to the standard input of the work.
+The work file store then opens the root named in the request and runs the command.
+At the end, the work publishes the statistics rows of the run and writes the answer.
+Figure~\ref{fig:arch-work-flow} gives a ladder diagram describing the run of a work.
+
+\def\wdfsarchworkflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 206.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 205.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 205.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {COMMAND RUN ON THE ROOT};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (129.13, 39.92) -- (315.80, 45.63);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 149.62) -- (129.38, 154.70);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Work Start};
+    \node at (222.47, 35.85) {Request on Standard Input};
+    \node at (222.47, 64.72) {End of Standard Input};
+    \node at (222.47, 145.86) {Answer on Standard Output};
+    \node at (222.47, 165.44) {End of Work};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (40.00, 39.00) {Root named in};
+    \node at (40.00, 51.00) {the request};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18, 198.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 198.61) {WORK};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Work Run Flow\label{fig:arch-work-flow}}
+\wdfsarchworkflow%
+\end{specdrawing}
+
+The work file store reads the root from the request and opens the file store on that root.
+The work then runs the single command of the work.
+At the end of the command, the work publishes the buffered statistics rows of the run.
+The answer follows and carries the result or the error kind.
+A publication error of the statistics rows turns the answer into an error answer.
+
+\subsection{Store Handle Initialization}\label{sec:arch-handle-initialization}
+
+A process takes these steps to initialize the store handle.
+
+\begin{wdfsarchsteps}
+\item The process reads the cache home setting of the user, then the home setting.
+\item From those settings, the process builds the default root in the cache directory of the user.
+\item The process attaches a root, such as the root of a gateway, for the life of the process.
+\item A process with zero attached roots attaches the default root upon the first need of a store handle.
+\end{wdfsarchsteps}
+
+After these steps, every caller of the process reaches the attached root through the store handle.
+The file store creates the default root directory before the attachment of that root.
+Each Store command then runs on a thread of the store handle, on a runtime of that thread.
+A second attachment of the process keeps the first root, and the store handle serves that root alone.
+Callers within a runtime reach the store handle as callers outside a runtime do.
+The gateway attaches the root named on the command line of the gateway.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes the procedure for shutdown processing at the end of a caller.
+The shutdown of a file store publishes the buffered statistics rows of the root.
+A caller requests that publication through the Flush command.
+Figure~\ref{fig:arch-shutdown} describes the events publishing the buffered rows.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{150bp}|C{80bp}|D{205.68bp}|}{\spechd{Event} & \spechd{File Store Kind} & \spechd{Action}}\label{fig:arch-shutdown}
+
+End of a work run & Work file store & Publishes the buffered rows of the run before the answer.{} \tabularnewline\cline{1-3}
+
+Guest exit & Guest file store & Publishes the buffered rows through the Flush command.{} \tabularnewline\cline{1-3}
+
+Publish Rows command & Store handle & Publishes the buffered rows after the row file.{} \tabularnewline\cline{1-3}
+
+Batch at 256 rows & Every kind & Publishes the batch.{} \tabularnewline\cline{1-3}
+
+First row at an age of 1 second & Every kind & Publishes the batch upon the record of the next command.{} \tabularnewline\cline{1-3}
+
+Change 1 second after a publication & Every kind & Publishes the batch upon the record of the change.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Call-Based File Store Shutdown}\label{sec:arch-call-shutdown}
+
+The guest takes the following actions in sequence for an orderly shutdown of the file store.
+
+\begin{wdfsarchsteps}
+\item The guest submits zero commands beyond this step and awaits every pending command.
+\item Next, the guest issues the Flush command, publishing the buffered rows as a single file.
+\item The guest ends.
+\end{wdfsarchsteps}
+
+For an abrupt shutdown, the guest ends in a single step.
+Upon an abrupt shutdown, the buffered statistics rows of the root go away with the guest.
+Every published file of the root stays whole.
+Upon a publication error, the file store keeps the rows of the batch for the next publication.
+
+\subsection{Message-Based File Store Shutdown}\label{sec:arch-message-shutdown}
+
+A work file store publishes the buffered statistics rows of the run at the end of the command.
+That publication comes before the answer.
+The run then ends, and the work file store ends with the run.
+A store handle lives for the life of the process.
+The store thread of each command ends with the answer of that command.
+The Publish Rows command of a store handle publishes the buffered statistics rows after the row file.
+
+Every file store kind publishes a batch upon the following events.
+
+\begin{wdfsarchbullets}
+\item The batch reaches the Statistics Batch Size.
+\item The first row of the batch reaches the Statistics Batch Age, upon the record of the next command.
+\item A change command arrives at the Statistics Batch Age after the last publication.
+\end{wdfsarchbullets}
+
+A published batch returns cleared and serves as the spare batch of the next turn.
+The two batches let each statistics row land in room the file store holds ready.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the resets of a root, of a file store, and of a batch.
+
+\subsection{Root Level Reset}\label{sec:arch-root-reset}
+
+A root level reset follows a loss of power of the node or an abrupt stop of the node.
+The root keeps every published file whole across a root level reset.
+The contents of each file reach the disk before the name of the file.
+Renames reach the disk in rename order, through the kernel of the node.
+A row thus names a stored object after the reset.
+Staged files of an interrupted command keep the staged names, outside every List answer.
+
+\subsection{File Store Level Reset}\label{sec:arch-store-reset}
+
+The following events reset a file store.
+
+\begin{wdfsarchbullets}
+\item The end of the guest, for a guest file store.
+\item For a work file store, the end of the run.
+\item The process end, for a store handle.
+\item A root level reset.
+\end{wdfsarchbullets}
+
+A file store level reset consists of the following actions.
+
+\begin{wdfsarchbullets}
+\item The file store ends every pending command.
+\item Buffered statistics rows of the file store go away.
+\item Each lock of the file store goes away with the descriptor of that lock.
+\item The root keeps every published file.
+\end{wdfsarchbullets}
+
+To continue after a file store level reset, the caller opens a second file store on the root.
+
+\subsection{Batch Level Reset}\label{sec:arch-batch-reset}
+
+A batch level reset follows an error within a group commit.
+Upon an error before the barrier, the group commit removes every staged file of the batch.
+An error at the barrier removes every staged file of the batch as well.
+If the publication of an object ends with an error, then the group commit removes every staged row.
+Each object published before that error stays in the object area, outside every row.
+If the publication of a row ends with an error, then the rows published before that error stay.
+The answer of the batch names the error kind for the first error of the batch.
+The caller resets the batch by submitting the batch a second time.
+Objects of the batch standing in the object area serve the second submission.
+The Retention Window keeps each published object of an ended batch for the second submission.
+Every row of the table area outside the batch keeps the contents of that row across the reset.
+
+\section{Capacity Model}\label{sec:arch-capacity}
+
+This section describes the capacity model of a root.
+The capacity of a root covers the rows of the table area, the objects of the object area, and the statistics files.
+The object area holds the contents beyond the Carried Contents Limit.
+
+\subsection{Overview}\label{sec:arch-capacity-overview}
+
+A root reports capacity information for the object area through the Collect command.
+The object area stores each distinct content once, under the object key of that content.
+Two files with the same contents share a single object.
+The row of a carried name holds the contents, and that file takes zero objects.
+
+\subsection{Object Reuse}\label{sec:arch-reuse}
+
+A Write command reuses the standing object under the same key at the same size.
+If the standing object passes the Object Renewal Age, then the Write command republishes the object.
+That publication renews the modification time of the object.
+Up to the Side by Side Write Limit, the look at the standing copy runs beside the staging.
+For a larger object, the look runs first, and a standing copy spares the staging.
+
+\subsection{Capacity Reporting}\label{sec:arch-capacity-reporting}
+
+The Collect command reads every row of the table area and gathers the object key of each row.
+The command then removes each object outside the gathered keys once the object passes the Retention Window.
+The answer reports the count of removed objects, the count of freed bytes, and the count of named keys.
+The Retention Window keeps each object of a Write command in flight.
+Each removal takes the lock of the shard of the object.
+The collection removes object files alone, and every staged file of the object area stays.
+The statistics row of the Collect command names the freed bytes as the length of the command.
+A caller reads the capacity of a root from the answers of the Collect command and from the statistics rows.
+The sum of the row sizes gives the bytes named by the table.
+Carried contents add to the rows alone.
+
+\section{Privileged Actions}\label{sec:arch-privileged}
+
+The privileged actions of the file store reach beyond the root of the file store.
+Examples of privileged actions include the following.
+
+\begin{wdfsarchbullets}
+\item A Node File Write command on a kernel attribute or on a device attribute.
+\item An Export command, copying a file of the table to a path of the node.
+\item An Import command removing each node file after the publication of the row.
+\item A Collect command, removing each object outside every row.
+\end{wdfsarchbullets}
+
+Every control of a storage device of a root runs through Polylogy alone.
+Binding a driver, resetting a function, and loading a module each take that path.
+The file store holds zero controls of a storage device.
+
+A Node File Write command writes the bytes to a single node file in place, with a single write call.
+A Node File Read command reads the file to the end and completes with an error beyond a limit of the caller.
+An Export command copies a file, or a directory of files, from the table to a path of the node.
+An Import command with removal deletes each node file once the row of that file stands published.
+Each privileged action records a statistics row, as every other command does.

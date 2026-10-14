@@ -1,1 +1,849 @@
 \chapter{Socket Operation Set}\label{ch:socket-operation-set}
+A socket operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:sk-ops} lists the socket operations that each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+The sending guest owns the format of the bytes of a connection.
+The peer of the connection reads those bytes in the same format.
+The pipe operation set defines the close of each socket descriptor.
+Section~\ref{ch:pipe-operation-set} defines that operation.
+
+A guest submits socket operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all socket operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+
+A full receive buffer of a connection delays zero operations on the other connections of the guest.
+The eDMA processes each socket operation as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+To order two operations on a single socket, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+
+Figure~\ref{fig:sk-ops} defines all socket operations.
+
+\begin{spectable}{Socket Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value}\textsuperscript{2} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on Endpoints}\label{fig:sk-ops}}\tabularnewline\cline{1-5}
+
+Stream Bind & Zero Transfers & Socket Descriptor & A bound stream socket. &\ref{sec:sk-stream-bind}\tabularnewline\cline{1-5}
+
+Message Bind & Zero Transfers & Socket Descriptor & A bound message socket. &\ref{sec:sk-message-bind}\tabularnewline\cline{1-5}
+
+Local Bind & Guest to Runtime & Socket Descriptor & A bound local socket. &\ref{sec:sk-local-bind}\tabularnewline\cline{1-5}
+
+Stream Connect & Zero Transfers & Socket Descriptor & A connected stream socket. &\ref{sec:sk-stream-connect}\tabularnewline\cline{1-5}
+
+Message Connect & Zero Transfers & Socket Descriptor & A message socket with a default peer. &\ref{sec:sk-message-connect}\tabularnewline\cline{1-5}
+
+Local Connect & Guest to Runtime & Socket Descriptor & A connected local socket. &\ref{sec:sk-local-connect}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on Listening Sockets}}\tabularnewline\cline{1-5}
+
+Listen & Zero Transfers & Status Alone & A listening socket. &\ref{sec:sk-listen}\tabularnewline\cline{1-5}
+
+Accept & Zero Transfers & Socket Descriptor & A single accepted connection. &\ref{sec:sk-accept}\tabularnewline\cline{1-5}
+
+Accept Stream & Zero Transfers & Descriptor Stream & Each accepted connection. &\ref{sec:sk-accept-stream}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on Connected Sockets}}\tabularnewline\cline{1-5}
+
+Socket Receive & Runtime to Guest & Bytes Received & Bytes of the socket in a guest buffer. &\ref{sec:sk-receive}\tabularnewline\cline{1-5}
+
+Socket Send & Guest to Runtime & Bytes Sent & Bytes of a guest buffer in the socket. &\ref{sec:sk-send}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
+Guest to Runtime: the runtime reads a region of the guest memory.
+Runtime to Guest: the runtime writes a buffer of the guest.
+\item The Descriptor Stream of the Accept Stream operation holds the items of a stream request.
+Section~\ref{sec:ds-stream} defines the stream requests.}
+\end{spectable}
+
+Each socket operation that opens a socket returns a socket descriptor for that socket.
+The guest owns each returned descriptor.
+The guest closes each descriptor through the close operation of the pipe operation set.
+A drop of an owned descriptor by the guest submits the close operation.
+Each socket descriptor takes the format of a file descriptor.
+Section~\ref{sec:ds-fd} describes that format.
+
+The bind operations and the connect operations mark each opened socket with a kernel flag.
+With that flag, the kernel closes the socket at the start of each program of a child process.
+A process started by the runtime thus inherits zero sockets from those operations.
+Each accepted connection opens with the default flags of the kernel.
+Section~\ref{ch:process-operation-set} defines the processes of a guest.
+
+Each socket of the Internet Protocol names an endpoint through a socket address.
+Section~\ref{sec:ds-socket} defines the format of a socket address.
+Each socket address holds an address of the Internet Protocol with 32-bit addresses.
+The Address Octets field holds the four octets in network order.
+Address octets of zero name every address of the node.
+A Port field of 0 lets the kernel of the node pick a free port.
+
+Each local socket names an endpoint through a path.
+Section~\ref{sec:ds-path} defines the path region.
+The path holds the bytes of the path, followed by a single zero byte.
+The Path Length argument counts the zero byte as well.
+Before each read of a path, the runtime maps the path region into the runtime address space.
+The path region of a local socket spans up to 108 bytes.
+
+The operations serve three socket types.
+A stream socket carries ordered bytes over the network.
+A message socket carries separate messages over the network.
+A local socket joins two processes of the node with ordered bytes.
+
+Figure~\ref{fig:sk-errors} defines the error kinds common to each socket operation.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{Socket Operations – Common Error Kinds}\label{fig:sk-errors}
+14 & \textbf{Interrupted:} a signal interrupted the operation.
+The guest repeats the request.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} a Socket Descriptor of minus 1 names zero sockets.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} a Socket Descriptor names an open file of another kind, such as a pipe.
+A socket beyond the open file limit of the process gives the same error kind.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the operation requires memory beyond the free memory of the node.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} a security rule of the node holds the operation back.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every eDMA kind serves every socket operation with the same fields and the same completions.
+Figure~\ref{fig:sk-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – Socket Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:sk-kinds}
+
+Stream Bind & Socket and bind entries of the kernel ring interface, with linked setting entries. & Socket and bind calls within the submission, with setting calls. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Message Bind & Socket and bind entries of the kernel ring interface. & Socket and bind calls within the submission. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Local Bind & Socket and bind entries of the kernel ring interface. & Socket and bind calls within the submission. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Stream Connect & Socket and connect entries of the kernel ring interface. & A socket call, then connect calls with a readiness wait after each call. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Message Connect & Socket and connect entries of the kernel ring interface. & A socket call, then connect calls with a readiness wait after each call. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Local Connect & Socket and connect entries of the kernel ring interface. & A socket call, then connect calls with a readiness wait after each call. & The calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Listen & A listen entry of the kernel ring interface. & A listen call within the submission. & The listen call of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Accept & Each operation on a separate accept entry of the kernel ring interface. & Accept calls with a readiness wait after each call. & Calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Accept Stream & A single accept entry of the kernel ring interface for every connection. & A work repeating accept calls and posting each connection. & The work of the blocking kind.{} \tabularnewline\cline{1-4}
+
+Socket Receive & Each step on a separate receiving entry of the kernel ring interface. & Each step on a receiving call with zero waits, after a readiness wait. & Receiving calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Socket Send & Each step on a separate sending entry of the kernel ring interface. & Each step on a sending call with zero waits, after a readiness wait. & Sending calls of the blocking kind, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The blocking kind serves each bind operation and each Listen operation within the submission.
+The runtime answers such a submission with a zero work identifier.
+The return slot then holds the completion, as Figure~\ref{fig:ds-answer} defines.
+
+With the Direct Calls setting, the ring kind hands a part of the transfers to the blocking kind.
+Each transfer with the Partial Transfer bit at `1' takes that route.
+Section~\ref{sec:arch-settings} defines the Direct Calls setting.
+
+The blocking kind waits for the readiness of a socket in slices of 20 microseconds.
+The other works of the thread run after each of those slices.
+Section~\ref{sec:arch-arbitration} describes the arbitration of the works of each thread.
+
+\section{Stream Bind operation}\label{sec:sk-stream-bind}
+The Stream Bind operation opens a stream socket and binds the socket to a socket address.
+The completion of the operation carries a socket descriptor for the bound socket.
+Before the bind step, the runtime applies the settings of Figure~\ref{fig:sk-settings} to the socket.
+The guest then submits a Listen operation for the descriptor.
+After the Listen operation, the socket queues each connection to the socket address.
+
+If a step of the operation completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of that step.
+A guest thus holds zero descriptors from an operation with such an error.
+
+The Stream Bind operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Stream Bind – Operation Arguments}\label{fig:sk-sb-args}
+15:08 & \textbf{Socket Address:} this field specifies the socket address of the bind.
+Figure~\ref{fig:ds-socket} defines the format of this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:sk-settings} defines each setting of the socket.
+Each connection of the listening socket takes these settings from the listening socket.
+
+\begin{spectable}{Stream Bind – Socket Settings}{|L{100bp}|C{70bp}|D{265.68bp}|}{\spechd{Setting} & \spechd{Value} & \spechd{Description}}\label{fig:sk-settings}
+
+Address Reuse & Set & The bind takes an address held by connections in the closing wait of the kernel.{} \tabularnewline\cline{1-3}
+
+Port Sharing & Set & Each socket of the runtime user binds the same address.
+The kernel spreads the connections of that address across those sockets.{} \tabularnewline\cline{1-3}
+
+Send Buffer Size & 4,194,304 bytes & The kernel holds this count of bytes for sending.{} \tabularnewline\cline{1-3}
+
+Receive Buffer Size & 4,194,304 bytes & The kernel holds this count of bytes for receiving.{} \tabularnewline\cline{1-3}
+
+Immediate Send & Set & The kernel sends each segment with zero gathering of small segments.{} \tabularnewline\cline{1-3}
+
+Segment Hold & Cleared & The kernel holds zero partial segments back.{} \tabularnewline\cline{1-3}
+
+Fast Open Queue & 32,768 requests & The socket takes data within the opening request of a connection.
+The queue of such requests holds this count of requests.{} \tabularnewline\cline{1-3}
+
+Fast Open Connect & Set & Each connection from this socket carries data within the opening request.{} \tabularnewline\cline{1-3}
+
+Quick Acknowledgment & Set & The kernel acknowledges each received segment with zero delay.{} \tabularnewline\cline{1-3}
+
+Keep Alive & Set & The kernel sends keep-alive queries on each idle connection.{} \tabularnewline\cline{1-3}
+
+Idle Time & 15 seconds & The kernel sends the first query after this idle time.{} \tabularnewline\cline{1-3}
+
+Query Count & 5 queries & The kernel ends the connection after this count of queries with zero responses.{} \tabularnewline\cline{1-3}
+
+Query Interval & 15 seconds & The kernel sends each next query after this interval.{} \tabularnewline\cline{1-3}
+
+User Timeout & 600 seconds & The kernel ends a connection with bytes awaiting acknowledgment beyond this duration.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Port Sharing setting lets the listening sockets of the runtime process share a socket address.
+The Gateway command thus binds the listener of each serving thread.
+Section~\ref{sec:cs-gateway} describes the Gateway command.
+
+Upon completion of the Stream Bind operation, the runtime fills the return slot.
+The completion indicates the status for the Stream Bind operation.
+The Value field holds the descriptor of the bound socket, as Figure~\ref{fig:sk-desc} defines.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+
+\begin{specbits}{Stream Bind – Completion Value}\label{fig:sk-desc}
+31:00 & \textbf{Socket Descriptor:} this field holds the socket descriptor of the opened socket.
+Section~\ref{sec:ds-fd} describes the format of a file descriptor.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:sk-sb-err} defines the error kinds specific to the Stream Bind operation.
+
+\begin{specvalues}{Stream Bind – Operation Specific Error Kinds}\label{fig:sk-sb-err}
+0 & \textbf{Address In Use:} another socket holds a bind on the address.
+That socket holds zero port sharing, or that socket belongs to another user.
+\tabularnewline\cline{1-2}
+1 & \textbf{Address Outside Node:} the Address Octets field names an address outside the node.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero privileges for the port.
+Each port below 1024 requires such privileges.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Message Bind operation}\label{sec:sk-message-bind}
+The Message Bind operation opens a message socket and binds the socket to a socket address.
+The completion of the operation carries a socket descriptor for the bound socket.
+The socket receives each message that reaches the socket address, from every remote peer.
+With the Partial Transfer bit at `1', each Socket Receive operation takes a single message.
+
+The runtime applies zero settings of Figure~\ref{fig:sk-settings} to a message socket.
+A Message Bind operation on the address of a bound message socket thus completes with an error.
+That error carries the Address In Use kind.
+A Port field of 0 binds the socket to a free port of the node.
+
+The socket of this operation holds zero default peers.
+A Socket Send operation on such a socket thus completes with the Other kind.
+A guest sending messages to a remote peer opens the socket through the Message Connect operation.
+
+If a step of the operation completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of that step.
+
+The Message Bind operation uses the Operation Arguments field.
+Figure~\ref{fig:sk-sb-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Message Bind operation, the runtime fills the return slot.
+The completion indicates the status for the Message Bind operation.
+The Value field holds the descriptor of the bound socket, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-mb-err} defines the error kinds specific to the Message Bind operation.
+
+\begin{specvalues}{Message Bind – Operation Specific Error Kinds}\label{fig:sk-mb-err}
+0 & \textbf{Address In Use:} another socket holds a bind on the socket address.
+\tabularnewline\cline{1-2}
+1 & \textbf{Address Outside Node:} the Address Octets field names an address outside the node.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero privileges for the port.
+Each port below 1024 requires such privileges.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Local Bind operation}\label{sec:sk-local-bind}
+The Local Bind operation opens a local socket and binds the socket to a path.
+The completion of the operation carries a socket descriptor for the bound socket.
+The bind creates a socket entry of the volume at the path.
+Figure~\ref{fig:ds-dir-kinds} defines the Socket value for such an entry.
+
+The entry stays on the volume after the close of the socket.
+A guest removes the entry through the File Remove operation of the file operation set.
+A Local Bind operation on the path of such an entry completes with the Address In Use kind.
+
+The guest then submits a Listen operation for the descriptor.
+After the Listen operation, the socket queues each connection to the path.
+
+If a step of the operation completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of that step.
+
+The Local Bind operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Local Bind – Operation Arguments}\label{fig:sk-lb-args}
+15:08 & \textbf{Path Address:} this field names the first byte of the path in the linear memory.
+Figure~\ref{fig:ds-path} defines this field.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+The count spans up to 108 bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Local Bind operation, the runtime fills the return slot.
+The completion indicates the status for the Local Bind operation.
+The Value field holds the descriptor of the bound socket, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-lb-err} defines the error kinds specific to the Local Bind operation.
+
+\begin{specvalues}{Local Bind – Operation Specific Error Kinds}\label{fig:sk-lb-err}
+0 & \textbf{Address In Use:} the path names an entity of the volume.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} the Path Length field holds a count beyond the limit of 108 bytes.
+A path region with a zero byte before the final byte gives the same error kind.
+A path region ending with another byte gives the same error kind as well.
+\tabularnewline\cline{1-2}
+21 & \textbf{Directory Required:} a component of the path before the last component names a file.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} a directory of the path names zero entities.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the path region reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero write permissions on the directory.
+\tabularnewline\cline{1-2}
+29 & \textbf{Write-Protected Volume:} the directory of the path stands on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Stream Connect operation}\label{sec:sk-stream-connect}
+The Stream Connect operation opens a stream socket and connects the socket to a remote peer.
+The Socket Address argument names the socket address of the remote peer.
+The completion of the operation carries a socket descriptor for the connected socket.
+The kernel of the node binds the socket to a free local port.
+The operation completes at the end of the opening handshake of the connection.
+Socket Receive operations and Socket Send operations then move the bytes of the connection.
+
+The runtime applies zero settings of Figure~\ref{fig:sk-settings} to the socket.
+The defaults of the kernel govern the buffer sizes and the keep-alive timing of the connection.
+
+If the connect step completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of the connect step.
+A guest thus holds zero descriptors from an operation with such an error.
+
+The Stream Connect operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Stream Connect – Operation Arguments}\label{fig:sk-sc-args}
+15:08 & \textbf{Socket Address:} this field names the remote peer.
+Figure~\ref{fig:ds-socket} defines the format of this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Stream Connect operation, the runtime fills the return slot.
+The completion indicates the status for the Stream Connect operation.
+The Value field holds the descriptor of the connected socket, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-sc-err} defines the error kinds specific to the Stream Connect operation.
+
+\begin{specvalues}{Stream Connect – Operation Specific Error Kinds}\label{fig:sk-sc-err}
+1 & \textbf{Address Outside Node:} the node holds zero free local ports.
+\tabularnewline\cline{1-2}
+6 & \textbf{Connection Reset on Open:} the remote peer answered the connection with a reset.
+A socket address with zero listening sockets gives such an answer.
+\tabularnewline\cline{1-2}
+13 & \textbf{Peer Beyond Reach:} the route to the remote peer ends before the peer.
+\tabularnewline\cline{1-2}
+19 & \textbf{Network Down:} the network of the node stopped.
+\tabularnewline\cline{1-2}
+20 & \textbf{Network Beyond Reach:} the node holds zero routes to the network of the remote peer.
+\tabularnewline\cline{1-2}
+33 & \textbf{Timed Out:} the remote peer answered zero opening requests within the time limit.
+The kernel of the node sets the limit.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Message Connect operation}\label{sec:sk-message-connect}
+The Message Connect operation opens a message socket and sets the default peer of the socket.
+The Socket Address argument names the socket address of that default peer.
+The completion of the operation carries a socket descriptor for the connected socket.
+The kernel of the node binds the socket to a free local port.
+The connect step sends zero messages to the remote peer.
+
+Each Socket Send operation on the socket sends a message to the default peer.
+Each Socket Receive operation on the socket takes the messages of the default peer alone.
+The kernel drops each message from another socket address.
+
+If a message of the socket meets a port with zero sockets, then the remote node sends a port report.
+The next Socket Receive operation on the socket completes with the Connection Reset on Open kind.
+
+If the connect step completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of the connect step.
+
+The Message Connect operation uses the Operation Arguments field.
+Figure~\ref{fig:sk-sc-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Message Connect operation, the runtime fills the return slot.
+The completion indicates the status for the Message Connect operation.
+The Value field holds the descriptor of the connected socket, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-mc-err} defines the error kinds specific to the Message Connect operation.
+
+\begin{specvalues}{Message Connect – Operation Specific Error Kinds}\label{fig:sk-mc-err}
+20 & \textbf{Network Beyond Reach:} the node holds zero routes to the peer.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the Address Octets field names the broadcast address of a network.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Local Connect operation}\label{sec:sk-local-connect}
+The Local Connect operation opens a local socket and connects the socket to a listening socket.
+The Path Address argument names the path of that listening socket.
+The completion of the operation carries a socket descriptor for the connected socket.
+The operation completes after the listening socket queues the connection.
+With a full queue of the listening socket, the connect step waits for room in the queue.
+Socket Receive operations and Socket Send operations then move the bytes of the connection.
+
+If the connect step completes with an error, then the runtime closes the opened socket.
+The runtime then posts the error of the connect step.
+A guest thus holds zero descriptors from an operation with such an error.
+
+The Local Connect operation uses the Operation Arguments field.
+Figure~\ref{fig:sk-lb-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Local Connect operation, the runtime fills the return slot.
+The completion indicates the status for the Local Connect operation.
+The Value field holds the descriptor of the connected socket, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-lc-err} defines the error kinds specific to the Local Connect operation.
+
+\begin{specvalues}{Local Connect – Operation Specific Error Kinds}\label{fig:sk-lc-err}
+6 & \textbf{Connection Reset on Open:} zero sockets listen at the path.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} the Path Length field holds a count beyond the limit of 108 bytes.
+A path region with a zero byte before the final byte gives the same error kind.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the path names zero entities.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the path region reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero write permissions on the socket entry.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Listen operation}\label{sec:sk-listen}
+The Listen operation turns a bound stream socket or local socket into a listening socket.
+After the completion, the kernel of the node queues each connection to the socket.
+Accept operations and Accept Stream operations take the connections from that queue.
+
+The Pending Connection Limit argument names the count of connections the queue holds.
+The kernel of the node caps that count at the queue limit of the node.
+With a full queue, the kernel answers zero opening requests.
+Each remote peer repeats the opening request after a pause.
+A Listen operation on a listening socket replaces the Pending Connection Limit of the socket.
+The Gateway command names this argument through the Pending Connection Limit parameter.
+Figure~\ref{fig:cs-gateway-par} defines that parameter.
+
+The Listen operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Listen – Operation Arguments}\label{fig:sk-listen-args}
+11:08 & \textbf{Socket Descriptor:} this field names the bound socket.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Pending Connection Limit:} this field specifies the count of connections of the queue.
+The field holds a signed 32-bit number.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Listen operation, the runtime fills the return slot.
+The completion indicates the status for the Listen operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:sk-listen-err} defines the error kinds specific to the Listen operation.
+
+\begin{specvalues}{Listen – Operation Specific Error Kinds}\label{fig:sk-listen-err}
+0 & \textbf{Address In Use:} another socket listens on the port of the socket.
+The two sockets share zero ports.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} the descriptor names a connected socket.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the descriptor names a message socket.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Accept operation}\label{sec:sk-accept}
+The Accept operation takes a single connection from the queue of a listening socket.
+The completion of the operation carries a socket descriptor for the accepted connection.
+If the queue holds zero connections, then the operation waits for the next connection.
+The guest owns the descriptor of the connection, and the listening socket stays open.
+
+An accepted stream connection takes the settings of Figure~\ref{fig:sk-settings} from the listening socket.
+The operation returns the descriptor alone, with zero socket addresses of the remote peer.
+A guest takes every connection of a socket through the Accept Stream operation.
+Section~\ref{sec:sk-accept-stream} defines that operation.
+
+The Accept operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Accept – Operation Arguments}\label{fig:sk-accept-args}
+11:08 & \textbf{Socket Descriptor:} this field names the listening socket.
+\tabularnewline\cline{1-2}
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Accept operation, the runtime fills the return slot.
+The completion indicates the status for the Accept operation.
+The Value field holds the descriptor of the connection, as Figure~\ref{fig:sk-desc} defines.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:sk-accept-err} defines the error kinds specific to the Accept operation.
+
+\begin{specvalues}{Accept – Operation Specific Error Kinds}\label{fig:sk-accept-err}
+5 & \textbf{Connection Ended:} the remote peer ended the connection inside the queue.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} the descriptor names a socket outside the listening mode.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the descriptor names a message socket.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Accept Stream operation}\label{sec:sk-accept-stream}
+The Accept Stream operation takes each connection from the queue of a listening socket.
+The guest submits the operation as a stream request.
+Figure~\ref{fig:ds-stream} defines the Work Stream Format of such a request.
+Each item of the stream holds the socket descriptor of a single accepted connection.
+The guest owns the socket descriptor of each item.
+
+The Accept Stream operation uses the Operation Arguments field.
+Figure~\ref{fig:sk-accept-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+The runtime reads the Socket Descriptor argument within the submission of the request.
+A Socket Descriptor of minus 1 gives a zero work identifier as the answer to the submission.
+The return slot then holds the error, and the stream holds zero items.
+For each other descriptor, the runtime answers with the identifier of the work of the stream.
+
+The work of the stream posts each accepted connection as an item of the stream.
+The work posts the next item after the guest takes the item in the return slot.
+An accept step with an error posts the error as an item of the stream.
+A drop of the work stream by the guest cancels the work.
+The listening socket stays open after such a drop, and the guest closes the listening socket.
+Section~\ref{sec:ds-ready-mark} defines the Ready Mark of each item.
+
+The guest first binds a stream socket to the socket address of the listener.
+Next, the guest turns the socket into a listening socket through the Listen operation.
+The guest then takes each connection of the socket through the Accept Stream operation.
+Figure~\ref{fig:sk-flow} shows a ladder diagram that describes this flow.
+
+\def\wdsklistenflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {LISTENING SOCKET OPEN};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Stream Bind};
+    \node at (222.47, 35.85) {Socket Descriptor};
+    \node at (222.47, 64.72) {Listen};
+    \node at (222.47, 85.10) {Status};
+    \node at (222.47, 145.86) {Accept Stream};
+    \node at (222.47, 165.44) {Initial Connection};
+    \node at (222.47, 213.66) {Item Taken};
+    \node at (222.47, 233.96) {Next Connection};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Descriptor and};
+    \node at (45.89, 102.97) {queue returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {For each connection};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Listening Socket Flow\label{fig:sk-flow}}
+\wdsklistenflow%
+\end{specdrawing}
+
+The Gateway command takes the connections of each serving thread through an Accept Stream operation.
+Each accepted connection then runs as a separate work of the serving thread.
+Section~\ref{sec:gw-processing} describes the processing of each connection.
+
+Upon completion of each item, the work of the stream posts the item into the return slot.
+Each item holds a socket descriptor, as Figure~\ref{fig:sk-desc} defines.
+Each item spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+The operation completes each item with each error kind in Figure~\ref{fig:sk-accept-err}.
+The operation defines zero other operation specific error kinds.
+
+\section{Socket Receive operation}\label{sec:sk-receive}
+The Socket Receive operation receives bytes from a connected socket into a buffer of the guest.
+Before the runtime writes the buffer, the runtime maps the buffer into the runtime address space.
+The operation runs as a sequence of steps.
+Each step takes the bytes that the socket holds, up to the count of bytes that remain.
+The Value field gives the count of received bytes.
+
+With the Partial Transfer bit at `0', the operation repeats the steps until the buffer holds Count bytes.
+A step that takes zero bytes ends the operation as well.
+Such a step marks the end of the stream of the remote peer.
+With the Partial Transfer bit at `1', the operation completes after the first step with 1 byte or more.
+Each guest receives each message of a message socket through this bit.
+A step on a message socket takes a single message.
+The kernel drops each byte of the message beyond the count of bytes that remain.
+
+A Count of 0 completes the operation with zero steps and zero received bytes.
+After each step with zero bytes ready, the operation waits for the socket to hold bytes.
+A step on a descriptor of zero open files ends the operation as well.
+The operation then completes with success.
+The Value field then gives the count of bytes of the steps before that step.
+
+The Socket Receive operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Socket Receive – Operation Arguments}\label{fig:sk-recv-args}
+11:08 & \textbf{Socket Descriptor:} this field names the connected socket.
+\tabularnewline\cline{1-2}
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the received bytes to the buffer.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Count:} this field specifies the count of bytes to receive.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+35:32 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:sk-options} defines this field.
+\tabularnewline\cline{1-2}
+39:36 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:sk-options} defines each bit of the Transfer Options field.
+The Socket Send operation uses the same field.
+
+\begin{specbits}{Socket Receive – Transfer Options}\label{fig:sk-options}
+31:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Partial Transfer:} the end condition of the transfer.
+If this bit holds `1', then the operation completes after the first step that moves 1 byte or more.
+If this bit holds `0', then the operation completes after Count bytes.
+A step that moves zero bytes completes the operation as well.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Before the runtime serves a Socket Receive operation, each Machine of the guest writes back the buffer.
+Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+Upon completion of the Socket Receive operation, the runtime fills the return slot.
+The completion indicates the status for the Socket Receive operation.
+The Value field holds the count of received bytes, as Figure~\ref{fig:sk-recv-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Socket Receive – Completion Value}\label{fig:sk-recv-value}
+63:00 & \textbf{Bytes Received:} this field holds the count of received bytes.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:sk-recv-err} defines the error kinds specific to the Socket Receive operation.
+
+\begin{specvalues}{Socket Receive – Operation Specific Error Kinds}\label{fig:sk-recv-err}
+6 & \textbf{Connection Reset on Open:} a message met a port with zero sockets.
+That port stands on the node of the remote peer.
+\tabularnewline\cline{1-2}
+7 & \textbf{Connection Reset:} the remote peer reset the connection.
+\tabularnewline\cline{1-2}
+22 & \textbf{Socket Detached:} the descriptor names a stream socket with zero connections.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+33 & \textbf{Timed Out:} the connection reached the end of the keep-alive queries or the User Timeout setting.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Socket Send operation}\label{sec:sk-send}
+The Socket Send operation sends bytes from a buffer of the guest through a connected socket.
+Before the runtime reads the buffer, the runtime maps the buffer into the runtime address space.
+The operation runs as a sequence of steps.
+Each step hands the socket the bytes that the send buffer of the socket takes.
+The Value field gives the count of bytes the socket takes.
+
+The Partial Transfer bit selects the end condition of the operation, as Figure~\ref{fig:sk-options} defines.
+With the bit at `0', the operation repeats the steps until the socket takes Count bytes.
+A step that moves zero bytes ends the operation as well.
+With the bit at `1', the operation completes after the first step with 1 byte or more.
+A step on a message socket hands the remaining bytes to the socket as a single message.
+
+Each step carries the kernel flag that holds the pipe signal back from the runtime process.
+A step to a connection with a closed receiving direction thus completes with the Pipe Closed kind.
+The runtime process receives zero signals for such a step.
+
+A Count of 0 completes the operation with zero steps and zero bytes.
+After each step with zero room in the send buffer, the operation waits for room in that buffer.
+A step on a descriptor of zero open files ends the operation as well.
+The operation then completes with success.
+The Value field then gives the count of bytes of the steps before that step.
+
+The Socket Send operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Socket Send – Operation Arguments}\label{fig:sk-send-args}
+15:08 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the bytes of the buffer to the socket.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Socket Descriptor:} this field names the connected socket.
+\tabularnewline\cline{1-2}
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Count:} this field specifies the count of bytes to hand to the socket.
+The buffer spans this count of bytes.
+\tabularnewline\cline{1-2}
+35:32 & \textbf{Transfer Options:} this field specifies the end condition of the transfer.
+Figure~\ref{fig:sk-options} defines this field.
+\tabularnewline\cline{1-2}
+39:36 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime serves a Socket Send operation, each Machine of the guest writes back the buffer.
+The bytes of the guest thus reach the socket with every write of each Machine.
+
+Upon completion of the Socket Send operation, the runtime fills the return slot.
+The completion indicates the status for the Socket Send operation.
+The Value field holds the count of bytes the socket takes, as Figure~\ref{fig:sk-send-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Socket Send – Completion Value}\label{fig:sk-send-value}
+63:00 & \textbf{Bytes Sent:} this field holds the count of bytes the socket takes from the buffer.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:sk-send-err} defines the error kinds specific to the Socket Send operation.
+
+\begin{specvalues}{Socket Send – Operation Specific Error Kinds}\label{fig:sk-send-err}
+4 & \textbf{Pipe Closed:} the remote peer closed the receiving direction.
+\tabularnewline\cline{1-2}
+7 & \textbf{Connection Reset:} the remote peer reset the connection.
+\tabularnewline\cline{1-2}
+22 & \textbf{Socket Detached:} the descriptor names a stream socket with zero connections.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} the descriptor names a message socket with zero default peers.
+A message beyond the message size limit of the node gives the same error kind.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Socket Procedures}\label{sec:sk-procedures}
+This section describes the procedures a guest follows for entire transfers over a socket.
+The procedures open a listening socket, move whole buffers of bytes, and exchange messages.
+The procedures join operations of this operation set with operations of other operation sets.
+Each guest carries these procedures, and a guest reaches each procedure through a single call.
+
+\subsection{Listening Socket Setup}\label{sec:sk-listen-setup}
+This section describes the procedure for opening a listening socket and taking the connections of the socket.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Stream Bind operation for the socket address of the listener.
+\item The guest submits a Listen operation for the socket descriptor of the completion.
+The Pending Connection Limit argument names the count of queued connections.
+\item The guest submits an Accept Stream operation for the same descriptor.
+\item For each item of the stream, the guest takes the socket descriptor of the connection.
+\begin{steps}
+\item The guest hands the descriptor to a separate work for the bytes of the connection.
+\item The guest writes 0 to the Ready Mark of the return slot and wakes the work of the stream.
+\end{steps}
+\end{steps}
+
+After these steps, the listening socket serves each connection of the socket address.
+If the Stream Bind operation completes with an error, then the procedure ends with that error.
+If the Listen operation completes with an error, then the guest closes the socket descriptor.
+The procedure then ends with the error of the Listen operation.
+Figure~\ref{fig:sk-flow} shows the operations of this procedure.
+
+\subsection{Exact Receive}\label{sec:sk-exact-receive}
+This section describes the procedure for receiving a full buffer of bytes from a connected socket.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Socket Receive operation for the buffer, with the Partial Transfer bit at `0'.
+\item The guest compares the Bytes Received field of the completion with the size of the buffer.
+\begin{steps}
+\item If the two counts match, then the guest takes the bytes of the buffer.
+\item If the received count stays below the size of the buffer, then the procedure ends with error kind 35 of Figure~\ref{fig:ds-error-kinds}.
+\end{steps}
+\end{steps}
+
+The procedure likewise receives a typed value of the guest.
+The guest then takes the size of the value as the size of the buffer.
+A guest receiving into a growing buffer first reserves room for Count bytes after the buffer.
+The guest then extends the length of the buffer by the Bytes Received field.
+
+\subsection{Exact Send}\label{sec:sk-exact-send}
+This section describes the procedure for handing an entire buffer of bytes to a connected socket.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Socket Send operation for the buffer, with the Partial Transfer bit at `0'.
+\item The guest compares the Bytes Sent field of the completion with the size of the buffer.
+\begin{steps}
+\item If the two counts match, then the procedure ends with success.
+\item If the Bytes Sent field stays below the size of the buffer, then the procedure ends with error kind 35 of Figure~\ref{fig:ds-error-kinds}.
+\end{steps}
+\end{steps}
+
+The procedure likewise hands a typed value of the guest to the socket.
+A guest sending a part of a buffer names a Count below the size of the buffer.
+The runtime then hands the first Count bytes of the buffer to the socket alone.
+
+\subsection{Message Exchange}\label{sec:sk-message-exchange}
+This section describes the procedure for sending a request message and receiving the answer message.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Message Connect operation for the socket address of the remote peer.
+\item The guest submits a Socket Send operation with the bytes of the request message.
+\item The guest submits a Socket Receive operation with the Partial Transfer bit at `1'.
+The Count field names the size of the largest answer message.
+\item The guest submits a sleep operation of the time operation set beside the Socket Receive operation.
+\begin{steps}
+\item If the Socket Receive operation completes first, then the guest takes the answer message.
+\item If the sleep operation completes first, then the guest drops the Socket Receive operation.
+The guest then repeats the request.
+\end{steps}
+\end{steps}
+
+The drop of the Socket Receive operation cancels the work of the operation.
+Section~\ref{sec:ds-ready-mark} defines the drop of a request.
+The message socket stays open for the next request of the guest.
+Section~\ref{ch:time-operation-set} defines the sleep operation.

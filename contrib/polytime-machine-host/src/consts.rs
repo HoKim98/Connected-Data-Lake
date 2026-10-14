@@ -20,7 +20,7 @@ use ::wasm_direct_core::{atomic::AccessMode, primitive::Primitive};
 /// guest memory bases are multiples of it, which lets the guest address alone
 /// decide whether an atomic is aligned, with zero run-time checks of the host
 /// base.
-pub const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
+pub(crate) const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
 
 /// The widest argument or answer list any registered host call names.
 ///
@@ -53,7 +53,7 @@ pub const HOST_CALL_WIDTH: usize = {
 /// A width past a byte names registers no directive reaches, so the
 /// unreachable arm answers [`u8::MAX`]: a file that wide stops where it is
 /// laid out, whole and untruncated.
-pub const REGISTER_NAME_WIDTH: u8 =
+pub(crate) const REGISTER_NAME_WIDTH: u8 =
     match ::polyasm_format::executable::REGISTER_SET_WIDTH.try_to_u8() {
         Some(width) => width,
         None => u8::MAX,
@@ -67,7 +67,7 @@ pub const REGISTER_NAME_WIDTH: u8 =
 /// same on every host: a weaker default lets two hosts disagree about an order
 /// the guest leaves open, and a guest stays portable under one order alone.
 /// Naming it once keeps every access site on that one.
-pub const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
+pub(crate) const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
 
 /// Bits a thirty-two-bit runtime value carries.
 ///
@@ -79,7 +79,7 @@ pub const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
 /// It is written as a mask in place of a narrowing to `u32` and a widening
 /// back, because a mask says that the upper half is dropped on purpose where a
 /// narrowing says only that it overflowed.
-pub const SINGLE_WIDTH_VALUE_MASK: u64 = 0xffff_ffff;
+pub(crate) const SINGLE_WIDTH_VALUE_MASK: u64 = 0xffff_ffff;
 
 /// The bytes at the top of the private stack that a reset always scrubs.
 ///
@@ -102,7 +102,7 @@ pub(crate) const STACK_RESET_WINDOW: usize = 4 * 1024;
 /// written, which is the emission this machine makes with no window named; so
 /// the handle that carries it has one kind of answer, a number of bytes, and
 /// a reader of it holds one.
-pub const UNSEATED_WINDOW: usize = mem::size_of::<u8>();
+pub(crate) const UNSEATED_WINDOW: usize = mem::size_of::<u8>();
 
 /// Bytes one register of the vector bank occupies.
 ///

@@ -1,1 +1,856 @@
 \chapter{Data Structures}\label{ch:data-structures}
+This section describes data structures used by the runtime interface.
+
+Section~\ref{sec:ds-sqe} describes the entries that a guest places on a submission ring.
+The entries that the runtime posts for a guest follow in Section~\ref{sec:ds-cqe}.
+Section~\ref{sec:ds-pointers} describes the layouts of the data that a request names.
+The values that steer each work and each operation follow in Section~\ref{sec:ds-work-values}.
+Section~\ref{sec:ds-identifiers} describes the identifier layouts, as informative examples.
+The list data structures follow in Section~\ref{sec:ds-lists}.
+Section~\ref{sec:ds-strings} describes the processing of the strings of the interface.
+
+Every field of these data structures holds the least significant byte first.
+Each address field spans the pointer width of the port the runtime opens.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address field spans 4 bytes.
+Every number in this section prints in decimal form.
+Each bit range names the higher bit first, as in bits 07:04 of a byte.
+
+\section{Submission Ring Entry}\label{sec:ds-sqe}
+This section describes the entries of a request from a guest to the runtime.
+A guest names each operation of a service through a request entry.
+An element graph of a guest moves buffers through element ring entries.
+
+\subsection{Common Request Entry}\label{sec:ds-common-request}
+Each Common Request Format request spans 8 bytes plus the operation arguments of the request.
+The Return Slot Address and the Operation Arguments hold common definitions.
+Every service operation of every operation set uses these definitions.
+The guest names the operation of each request through the qualified name of the operation.
+Each operation set defines the qualified name and the arguments of each operation.
+The runtime answers each submission with a work identifier, as Figure~\ref{fig:ds-answer} defines.
+
+\begin{specbits}{Submission Answer}\label{fig:ds-answer}
+31:00 & \textbf{Work Identifier:} this field names the serving work of the request.
+The value 0 names zero works, and the runtime completed the request within the submission.
+The return slot of the request then holds the completion.
+Each other value names the serving work of the request.
+The guest waits on that work for the completion.
+Section~\ref{sec:ds-wid} describes the format of a work identifier.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:ds-crf} defines the Common Request Format.
+An operation set defines each operation with this format.
+
+\begin{specbytes}{Common Request Format}\label{fig:ds-crf}
+07:00 & \textbf{Return Slot Address:} this field specifies the guest address of the return slot.
+The return slot holds the completion of the request.
+Section~\ref{sec:ds-return-slot} defines the return slot.
+The address meets the alignment of the value of the return slot.
+Bytes 03:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+N:08 & \textbf{Operation Arguments:} this field specifies the arguments of the operation.
+The arguments come in the sequence of the operation definition.
+Each argument spans 4 bytes or 8 bytes.
+An address argument spans the pointer width of the port.
+This field spans zero bytes for each operation with zero arguments.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The runtime maps each address argument into the address space of the runtime.
+That mapping comes before each read or write of the memory of the argument.
+Section~\ref{sec:ds-pointers} describes the address arguments.
+
+\subsection{Element Ring Entry}\label{sec:ds-element-entry}
+Figure~\ref{fig:ds-element-entry} shows the common submission ring entry for element graphs.
+Each Element Ring Entry spans 32 bytes.
+The element graph of a guest places each entry on the submission ring of the graph.
+The runtime posts each entry for the guest on the completion ring of the graph in the same format.
+Section~\ref{sec:ds-ring} defines the rings of an element graph.
+
+\begin{specbytes}{Element Ring Entry Format}\label{fig:ds-element-entry}
+07:00 & \textbf{Handler Identifier:} this field specifies the element that owns the entry.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Index:} this field specifies the buffer queue of the element.
+This field holds a defined value for an entry with a Buffer Size of 1 or more.
+Each submission entry of an element names the sink with index zero.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Buffer Index:} this field specifies the buffer in the buffer set.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Buffer Size:} this field specifies the count of bytes of the buffer.
+The value 0 marks an entry with zero buffers.
+A submission entry with zero buffers marks the end of the output of the element.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\section{Completion Ring Entry}\label{sec:ds-cqe}
+This section describes the entries that the runtime posts for a guest.
+The runtime posts the completion of each request into the return slot of the request.
+A stream request reuses a single return slot for each item of the stream.
+
+\subsection{Common Return Slot}\label{sec:ds-return-slot}
+The Common Return Slot Layout spans at least 2 bytes.
+Figure~\ref{fig:ds-return-layout} describes the layout of the first 16 bytes of a return slot.
+That layout carries a value of 8 bytes.
+Bytes 15:08 hold an operation specific value.
+If an operation returns a value, then the definition of the operation defines that value.
+If an operation returns zero bytes, then the return slot spans 2 bytes.
+The value starts at the first byte after the Ready Mark that meets the alignment of the value.
+
+\def\dsreturnlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 55.10);
+  \fill[specyellow] (15.86, 10.66) rectangle (51.14, 20.96);
+  \fill[specyellow] (15.86, 21.68) rectangle (51.14, 31.98);
+  \fill[specyellow] (15.86, 32.70) rectangle (51.14, 43.00);
+  \fill[specyellow] (15.86, 43.72) rectangle (51.14, 54.02);
+  \fill[specshade] (51.86, 10.66) rectangle (226.47, 20.96);
+  \fill[specshade] (51.86, 21.68) rectangle (452.11, 31.98);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (452.47, 10.30);
+  \draw[line width=0.72bp] (15.50, 21.32) -- (452.47, 21.32);
+  \draw[line width=0.72bp] (15.50, 32.34) -- (452.47, 32.34);
+  \draw[line width=0.72bp] (15.50, 43.36) -- (452.47, 43.36);
+  \draw[line width=0.72bp] (15.50, 54.38) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 54.38);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 54.38);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (137.92, -0.36) -- (137.92, 10.30);
+  \draw[line width=0.72bp] (209.91, -0.36) -- (209.91, 10.30);
+  \draw[line width=0.72bp] (226.83, -0.36) -- (226.83, 21.32);
+  \draw[line width=0.72bp] (313.25, -0.36) -- (313.25, 10.30);
+  \draw[line width=0.72bp] (339.65, 10.30) -- (339.65, 21.32);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (94.71, 8.40) {31};
+    \node at (179.92, 8.40) {23};
+    \node at (270.04, 8.40) {15};
+    \node at (364.80, 8.40) {7};
+    \node at (400.84, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+  \end{scope}
+  \node at (139.17, 19.42) {Reserved};
+  \node at (283.24, 19.42) {Error Kind};
+  \node at (396.06, 19.42) {Ready Mark};
+  \node at (251.99, 30.44) {Reserved};
+  \node at (251.99, 41.46) {Value Bits 31:00};
+  \node at (251.99, 52.48) {Value Bits 63:32};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Common Return Slot Layout – All Operation Sets\label{fig:ds-return-layout}}
+\dsreturnlayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-return-dw0} defines the first 4 bytes, and Figure~\ref{fig:ds-return-value} defines the Value field.
+
+\begin{specbits}{Return Slot: DW 0}\label{fig:ds-return-dw0}
+31:16 & Reserved
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Error Kind:} if the Ready Mark holds 3, then this field holds the error kind.
+Section~\ref{sec:ds-status} defines the error kinds.
+When the Ready Mark holds 2, a value with 1-byte alignment starts in this field.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Ready Mark:} this field identifies if the return slot holds a posted completion.
+Section~\ref{sec:ds-ready-mark} defines the Ready Mark.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\begin{specbits}{Return Slot: Value}\label{fig:ds-return-value}
+63:00 & \textbf{Value:} if the Ready Mark holds 2, then this field holds the value of the operation.
+The definition of the operation defines that value.
+For each other Ready Mark value, this field stays reserved.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\subsection{Stream Return Slot}\label{sec:ds-stream}
+Figure~\ref{fig:ds-stream} shows the common return slot format for streams.
+A stream request posts a sequence of completions into a single return slot.
+The guest holds a work stream for each stream request, in the format of Figure~\ref{fig:ds-stream}.
+
+\begin{specbytes}{Work Stream Format}\label{fig:ds-stream}
+07:00 & \textbf{Return Slot Address:} this field specifies the guest address of the return slot.
+The guest places that return slot in memory that stays live until the stream closes.
+Bytes 03:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Work Identifier:} this field names the posting work of the stream.
+Bytes 07:04 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+If the runtime answers a stream request with the work identifier 0, then the return slot holds an error.
+That stream holds zero items.
+For each other answer, the work of the stream posts each item into the return slot of the stream.
+Each guest cancels the work of a stream on a drop of the work stream before the stream closes.
+
+\subsection{Error Kind Field Definition}\label{sec:ds-status}
+The Ready Mark field defines the status of the request together with the Error Kind field.
+Figure~\ref{fig:ds-return-dw0} defines both fields.
+A value of 2 for the Ready Mark field indicates a successful request completion.
+Such completions carry zero error conditions.
+If a request meets two error conditions or more, then the runtime selects the error kind.
+
+Each return slot holds a Ready Mark value that names the class of the completion.
+Figure~\ref{fig:ds-mark-values} specifies the Ready Mark values and descriptions.
+
+\begin{specvalues}{Return Slot – Ready Mark Values}\label{fig:ds-mark-values}
+0 & \textbf{Pending:} indicates that the runtime holds the request.
+The completion of the request stays open.
+Section~\ref{sec:ds-ready-mark} defines this value.
+\tabularnewline\cline{1-2}
+1 & \textbf{Closed:} indicates that the guest took the completion.
+This value also marks the end of a stream.
+Section~\ref{sec:ds-ready-mark} defines this value.
+\tabularnewline\cline{1-2}
+2 & \textbf{Value Posted:} indicates that the request completed with success.
+The Value field holds the value of the operation.
+Section~\ref{sec:ds-return-slot} defines the Value field.
+\tabularnewline\cline{1-2}
+3 & \textbf{Error Posted:} indicates that the request completed with an error.
+The Error Kind field holds the error kind.
+Figure~\ref{fig:ds-error-kinds} defines the error kinds.
+\tabularnewline\cline{1-2}
+4 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Error Kind field in the return slot indicates detailed status information for the completion.
+Figure~\ref{fig:ds-error-kinds} specifies the error kind values.
+Each error kind maps to a single error code of the kernel.
+The description of each error kind names that code.
+
+\begin{specvalues}{Error Kind Values}\label{fig:ds-error-kinds}
+0 & \textbf{Address In Use:} the socket address of the request holds a bind on another socket.
+This kind maps to kernel code 98.
+\tabularnewline\cline{1-2}
+1 & \textbf{Address Outside Node:} the request names an address of another node.
+This kind maps to kernel code 99.
+\tabularnewline\cline{1-2}
+2 & \textbf{Entity Exists:} an entity of the requested name exists, such as a file.
+This kind maps to kernel code 17.
+\tabularnewline\cline{1-2}
+3 & \textbf{Argument List Too Long:} the argument list of a process exceeds the limit of the node.
+This kind maps to kernel code 7.
+\tabularnewline\cline{1-2}
+4 & \textbf{Pipe Closed:} the pipe of the request holds a closed end.
+This kind maps to kernel code 32.
+\tabularnewline\cline{1-2}
+5 & \textbf{Connection Ended:} the remote server ended the connection.
+This kind maps to kernel code 103.
+\tabularnewline\cline{1-2}
+6 & \textbf{Connection Reset on Open:} the remote peer answered the connection with a reset.
+This kind maps to kernel code 111.
+\tabularnewline\cline{1-2}
+7 & \textbf{Connection Reset:} the remote server reset the connection.
+This kind maps to kernel code 104.
+\tabularnewline\cline{1-2}
+8 & \textbf{Crosses Devices:} the link of the request spans two devices.
+A rename across two devices gives the same error kind.
+Two volumes on a single device give the same error kind as well.
+This kind maps to kernel code 18.
+\tabularnewline\cline{1-2}
+9 & \textbf{Deadlock:} the file lock of the request closes a cycle of waits.
+This kind maps to kernel code 35.
+\tabularnewline\cline{1-2}
+10 & \textbf{Directory Holds Entries:} the request removes a directory that holds entries.
+This kind maps to kernel code 39.
+\tabularnewline\cline{1-2}
+11 & \textbf{Executable File Busy:} the request writes to a file that a process runs as a program.
+This kind maps to kernel code 26.
+\tabularnewline\cline{1-2}
+12 & \textbf{File Too Large:} the file exceeds the size limit of the volume or of the node.
+This kind maps to kernel code 27.
+\tabularnewline\cline{1-2}
+13 & \textbf{Peer Beyond Reach:} the route to the remote peer ends before the peer.
+This kind maps to kernel code 113.
+\tabularnewline\cline{1-2}
+14 & \textbf{Interrupted:} a signal interrupted the operation.
+The guest repeats the request.
+This kind maps to kernel code 4.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} the input data holds bytes outside the encoding of the operation.
+The parameters of the request hold defined values.
+This kind maps to kernel code 22.
+\tabularnewline\cline{1-2}
+16 & \textbf{Filename Too Long:} a filename exceeds the length limit of the volume.
+This kind maps to kernel code 36.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} a request parameter holds a value outside the defined set.
+This kind maps to kernel code 22.
+\tabularnewline\cline{1-2}
+18 & \textbf{Directory Named:} the request names a directory, and the operation takes a file.
+This kind maps to kernel code 21.
+\tabularnewline\cline{1-2}
+19 & \textbf{Network Down:} the network of the node stopped.
+This kind maps to kernel code 100.
+\tabularnewline\cline{1-2}
+20 & \textbf{Network Beyond Reach:} the route ends before the network of the remote peer.
+This kind maps to kernel code 101.
+\tabularnewline\cline{1-2}
+21 & \textbf{Directory Required:} a path names a file where the operation takes a directory.
+This kind maps to kernel code 20.
+\tabularnewline\cline{1-2}
+22 & \textbf{Socket Detached:} the socket of the request holds zero connections.
+This kind maps to kernel code 107.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the node holds zero entities of the requested name, such as a file.
+This kind maps to kernel code 2.
+\tabularnewline\cline{1-2}
+24 & \textbf{Sequential File:} the request seeks on a file that serves reads in order alone.
+A named pipe gives this error kind.
+This kind maps to kernel code 29.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} an error outside the other error kinds of this figure.
+This kind maps to kernel code 22.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} the operation requires memory beyond the free memory of the node.
+This kind maps to kernel code 12.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the operation requires a privilege beyond the guest.
+This kind maps to kernel code 1.
+\tabularnewline\cline{1-2}
+28 & \textbf{Quota Exceeded:} the request exceeds a quota of the volume or another quota.
+This kind maps to kernel code 122.
+\tabularnewline\cline{1-2}
+29 & \textbf{Write-Protected Volume:} the request writes to a volume that serves reads alone.
+A write-protected storage medium gives the same error kind.
+This kind maps to kernel code 30.
+\tabularnewline\cline{1-2}
+30 & \textbf{Resource Busy:} the resource of the request serves another holder.
+This kind maps to kernel code 16.
+\tabularnewline\cline{1-2}
+31 & \textbf{Network File Handle Dropped:} the server of a network volume dropped the file handle.
+This kind maps to kernel code 116.
+\tabularnewline\cline{1-2}
+32 & \textbf{Storage Full:} the storage of the node holds zero free bytes.
+This kind maps to kernel code 28.
+\tabularnewline\cline{1-2}
+33 & \textbf{Timed Out:} the time limit of the operation expired.
+The runtime canceled the operation.
+This kind maps to kernel code 110.
+\tabularnewline\cline{1-2}
+34 & \textbf{Link Limit:} the object holds the limit count of hard links of the volume.
+This kind maps to kernel code 31.
+\tabularnewline\cline{1-2}
+35 & \textbf{Early End of File:} the operation reached the end of the file.
+The file ended before the count of bytes that the operation reads.
+This kind maps to kernel code 32.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the platform of the node serves zero handlers for the operation.
+Every request of the operation completes with this kind.
+This kind maps to kernel code 38.
+\tabularnewline\cline{1-2}
+37 & \textbf{Wait Required:} the operation requires a wait, and the request asks for zero waits.
+This kind maps to kernel code 11.
+\tabularnewline\cline{1-2}
+38 & \textbf{Zero-Byte Write:} a write step of the operation moved zero bytes.
+Bytes of the request stayed in the guest at that step.
+This kind maps to kernel code 32.
+\tabularnewline\cline{1-2}
+39 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The runtime maps the error code of each kernel completion to an error kind.
+Code 22 maps to the Parameter Range Error kind.
+The code 13 maps to the Permission Required kind.
+For code 95, the runtime selects the Platform Limit kind.
+Each other code of Figure~\ref{fig:ds-error-kinds} maps to the first error kind with that code.
+The runtime maps each remaining code to the Other kind.
+
+\subsection{Ready Mark}\label{sec:ds-ready-mark}
+The Ready Mark field identifies if a return slot holds a posted completion.
+The guest clears the Ready Mark of each return slot to 0 before the guest submits the request.
+When the runtime posts the completion of a request, the runtime writes 2 or 3 to the Ready Mark.
+That write also carries the value of the completion, or the error kind.
+The guest reads the Ready Mark with zero calls to the runtime.
+After the guest takes the completion of a request, the guest writes 1 to the Ready Mark.
+
+A stream reuses the return slot for each item of the stream.
+After the guest takes an item of a stream, the guest writes 0 to the Ready Mark.
+The guest then wakes the work of the stream.
+The work of the stream posts the next item into the same return slot.
+When the stream ends, the work of the stream writes 1 to the Ready Mark.
+A drop of a request before the Ready Mark holds 1 cancels the work of the request.
+
+\subsection{Ready Mark Example}\label{sec:ds-ready-example}
+Figure~\ref{fig:ds-ready-example} shows an example of the values of the Ready Mark for a stream.
+The runtime posts the items of the stream, and the guest takes those items.
+This example shows a stream of two items.
+
+\begin{spectable}{Ready Mark Example}{|C{35.4bp}|D{320.28bp}|C{80bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Condition} & \spechd{Ready Mark}}\label{fig:ds-ready-example}
+0 & The guest clears the return slot and submits the stream request.
+& 0, Pending
+\tabularnewline\cline{1-3}
+1 & The runtime posts item 1, and the guest holds zero items.
+& 2, Value Posted
+\tabularnewline\cline{1-3}
+2 & The guest takes item 1 and wakes the work of the stream.
+& 0, Pending
+\tabularnewline\cline{1-3}
+3 & The runtime posts item 2 into the same return slot.
+& 2, Value Posted
+\tabularnewline\cline{1-3}
+4 & The guest takes item 2 and wakes the work of the stream.
+& 0, Pending
+\tabularnewline\cline{1-3}
+5 & The stream ends after the second item.
+& 1, Closed
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 0, the guest clears the Ready Mark of the return slot to 0 and submits the stream request.
+The runtime answers the submission with the work identifier of the stream.
+
+At step 1, the work of the stream posts the first item.
+The runtime writes the item into the Value field and writes 2 to the Ready Mark.
+The guest finds the item in the return slot with zero calls to the runtime.
+
+At step 2, the guest takes the first item.
+Next, the guest writes 0 to the Ready Mark and wakes the work of the stream.
+
+At step 3, the work of the stream posts the second item into the same return slot.
+
+Step 4 repeats step 2 for the second item.
+
+At the final step, the work of the stream ends.
+The runtime writes 1 to the Ready Mark, and the stream holds zero more items.
+
+\section{Data Pointer Layouts}\label{sec:ds-pointers}
+This section describes the data structures that describe the layout of the data of a request.
+The runtime and the guest both read these layouts.
+
+\subsection{Guest Slice Entry}\label{sec:ds-slice}
+A guest slice entry points to a span of the linear memory of the guest.
+Guest slices carry the data of transfers from the runtime to the linear memory and back.
+To enable direct transfers, guest slice entries hold a fixed size.
+
+The pointer width of the port sets the size of each field of a guest slice entry.
+Figure~\ref{fig:ds-slice-layout} shows the layout of a guest slice entry.
+That entry consists of a Data Address and a Length.
+
+\def\dsslicelayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 22.10);
+  \fill[specshade] (70.56, 11.06) rectangle (291.78, 21.38);
+  \fill[specshade] (292.50, 11.06) rectangle (409.14, 21.38);
+  \draw[line width=0.72bp] (70.20, 10.70) -- (409.50, 10.70);
+  \draw[line width=0.72bp] (70.20, 21.74) -- (409.50, 21.74);
+  \draw[line width=0.72bp] (70.20, 0.00) -- (70.20, 21.74);
+  \draw[line width=0.72bp] (292.14, 0.00) -- (292.14, 21.74);
+  \draw[line width=0.72bp] (409.50, 0.00) -- (409.50, 21.74);
+  \begin{scope}[nodes={anchor=base west}]
+    \node at (73.00, 8.40) {127};
+    \node at (295.00, 8.40) {63};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base east}]
+    \node at (289.30, 8.40) {64};
+    \node at (406.70, 8.40) {0};
+  \end{scope}
+  \node at (181.17, 19.42) {Length};
+  \node at (350.82, 19.42) {Data Address};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Guest Slice Entry Layout\label{fig:ds-slice-layout}}
+\dsslicelayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-slice} describes the definition of a guest slice entry.
+
+\begin{specbytes}{Guest Slice Entry – Data Address and Length}\label{fig:ds-slice}
+07:00 & \textbf{Data Address:} this field holds the guest address of the first item.
+Bytes 03:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Length:} this field indicates the count of items of the slice.
+Bytes 07:04 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime reads or writes a guest slice, the runtime maps the slice into the address space.
+The runtime maps a slice with every item within the linear memory of the guest.
+For each other slice, the runtime completes the request with an error.
+
+\subsection{Guest Ring}\label{sec:ds-ring}
+A guest ring forms a data structure in the linear memory of the guest.
+That structure describes a circular buffer of entries.
+The guest places each ring of an element graph in the linear memory.
+The guest then hands the address of the ring to the runtime.
+Each field of a guest ring spans the index width of the ring.
+The rings of an element graph hold fields of 64 bits.
+Figure~\ref{fig:ds-ring} defines the guest ring.
+
+\begin{specbytes}{Guest Ring Format}\label{fig:ds-ring}
+07:00 & \textbf{Base Address:} this field specifies the guest address of the first entry of the ring.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Capacity:} this field specifies the count of entries of the ring.
+The count holds a power of two.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Head:} this field specifies the head counter of the ring.
+The consumer of the ring advances the head counter.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Tail:} this field specifies the tail counter of the ring.
+The producer of the ring advances the tail counter.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The head counter and the tail counter count entries and wrap at the field limit.
+The head counter masked by the Capacity minus 1 gives the head index.
+The tail index equals the tail counter masked by the same mask.
+A ring holds zero entries when the head index equals the tail index.
+The full condition holds when the head index equals the tail index plus 1, masked by the same mask.
+The count of entries in a ring thus stays below the Capacity.
+The capacity of a completion ring equals or exceeds the capacity of the paired submission ring.
+If the Capacity holds a value outside the powers of two, then the request completes with an error.
+That error carries the Parameter Range Error kind.
+
+\subsection{Path Region}\label{sec:ds-path}
+A path argument names a path through a Path Address argument and a Path Length argument.
+Figure~\ref{fig:ds-path} defines both arguments.
+The path holds text in the 8-bit Unicode Transformation Format and ends with a zero byte.
+Section~\ref{sec:ds-strings} describes the processing of the bytes of a path.
+
+\begin{specbytes}{Path Region Arguments}\label{fig:ds-path}
+07:00 & \textbf{Path Address:} this field names the first byte of the path in the linear memory.
+Bytes 03:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+The operations of the guest pass this field as a 64-bit argument on both ports.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The runtime reads the path bytes up to the final zero byte.
+An operation that returns a path writes the path into a region of the guest.
+That operation returns the count of bytes of the path.
+If the count fills the region, then the guest enlarges the region and repeats the request.
+
+\section{Work Values}\label{sec:ds-work-values}
+The runtime keeps a set of values for each work and for each operation of a module.
+These values control the poll of each work and the submission of each operation.
+The values of an operation stay fixed for the lifetime of the module.
+
+Each work carries a set of context flags, as Figure~\ref{fig:ds-context} defines.
+The runtime clears the Queued flag of a work before each poll of the work.
+
+\begin{specbits}{Work Context Flags}\label{fig:ds-context}
+07:04 & Reserved
+\tabularnewline\cline{1-2}
+03 & \textbf{Ended:} if this bit holds `1', then the work ended.
+A stop of the work by the runtime sets this bit as well.
+If this bit holds `0', then the work runs.
+\tabularnewline\cline{1-2}
+02 & \textbf{Spawned:} if this bit holds `1', then the work runs as a spawned child of another work.
+If this bit holds `0', then the work runs as a root work of the thread.
+\tabularnewline\cline{1-2}
+01 & \textbf{Queued:} if this bit holds `1', then the work waits in the run queue of the thread.
+If this bit holds `0', then the work waits for a wake.
+\tabularnewline\cline{1-2}
+00 & \textbf{Owned Handle:} if this bit holds `1', then the runtime owns the memory of the work.
+The runtime frees that memory after the work ends.
+If this bit holds `0', then the work resides in static memory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The running work of a thread hands requests to the runtime through a set of request flags.
+Figure~\ref{fig:ds-request-flags} defines the request flags.
+
+\begin{specbits}{Work Request Flags}\label{fig:ds-request-flags}
+07:02 & Reserved
+\tabularnewline\cline{1-2}
+01 & \textbf{Wake Request:} if this bit holds `1', then the running work asks for a second poll.
+That second poll follows the active poll.
+\tabularnewline\cline{1-2}
+00 & \textbf{Stop Request:} if this bit holds `1', then the running work asks the runtime to stop that work.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A guest answers each poll of a work with a poll value, as Figure~\ref{fig:ds-poll} defines.
+The runtime reads the integer 0 as Pending and every other integer as Ready.
+
+\begin{specvalues}{Guest Poll Values}\label{fig:ds-poll}
+0 & \textbf{Pending:} the work waits for an event.
+\tabularnewline\cline{1-2}
+1 & \textbf{Ready:} the work completed.
+\tabularnewline\cline{1-2}
+2 & \textbf{Halted:} the work halted at an exception in the guest code.
+\tabularnewline\cline{1-2}
+3 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+After each poll of a work, the runtime applies these rules to the work.
+If the poll answers Ready, then the work ends.
+A spawned work with the Stop Request bit set to `1' ends as well.
+If the Wake Request bit holds `1', then the runtime places the work back on the run queue.
+In each remaining condition, the work waits for a wake.
+
+Each operation of a module carries a set of options, as Figure~\ref{fig:ds-options} defines.
+The module fixes the options of each operation.
+
+\begin{specbits}{Operation Options}\label{fig:ds-options}
+07:02 & Reserved
+\tabularnewline\cline{1-2}
+01 & \textbf{Poll Once:} if this bit holds `1', then the runtime polls the operation once.
+That poll runs within the submission.
+The runtime fills the return slot once the operation completes in that poll.
+The runtime then answers the submission with a zero work identifier.
+After a pending poll, the runtime spawns a work for the operation.
+\tabularnewline\cline{1-2}
+00 & \textbf{Force Blocking:} if this bit holds `1', then the runtime blocks the submission.
+The block lasts until the operation completes.
+The runtime then fills the return slot and answers with a zero work identifier.
+This bit takes precedence over the Poll Once bit.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+If both bits hold `0', then the runtime spawns a work for the operation.
+The runtime answers the submission with the identifier of that work.
+That work writes the return slot at the end of the operation and wakes the submitting work.
+
+Each work of an image carries a work frame descriptor, as Figure~\ref{fig:ds-frame} defines.
+The descriptor names the size and the alignment of each region of the frame of the work.
+The frame holds the task region, the parameter region, and the return region in that order.
+The parameter region starts at the first offset after the task region with the parameter alignment.
+The return region starts at the first offset after the parameter region with the return alignment.
+
+\begin{specbytes}{Work Frame Descriptor}\label{fig:ds-frame}
+07:00 & \textbf{Task Size:} this field specifies the count of bytes of the task region.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Task Alignment:} this field specifies the alignment of the task region.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Parameter Size:} this field specifies the count of bytes of the parameter region.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Parameter Alignment:} this field specifies the alignment of the parameter region.
+\tabularnewline\cline{1-2}
+39:32 & \textbf{Return Size:} this field specifies the count of bytes of the return region.
+\tabularnewline\cline{1-2}
+47:40 & \textbf{Return Alignment:} this field specifies the alignment of the return region.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\section{Identifier Format and Layout}\label{sec:ds-identifiers}
+This section provides informative guidance for the identifiers of these data structures.
+
+\subsection{Work Identifier}\label{sec:ds-wid}
+The Work Identifier, defined in Figure~\ref{fig:ds-answer}, names a work of a thread of the runtime.
+Each identifier holds a signed 32-bit number with the least significant byte first.
+The value 0 names zero works.
+
+Example:
+\begin{itemize}
+\item Work Identifier equals 197,121.
+\end{itemize}
+
+\begin{spectable}{Work Identifier}{|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03}}\label{fig:ds-wid}
+\textbf{Value} & 1 & 2 & 3 & 0
+\tabularnewline\cline{1-5}
+\end{spectable}
+
+Figure~\ref{fig:ds-wid} shows the bytes of that example.
+
+\subsection{File Descriptor}\label{sec:ds-fd}
+A file descriptor names an open file, a socket, or a pipe end of the guest.
+Each descriptor holds a signed 32-bit number with the least significant byte first.
+The value minus 1 names zero files.
+
+Example:
+\begin{itemize}
+\item File Descriptor equals 66,051.
+\end{itemize}
+
+\begin{spectable}{File Descriptor}{|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03}}\label{fig:ds-fd}
+\textbf{Value} & 3 & 2 & 1 & 0
+\tabularnewline\cline{1-5}
+\end{spectable}
+
+Figure~\ref{fig:ds-fd} shows the bytes of that example.
+
+\subsection{Socket Address}\label{sec:ds-socket}
+A socket address names an endpoint of a socket in 8 bytes, as Figure~\ref{fig:ds-socket} defines.
+The address octets hold the network order.
+The port holds the least significant byte first.
+
+\begin{specbytes}{Socket Address Format}\label{fig:ds-socket}
+00 & \textbf{Family:} this field specifies the address family.
+The value 0 names the Internet Protocol with 32-bit addresses.
+Each other value stays reserved.
+\tabularnewline\cline{1-2}
+01 & Reserved
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Address Octets:} this field specifies the four octets of the address in network order.
+\tabularnewline\cline{1-2}
+07:06 & \textbf{Port:} this field specifies the port of the endpoint.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Example:
+\begin{itemize}
+\item Address equals 192.168.1.20, with Port equal to 8080.
+\end{itemize}
+
+\begin{spectable}{Socket Address Example – Family and Address}{|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03}}\label{fig:ds-socket-example}
+\textbf{Value} & 0 & R & 192 & 168
+\tabularnewline\cline{1-5}
+\end{spectable}
+
+\begin{spectable}{Socket Address Example – Address and Port}{|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|}{\spechd{Bytes} & \spechd{04} & \spechd{05} & \spechd{06} & \spechd{07}}\label{fig:ds-socket-example-port}
+\textbf{Value} & 1 & 20 & 144 & 31
+\tabularnewline\cline{1-5}
+\end{spectable}
+
+Figure~\ref{fig:ds-socket-example} and Figure~\ref{fig:ds-socket-example-port} show the bytes of that example.
+
+\subsection{Timestamp}\label{sec:ds-timestamp}
+Each timestamp holds an interval in 16 bytes, as Figure~\ref{fig:ds-timestamp} defines.
+The same format holds each duration of the interface, such as a time limit.
+A timestamp counts the duration from the epoch of the clock of the node.
+
+\begin{specbytes}{Timestamp Format}\label{fig:ds-timestamp}
+07:00 & \textbf{Seconds:} this field specifies the whole seconds of the duration.
+The field holds a signed 64-bit number.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Nanoseconds:} this field specifies the fraction of a second in nanoseconds.
+The field holds a signed 32-bit number.
+\tabularnewline\cline{1-2}
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Example:
+\begin{itemize}
+\item Seconds equals 2, with Nanoseconds equal to 250,000,000.
+\end{itemize}
+
+\begin{spectable}{Timestamp Example – Seconds}{|C{145.22bp}|C{145.22bp}|C{145.22bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{07 to 01}}\label{fig:ds-timestamp-example}
+\textbf{Value} & 2 & 0
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Seconds field of that example spans the bytes of Figure~\ref{fig:ds-timestamp-example}.
+
+\begin{spectable}{Timestamp Example – Nanoseconds}{|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|}{\spechd{Bytes} & \spechd{08} & \spechd{09} & \spechd{10} & \spechd{11} & \spechd{15 to 12}}\label{fig:ds-timestamp-example-ns}
+\textbf{Value} & 128 & 178 & 230 & 14 & R
+\tabularnewline\cline{1-6}
+\end{spectable}
+
+Figure~\ref{fig:ds-timestamp-example-ns} shows the bytes of the Nanoseconds field.
+The bytes 07 to 01 and the reserved bytes each hold zero.
+
+\section{List Data Structures}\label{sec:ds-lists}
+This section describes list data structures used in this specification.
+
+\subsection{Directory Entry List}\label{sec:ds-dir-list}
+A Directory Entry List carries the entries of a directory as the items of a stream.
+Each entry follows the format of Figure~\ref{fig:ds-dir-entry}.
+The runtime posts each entry as an item of the stream, as Section~\ref{sec:ds-stream} describes.
+The stream closes after the last entry of the directory.
+
+\begin{specbytes}{Directory Entry Format}[48bp]\label{fig:ds-dir-entry}
+255:00 & \textbf{Name:} this field holds the name of the entry, followed by a zero byte.
+Zero bytes fill the remaining bytes of the field.
+\tabularnewline\cline{1-2}
+256 & \textbf{Kind:} this field specifies the entry kind, as Figure~\ref{fig:ds-dir-kinds} defines.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specvalues}{Directory Entry Kind Values}\label{fig:ds-dir-kinds}
+1 & \textbf{Named Pipe:} the entry names a pipe of the volume.
+\tabularnewline\cline{1-2}
+2 & \textbf{Stream Device:} the entry names a device that serves a stream of bytes.
+\tabularnewline\cline{1-2}
+4 & \textbf{Directory:} the entry names a directory.
+\tabularnewline\cline{1-2}
+6 & \textbf{Block Device:} the entry names a device that serves blocks.
+\tabularnewline\cline{1-2}
+8 & \textbf{Regular File:} the entry names a regular file.
+\tabularnewline\cline{1-2}
+10 & \textbf{Symbolic Link:} the entry names a symbolic link.
+\tabularnewline\cline{1-2}
+12 & \textbf{Socket:} the entry names a socket of the volume.
+\tabularnewline\cline{1-2}
+All other values & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The guest reads an entry with a reserved kind as a file outside the listed kinds.
+
+\subsection{Pipe Descriptor List}\label{sec:ds-pipe-list}
+A Pipe Descriptor List, defined in Figure~\ref{fig:ds-pipe}, holds the two file descriptors of a pipe.
+The reading end comes first, with the writing end second.
+Section~\ref{sec:ds-fd} describes the format of each file descriptor.
+The pipe operation set hands such a list to a guest for each pipe that the guest opens.
+Each guest reads from the reading end and writes to the writing end.
+Each file descriptor of the list names a single end of the pipe.
+The open request of a pipe names the capacity of the pipe in bytes.
+Both ends of a pipe belong to the opening guest.
+A drop of the file descriptor of an end submits a close request for that end.
+The pipe closes after the guest closes both ends.
+
+\begin{specbytes}{Pipe Descriptor List Format}\label{fig:ds-pipe}
+03:00 & \textbf{Read Descriptor:} this field holds the file descriptor of the reading end.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Write Descriptor:} this field holds the file descriptor of the writing end.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\section{Unicode Transformation Format String Processing}\label{sec:ds-strings}
+Each guest processes each string of the interface as a binary string, as the runtime does.
+A path and the name of a work give examples of such strings.
+That processing holds zero text processing specific to Unicode or to a locale.
+A search for bytes outside the 8-bit Unicode Transformation Format gives an example of text processing.
+A Unicode normalization gives another example.
+
+Text processing of each string occurs where the string enters a guest or the runtime.
+Points 1 and 3 in Figure~\ref{fig:ds-strings} mark those places.
+Each string that crosses eDMA rings keeps every byte of the string.
+Points 2 and 4 in Figure~\ref{fig:ds-strings} mark those places.
+
+Point 1 marks strings from the command line, and the guest processes those strings.
+At point 3, the runtime processes the strings from the runtime settings.
+The guest keeps every byte of each string from the runtime at point 2, with zero text processing.
+At point 4, the runtime keeps every byte of each string from the guest.
+
+\def\dsstrings{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt}]
+  \useasboundingbox (0, 0) rectangle (468, 240.00);
+  \draw[line width=0.72bp] (64.80, 12.66) rectangle (130.50, 39.66);
+  \draw[line width=0.72bp] (286.20, 10.86) rectangle (418.50, 38.76);
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (97.65, 31.30) {Guest};
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (352.35, 30.40) {Runtime};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (99.00, 57.66) {String Entry};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (351.00, 57.66) {String Entry};
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (95.40, 62.00) -- (95.40, 228.66);
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (352.80, 62.00) -- (352.80, 228.66);
+  \draw[line width=0.72bp] (108.90, 71.16) rectangle (191.70, 134.16);
+  \draw[line width=0.72bp] (249.30, 71.16) rectangle (343.80, 135.06);
+  \draw[line width=0.72bp] (108.00, 149.46) rectangle (189.90, 209.76);
+  \draw[line width=0.72bp] (253.80, 149.46) rectangle (342.90, 212.46);
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (112.00, 83.00) {Text};
+    \node at (112.00, 99.00) {processed};
+    \node at (112.00, 115.00) {upon entry};
+    \node at (112.00, 131.00) {to Guest};
+    \node at (252.50, 83.00) {Text processed};
+    \node at (252.50, 99.00) {upon entry to};
+    \node at (252.50, 115.00) {the Runtime};
+    \node at (111.00, 162.00) {Bytes kept};
+    \node at (111.00, 178.00) {upon receipt};
+    \node at (257.00, 162.00) {Bytes kept};
+    \node at (257.00, 178.00) {upon receipt};
+  \end{scope}
+  \foreach \x/\y/\n in {66.60/104.46/1, 66.60/180.96/2, 385.20/104.46/3, 385.20/180.96/4}{%
+    \draw[line width=0.5bp] (\x, \y) circle[radius=16bp];
+    \node[font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont] at (\x, \y) {\n};
+  }
+  \draw[line width=0.75bp, dash pattern=on 5bp off 3bp] (50.40, 144.06) -- (405.00, 144.06);
+  \draw[draw=specnavy, line width=1bp, {Triangle[length=12bp, width=12bp]}-{Triangle[length=12bp, width=12bp]}] (95.40, 228.66) -- (352.80, 228.66);
+  \node[fill=white, inner sep=1.5bp, font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (224.10, 228.66) {eDMA};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode String Input Processing\label{fig:ds-strings}}
+\dsstrings%
+\end{specdrawing}

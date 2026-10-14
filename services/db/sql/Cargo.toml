@@ -1,0 +1,37 @@
+[package]
+name = "wasm-direct-service-db-sql"
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["guest", "unwind"]
+guest = ["dep:cdl", "dep:futures", "dep:polylogy-graph", "dep:polylogy-control", "dep:wasm-direct-core", "dep:wasm-direct-http", "dep:wasm-direct-fs", "dep:wasm-direct-tls"]
+unwind = ["wasm-direct-core?/unwind"]
+std = ["serde/std", "serde-json/std", "polylogy-graph?/std", "polylogy-control?/std", "wasm-direct-core?/std", "wasm-direct-fs?/std", "wasm-direct-tls?/std"]
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive", "rc"] }
+serde-json = { workspace = true, features = ["alloc", "arbitrary_precision"] }
+cdl = { workspace = true, optional = true }
+futures = { workspace = true, optional = true, features = ["alloc"] }
+polylogy-graph = { workspace = true, optional = true }
+polylogy-control = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, optional = true, features = ["alloc", "macros", "builtins-pipe", "serde-json"] }
+wasm-direct-http = { workspace = true, optional = true, features = ["macros", "serde-json"] }
+wasm-direct-fs = { path = "../../../contrib/wasm-direct-fs", optional = true }
+wasm-direct-tls = { workspace = true, optional = true }

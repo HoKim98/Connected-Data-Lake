@@ -1,1 +1,1051 @@
-\chapter{File System Operation Set}\label{ch:file-system-operation-set}
+\chapter{File Operation Set}\label{ch:file-system-operation-set}
+\newenvironment{fsletters}{\enumerate}{\endenumerate}%
+\newenvironment{fsbullets}{\itemize}{\enditemize}%
+A file operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:fs-ops} lists the file operations each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets each eDMA kind supports.
+
+The guest writing a file owns the format of the content of the file.
+The file store specification of the family defines the files of the file store.
+The pipe operation set defines the reads, the writes, the copies, and the close of open files.
+Section~\ref{ch:pipe-operation-set} defines those operations.
+
+A guest submits file operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry, with the fields common to all file operations.
+The return slot, with the fields common to all file operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+
+The eDMA processes each file operation as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules for requests.
+To order two operations on a single path, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+
+Figure~\ref{fig:fs-ops} defines all file operations.
+
+\begin{spectable}{File Operations}{|L{140.08bp}|L{110bp}|C{60bp}|L{60bp}|C{44bp}|}{\spechd{Operation} & \spechd{Arguments} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Reference}}
+The File Open operation opens a file. & Path, File Options & Guest to Runtime & File Descriptor &\ref{sec:fs-open}\label{fig:fs-ops}\tabularnewline\cline{1-5}
+
+The File Open With Status operation opens a file and reads the status. & Path, File Options & Guest to Runtime & File Descriptor and File Status &\ref{sec:fs-open-status}\tabularnewline\cline{1-5}
+
+The File Status operation reads the status of an entity. & Path & Guest to Runtime & File Status &\ref{sec:fs-status}\tabularnewline\cline{1-5}
+
+The File Remove operation removes the name of a file. & Path & Guest to Runtime & Status Alone &\ref{sec:fs-remove}\tabularnewline\cline{1-5}
+
+The File Sync operation commits a file to the storage medium. & File Descriptor & Zero Transfers & Status Alone &\ref{sec:fs-sync}\tabularnewline\cline{1-5}
+
+The File Lock operation takes or releases a lock on a file. & File Descriptor, Lock Action & Zero Transfers & Status Alone &\ref{sec:fs-lock}\tabularnewline\cline{1-5}
+
+The Directory Create operation creates a directory. & Path, Directory Mode, Create Options & Guest to Runtime & Status Alone &\ref{sec:fs-mkdir}\tabularnewline\cline{1-5}
+
+The Directory Remove operation removes a directory. & Path & Guest to Runtime & Status Alone &\ref{sec:fs-rmdir}\tabularnewline\cline{1-5}
+
+The Directory List operation reads the entries of a directory. & Path & Guest to Runtime & Directory Entry Stream &\ref{sec:fs-list}\tabularnewline\cline{1-5}
+
+The Link Read operation reads the target of a symbolic link. & Path, Buffer Address, Buffer Length & Both Directions & Bytes Written &\ref{sec:fs-readlink}\tabularnewline\cline{1-5}
+
+The Rename operation moves or replaces an entity. & Source Path, Destination Path & Guest to Runtime & Status Alone &\ref{sec:fs-rename}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
+Guest to Runtime: the runtime reads regions of the guest memory.
+Both Directions: the runtime reads regions of the guest memory and writes a buffer of the guest.
+\item The Directory Entry Stream holds the items of a stream request.
+Section~\ref{sec:ds-stream} defines the stream requests.}
+\end{spectable}
+
+Every file operation with a path names the path through a path region.
+Section~\ref{sec:ds-path} defines the path region.
+The path holds the bytes of the path, followed by a single zero byte.
+The Path Length argument counts the zero byte as well.
+Before each read of a path, the runtime maps the path region into the runtime address space.
+A path starting with a slash names an entity below the root directory of the node.
+Every other path names an entity below the working directory of the runtime process.
+Within a deployment of a gateway, the working directory stands at the file store root.
+Each guest of the deployment thus names each file by the path of the file within the root.
+Section~\ref{sec:cs-gateway-deploy} describes the deployments.
+The runtime hands each byte of a path to the node as the guest writes the byte.
+Section~\ref{sec:ds-strings} describes the processing of such strings.
+
+The walk of a path follows each symbolic link of the path for the File Open operation.
+The walk follows the same links for the File Open With Status and File Status operations.
+The Directory List operation follows those links as well.
+Each such walk covers the last component of the path.
+The File Remove, Link Read, and Rename operations act on a symbolic link at the last component.
+Each directory holds a self entry and a parent entry beside the entries of the directory.
+The self entry names the directory, and the parent entry names the parent directory.
+
+Figure~\ref{fig:fs-common-errors} defines the error kinds common to each file operation with a path.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{File Operations – Common Error Kinds}\label{fig:fs-common-errors}
+
+14 & \textbf{Interrupted:} a signal interrupted the operation.
+The guest repeats the request.
+\tabularnewline\cline{1-2}
+
+16 & \textbf{Filename Too Long:} a component of a path exceeds the name length limit of the volume.
+A path beyond the path length limit of the node gives the same error kind.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} a path region holds a zero byte before the final byte.
+A path region ending with another byte gives the same error kind.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} a component of a path before the last component names a file.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Entities:} a component of a path names zero entities.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other:} the walk of a path meets symbolic links beyond the limit of the node.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} a path region reaches the end of the linear memory of the guest.
+An operation requiring memory beyond the free memory of the node gives the same error kind.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the runtime process holds zero search permissions on a directory.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every eDMA kind serves every file operation with the same fields and the same completions.
+Figure~\ref{fig:fs-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – File Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:fs-kinds}
+
+File Open operation & An open entry of the kernel ring interface. & A blocking open call. & The blocking open call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+File Open With Status operation & An open entry of the kernel ring interface, then a status entry. & A blocking open call and a blocking status call. & The blocking calls, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+File Status operation & A status entry of the kernel ring interface. & A blocking status call within the submission. & The blocking status call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+File Remove operation & A removal entry of the kernel ring interface. & A blocking removal call. & The blocking removal call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+File Sync operation & A sync entry of the kernel ring interface. & A blocking sync call. & The blocking sync call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+File Lock operation & The lock call of the blocking kind. & A lock call within the work of the operation. & The lock call of the blocking kind.{} \tabularnewline\cline{1-4}
+
+Directory Create operation & A creation entry of the kernel ring interface. The blocking kind serves each recursive creation. & A blocking creation call for each created directory. & The blocking creation calls, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Directory Remove operation & A removal entry of the kernel ring interface, with the directory flag. & A blocking removal call. & The blocking removal call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Directory List operation & The directory stream of the blocking kind. & A directory stream on a work of the local runtime. & The directory stream of the blocking kind.{} \tabularnewline\cline{1-4}
+
+Link Read operation & The link read call of the blocking kind. & A blocking link read call. & The blocking link read call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+Rename operation & The rename call of the blocking kind. & A blocking rename call. & The blocking rename call, on a task of the asynchronous library.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The blocking kind serves the File Status operation within the submission.
+Such a submission receives the work identifier 0 as the answer.
+The return slot then holds the completion, as Section~\ref{sec:ds-common-request} defines.
+
+\section{File Open operation}\label{sec:fs-open}
+The File Open operation opens a file at a path.
+The completion of the operation carries a file descriptor for the opened file.
+The File Options argument selects the access mode and the actions of the open.
+The guest owns each returned descriptor.
+Through the close operation of the pipe operation set, the guest closes each descriptor.
+A drop of an owned descriptor by the guest submits the close operation.
+
+If the Create bit holds `1' for a path naming zero entities, then the runtime creates a file.
+The runtime gives the owner of the created file read and write permissions.
+The group of the owner receives read permission, and every other user holds zero permissions.
+The kernel of the node applies the creation mask of the process to those permissions.
+If the path names a file, then the operation opens the file with the bytes in place.
+
+The runtime opens every file with the kernel flag for closing at a program start.
+A process started by the runtime thus inherits zero file descriptors of the guest.
+Section~\ref{ch:process-operation-set} defines the processes of a guest.
+
+The File Open operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{File Open – Operation Arguments}\label{fig:fs-open-args}
+
+15:08 & \textbf{Path Address:} this field names the first byte of the path in the linear memory.
+Figure~\ref{fig:ds-path} defines this field.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+\tabularnewline\cline{1-2}
+
+27:24 & \textbf{File Options:} this field specifies the access mode and the actions of the open.
+Figure~\ref{fig:fs-open-options} defines this field.
+\tabularnewline\cline{1-2}
+
+31:28 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:fs-open-options} defines each bit of the File Options field.
+
+\begin{specbits}{File Open – File Options}\label{fig:fs-open-options}
+
+31:19 & Reserved
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Fixed Access Time:} this bit keeps the access time of the file.
+If this bit holds `1', then the access time of the file stays in place through each read.
+The node applies this bit to the files of the owner alone.
+For the file of another owner, the runtime opens the file with this bit cleared to `0'.
+\tabularnewline\cline{1-2}
+
+17 & Reserved
+\tabularnewline\cline{1-2}
+
+16 & \textbf{Directory:} this bit selects directories.
+If this bit holds `1', then the operation opens a directory alone.
+A path naming another entity completes the operation with the Directory Required kind.
+\tabularnewline\cline{1-2}
+
+15 & Reserved
+\tabularnewline\cline{1-2}
+
+14 & \textbf{Direct:} this bit selects direct transfers.
+If this bit holds `1', then reads and writes through the descriptor reach the device directly.
+Those bytes take zero copies in the page cache of the node.
+\tabularnewline\cline{1-2}
+
+13:11 & Reserved
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Append:} this bit selects appended writes.
+If this bit holds `1', then the descriptor places all written bytes at the end of the file.
+\tabularnewline\cline{1-2}
+
+09 & \textbf{Truncate:} this bit sets the size of the file to 0 bytes at the open.
+The bit acts with a writing access mode alone.
+\tabularnewline\cline{1-2}
+
+08:07 & Reserved
+\tabularnewline\cline{1-2}
+
+06 & \textbf{Create:} this bit creates a regular file at a path naming zero entities.
+\tabularnewline\cline{1-2}
+
+05:02 & Reserved
+\tabularnewline\cline{1-2}
+
+01:00 & \textbf{Access Mode:} this field selects the access of the descriptor.
+\begin{specsubvalues}
+00b & \textbf{Reading:} the descriptor serves reads alone.
+\tabularnewline\cline{1-2}
+01b & \textbf{Writing:} the descriptor serves writes alone.
+\tabularnewline\cline{1-2}
+10b & \textbf{Reading and Writing:} the descriptor serves reads and writes.
+\tabularnewline\cline{1-2}
+11b & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:fs-open-options} shows the bits for the 64-bit architecture of Intel processors.
+On the 64-bit Arm architecture, the Direct bit occupies bit 16.
+The Directory bit occupies bit 14 on that architecture.
+Each guest sets the Fixed Access Time bit to `1' by default.
+
+Upon completion of the File Open operation, the runtime posts the completion into the return slot.
+The completion indicates the status for the File Open operation.
+The Value field holds the file descriptor of the opened file, as Figure~\ref{fig:fs-open-value} defines.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+
+\begin{specbits}{File Open – Completion Value}\label{fig:fs-open-value}
+
+31:00 & \textbf{File Descriptor:} this field holds the file descriptor of the opened file.
+Section~\ref{sec:ds-fd} describes the format of a file descriptor.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:fs-open-errors} defines the operation specific error kinds of the File Open operation.
+
+\begin{specvalues}{File Open – Operation Specific Error Kinds}\label{fig:fs-open-errors}
+
+11 & \textbf{Executable File Busy:} a process runs the file as a program.
+The access mode includes writing.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{File Too Large:} the size of the file exceeds the limit of the access of the descriptor.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the volume serves zero direct transfers.
+The Direct bit holds `1'.
+A reserved coded value in the File Options field gives the same error kind.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Directory Named:} the path names a directory, and the access mode includes writing.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} the Directory bit holds `1', and the path names another entity.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Entities:} the path names zero entities, and the Create bit holds `0'.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the runtime process holds zero permissions for the access mode.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the creation of the file exceeds a quota of the volume.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Volume:} the volume serves reads alone.
+The access mode includes writing.
+A creation on such a volume gives the same error kind.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the creation of the file meets a volume with zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{File Open With Status operation}\label{sec:fs-open-status}
+The File Open With Status operation opens a file at a path, as the File Open operation does.
+After the open, the runtime reads the status of the opened descriptor within the same request.
+If the read of the status completes with an error, then the runtime closes the descriptor.
+The runtime then posts the error of the status read.
+A guest thus holds zero descriptors from an operation with such an error.
+The Size field of the status gives the size of the file at the open.
+The procedures of Section~\ref{sec:fs-procedures} read and copy files through this operation.
+
+A File Status operation and a File Open operation name the path twice, in two requests.
+A rename of the path in the gap of the two requests points the two requests at two entities.
+The File Open With Status operation reads the status from the descriptor.
+The status of this operation thus describes the opened entity for every open.
+
+The File Open With Status operation uses the Operation Arguments field.
+Figure~\ref{fig:fs-open-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the File Open With Status operation, the runtime posts the completion.
+The Value field holds the status and the descriptor of the opened file.
+Figure~\ref{fig:fs-open-status-value} defines the Value field.
+The value spans 40 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 48 bytes.
+
+\begin{specbytes}{File Open With Status – Completion Value}\label{fig:fs-open-status-value}
+
+31:00 & \textbf{File Status:} this field holds the status of the opened file.
+Figure~\ref{fig:fs-status-data} defines this field.
+\tabularnewline\cline{1-2}
+
+35:32 & \textbf{File Descriptor:} this field holds the file descriptor of the opened file.
+\tabularnewline\cline{1-2}
+
+39:36 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The operation completes with each error kind in Figure~\ref{fig:fs-open-errors}.
+The operation defines zero other operation specific error kinds.
+
+\section{File Status operation}\label{sec:fs-status}
+The File Status operation returns a File Status data structure for the entity at a path.
+The data structure describes the kind and the permissions of the entity.
+The same structure gives the modification time and the size of the entity.
+The operation follows each symbolic link of the path.
+For a path ending at a symbolic link, the data structure thus describes the target of the link.
+
+The File Status operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{File Status – Operation Arguments}\label{fig:fs-status-args}
+
+15:08 & \textbf{Path Address:} this field names the first byte of the path in the linear memory.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:fs-status-data} defines the File Status data structure.
+
+\begin{specbytes}{File Status Data Structure}\label{fig:fs-status-data}
+
+03:00 & \textbf{Mode:} this field indicates the kind and the permissions of the entity.
+\begin{specsubbits}[Description][34.32bp]
+31:16 & Reserved
+\tabularnewline\cline{1-2}
+15:12 & \textbf{File Kind:} this field indicates the entity kind.
+Figure~\ref{fig:ds-dir-kinds} defines the values of this field.
+\tabularnewline\cline{1-2}
+11 & \textbf{Set User:} if this bit holds `1', then a program in the file runs with the user of the owner.
+\tabularnewline\cline{1-2}
+10 & \textbf{Set Group:} if this bit holds `1', then a program in the file runs with the group of the owner.
+\tabularnewline\cline{1-2}
+09 & \textbf{Sticky:} if this bit holds `1' for a directory, then the owner of each entry alone removes the entry.
+\tabularnewline\cline{1-2}
+08:06 & \textbf{Owner Permissions:} this field indicates the permissions of the owner.
+\tabularnewline\cline{1-2}
+05:03 & \textbf{Group Permissions:} this field indicates the permissions of the group of the owner.
+\tabularnewline\cline{1-2}
+02:00 & \textbf{Other Permissions:} this field indicates the permissions of every other user.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+
+07:04 & Reserved
+\tabularnewline\cline{1-2}
+
+23:08 & \textbf{Modification Time:} this field indicates the modification time of the content of the entity.
+Figure~\ref{fig:ds-timestamp} defines the format of this field.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Size:} this field indicates the size of the entity in bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The values of the File Kind field match the values of the Kind field of a directory entry.
+Both fields name the same kinds of entities.
+Each permission field of the Mode field holds three bits, as Figure~\ref{fig:fs-permissions} defines.
+
+\begin{specbits}{File Status – Permission Bits}\label{fig:fs-permissions}
+
+02 & \textbf{Read:} this bit gives read permission.
+If this bit holds `1', then the user reads the file or lists the entries of the directory.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Write:} this bit gives write permission.
+If this bit holds `1', then the user writes the file or changes the entries of the directory.
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Run:} this bit gives run permission.
+If this bit holds `1', then the user runs the file as a program or searches the directory.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Upon completion of the File Status operation, the runtime posts the completion into the return slot.
+The Value field holds the File Status data structure of the entity.
+The value spans 32 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 40 bytes.
+The File Status operation defines zero operation specific error kinds.
+
+\section{File Remove operation}\label{sec:fs-remove}
+The File Remove operation removes the name of a file from the directory holding the name.
+For the last link of a file, the volume frees the storage at the close of the last descriptor.
+Each open descriptor of the file thus keeps the content of the file in reach.
+A file holding two names keeps the content under the other name.
+For a path ending at a symbolic link, the operation removes the link itself.
+The target of the link stays in place.
+The Directory Remove operation in Section~\ref{sec:fs-rmdir} removes directories.
+
+The File Remove operation uses the Operation Arguments field.
+Figure~\ref{fig:fs-status-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the File Remove operation, the runtime posts the completion into the return slot.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:fs-remove-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{File Remove – Operation Specific Error Kinds}\label{fig:fs-remove-errors}
+
+18 & \textbf{Directory Named:} the path names a directory.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the runtime process holds zero write permissions on the directory of the file.
+The sticky bit of the directory reserves the entry for another owner as well.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Volume:} the file stands on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the file serves the node as a mount point.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{File Sync operation}\label{sec:fs-sync}
+The File Sync operation commits the content of a file from the page cache to the storage medium.
+The operation writes the data and the metadata of the file to the storage medium of the volume.
+The sync covers every byte written to the file before the submission of the operation.
+With every byte of the file on the storage medium, the operation completes with success.
+A guest syncs a file to keep the content of the file through a power loss of the node.
+The File Publication procedure in Section~\ref{sec:fs-publish} syncs each file before the rename.
+
+The File Sync operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{File Sync – Operation Arguments}\label{fig:fs-sync-args}
+
+11:08 & \textbf{File Descriptor:} this field names the open file to sync.
+\tabularnewline\cline{1-2}
+
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the File Sync operation, the runtime posts the completion into the return slot.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:fs-sync-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{File Sync – Operation Specific Error Kinds}\label{fig:fs-sync-errors}
+
+17 & \textbf{Parameter Range Error:} the descriptor names an entity serving zero syncs.
+A pipe and a socket give examples of such entities.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other:} the device of the volume reports an input or output error.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the writing of the content exceeds a quota of the volume.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the writing of the content meets a volume with zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{File Lock operation}\label{sec:fs-lock}
+The File Lock operation serves three actions.
+\begin{fsbullets}
+\item The operation takes a shared lock on a file.
+\item The operation takes an exclusive lock on a file.
+\item The operation releases the lock of the descriptor.
+\end{fsbullets}
+
+A file holds an exclusive lock for a single descriptor, or shared locks for 1 descriptor or more.
+A lock belongs to the open file of the descriptor.
+Every copy of the descriptor shares the lock.
+The close of the last descriptor of the open file releases the lock.
+Each lock of this operation stands as an advisory lock.
+Each guest sharing a file takes the lock before each access of the file.
+
+The File Lock operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{File Lock – Operation Arguments}\label{fig:fs-lock-args}
+
+11:08 & \textbf{File Descriptor:} this field names the open file of the lock.
+\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Lock Action:} this field specifies the action of the operation.
+Figure~\ref{fig:fs-lock-action} defines this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:fs-lock-action} defines each bit of the Lock Action field.
+
+\begin{specbits}{File Lock – Lock Action}\label{fig:fs-lock-action}
+
+31:04 & Reserved
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Release:} this bit releases the lock of the descriptor.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Zero Wait:} this bit keeps the thread free during a wait.
+If this bit holds `1', then the work of the operation leaves the thread to the other works.
+That rule holds for each wait on a conflicting lock.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Exclusive:} this bit takes an exclusive lock on the file.
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Shared:} this bit takes a shared lock on the file.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Lock Action field holds a single bit of the Shared, Exclusive, and Release bits.
+The Zero Wait bit joins the set bit.
+Each other combination completes the operation with the Parameter Range Error kind.
+
+If the Zero Wait bit holds `0', then a conflicting lock blocks the thread of the work.
+The thread resumes at the grant of the lock.
+If the Zero Wait bit holds `1', then the work of the operation stays pending.
+The other works of the thread run, and the runtime polls the lock after their polls.
+The operation completes at the grant of the lock.
+
+A File Lock operation on a descriptor with a lock converts the lock to the requested kind.
+The conversion releases the held lock first, and the conversion then takes the requested lock.
+Another descriptor thus takes the lock in the gap of those two steps.
+
+Figure~\ref{fig:fs-lock-flow} shows a guest reading a file under a shared lock.
+The guest opens the file and takes the lock first.
+After the lock, the guest reads the file through positional reads of the pipe operation set.
+
+\def\wdfslockflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {FILE OPEN, SHARED LOCK HELD};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {File Open With Status};
+    \node at (222.47, 35.85) {Descriptor and Status};
+    \node at (222.47, 64.72) {File Lock, Shared};
+    \node at (222.47, 85.10) {Lock Granted};
+    \node at (222.47, 145.86) {Initial Positional Read};
+    \node at (222.47, 165.44) {Bytes Read};
+    \node at (222.47, 213.66) {Final Positional Read};
+    \node at (222.47, 233.96) {Bytes Read};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Descriptor and};
+    \node at (45.89, 102.97) {size returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If bytes remain};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{File Read under a Shared Lock\label{fig:fs-lock-flow}}
+\wdfslockflow%
+\end{specdrawing}
+
+Upon completion of the File Lock operation, the runtime posts the completion into the return slot.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Each completion with success gives the descriptor the requested lock, or releases the lock.
+Figure~\ref{fig:fs-lock-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{File Lock – Operation Specific Error Kinds}\label{fig:fs-lock-errors}
+
+14 & \textbf{Interrupted:} a signal interrupted the wait for the lock.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the Lock Action field holds a combination outside Figure~\ref{fig:fs-lock-action}.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other:} the node holds zero free lock records.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Directory Create operation}\label{sec:fs-mkdir}
+The Directory Create operation creates a directory at a path.
+The Directory Mode argument names the permissions of the created directory.
+The runtime keeps bits 08:00 of the argument and clears every higher bit.
+The kernel of the node applies the creation mask of the process to those permissions.
+With the Recursive bit at `0', the operation creates the last component of the path alone.
+The parent of the last component stands as a directory before the operation.
+
+The Directory Create operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Directory Create – Operation Arguments}\label{fig:fs-mkdir-args}
+
+15:08 & \textbf{Path Address:} this field names the first byte of the path in the linear memory.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+\tabularnewline\cline{1-2}
+
+27:24 & \textbf{Directory Mode:} this field specifies the permissions of the created directory.
+Bits 08:00 follow the layout of bits 08:00 of the Mode field in Figure~\ref{fig:fs-status-data}.
+\tabularnewline\cline{1-2}
+
+31:28 & \textbf{Create Options:} this field specifies the scope of the operation.
+Figure~\ref{fig:fs-mkdir-options} defines this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:fs-mkdir-options} defines each bit of the Create Options field.
+
+\begin{specbits}{Directory Create – Create Options}\label{fig:fs-mkdir-options}
+
+31:01 & Reserved
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Recursive:} the scope of the creation.
+If this bit holds `1', then the walk creates a directory at each component naming zero entities.
+If this bit holds `0', then the operation creates the last component of the path alone.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+With the Recursive bit at `1', the runtime walks the components of the path in path order.
+The walk starts at the first component and ends at the last component.
+The runtime applies these rules to each component:
+
+\begin{fsletters}
+\item A component naming zero entities receives a directory with the Directory Mode argument.
+\item A component naming a directory keeps the directory, and the walk proceeds to the next component.
+\item A component naming another entity completes the operation with the Directory Required kind.
+\end{fsletters}
+
+A run of slashes at the start of the path names the root directory.
+The runtime creates zero directories for such a run.
+For a path naming a directory, the operation thus completes with success.
+Each directory created by the walk before an error stays in place.
+The walk forms a sequence of steps of the node.
+A concurrent request on the path meets each directory created before the request.
+
+Upon completion of the Directory Create operation, the runtime posts the completion.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:fs-mkdir-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{Directory Create – Operation Specific Error Kinds}\label{fig:fs-mkdir-errors}
+
+2 & \textbf{Entity Exists:} the Recursive bit holds `0', and the path names an entity.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} the Recursive bit holds `1', and a component of the path names a file.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Entities:} the parent of the last component names zero entities.
+The Recursive bit holds `0'.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the creation exceeds a quota of the volume.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Volume:} the parent directory stands on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the creation meets a volume with zero free bytes.
+\tabularnewline\cline{1-2}
+
+34 & \textbf{Link Limit:} the parent directory holds the limit count of links of the volume.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Directory Remove operation}\label{sec:fs-rmdir}
+The Directory Remove operation removes a directory with the self entry and the parent entry alone.
+The volume frees the storage of the directory at the close of the last directory descriptor.
+The File Remove operation in Section~\ref{sec:fs-remove} removes files and symbolic links.
+To remove a tree of directories, a guest lists each directory through a Directory List operation.
+The guest removes the files of each directory first.
+The guest then removes the directory itself.
+
+The Directory Remove operation uses the Operation Arguments field.
+Figure~\ref{fig:fs-status-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Directory Remove operation, the runtime posts the completion.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:fs-rmdir-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{Directory Remove – Operation Specific Error Kinds}\label{fig:fs-rmdir-errors}
+
+10 & \textbf{Directory Holds Entries:} the directory holds a third entry.
+That entry stands beside the self entry and the parent entry.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the last component of the path holds a single full stop.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} the path names a file or a symbolic link.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Volume:} the directory stands on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the directory serves the node as a mount point.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Directory List operation}\label{sec:fs-list}
+The Directory List operation reads the entries of a directory as a stream.
+The guest submits the operation as a stream request.
+Figure~\ref{fig:ds-stream} defines the Work Stream Format of such a request.
+Each item of the stream holds a single Directory Entry, as Figure~\ref{fig:ds-dir-entry} defines.
+The operation reports each symbolic link of the directory as an entry of the Symbolic Link kind.
+The operation follows zero links of the entries.
+
+The Directory List operation uses the Operation Arguments field.
+Figure~\ref{fig:fs-status-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+The runtime opens the directory within the submission of the request.
+If the open completes with an error, then the work identifier 0 answers the submission.
+The return slot then holds the error, and the stream holds zero items.
+For each other open, the runtime answers with the identifier of the work of the stream.
+
+The work of the stream posts each entry of the directory as an item of the stream.
+The work posts the next entry after the guest takes the item in the return slot.
+The stream carries every entry of the directory.
+The self entry and the parent entry belong to those entries.
+The entries arrive in the sequence the volume reports.
+After the last entry, the work writes 1 to the Ready Mark, and the stream closes.
+If a read of the directory completes with an error, then the work posts the error as an item.
+A drop of the work stream by the guest cancels the work and closes the directory.
+Section~\ref{sec:ds-ready-mark} defines the Ready Mark of each item.
+
+Upon completion of each item, the work of the stream posts the item into the return slot.
+Each item spans 257 bytes and starts at byte 1 of the return slot.
+The return slot of the operation spans 258 bytes.
+Figure~\ref{fig:ds-dir-kinds} defines the values of the Kind field of each item.
+Figure~\ref{fig:fs-list-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{Directory List – Operation Specific Error Kinds}\label{fig:fs-list-errors}
+
+21 & \textbf{Directory Required:} the path names a file.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other:} the runtime process holds the limit count of open files of the process.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Link Read operation}\label{sec:fs-readlink}
+The Link Read operation reads the target of a symbolic link into a buffer of the guest.
+Before the runtime writes the buffer, the runtime maps the buffer into the runtime address space.
+The buffer receives the bytes of the link target alone.
+The Value field gives the count of the written bytes, and the link target ends at the count.
+
+With the Buffer Length field below the target size, the runtime transfers the first bytes alone.
+The count of those bytes equals the Buffer Length field.
+With the Buffer Length field beyond the target size, the runtime transfers the whole link target.
+The runtime writes zero bytes after the link target.
+A count equal to the Buffer Length field thus leaves the size of the link target open.
+For such a count, the guest enlarges the buffer.
+The guest then repeats the request.
+Section~\ref{sec:ds-path} describes the repeat.
+Each guest starts with a buffer of 256 bytes and doubles the buffer for each repeat.
+
+The Link Read operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Link Read – Operation Arguments}\label{fig:fs-readlink-args}
+
+15:08 & \textbf{Path Address:} this field names the first byte of the path of the symbolic link.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Path Length:} this field counts the bytes of the path with the final zero byte.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Buffer Address:} this field specifies the guest address of a data buffer.
+The runtime transfers the link target to the buffer.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Buffer Length:} this field specifies the count of bytes of the buffer.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Link Read operation, the runtime posts the completion into the return slot.
+The Value field holds the count of written bytes, as Figure~\ref{fig:fs-readlink-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Link Read – Completion Value}\label{fig:fs-readlink-value}
+
+63:00 & \textbf{Bytes Written:} this field holds the count of written bytes.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:fs-readlink-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{Link Read – Operation Specific Error Kinds}\label{fig:fs-readlink-errors}
+
+17 & \textbf{Parameter Range Error:} the path names another entity kind.
+A regular file, a directory, a device, a pipe, and a socket give such entity kinds.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the buffer reaches the end of the linear memory of the guest.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Rename operation}\label{sec:fs-rename}
+The Rename operation moves an entity to a destination path.
+The same operation renames an entity within a directory.
+The operation also replaces the entity at the destination.
+Both paths name entities of a single volume.
+A source file replaces a destination file.
+A source directory replaces a destination directory.
+A replaced directory holds the self entry and the parent entry alone.
+If both paths name the same entity, then the operation completes with success.
+Both names then stay in place.
+For a source path ending at a symbolic link, the operation renames the link itself.
+Each open descriptor of the moved entity stays open.
+Such a descriptor reaches the entity under the destination name.
+
+The Rename operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Rename – Operation Arguments}\label{fig:fs-rename-args}
+
+15:08 & \textbf{Source Path Address:} this field names the first byte of the source path.
+\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Source Path Length:} this field counts the bytes of the source path with the final zero byte.
+\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Destination Path Address:} this field names the first byte of the destination path.
+\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Destination Path Length:} this field counts the bytes of the destination path.
+The count includes the final zero byte.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Rename operation stands as the atomic operation of the File Operation Set.
+Section~\ref{sec:arch-atomic} assigns the atomic operations to each operation set.
+If the destination path names an entity, then the operation replaces the entity in a single step.
+Each request on the destination path finds an entity at the path through the whole operation.
+Before the step, the request finds the replaced entity.
+After the step, the request finds the source entity.
+
+A guest publishes the content of a file through this rule, as Section~\ref{sec:fs-publish} describes.
+The deployment records of a gateway publish through a single rename into the record directory.
+Section~\ref{sec:cs-gateway-deploy} describes those records.
+Every other file operation completes as a sequence of steps of the node.
+A concurrent request on the same path meets the node at a point within such a sequence.
+
+Upon completion of the Rename operation, the runtime posts the completion into the return slot.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:fs-rename-errors} defines the operation specific error kinds of the operation.
+
+\begin{specvalues}{Rename – Operation Specific Error Kinds}\label{fig:fs-rename-errors}
+
+8 & \textbf{Crosses Devices:} the two paths name entities of two volumes.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Directory Holds Entries:} the destination directory holds a third entry.
+That entry stands beside the self entry and the parent entry.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the destination path names a directory below the source directory.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{Directory Named:} the destination path names a directory, and the source path names a file.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} the source path names a directory, and the destination path names a file.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the destination directory exceeds a quota of the volume.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Volume:} the entities stand on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the source path names a mount point of the node.
+A destination path at a mount point gives the same error kind.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the destination directory meets a volume with zero free bytes.
+\tabularnewline\cline{1-2}
+
+34 & \textbf{Link Limit:} the destination directory holds the limit count of links of the volume.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{File Procedures}\label{sec:fs-procedures}
+This section describes the procedures a guest follows for whole files.
+Each procedure creates, reads, writes, copies, or publishes a file.
+The procedures join operations of this operation set with operations of the pipe operation set.
+Section~\ref{ch:pipe-operation-set} defines the operations of the pipe operation set.
+Each guest carries these procedures, and a guest reaches each procedure through a single call.
+
+\subsection{File Creation}\label{sec:fs-create}
+This section describes the procedure for creating a file and opening the file for writes.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest takes the parent directory of the path.
+\item With the parent directories requested, the guest creates the parent through Directory Create.
+The Recursive bit holds `1'.
+The Directory Mode argument gives the owner read, write, and run permissions.
+The group and every other user receive read and run permissions.
+\item The guest submits a File Open With Status operation for the path.
+The File Options argument holds the Create bit and the Writing access mode.
+The Fixed Access Time bit holds `1' as well.
+\item The guest takes the file descriptor from the completion, with the File Status data structure.
+\end{steps}
+
+After these steps, the guest holds an open descriptor of the file for writes.
+A path naming a file at the start of the procedure keeps the bytes of the file.
+The writes of the guest then replace the bytes in the written ranges.
+The created file takes the permissions of Section~\ref{sec:fs-open}.
+For a path naming a directory, the File Open With Status operation completes with an error.
+That error carries the Directory Named kind.
+The procedure then creates zero files.
+
+\subsection{File Read}\label{sec:fs-read}
+This section describes the procedure for reading the content of a file.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a File Open With Status operation for the path, with the Reading access mode.
+\item From the Size field of the status, the guest reserves memory for the bytes of the file.
+\item The guest submits positional reads of the pipe operation set, from offset 0 to the Size field.
+\begin{steps}
+\item For a text content, the guest submits each read with zero waits.
+\item The guest decodes the bytes of each read in the 8-bit Unicode Transformation Format.
+\item Bytes outside the format end the procedure with the Encoding Error kind.
+\end{steps}
+\item The guest submits the close operation of the pipe operation set for the descriptor.
+\item The guest takes the bytes in memory as the content of the file.
+\end{steps}
+
+The procedure reads the bytes up to the size of the file at the open.
+Bytes appended to the file after the open stay outside the result of the procedure.
+A close with an error ends the procedure with the error of the close.
+For each other close, the procedure ends with the result of the reads.
+Section~\ref{sec:fs-lock} defines the shared lock for reads beside the writes of other guests.
+
+\subsection{File Write}\label{sec:fs-write}
+This section describes the procedure for writing bytes of the guest memory into a file.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest opens the file through the File Creation procedure.
+A File Open operation with a writing access mode opens the file as well.
+\item The guest submits positional writes of the pipe operation set with the bytes of the buffer.
+The writes start at the offset of the buffer in the file.
+\item To commit the bytes to the storage medium, the guest submits a File Sync operation.
+\item The guest submits the close operation of the pipe operation set for the descriptor.
+\end{steps}
+
+Writes of the whole buffer at offset 0 replace the bytes of the file from the first byte.
+The File Sync operation of step 3 gives the procedure a durable result on the storage medium.
+The close of step 4 releases each lock of the descriptor, as Section~\ref{sec:fs-lock} describes.
+The procedure writes every byte of the buffer through the descriptor of the file.
+Each byte of the buffer thus reaches the page cache of the node before the File Sync operation.
+
+\subsection{File Copy}\label{sec:fs-copy}
+This section describes the procedure for copying the content of a file to a destination path.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest holds the descriptor of the source file, with the File Status data structure.
+A File Open With Status operation gives both.
+\item The guest submits a File Open operation for the destination path.
+The File Options argument holds the Create bit and the Writing access mode.
+The Fixed Access Time bit holds `1' as well.
+\item The guest submits a copy operation of the pipe operation set from the source to the destination.
+The copy starts at offset 0 of both files and covers the Size field of the source status.
+\item The guest submits the close operation of the pipe operation set for the destination descriptor.
+\item The guest takes the count of copied bytes.
+\end{steps}
+
+The copy moves the bytes from descriptor to descriptor within the node.
+The bytes of the file thus cross zero bytes of the linear memory of the guest.
+If the copy completes with an error, then the guest closes the destination descriptor.
+The procedure then ends with the error of the copy.
+For each other copy, the procedure ends with the result of the close.
+
+\subsection{File Publication}\label{sec:fs-publish}
+This section describes the procedure for publishing the content of a file at a destination path.
+The procedure publishes the content in a single step.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest creates a file of a scratch name in the directory of the destination path.
+The File Creation procedure creates the file.
+\item The guest writes the content into the file through the File Write procedure.
+\item The guest submits a File Sync operation for the descriptor of the file.
+\item The guest submits the close operation of the pipe operation set for the descriptor.
+\item The guest submits a Rename operation from the scratch name to the destination path.
+\end{steps}
+
+After these steps, each request on the destination path finds the published content.
+A request before step 5 finds the content of the destination path from before the procedure.
+The scratch name and the destination path stand in a single directory.
+The Rename operation of step 5 thus stays within a single volume.
+Section~\ref{sec:fs-rename} defines the single step of the Rename operation.

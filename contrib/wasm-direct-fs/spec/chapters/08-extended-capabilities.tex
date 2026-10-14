@@ -1,2 +1,674 @@
-\chapter{Extended Capabilities}
-\label{ch:extended-capabilities}
+\chapter{Extended Capabilities}\label{ch:extended-capabilities}
+This section describes extended capabilities of the file store.
+Section~\ref{sec:ec-common} describes extended capabilities common to all access models.
+The capabilities specific to the call model follow in Section~\ref{sec:ec-call}.
+Section~\ref{sec:ec-message} describes extended capabilities specific to the message model.
+
+Every storage access of a guest goes through the file store.
+The statistics area of each root records every command of the file store.
+That record holds the pattern of use of each object of the root.
+Dynamic routing acceleration follows that pattern autonomously.
+A person or a program takes zero manual steps in that routing.
+Polylogy reports each storage device of the node through the availability.
+Each storage route of each access stands on a storage device of that availability.
+The Placement of Polytime chooses the Machine of each marked computation.
+The computation of each object key carries such a mark.
+A guest names a root directory, and the guest names zero storage devices and zero routes.
+The same guest runs on every set of storage devices of a node.
+The extended capabilities of this section serve the commands of the file store as written.
+\newenvironment{wdfsecbullets}{\itemize}{\enditemize}%
+\newenvironment{wdfsecletters}{\enumerate}{\endenumerate}%
+
+\section{Common Extended Capabilities}\label{sec:ec-common}
+This section describes extended capabilities common to all access models.
+Four capabilities form this section, in alphabetical order.
+Dynamic routing acceleration sets the storage route and the Machine route of each access.
+Section~\ref{sec:ec-routing} defines that capability.
+Route access reporting gives the file store the access mode of each storage route.
+That reporting follows in Section~\ref{sec:ec-access}.
+Section~\ref{sec:ec-considerations} describes the routing over those modes as informative text.
+Statistics reporting collects the record of each command for the routing.
+Section~\ref{sec:ec-statistics} defines that record.
+
+The four capabilities work together on each root of the node.
+The statistics record gives the cost of each route to the route descriptors.
+Polylogy gives the availability of each storage device to the route access modes.
+The route descriptors and the route access modes then decide the route of each read.
+Each command changing a file runs through the root the caller names.
+Reads of objects run through the route of the lowest recorded cost for the usage pattern.
+The object key of each object names the same bytes on every route of the node.
+A read thus answers the same bytes through each route.
+
+\subsection{Dynamic Routing Acceleration}\label{sec:ec-routing}
+This capability lets the file store manage the route of each access.
+The file store manages that route statically or dynamically.
+A storage route names the root on a storage device serving the bytes of each access.
+A Machine route names the Machine serving the computation of an object key.
+Static routing consists of the caller naming a single root.
+The file store then serves each access through the storage device of that root.
+Figure~\ref{fig:ec-dynamic} illustrates dynamic routing.
+Dynamic routing consists of the file store changing the route of each access.
+Each change follows the usage pattern of the object.
+Each change follows the availability of Polylogy as well.
+This mechanism complements the page cache of the kernel.
+The management within each storage device stays with that device.
+
+\def\wdfsecdynamic{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 149.21);
+  \filldraw[fill={rgb,255:red,188;green,206;blue,224}, draw={rgb,255:red,80;green,82;blue,83}, line width=0.74bp] (156.98, 13.79) rectangle (258.69, 104.44);
+  \filldraw[fill={rgb,255:red,188;green,206;blue,224}, draw={rgb,255:red,80;green,82;blue,83}, line width=0.74bp] (360.40, 13.79) rectangle (462.84, 104.44);
+  \begin{scope}[draw=specarrow, line width=2.9bp, -{Triangle[length=12.5bp, width=11.8bp]}]
+    \draw (42.01, 42.20) -- (156.24, 42.20);
+    \draw (259.43, 59.11) -- (359.66, 59.11);
+    \draw (42.01, 75.30) -- (104.66, 75.30);
+    \draw (128.20, 75.30) -- (156.24, 75.30);
+    \draw (411.62, 104.44) -- (411.62, 137.80) -- (116.80, 137.80) -- (116.80, 87.40);
+  \end{scope}
+  \fill[specarrow] (116.80, 75.30) circle[radius=11.40bp];
+  \begin{scope}[nodes={inner sep=0pt, font=\fontspec{DejaVu Sans}\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node[anchor=base east] at (85.80, 13.80) {Polylogy};
+    \node[anchor=base east] at (85.80, 33.30) {Availability};
+    \node[anchor=base east] at (85.50, 93.40) {Usage};
+    \node[anchor=base east] at (85.50, 112.20) {Pattern};
+    \node[anchor=base] at (207.80, 45.50) {Route};
+    \node[anchor=base] at (207.80, 63.50) {Manager};
+    \node[anchor=base] at (207.50, 81.90) {(File Store)};
+    \node[anchor=base] at (309.90, 31.80) {File Store};
+    \node[anchor=base] at (309.50, 49.90) {Route};
+    \node[anchor=base] at (412.00, 63.20) {Root};
+    \node[anchor=base] at (244.70, 130.80) {Statistics Rows};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Dynamic Routing Acceleration\label{fig:ec-dynamic}}
+\wdfsecdynamic%
+\end{specdrawing}
+
+The file store holds a storage route for each root of the node.
+Each such root stands on a storage device in the availability of Polylogy.
+Each route takes a route number, and the route numbers of a root count from zero.
+Route zero names the root the caller names.
+Each route from route 1 upward names a root of the node on a distinct storage device.
+Route zero holds the rows of every file of the root.
+
+Each route holds a route descriptor.
+The file store builds each descriptor from the statistics area of the root of that route.
+The descriptors of all routes of a root form a table.
+Figure~\ref{fig:ec-descriptors} shows the descriptors of a root with four routes.
+The figure illustrates the descriptors and shows a subset of the fields of each descriptor.
+
+\begin{spectable}{Example Route Descriptor Table}{|C{27bp}|C{50bp}|C{42bp}|C{50bp}|C{34bp}|L{200.28bp}|}{\spechd{Route} & \spechd{Relative Read Throughput (RRT)} & \spechd{Relative Read Latency (RRL)} & \spechd{Relative Write Throughput (RWT)} & \spechd{Relative Write Latency (RWL)} & \spechd{Storage Device}}\label{fig:ec-descriptors}
+0 & 1 & 2 & 0 & 2 & A flash drive.
+\tabularnewline\cline{1-6}
+1 & 0 & 1 & 2 & 0 & A disk array.
+\tabularnewline\cline{1-6}
+2 & 3 & 1 & 0 & 3 & A network mount.
+\tabularnewline\cline{1-6}
+3 & 2 & 0 & 1 & 4 & A remote array.
+\tabularnewline\cline{1-6}
+\specnotes{6}{\item The values of this figure hold for the Part Reads pattern.}
+\end{spectable}
+
+The recorded cost of a route divides the elapsed microseconds by the bytes moved.
+The Elapsed column and the Length column of each statistics row give those two sums.
+Each route descriptor holds four relative performance fields for each usage pattern.
+Two fields cover the throughput of reads and of writes.
+The two remaining fields cover the latency of reads and of writes.
+These fields give the file store the relative performance of each route.
+Relative performance values order the performance characteristics across the routes of a root.
+Two routes share a relative performance value once the recorded costs of the two routes match.
+Relative performance values follow any order across the route numbers.
+
+For a throughput field, a lower relative performance value marks a higher throughput.
+A lower value of a latency field marks a lower latency.
+For example, route 1 holds the higher read throughput of routes 1 and 2 in Figure~\ref{fig:ec-descriptors}.
+Routes 1 and 2 hold the same read latency in that figure.
+Each order of relative performance values covers a single performance characteristic.
+The read throughput of a route and the write throughput of another route form two distinct orders.
+
+The file store changes the storage route of a read at the start of each command.
+The reads of an object move across any two routes holding the object.
+Each command changing a file runs through route zero, because route zero holds the rows.
+The rows of route zero name the object key of each file.
+The object key names the same bytes on every route.
+
+\subsubsection{Autonomous Route Shifts}\label{sec:ec-shifts}
+The file store supports autonomous route shifts.
+Autonomous route shifts give the file store a mechanism to move each read across routes.
+Each shift follows the conditions of this section.
+A person or a program takes zero manual steps in each shift.
+
+A shift moves the reads of an object to another route of that object.
+The file store starts a shift upon three conditions.
+\begin{wdfsecbullets}
+\item The statistics rows of the root name the object in a usage pattern of Figure~\ref{fig:ec-patterns}.
+\item For that pattern, the target route holds a relative performance value below the serving route.
+\item Polylogy reports the storage device of the target route in the availability.
+\end{wdfsecbullets}
+
+Before the shift, the file store publishes a copy of the object on the root of the target route.
+The copy takes the object key of the object, as a published object of that root.
+A staged object, a barrier, and a single rename publish the copy.
+Section~\ref{sec:arch-group} defines that publication.
+The Retention Window of that root keeps the copy outside every row of that root.
+The file store renews the copy at the Object Renewal Age for the life of the usage pattern.
+Once the reads of the object exit that usage pattern, the copy passes the Retention Window.
+A collection of that root then removes the copy.
+
+\subsubsection{Usage Patterns}\label{sec:ec-patterns}
+The usage pattern values of this section name the pattern of the accesses of an object.
+The statistics rows of each root record those accesses under the object key of each row.
+Relative performance values in the route descriptors hold for a particular usage pattern.
+The cost of a route differs with the usage pattern of the accesses.
+The usage pattern names the conditions of each recorded cost of a route.
+Figure~\ref{fig:ec-patterns} describes the usage pattern values.
+
+\begin{spectable}{Usage Pattern Values}{|C{67bp}|D{369bp}|}{\spechd{Value} & \spechd{Definition}}\label{fig:ec-patterns}
+000b & \textbf{Zero Pattern:} zero commands name the object.
+\tabularnewline\cline{1-2}
+001b & \textbf{Carried Reads:} each command of the pattern reads a carried name.
+The command moves up to 4,096 bytes from the row of the file.
+\tabularnewline\cline{1-2}
+010b & \textbf{Part Reads:} each command of the pattern reads an object name.
+The command moves the whole contents of the object in parts of 1,048,576 bytes.
+\tabularnewline\cline{1-2}
+011b & \textbf{Range Reads:} each command of the pattern moves a span of an object.
+The span starts at the offset of the command.
+This pattern holds Read Range commands along with Read Object commands.
+\tabularnewline\cline{1-2}
+100b & \textbf{Column Reads:} each command of the pattern moves a column chunk of a stored Parquet file.
+A single read moves the chunk.
+\tabularnewline\cline{1-2}
+101b & \textbf{Batch Writes:} each command of the pattern writes a group commit of two files or more.
+The group commit stages the files of the batch before a single barrier.
+\tabularnewline\cline{1-2}
+110b to 111b & Reserved.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The usage pattern of an object decides the field that orders the routes of that object.
+For the Carried Reads pattern, the file store reads the row through route zero alone.
+Under the Part Reads pattern, the Relative Read Throughput field orders the routes.
+The Relative Read Latency field orders the routes of the Range Reads pattern.
+That field orders the routes of the Column Reads pattern as well.
+Each group commit of the Batch Writes pattern runs through route zero.
+
+\subsubsection{Machine Routes for Object Keys}\label{sec:ec-machine}
+The computation of each object key carries a compiler hint.
+That hint marks the function computing the key over each run of whole 64-byte blocks.
+A part of 1,048,576 bytes thus takes a single call of the marked function.
+The Placement of Polytime chooses the Machine for each call.
+Polylogy reports the offload efficiency of each call to the Placement.
+The offload efficiency divides the processor seconds of a call by the device seconds of the call.
+The transfer seconds of the call count toward the device seconds.
+The launch seconds of the call count toward the device seconds as well.
+The Placement uses that quotient to decide if the offload shortens the computation.
+A quotient over 1 admits the offload of the call.
+
+A Runtime admitting the marked function serves the call on the processor of the node.
+Every other Runtime runs the guest body of that function.
+Each Machine computes the same object key for the same contents.
+Every Machine route of a computation thus answers the same row for the same file.
+The guest stays as written for every Machine route.
+The Machine route of each call differs from the storage route of the command.
+The statistics row of each Write command holds the elapsed microseconds of the whole command.
+Those microseconds include the computation of the object key on the Machine route.
+The recorded cost of each storage route thus carries the cost of the Machine route of the root.
+
+\subsection{Route Access Reporting}\label{sec:ec-access}
+This section describes the route access modes that the file store reports for each storage route.
+
+\subsubsection{Route Access Reporting Overview}\label{sec:ec-access-overview}
+Route access differences occur in nodes with routes of distinct access characteristics.
+The access characteristics of an object differ with the route reaching the object.
+A route on a flash drive and a route on a network mount form an example.
+The access characteristics differ with the configuration of the node as well.
+Polylogy reports that configuration through the availability.
+Route access reporting gives the file store information on those access characteristics.
+
+A routed object holds copies on the roots of two storage devices or more.
+Each copy holds the same object key.
+Matched access occurs once every route of a routed object provides the same access characteristics.
+Distinct access occurs once two routes of a routed object provide distinct access characteristics.
+
+A private object stands on the root of a single storage device.
+A change to the configuration of the node changes the access characteristics through that root.
+Once such a change reaches the access characteristics of the object, distinct access occurs.
+
+Matched access to an object occurs under two conditions.
+The access characteristics through each route match those through every other route.
+Each change to the configuration of the node keeps those characteristics steady.
+
+Distinct access to an object occurs under either of two conditions.
+The access characteristics through a route differ from those through another route.
+A change to the configuration of the node changes those characteristics.
+
+Each route of a routed object with distinct access serves the reads of that object.
+The performance of each read differs with the route of the read.
+The file store thus takes those characteristics into the choice of the route of each read.
+Polylogy reconfigures the node autonomously, and each reconfiguration changes those characteristics.
+
+Each file store supporting route access reporting takes three actions.
+\begin{wdfsecbullets}
+\item Keeping a route descriptor for each route of each root of the file store.
+\item Reading the availability of Polylogy for the storage device of each route.
+\item Recording each command of a route in the statistics area of the root of that route.
+\end{wdfsecbullets}
+
+Each object on a route of such a file store belongs to a Device Group.
+That Device Group follows the storage device of the route.
+
+\subsubsection{Device Groups}\label{sec:ec-groups}
+Routes in the same Device Group undergo identical route access mode changes.
+The Device Group keeps the same route access mode for every route of that group.
+A mode change of a single route occurs as part of a mode change of every route of the group.
+The routes of a single Device Group stand on a single storage device.
+The roots on a single storage device form a single Device Group.
+Polylogy reports the storage device of each root through the availability.
+A Device Group holds zero routes or more.
+
+\subsubsection{Route Access Modes}\label{sec:ec-modes}
+The route access mode gives information on the relationship of the file store to a Device Group.
+This specification defines five route access modes.
+The Optimized mode and the Shared mode serve the reads of the group.
+The Held mode and the Lost mode serve zero reads of the group.
+The Change mode marks a control action on the storage device of the group.
+The sections of the five modes follow in that order.
+
+\subsubsection{Optimized Mode}\label{sec:ec-optimized}
+In this mode, each route of the Device Group serves optimized access.
+Polylogy reports the storage device of the group free in the availability.
+Commands through such a route reach each object of the route with optimized access characteristics.
+Every file store with route access reporting names this mode.
+All commands and operations of the root run as this specification describes.
+
+\subsubsection{Shared Mode}\label{sec:ec-shared}
+In this mode, each route of the Device Group serves shared access.
+Polylogy reports the storage device of the group held by a holder beside the kernel.
+A guest holding a lease on the device for reads forms an example of such a holder.
+Commands through such a route reach each object of the route with shared access characteristics.
+Each read through such a route meets the work of the holder at a higher recorded cost.
+All commands and operations of the root run as this specification describes.
+
+\subsubsection{Held Mode}\label{sec:ec-held}
+In this mode, each route of the Device Group serves zero access.
+Polylogy reports the storage device held by a holder taking the device away from the kernel.
+A guest taking the device directly from Polylogy forms an example of such a holder.
+Commands through a route in this mode reach zero objects of that route.
+The objects return to that route upon the release of the lease of the holder.
+
+In this mode, the roots of the group report zero capacity.
+The file store takes the capacity of each object from a route in the Optimized mode or the Shared mode.
+A command through a route in this mode completes with the error that the kernel reports.
+The file store then retries the command on a route in the Optimized mode or the Shared mode.
+With zero such routes, a mode change occurs on the held route.
+The file store then retries the command on that route upon each change of the availability.
+Section~\ref{sec:ec-held-operation} describes that operation.
+
+\subsubsection{Lost Mode}\label{sec:ec-lost}
+In this mode, each route of the Device Group serves zero access persistently.
+Polylogy reports the storage device of the group faulted, or the device exits the node.
+Commands through such a route reach zero objects of that route, for the life of the route.
+A Device Group in this mode keeps this mode.
+Section~\ref{sec:arch-devices-overview} describes the device loss behind this mode.
+
+In this mode, the roots of the group report zero capacity.
+A command through such a route completes with the error that the kernel reports.
+The file store then retries the command on a route in the Optimized mode or the Shared mode.
+
+\subsubsection{Change Mode}\label{sec:ec-change}
+A move from a route access mode to another route access mode forms a mode change.
+Each mode change starts with a control action of Polylogy on the storage device of the group.
+Binding a driver, resetting a function, and loading a module form such control actions.
+A command through a route in this mode completes with the error that the kernel reports.
+
+For a route in this mode, the file store takes either of two actions.
+The file store retries the command on the same route upon the end of the control action.
+The file store also sends the command to a different route in the Optimized mode.
+A different route in the Shared mode serves that command as well.
+
+\subsubsection{Route Access Change Reports}\label{sec:ec-reports}
+Polylogy reports each change of the availability of a storage device.
+The file store reads the availability of the storage devices of a root upon three events.
+\begin{wdfsecletters}
+\item The start of the file store on the root.
+\item A command through a route completing with an error of the kernel.
+\item The end of each statistics publication of the root.
+\end{wdfsecletters}
+
+Upon each read, the file store writes the route access mode of each Device Group of the root.
+A route access mode changes upon the entry to the Optimized mode or to the Shared mode.
+The entry to the Held mode or to the Lost mode changes the route access mode as well.
+
+\subsubsection{Route Access Modes Command Processing Effects}\label{sec:ec-effects}
+The route access mode of a route reaches the commands of that route alone.
+Figure~\ref{fig:ec-effects} describes the effects of each route access mode on command processing.
+In the Optimized mode and the Shared mode, each command runs as this specification describes.
+
+\begin{spectable}{Route Access Mode Effects on Commands}{|L{69bp}|C{101bp}|D{266bp}|}{\spechd{Command} & \spechd{Route Access Mode} & \spechd{Effects on Command Processing}}\label{fig:ec-effects}
+Flush & Held, Lost, or Change & The rows of the batch wait.
+The next publication of the root carries those rows.
+Section~\ref{sec:arch-call-shutdown} defines that publication.
+\tabularnewline\cline{1-3}
+Read and Read Range & Held, Lost, or Change & The command takes the row through route zero.
+The command reads the object through a route in the Optimized mode or the Shared mode.
+With zero such routes, the command completes with an error.
+\tabularnewline\cline{1-3}
+Read Object and Read Column & Held, Lost, or Change & The command takes a route in the Optimized mode.
+With zero such routes, a route in the Shared mode serves the read.
+With zero routes in either mode, the command completes with an error.
+\tabularnewline\cline{1-3}
+Write, Delete, and Import & Held, Lost, or Change on route zero & The command completes with the error of the kernel call.
+The rows of route zero keep the bytes of the last publication.
+\tabularnewline\cline{1-3}
+Write Batch and Rename & Held, Lost, or Change on route zero & The command completes with the error of the kernel call.
+The rows of route zero keep the bytes of the last publication.
+\tabularnewline\cline{1-3}
+Metadata and List & Held, Lost, or Change on route zero & The command completes with the error of the row read.
+\tabularnewline\cline{1-3}
+Names and Columns & Held, Lost, or Change on route zero & The command completes with the error of the row read.
+\tabularnewline\cline{1-3}
+Collect & Held, Lost, or Change & The command completes with the error of the kernel call.
+Each object of the route stays in the object area of the route.
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item Route zero names the root the caller names.
+\item Commands on route zero run through the root of that route alone.}
+\end{spectable}
+
+\subsection{Informative Route Access Considerations}\label{sec:ec-considerations}
+This informative section describes the routing of the file store over the route access modes.
+
+\subsubsection{Route Selection Operation}\label{sec:ec-selection}
+For each route of a root, the file store reads the availability of the storage device.
+The object key of an object names the same bytes on every route.
+Two routes holding the same object key thus reach the same object.
+The file store reads the route descriptor of each route to learn the mode of each Device Group.
+
+To read an object, the file store selects a route in the Optimized mode for the read.
+With two routes or more in the Optimized mode, the file store uses every such route.
+With zero routes in the Optimized mode, the file store selects a route in the Shared mode.
+If two routes or more report the Shared mode, the file store uses every such route.
+
+Over two routes or more, the usage pattern of the object decides the next route of each read.
+Section~\ref{sec:ec-patterns} defines that order.
+For example, the Part Reads pattern orders the routes by the Relative Read Throughput field.
+The Range Reads pattern orders the routes by the Relative Read Latency field.
+
+With zero routes in the Optimized mode or the Shared mode, the file store reads the held routes.
+Section~\ref{sec:ec-held-operation} describes that operation.
+
+\subsubsection{Held Route Operation}\label{sec:ec-held-operation}
+A route reports the Held mode, or a read through that route completes with an error of the kernel.
+Upon either event, the file store sends the reads of that Device Group through a different route.
+The file store keeps the route in the route descriptors of the root for the return of the device.
+
+With zero routes in those two modes, a mode change reaches the held routes as well.
+The file store then follows the mode change operation of Section~\ref{sec:ec-mode-operation}.
+That operation gives the next mode of each held route.
+
+\subsubsection{Lost Route Operation}\label{sec:ec-lost-operation}
+For a route in the Lost mode, the reads of the group take a different route.
+The file store removes the routes of that Device Group from the route descriptors of the root.
+Section~\ref{sec:arch-devices-overview} describes the device loss behind that mode.
+
+\subsubsection{Change Mode Operation}\label{sec:ec-change-operation}
+For a route in the Change mode, the reads of the group take a different route.
+That routing lasts for the span of the control action.
+If the remaining routes all report the Held mode, then the file store uses the route in the Change mode.
+To use that route, the file store takes either of two steps.
+In the first step, the file store waits for the end of the control action.
+The availability of Polylogy reports that end.
+The file store then reads the availability to learn the next mode of the route.
+In the second step, the file store retries the read upon each change of the availability.
+The reads restart once the route reports the Optimized mode or the Shared mode.
+
+\subsubsection{Mode Change Operation}\label{sec:ec-mode-operation}
+Each change of the availability of Polylogy marks a single event.
+\begin{wdfsecletters}
+\item The route access mode of a Device Group changes.
+\item A storage device joins the node, along with the roots on that device.
+\item A storage device exits the node.
+\end{wdfsecletters}
+
+Upon each event of that list, the file store reads the availability of every storage device of the root.
+The file store then writes the route descriptors from that availability.
+
+\subsubsection{All Routes Down Condition}\label{sec:ec-routes-down}
+An all routes down condition occurs when zero routes of the node reach the objects of a group.
+To decide if that condition holds, the file store reads the availability of the devices.
+The file store reads every route outside the Lost mode.
+Across the control actions of Polylogy, zero routes reach the Optimized mode or the Shared mode.
+An all routes down condition then holds for the objects of that Device Group.
+A read of such an object completes with the error of the read.
+The statistics row of the read names that error kind.
+
+The route descriptors keep every held route of the group during that condition.
+The condition ends once Polylogy reports a storage device of the group in the availability.
+The file store then reads the route access mode of that device and restarts the reads.
+Commands changing a file follow route zero alone, as Figure~\ref{fig:ec-effects} describes.
+A route zero in the Lost mode thus ends every command changing a file of the root.
+The caller then names a root on a storage device in the availability.
+Section~\ref{sec:arch-device-use} describes the copies of a file on roots of two storage devices.
+
+\subsection{Statistics Reporting}\label{sec:ec-statistics}
+The statistics capability lets the file store collect a record of each command.
+That record serves the routing of each access of a root.
+Each publication starts at the request of the caller or at a condition of the file store.
+The rows reach the statistics area as statistics files, as Section~\ref{sec:ds-stats-file} defines.
+Figure~\ref{fig:ds-stats-command} and Figure~\ref{fig:ds-stats-result} define the columns of each row.
+The statistics capability defines the mechanism collecting those rows.
+
+A key aspect of routing by the statistics record rests in telling distinct usage patterns apart.
+A 1:1 mapping of usage patterns to sets of statistics rows gives that ability.
+Two patterns mixed in a single set of rows give the routing a single pattern for two accesses.
+The statistics area thus offers three spans of distinct size.
+The routing reads those spans in three steps.
+
+The first step establishes that a usage pattern exists, and the smallest span serves that step.
+Once a pattern holds across a statistics file, the second step reads a span of medium size.
+If the rows of that span hold two patterns or more, the third step reads the largest span.
+
+Both publication triggers share the same steps of preparation and collection.
+The trigger of the publication forms the primary difference.
+The operational model for statistics reporting consists of the following steps.
+\begin{steps}
+\item Each command on the table area or the object area ends with a statistics row.
+\item The file store holds each row in the active batch of the root, with room for 256 rows.
+\item Upon a condition of Figure~\ref{fig:ds-turn-conditions}, the active batch passes to publication.
+\item The spare batch then takes the active role, as Section~\ref{sec:ds-turn} defines.
+\item A single rename publishes the batch as a statistics file of a partition directory.
+\item The routing then reads the record of a root in the following steps.
+\begin{steps}
+\item The routing reads the statistics files of the span the access calls for.
+\item The routing reads each file in place, a column at a time, through the column extents.
+\item Grouping the rows by the Object Key column, the routing names the usage pattern of each object.
+\item For each route and pattern, the routing divides the Elapsed sum by the Length sum.
+\item The routing writes the relative performance values of each route descriptor from those costs.
+\end{steps}
+\end{steps}
+
+The Flush command triggers a caller-initiated publication.
+A guest issues the Flush command at the end of the guest.
+Each work issues that command at the end of each run.
+A store handle issues the Flush command after each Publish Rows command.
+The Flush command completes once the statistics file holds the published name of the file.
+
+A root holds a single statistics area for every file store of the root.
+Each file store publishes statistics files into that area under distinct batch tokens.
+The batch token of each statistics file lets the routing tell apart the files of two file stores.
+\begin{wdfsecbullets}
+\item A guest file store and a work file store of the same root.
+\item Two store handles of two processes of the node.
+\end{wdfsecbullets}
+
+The Row Count condition of Figure~\ref{fig:ds-turn-conditions} starts a file store-initiated publication.
+The Row Age condition starts such a publication as well.
+A publication also follows the Change Age condition of that figure.
+The routing reads the statistics files of the root once each file holds the published name.
+Each statistics file keeps the same bytes after the publication of the file.
+The routing thus reads a single moment of each statistics file, from the start of the read to the end.
+
+\subsubsection{Statistics Spans}\label{sec:ec-spans}
+Each statistics span holds a set of statistics rows.
+Statistics rows reach the routing in units of statistics files, each file holding up to 256 rows.
+The statistics area segments into three statistics spans.
+\begin{wdfsecletters}
+\item Span 1 holds the rows of the statistics file holding the highest instant of the root.
+\item For Span 2, the rows of the partition directory holding the file of Span 1 form the span.
+\item The rows of every statistics file of the statistics area form Span 3.
+\end{wdfsecletters}
+
+All statistics spans start at row 1.
+Row 1 names the statistics row of the highest instant of the root.
+A statistics span holds the record of the root as the read of the span finds that record.
+Each span captures a richer set of rows to aid the choice of each route.
+Span 1 holds a small set of rows for the first step.
+For the second step, Span 2 holds a medium set of rows.
+Span 3 holds a large set of rows for the third step.
+The size of each span follows the record of the root.
+The routing reads every span the usage pattern of an object calls for.
+
+\subsubsection{Statistics Collection Examples}\label{sec:ec-statistics-examples}
+This informative section includes examples of the statistics spans of a root for illustration.
+The same concepts apply to the statistics area of every root.
+
+Take a root whose statistics area holds zero statistics files.
+In that root, the Span 1 Last Row field, the Span 2 Last Row field, and the Span 3 Last Row field hold 0.
+
+When all three statistics spans hold rows, the three last row fields hold distinct values.
+The layout in Figure~\ref{fig:ec-spans} sets the value 256 in the Span 1 Last Row field.
+That layout sets the value 20,000 in the Span 2 Last Row field.
+The Span 3 Last Row field of that layout holds the value 600,000.
+
+Every span counts the rows from row 1.
+Rows 1 through 256 thus hold the same statistics rows in all three spans.
+Span 2 and Span 3 hold the same statistics rows in rows 257 through 20,000 as well.
+
+\def\wdfsecspans{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, font=\fontsize{9.96bp}{12bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 318.55);
+  \fill[fill={rgb,255:red,184;green,204;blue,228}] (0.02, -0.30) rectangle (467.85, 23.58);
+  \fill[fill={rgb,255:red,219;green,229;blue,241}] (0.02, 24.06) rectangle (99.02, 288.21);
+  \foreach \l/\r in {99.02/220.24, 220.85/346.27, 346.87/467.85}
+    \fill[specouter] (\l, 24.06) rectangle (\r, 78.18);
+  \foreach \l/\r in {220.85/346.27, 346.87/467.85}
+    \fill[fill={rgb,255:red,217;green,217;blue,217}] (\l, 78.19) rectangle (\r, 165.69);
+  \fill[fill={rgb,255:red,191;green,191;blue,191}] (346.87, 165.69) rectangle (467.85, 288.21);
+  \fill[white] (99.02, -0.30) rectangle (99.50, 23.58);
+  \fill[black] (29.63, 61.27) -- (34.13, 61.27) -- (34.13, 243.00) -- (39.00, 243.00)
+    -- (31.88, 256.27) -- (24.75, 243.00) -- (29.63, 243.00) -- cycle;
+  \node[anchor=base, font=\bfseries\fontsize{9.96bp}{12bp}\selectfont] at (49.52, 14.94) {Row Number};
+  \node[anchor=base, font=\bfseries\fontsize{9.96bp}{12bp}\selectfont] at (283.44, 14.94) {Statistics Spans};
+  \node[anchor=base east] at (93.60, 39.42) {1};
+  \node[anchor=base east] at (93.60, 74.34) {256};
+  \node[anchor=base east] at (93.60, 163.53) {20,000};
+  \node[anchor=base east] at (93.60, 286.05) {600,000};
+  \node[anchor=base] at (159.63, 56.94) {Span 1 *};
+  \node[anchor=base] at (283.56, 56.94) {Span 2 *};
+  \node[anchor=base] at (407.36, 56.94) {Span 3 *};
+  \node[anchor=base] at (283.56, 110.94) {Span 2 +};
+  \node[anchor=base] at (283.56, 122.46) {continued};
+  \node[anchor=base] at (407.36, 110.94) {Span 3 +};
+  \node[anchor=base] at (407.36, 122.46) {continued};
+  \node[anchor=base] at (407.36, 215.97) {Span 3};
+  \node[anchor=base] at (407.36, 227.49) {continued};
+  \node[anchor=base west] at (5.40, 304.05) {* Span 1, Span 2, and Span 3 hold the same statistics rows in rows 1 through 256.};
+  \node[anchor=base west] at (5.40, 315.47) {+ Span 2 and Span 3 hold the same statistics rows in rows 257 through 20,000.};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Statistics Span Example – All Spans Populated\label{fig:ec-spans}}
+\wdfsecspans%
+\end{specdrawing}
+
+\section{Call Model Extended Capabilities}\label{sec:ec-call}
+This section describes extended capabilities specific to the call model.
+In the call model, the guest calls each command in the linear memory of that guest.
+Both capabilities of this section hold ranges of that memory.
+
+\subsection{Caller Memory Buffer}\label{sec:ec-caller-buffer}
+The caller memory buffer forms a writable region in the linear memory of the guest.
+The code of the guest holds that region and hands the region to a read command.
+The Read Column command takes a caller memory buffer, as Section~\ref{sec:fcs-read-column} defines.
+Section~\ref{sec:fcs-read-object} defines the caller memory buffer of the Read Object command.
+
+The caller memory buffer serves two purposes.
+The Read Column command moves a column chunk into the buffer with a single read.
+For the Read Object command, the buffer receives a span of an object, part by part.
+
+A read into memory of the file store takes a second copy into the memory of the caller.
+A read into the caller memory buffer places each byte once, in the memory of the caller.
+This approach spares the second copy and lowers the latency of each read.
+The Range Reads pattern takes the caller memory buffer.
+The Column Reads pattern takes that buffer as well.
+
+The caller memory buffer of a read stays with the file store from the submission to the answer.
+The guest writes zero bytes into the buffer during that span.
+The answer names the span of the buffer holding the bytes of the read.
+
+\subsection{Statistics Memory Buffer}\label{sec:ec-statistics-buffer}
+The statistics memory buffer gives the file store ranges of the linear memory of the guest.
+The file store alone uses those ranges, for the statistics rows of the root.
+Two statistics batches stand in that memory: the active batch and the spare batch.
+Section~\ref{sec:ds-turn} defines the turn of the two batches.
+
+At the start of the file store, the file store builds both batches in the memory of the guest.
+Each batch holds room for 256 rows.
+Each row of that room holds 64 bytes of name and 64 bytes of object key.
+The ranges of both batches belong to the file store up to the end of the file store.
+The file store places each statistics row into room that the active batch holds ready.
+A published batch returns cleared and serves as the spare batch of the next turn.
+Each row thus lands in room the batch holds.
+The record of a row thus takes zero growth of the heap of the guest.
+
+The statistics memory buffer keeps zero rows across a file store level reset.
+The buffered rows of the file store go away, as Section~\ref{sec:arch-store-reset} defines.
+Every published statistics file of the root stays whole upon an abrupt stop of the guest.
+
+\section{Message Model Extended Capabilities}\label{sec:ec-message}
+This section describes extended capabilities specific to the message model.
+In the message model, requests and answers travel from a caller to a root in messages.
+The store subtype serves the processes of the node, and the gateway serves callers over web routes.
+Both capabilities of this section serve the roots of those callers.
+
+\subsection{Automated Discovery of the Default Root}\label{sec:ec-discovery}
+In the store subtype, the root of a process forms before the first Store command of the process.
+The process takes that root from the first method of the following list.
+\begin{wdfsecletters}
+\item A root setting of the process, such as the root of a gateway.
+\item The cache home setting of the user, holding the default root.
+\item The home setting of the user, with the default root in the cache directory of that home.
+\end{wdfsecletters}
+
+A process with zero root settings discovers the default root automatically.
+A person or a program takes zero manual steps in that discovery.
+The store handle attaches that root upon the first need of the process.
+Section~\ref{sec:arch-handle-initialization} defines that attachment.
+The attachment holds for the life of the process.
+Every store handle of the process then serves that root.
+
+Two processes naming zero roots discover the same default root of the user.
+Both processes then share the files of that root, along with the statistics area of the root.
+The lock of each table directory orders the changes of both processes.
+Section~\ref{sec:arch-arbitration} defines that lock.
+
+\subsection{Exporting Roots}\label{sec:ec-export}
+A node running a gateway supports root export.
+Exporting a root through a gateway takes the following steps.
+\begin{wdfsecbullets}
+\item The gateway names the root on the command line of the gateway.
+\item Upon the start, the gateway attaches that root for the life of the gateway.
+\item Over web routes, the gateway serves the works of the image of the file store.
+\item Each caller of a web route reaches the root through the works of the gateway.
+\end{wdfsecbullets}
+
+An exported root presents the files of the root alone, along with the answers of the works.
+The storage devices and the routes of the root stay within the node.
+The statistics area of the root stays within the node as well.
+Each request of a web route names the root, and the work file store opens that root for the command.
+The answer of each work holds the result, or the error kind for the command.
+Each work publishes the statistics rows of the run before the answer.
+
+Dynamic routing acceleration serves the exported root as every other root of the node.
+A caller of a web route thus reaches each object through the route of the lowest recorded cost.
+That caller names zero storage devices and zero routes.

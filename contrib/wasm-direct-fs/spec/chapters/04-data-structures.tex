@@ -1,2 +1,1060 @@
-\chapter{Data Structures}
-\label{ch:data-structures}
+\chapter{Data Structures}\label{ch:data-structures}
+This section describes data structures used by the file store interface.
+
+Section~\ref{sec:ds-row} describes the row of each file in the table area.
+The statistics row of each command follows in Section~\ref{sec:ds-stats}.
+Section~\ref{sec:ds-layouts} describes the layouts of the contents named by a row.
+The setting values of each file store follow in Section~\ref{sec:ds-settings}.
+Section~\ref{sec:ds-identifiers} gives the identifier layouts as informative examples.
+The list data structures follow in Section~\ref{sec:ds-lists}.
+Section~\ref{sec:ds-names} describes the format of the names of files.
+The processing of the strings of the interface follows in Section~\ref{sec:ds-strings}.
+
+The table area holds a row for each file of a root.
+The statistics area holds a statistics row for each recorded command of the file store.
+The object area holds the contents of each file over 4,096 bytes.
+Each row file and each statistics file takes the Apache Parquet format.
+Each object holds the bytes of a single content with zero framing.
+
+Every integer column of these data structures holds the least significant byte first.
+Each text value holds the length of the text in bytes as a 32-bit integer.
+The bytes of the text follow that length.
+Each bit range names the higher bit first, as in bits 07:04 of a byte.
+Every numeral of this section prints in decimal form.
+
+\section{Row Entry}\label{sec:ds-row}
+This section describes the row of a file in the table area.
+Each file of a root holds a single row, and each row lives in a row file of a single row.
+
+\subsection{Common Row Entry}\label{sec:ds-common-row}
+Each Common Row Format row holds seven columns.
+
+Six columns hold common definitions for all rows of the table area.
+Those columns hold the name, the algorithm, the object key, the size, and two write instants.
+The column of the carried contents belongs to the rows of carried contents alone.
+Figure~\ref{fig:ds-row-file} defines the Row File Format.
+
+\begin{specbytes}{Row File Format}[60bp]\label{fig:ds-row-file}
+03:00 & \textbf{Opening Mark:} this field marks a Parquet file.
+The values 80, 65, 82, and 49 fill the four bytes.
+\tabularnewline\cline{1-2}
+P-1:04 & \textbf{Column Chunks:} this field contains a column chunk for each column of the row.
+The chunks follow the column order of Figure~\ref{fig:ds-row}.
+Each column chunk holds a single data page.
+That page holds the page header, then the value of the column in the plain encoding.
+Each page header takes the compact protocol of Apache Thrift.
+\tabularnewline\cline{1-2}
+N-9:P & \textbf{Footer:} this field contains the file metadata of the Apache Parquet format.
+The file metadata takes the compact protocol of Apache Thrift.
+The file metadata names a single row group with a single row.
+Each column chunk of the row group names the compression value of zero.
+The schema names each column of Figure~\ref{fig:ds-row} with the required repetition.
+\tabularnewline\cline{1-2}
+N-5:N-8 & \textbf{Footer Length:} this field contains the count of bytes of the Footer field.
+The count takes a 32-bit integer.
+\tabularnewline\cline{1-2}
+N-1:N-4 & \textbf{Closing Mark:} this field contains the four bytes of the Opening Mark field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The letter N stands for the count of bytes of the row file.
+The letter P stands for the offset of the first byte of the Footer field.
+The Footer field directly follows the last column chunk.
+Figure~\ref{fig:ds-row} defines the Common Row Format.
+Each row file holds the columns of that figure in that order.
+
+\begin{spectable}{Common Row Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Column} & \spechd{Description}}\label{fig:ds-row}
+0 & \textbf{Name:} this column contains the name of the file as text.
+The column takes the Byte Array physical kind with the string annotation.
+Section~\ref{sec:ds-names} defines the names of files.
+\tabularnewline\cline{1-2}
+1 & \textbf{Algorithm:} this column contains the name of the algorithm of the object key.
+The single defined value names the 256-bit algorithm of Request for Comments 6234 in text.
+Each other value stays reserved.
+\tabularnewline\cline{1-2}
+2 & \textbf{Object Key:} this column contains the object key of the contents as text.
+The text holds 64 lowercase hexadecimal digits.
+Section~\ref{sec:ds-key} defines the object key.
+\tabularnewline\cline{1-2}
+3 & \textbf{Size:} this column contains the count of bytes of the contents.
+The count takes a 64-bit integer.
+\tabularnewline\cline{1-2}
+4 & \textbf{First Write Instant:} this column contains the instant of the first write command.
+The instant counts milliseconds from the start of 1970 in Coordinated Universal Time.
+The column takes the 64-bit Integer kind with the timestamp annotation in milliseconds.
+\tabularnewline\cline{1-2}
+5 & \textbf{Last Write Instant:} this column contains the instant of the last write command.
+The format of this column follows column 4 of the row.
+\tabularnewline\cline{1-2}
+6 & \textbf{Carried Contents:} this column contains the contents of a file of up to 4,096 bytes.
+The column takes the Byte Array physical kind.
+The length of the value equals the Size column.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-row-object} defines a second row form beside the Common Row Format.
+A row of object contents follows that form.
+Such a row holds six columns, and the object area holds the contents of the file.
+That object takes the object key of the row as the name of the object.
+Section~\ref{sec:ds-object} defines the object entry.
+
+\begin{spectable}{Common Row Format – Object Contents}{|C{35.4bp}|D{411.08bp}|}{\spechd{Column} & \spechd{Description}}\label{fig:ds-row-object}
+0 & \textbf{Name:} this column follows Figure~\ref{fig:ds-row}.
+\tabularnewline\cline{1-2}
+1 & \textbf{Algorithm:} this column follows Figure~\ref{fig:ds-row}.
+\tabularnewline\cline{1-2}
+2 & \textbf{Object Key:} this column contains the object key of the object holding the contents.
+\tabularnewline\cline{1-2}
+3 & \textbf{Size:} this column contains the count of bytes of that object.
+\tabularnewline\cline{1-2}
+4 & \textbf{First Write Instant:} this column follows Figure~\ref{fig:ds-row}.
+\tabularnewline\cline{1-2}
+5 & \textbf{Last Write Instant:} this column follows Figure~\ref{fig:ds-row}.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A write command on a standing name rewrites the row with the first write instant of that row.
+That column holds a value of fixed width.
+The rewritten row thus keeps the length of the standing row for contents of the same length.
+
+\subsection{Row Path}\label{sec:ds-row-path}
+Figure~\ref{fig:ds-row-path} shows the path of the row file for each name.
+
+\begin{spectable}{Row Path Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Element} & \spechd{Description}}\label{fig:ds-row-path}
+1 & \textbf{Root Directory:} this element names the directory of the root.
+\tabularnewline\cline{1-2}
+2 & \textbf{Table Area Directory:} this element names the table area of the root.
+\tabularnewline\cline{1-2}
+3 & \textbf{Bucket Directory:} this element names the bucket of a name segment.
+The bucket takes a single digit or a single lowercase letter.
+Figure~\ref{fig:ds-segment-value} defines the bucket.
+\tabularnewline\cline{1-2}
+4 & \textbf{Segment Directory:} this element names a segment of the name.
+Elements 3 and 4 repeat for each segment before the last segment.
+\tabularnewline\cline{1-2}
+5 & \textbf{Row File:} this element names the last segment, followed by the Parquet suffix.
+The row file stands in the bucket directory of the last segment.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A row of the name lake/orders stands in the bucket directory of the segment orders.
+That bucket directory stands in the directory of the segment lake.
+The directory of the segment lake stands in the bucket directory of that segment.
+Each table directory thus holds up to 32 bucket directories.
+A List command reads the 32 bucket directories of a table directory in parallel.
+
+The bucket of each name segment follows from the segment value of Figure~\ref{fig:ds-segment-value}.
+The segment value holds a 32-bit value of the bytes of the name segment.
+The value starts at 2,166,136,261 for each segment.
+The file store takes the bytes of the segment in order.
+For each byte, the file store combines the byte into the value with the exclusive OR operation.
+The file store then multiplies the value by 16,777,619 and keeps the low 32 bits of the product.
+
+\begin{specbits}{Row Path – Segment Value}\label{fig:ds-segment-value}
+31:05 & \textbf{Upper Bits:} these bits hold the upper bits of the segment value.
+The bucket selection reads bits 04:00 alone.
+\tabularnewline\cline{1-2}
+04:00 & \textbf{Bucket Index:} this field selects the bucket of the segment.
+Figure~\ref{fig:ds-bucket-values} defines each bucket index.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\begin{specvalues}{Row Path – Bucket Index Values}[Definition][60bp]\label{fig:ds-bucket-values}
+0 to 9 & \textbf{Digit Bucket:} the bucket takes the decimal digit of the index.
+\tabularnewline\cline{1-2}
+10 to 31 & \textbf{Letter Bucket:} the bucket takes a lowercase letter of the alphabet.
+The index 10 selects the first letter of the alphabet.
+Each greater index selects the next letter, up to the twenty-second letter of the alphabet.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Statistics Entry}\label{sec:ds-stats}
+This section describes the statistics row of each command of the file store.
+The file store records a statistics row at the end of each command on the table or the object area.
+The Flush command, the Publish Rows command, and the node file commands record zero rows.
+
+\subsection{Common Statistics Row}\label{sec:ds-common-stats}
+The Common Statistics Row Layout holds nine columns.
+Figure~\ref{fig:ds-stats-layout} describes the layout of the statistics row data structure.
+The contents of columns 3 to 5 stay command specific.
+If a command uses column 3, 4, or 5, then the command definition defines that column.
+For a command using zero of those columns, column 3 holds text of zero bytes.
+Columns 4 and 5 then hold zero.
+Figure~\ref{fig:ds-stats-command} defines the command columns.
+Figure~\ref{fig:ds-stats-result} defines the result columns.
+The file store records each statistics row after the commit point of the command.
+
+\def\dsstatslayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 109.84);
+  \foreach \y in {10.66, 21.68, 32.70, 43.72, 54.74, 65.76, 76.78, 87.80, 98.82} \fill[specyellow] (15.86, \y) rectangle (51.14, \y+10.30);
+  \foreach \y in {43.72, 54.74, 65.76} \fill[specshade] (172.22, \y) rectangle (452.11, \y+10.30);
+  \foreach \y in {10.30, 21.32, 32.34, 43.36, 54.38, 65.40, 76.42, 87.44, 98.46, 109.48} \draw[line width=0.72bp] (15.50, \y) -- (452.47, \y);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 109.48);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 109.48);
+  \draw[line width=0.72bp] (171.86, 10.30) -- (171.86, 109.48);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 109.48);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (111.68, 8.40) {Physical Kind};
+    \node at (312.17, 8.40) {Column};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {C0};
+    \node at (33.50, 30.44) {C1};
+    \node at (33.50, 41.46) {C2};
+    \node at (33.50, 52.48) {C3};
+    \node at (33.50, 63.50) {C4};
+    \node at (33.50, 74.52) {C5};
+    \node at (33.50, 85.54) {C6};
+    \node at (33.50, 96.56) {C7};
+    \node at (33.50, 107.58) {C8};
+  \end{scope}
+  \node at (111.68, 19.42) {64-bit Integer};
+  \node at (111.68, 30.44) {Byte Array};
+  \node at (111.68, 41.46) {Byte Array};
+  \node at (111.68, 52.48) {Byte Array};
+  \node at (111.68, 63.50) {64-bit Integer};
+  \node at (111.68, 74.52) {64-bit Integer};
+  \node at (111.68, 85.54) {64-bit Integer};
+  \node at (111.68, 96.56) {Byte Array};
+  \node at (111.68, 107.58) {Byte Array};
+  \node at (312.17, 19.42) {Instant};
+  \node at (312.17, 30.44) {Command};
+  \node at (312.17, 41.46) {Name};
+  \node at (312.17, 52.48) {Destination};
+  \node at (312.17, 63.50) {Offset};
+  \node at (312.17, 74.52) {Length};
+  \node at (312.17, 85.54) {Elapsed};
+  \node at (312.17, 96.56) {Outcome};
+  \node at (312.17, 107.58) {Object Key};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Common Statistics Row Layout – All Command Sets\label{fig:ds-stats-layout}}
+\dsstatslayout%
+\end{specdrawing}
+
+\begin{spectable}{Statistics Row: Command Columns}{|C{35.4bp}|D{411.08bp}|}{\spechd{Column} & \spechd{Description}}\label{fig:ds-stats-command}
+0 & \textbf{Instant:} this column holds the start instant of the command.
+The instant counts microseconds from the start of 1970 in Coordinated Universal Time.
+The column takes the 64-bit Integer kind with the timestamp annotation in microseconds.
+\tabularnewline\cline{1-2}
+1 & \textbf{Command:} this column holds the name of the command as text.
+Section~\ref{sec:ds-common-stats} defines that text.
+\tabularnewline\cline{1-2}
+2 & \textbf{Name:} this column holds the name of the target of the command as text.
+The List and Names commands record the name of the directory.
+For an Import command, the column holds the node path of the source.
+A Read Column command records the name of the column of the extent.
+For a Read Object command and a Collect command, the column holds text of zero bytes.
+\tabularnewline\cline{1-2}
+3 & \textbf{Destination:} this column holds the destination name of the command as text.
+A Rename command records the target name.
+An Import command records the name of the table directory of the import.
+\tabularnewline\cline{1-2}
+4 & \textbf{Offset:} this column holds the offset of the first byte of a read.
+A Read Range command sets this column.
+A Read Column command and a Read Object command set this column as well.
+\tabularnewline\cline{1-2}
+5 & \textbf{Length:} this column holds the count of bytes moved by the command.
+For the List and Names commands, the column holds the count of entries.
+For a Columns command, the column holds the count of column extents.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Statistics Row: Result Columns}{|C{35.4bp}|D{411.08bp}|}{\spechd{Column} & \spechd{Description}}\label{fig:ds-stats-result}
+6 & \textbf{Elapsed:} this column holds the microseconds of the command.
+The count runs from the start to the end of the command as a 64-bit integer.
+\tabularnewline\cline{1-2}
+7 & \textbf{Outcome:} this column holds the outcome of the recorded command.
+Section~\ref{sec:ds-outcome} defines the outcome.
+\tabularnewline\cline{1-2}
+8 & \textbf{Object Key:} this column holds the object key read or written by the command.
+For a command on zero objects, the column holds text of zero bytes.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Command column holds the name of the command in lowercase letters.
+An underscore takes the place of each space of that name.
+A Write command with a condition key records the words write and if, joined by an underscore.
+A Delete command with a condition key records the words delete and if, joined the same way.
+A Names command records the name of the List command.
+A Metadata command of a store handle records the word stat.
+A Write Batch command records a Write command for each file of the batch.
+A streamed write of a store handle records a Write command with a condition key.
+
+\subsection{Statistics File}\label{sec:ds-stats-file}
+Figure~\ref{fig:ds-stats-file} shows the statistics file of each batch.
+
+\begin{specbytes}{Statistics File Format}[60bp]\label{fig:ds-stats-file}
+03:00 & \textbf{Opening Mark:} this field marks a Parquet file.
+The values 80, 65, 82, and 49 fill the four bytes.
+\tabularnewline\cline{1-2}
+P-1:04 & \textbf{Column Chunks:} this field contains nine column chunks in the column order.
+Each column chunk holds a single data page in the plain encoding.
+That page holds the values of every row of the batch.
+\tabularnewline\cline{1-2}
+N-9:P & \textbf{Footer:} this field contains the file metadata of the Apache Parquet format.
+The file metadata takes the compact protocol of Apache Thrift.
+The file metadata names a single row group with a row for each statistics row.
+Each column chunk of the row group names the compression value of zero.
+\tabularnewline\cline{1-2}
+N-5:N-8 & \textbf{Footer Length:} this field contains the count of bytes of the Footer field.
+\tabularnewline\cline{1-2}
+N-1:N-4 & \textbf{Closing Mark:} this field contains the four bytes of the Opening Mark field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The statistics area holds a partition directory for each partition key.
+Each partition directory takes the partition naming of Apache Hive.
+Standard 8601 of the International Organization for Standardization defines the instant formats.
+The partition key holds the first ten bytes of an instant in the extended format of that standard.
+That instant names the first row of the batch, in Coordinated Universal Time.
+The name of each statistics file follows the construction of Figure~\ref{fig:ds-stats-name}.
+
+\begin{specbytes}{Statistics File Name Construction}[60bp]\label{fig:ds-stats-name}
+05:00 & \textbf{Clock Digits:} contains the six clock digits of the first row instant.
+The digits take the basic format of the standard.
+\tabularnewline\cline{1-2}
+06 & \textbf{First Hyphen:} contains a hyphen of the name.
+\tabularnewline\cline{1-2}
+12:07 & \textbf{Microseconds:} contains the six digits of the microseconds within the second.
+\tabularnewline\cline{1-2}
+13 & \textbf{Second Hyphen:} contains the next hyphen of the name.
+\tabularnewline\cline{1-2}
+45:14 & \textbf{Batch Token:} contains the 32 digits of the batch token of the publication.
+\tabularnewline\cline{1-2}
+53:46 & \textbf{Parquet Suffix:} contains the Parquet suffix of the name.
+The suffix holds a dot followed by the lowercase word parquet.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each statistics file keeps the same bytes after the publication of the file.
+A partition directory holds the statistics files of every batch with a first row of that key.
+
+\subsection{Outcome Field Definition}\label{sec:ds-outcome}
+The Outcome column defines the outcome of the command recorded in the statistics row.
+Figure~\ref{fig:ds-outcome} defines the values of that column.
+The success text marks a successful command completion with zero error conditions.
+If a command meets two error conditions or more, then the implementation picks the error kind.
+
+\begin{specvalues}{Statistics Row: Outcome Column}[Description][70bp]\label{fig:ds-outcome}
+Success Text & \textbf{Success:} the command completed with zero errors.
+The two bytes 111 and 107 form the text.
+\tabularnewline\cline{1-2}
+Error Kind Text & \textbf{Error Kind:} the command completed with an error.
+The text holds the identifier of the error kind in the runtime.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Statistics rows name an error kind for the class of each error.
+Figure~\ref{fig:ds-kind-types} specifies the error kind classes and descriptions.
+The Value column of each error kind figure holds the value of the kind in the runtime specification.
+
+\begin{spectable}{Outcome – Error Kind Classes}{|L{60bp}|D{275.68bp}|C{100bp}|}{\spechd{Class} & \spechd{Description} & \spechd{Reference}}\label{fig:ds-kind-types}
+Kernel & A kernel call of the command completed with an error.
+These error kinds stay generic across all commands.
+The runtime specification maps each such kind from a code of the kernel.
+& Section~\ref{sec:ds-kernel-kinds}
+\tabularnewline\cline{1-3}
+Command & An error specific to a particular command of the file store.
+The file store picks these error kinds for the conditions of Figure~\ref{fig:ds-command-kinds}.
+& Section~\ref{sec:ds-command-kinds}
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsubsection{Kernel Error Kind Definition}\label{sec:ds-kernel-kinds}
+Statistics rows with a kernel error kind name an error of a kernel call.
+Such error kinds stay generic across the commands of the file store.
+The runtime maps the code of each kernel completion to an error kind.
+The file store records that error kind in the Outcome column.
+Figure~\ref{fig:ds-kernel-kinds} lists the kernel error kinds met by the commands of the file store.
+Each remaining error kind in the runtime specification reaches the column by the same mapping.
+
+\begin{specvalues}{Outcome – Kernel Error Kind Values}\label{fig:ds-kernel-kinds}
+2 & \textbf{Entity Exists:} a kernel call of the command creates an entry of a standing name.
+\tabularnewline\cline{1-2}
+8 & \textbf{Crosses Devices:} a rename of the command spans two storage devices.
+\tabularnewline\cline{1-2}
+10 & \textbf{Directory Holds Entries:} a kernel call removes a directory holding entries.
+\tabularnewline\cline{1-2}
+16 & \textbf{Filename Too Long:} a name segment exceeds the length limit of the volume.
+\tabularnewline\cline{1-2}
+18 & \textbf{Directory Named:} the kernel call takes a file and receives a directory.
+\tabularnewline\cline{1-2}
+21 & \textbf{Directory Required:} the kernel call takes a directory and receives a file.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the root holds zero entities of the requested name.
+A read of a free name meets this kind.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the kernel call requires a privilege beyond the process.
+\tabularnewline\cline{1-2}
+28 & \textbf{Quota Exceeded:} the command exceeds a quota of the volume of the root.
+\tabularnewline\cline{1-2}
+29 & \textbf{Write-Protected Volume:} the command writes to a volume serving reads alone.
+\tabularnewline\cline{1-2}
+32 & \textbf{Storage Full:} the storage device of the root holds zero free bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsubsection{Command Specific Error Kind Definition}\label{sec:ds-command-kinds}
+Statistics rows with a command specific error kind name an error of a particular command.
+Figure~\ref{fig:ds-command-kinds} defines these error kinds and the commands of each kind.
+
+\begin{spectable}{Outcome – Command Specific Error Kind Values}{|C{35.4bp}|D{280.28bp}|L{120bp}|}{\spechd{Value} & \spechd{Description} & \spechd{Commands}}\label{fig:ds-command-kinds}
+4 & \textbf{Pipe Closed:} a store thread closed.
+The answer of the command stayed with that thread.
+& Store commands.
+\tabularnewline\cline{1-3}
+12 & \textbf{File Too Large:} a node file exceeds the byte limit of the command.
+& Node File Read and Import.
+\tabularnewline\cline{1-3}
+15 & \textbf{Encoding Error:} a row file holds bytes outside the format of this section.
+A stored Parquet file meets the same condition.
+A directory entry name holds bytes outside the 8-bit Unicode Transformation Format.
+& Read, Metadata, Columns, Read Column, and List.
+\tabularnewline\cline{1-3}
+17 & \textbf{Parameter Range Error:} a name holds bytes outside the name format.
+The columns of a Publish Rows command hold two distinct row counts or zero rows.
+& Every command with a name, and Publish Rows.
+\tabularnewline\cline{1-3}
+26 & \textbf{Memory Limit:} the process of a store handle reached the thread limit of the node.
+& Store commands.
+\tabularnewline\cline{1-3}
+30 & \textbf{Resource Busy:} the row holds an object key distinct from the condition key.
+The lock of a table directory stayed busy across 20,000 lock requests.
+& Write, Delete, Rename, and Import.
+\tabularnewline\cline{1-3}
+35 & \textbf{Early End of File:} the read passed the end of a stored Parquet file or of a node file.
+& Columns, Read Column, and Import.
+\tabularnewline\cline{1-3}
+36 & \textbf{Platform Limit:} a stored Parquet file holds a layout outside Section~\ref{sec:ds-extents}.
+& Columns and Read Column.
+\tabularnewline\cline{1-3}
+38 & \textbf{Zero-Byte Write:} a write step moved a count of bytes below the length of the step.
+& Import, Export, and the Node File Write command.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Batch Turn}\label{sec:ds-turn}
+The batch turn marks the statistics batch receiving the statistics rows of a root.
+Each root holds two statistics batches: the active batch and the spare batch.
+The file store builds each batch with room for 256 rows.
+The file store records each statistics row into the active batch.
+The file store passes the active batch to publication upon each condition of Figure~\ref{fig:ds-turn-conditions}.
+
+\begin{spectable}{Statistics Batch – Publication Conditions}{|L{80bp}|D{366.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:ds-turn-conditions}
+Row Count & The active batch holds 256 rows.
+\tabularnewline\cline{1-2}
+Row Age & The first row of the active batch reaches an age of 1,000,000 microseconds.
+\tabularnewline\cline{1-2}
+Change Age & A mutating command ends at least 1,000,000 microseconds after the last publication.
+\tabularnewline\cline{1-2}
+Flush & A Flush command arrives with a row or more in the active batch.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Upon that passing, the spare batch takes the active role.
+After a successful publication, the file store clears the published batch.
+The file store then keeps that batch as the spare batch.
+This continues for each publication of the root.
+Each publication inverts the turn of both batches.
+Each batch moves from the active role to the spare role, or from the spare role to the active role.
+
+If the publication completes with an error, then the file store keeps the rows of the published batch.
+Those rows return to the front of the rows of the active batch.
+The next publication of the root carries those rows.
+
+\subsection{Batch Turn Example}\label{sec:ds-turn-example}
+Figure~\ref{fig:ds-turn-example} shows an example of the batch turn of a root.
+The file store records commands and publishes batches in that example.
+Both batches of the root exist at the start of the example.
+The figure shows batch 1 and batch 2 of the root side by side.
+
+\begin{spectable}{Batch Turn Example}{|C{35.4bp}|C{90bp}|C{90bp}|D{209.48bp}|}{\spechd{Step} & \spechd{Batch 1} & \spechd{Batch 2} & \spechd{Condition}}\label{fig:ds-turn-example}
+0 & Active, 0 rows & Spare, 0 rows & The file store holds zero rows.
+\tabularnewline\cline{1-4}
+1 & Active, 200 rows & Spare, 0 rows & The file store records 200 rows.
+\tabularnewline\cline{1-4}
+2 & Publication, 256 rows & Active, 0 rows & Row 256 fills batch 1, and batch 1 passes to publication.
+\tabularnewline\cline{1-4}
+3 & Spare, 0 rows & Active, 30 rows & The publication of batch 1 completes, and batch 2 holds 30 rows.
+\tabularnewline\cline{1-4}
+4 & Active, 0 rows & Publication, 31 rows & The first row of batch 2 reaches an age of 1,000,000 microseconds.
+\tabularnewline\cline{1-4}
+5 & Publication, 12 rows & Active, 0 rows & The publication of batch 2 completes, and a Flush command arrives.
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+At step 0, both batches hold zero rows, and batch 1 takes the active role.
+
+During step 1, the file store places each statistics row into the first batch.
+
+At step 2, row 256 fills batch 1.
+The file store passes batch 1 to publication, and batch 2 takes the active role.
+
+Step 3 completes the publication of the first batch.
+The file store clears batch 1 and keeps batch 1 as the spare batch.
+Batch 2 takes the rows of the commands ending during and after the publication.
+
+At step 4, the age of the first row of batch 2 reaches the age condition.
+The file store passes batch 2 to publication, and batch 1 takes the active role.
+
+During step 5, the publication of batch 2 completes, and a Flush command arrives.
+Batch 1 holds 12 rows upon that arrival.
+The file store passes batch 1 to publication, and batch 2 takes the active role.
+
+\section{Content Layouts for Objects and Column Extents}\label{sec:ds-layouts}
+This section describes the data structures that describe the layout of the contents.
+The caller reads these layouts, as the file store does.
+
+\subsection{Object Entry and Shard}\label{sec:ds-object}
+An object entry points to the contents of a file in the object area.
+Objects hold the contents over 4,096 bytes.
+Each object serves every row naming the same contents.
+Object entries hold a fixed size, and a read of an object takes the object key alone.
+
+Figure~\ref{fig:ds-object-layout} shows the layout of an object entry.
+That entry holds a Shard Index and the Low Key Bits.
+The entry holds the 256 bits of the object key, with the highest byte first.
+
+\def\dsobjectlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 22.10);
+  \fill[specshade] (70.56, 11.06) rectangle (149.64, 21.38);
+  \fill[specshade] (150.36, 11.06) rectangle (409.14, 21.38);
+  \draw[line width=0.72bp] (70.20, 10.70) -- (409.50, 10.70);
+  \draw[line width=0.72bp] (70.20, 21.74) -- (409.50, 21.74);
+  \draw[line width=0.72bp] (70.20, 0.00) -- (70.20, 21.74);
+  \draw[line width=0.72bp] (150.00, 0.00) -- (150.00, 21.74);
+  \draw[line width=0.72bp] (409.50, 0.00) -- (409.50, 21.74);
+  \begin{scope}[nodes={anchor=base west}]
+    \node at (73.00, 8.40) {255};
+    \node at (152.86, 8.40) {247};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base east}]
+    \node at (147.16, 8.40) {248};
+    \node at (406.70, 8.40) {0};
+  \end{scope}
+  \node at (110.10, 19.42) {Shard Index};
+  \node at (279.75, 19.42) {Low Key Bits};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Object Entry Layout\label{fig:ds-object-layout}}
+\dsobjectlayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-object-entry} describes the definition of an object entry.
+
+\begin{specbits}{Object Entry – Shard Index and Low Key Bits}[45bp]\label{fig:ds-object-entry}
+255:248 & \textbf{Shard Index:} this field selects the shard of the object.
+The shard directory takes the two lowercase hexadecimal digits of this field.
+\tabularnewline\cline{1-2}
+247:00 & \textbf{Low Key Bits:} this field holds bits 247:00 of the object key.
+The object file takes the 64 hexadecimal digits of the whole key as the name.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A shard holds the objects sharing a Shard Index, in a single directory of the object area.
+The object area holds up to 256 shards.
+Figure~\ref{fig:ds-shard-layout} shows the layout of a shard holding four objects.
+
+\def\dsshardlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 55.22);
+  \foreach \y in {10.70, 21.74, 32.78, 43.82, 54.86} \draw[line width=0.72bp] (70.20, \y) -- (409.50, \y);
+  \draw[line width=0.72bp] (70.20, 0.00) -- (70.20, 54.86);
+  \draw[line width=0.72bp] (150.00, 0.00) -- (150.00, 32.78);
+  \draw[line width=0.72bp] (150.00, 43.82) -- (150.00, 54.86);
+  \draw[line width=0.72bp] (409.50, 0.00) -- (409.50, 54.86);
+  \begin{scope}[nodes={anchor=base west}]
+    \node at (73.00, 8.40) {255};
+    \node at (152.86, 8.40) {247};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base east}]
+    \node at (147.16, 8.40) {248};
+    \node at (406.70, 8.40) {0};
+  \end{scope}
+  \node at (110.10, 19.42) {227};
+  \node at (279.75, 19.42) {Low Key Bits of Object 1};
+  \node at (110.10, 30.46) {227};
+  \node at (279.75, 30.46) {Low Key Bits of Object 2};
+  \node at (239.85, 41.50) {\ldots};
+  \node at (110.10, 52.54) {227};
+  \node at (279.75, 52.54) {Low Key Bits of Object 4};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Shard Layout for the Shard Index 227\label{fig:ds-shard-layout}}
+\dsshardlayout%
+\end{specdrawing}
+
+Each object of a shard holds the Shard Index of that shard in bits 255:248 of the key.
+The file store creates the shard directory upon the first staged object of that shard.
+A staged object of a known key stands in the shard directory of that key.
+A staged object of a streamed write stands in the top directory of the object area.
+For such an object, the file store computes the object key alongside the streamed write.
+Each published object keeps the same bytes for the life of the object.
+
+\subsection{Column Extent List}\label{sec:ds-extents}
+A Column Extent List describes the column chunks of a stored Parquet file.
+The Columns command answers a Column Extent List for each stored Parquet file.
+A stored Parquet file holds carried contents or object contents.
+The list contains a column extent for each leaf column, in the schema order of the file.
+
+The column chunk of each column extent stands within the bytes of the stored Parquet file.
+The file store reads the footer from the last 65,536 bytes of the file.
+For a smaller file, the file store reads the whole file.
+A larger footer takes a second read of the bytes of that footer.
+The Columns command completes with the Platform Limit kind for each condition of Figure~\ref{fig:ds-limit-conditions}.
+
+\begin{spectable}{Column Extent – Platform Limit Conditions}{|L{80bp}|D{366.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:ds-limit-conditions}
+Row Groups & Two row groups or more fill the file.
+\tabularnewline\cline{1-2}
+Nesting & The file holds a nested column.
+\tabularnewline\cline{1-2}
+Optional Column & An optional column stands in the file.
+\tabularnewline\cline{1-2}
+Compression & A column chunk names a compression value outside zero.
+\tabularnewline\cline{1-2}
+Dictionary & The file holds a dictionary page.
+\tabularnewline\cline{1-2}
+Encoding & A data page takes an encoding outside the plain encoding.
+\tabularnewline\cline{1-2}
+Physical Kind & A column takes a physical kind outside Figure~\ref{fig:ds-physical-kinds}.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-extent-list} defines the Column Extent List.
+
+\begin{spectable}{Column Extent List}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:ds-extent-list}
+0 & \textbf{Column Extent 0:} this field holds the column extent of the first leaf column.
+\tabularnewline\cline{1-2}
+1 & \textbf{Column Extent 1:} this field holds the column extent of the second leaf column.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+N & \textbf{Column Extent N:} this field holds the column extent of the last leaf column.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A Column Extent List contains a column extent or more.
+Figure~\ref{fig:ds-extent} defines the column extent format.
+
+\begin{spectable}{Column Extent Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ds-extent}
+0 & \textbf{Name:} this field specifies the name of the leaf column.
+The name comes from the schema of the file.
+\tabularnewline\cline{1-2}
+1 & \textbf{Physical Kind:} this field specifies the physical kind for the column.
+Figure~\ref{fig:ds-physical-kinds} defines each physical kind.
+\tabularnewline\cline{1-2}
+2 & \textbf{Scale:} this field specifies the decimal scale of the column.
+The scale comes from the scale field of the schema element.
+The decimal annotation of that element gives the scale as well.
+For each other column, this field holds zero.
+\tabularnewline\cline{1-2}
+3 & \textbf{Rows:} this field specifies the count of values of the column chunk.
+\tabularnewline\cline{1-2}
+4 & \textbf{Offset:} this field specifies the offset of the column chunk within the file.
+The offset comes from the data page offset of the column metadata.
+\tabularnewline\cline{1-2}
+5 & \textbf{Length:} this field specifies the count of bytes of the column chunk.
+The count comes from the total compressed size of the column metadata.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Physical Kind field of Figure~\ref{fig:ds-physical-kinds} specifies the physical kind for a column.
+Each value of that field equals the physical value of the Apache Parquet format for that kind.
+
+\begin{specvalues}{Column Extent – Physical Kind Values}[Descriptor][60bp]\label{fig:ds-physical-kinds}
+0 & Reserved
+\tabularnewline\cline{1-2}
+1 & \textbf{32-bit Integer:} each value spans 4 bytes.
+\tabularnewline\cline{1-2}
+2 & \textbf{64-bit Integer:} each value spans 8 bytes.
+\tabularnewline\cline{1-2}
+3 & Reserved
+\tabularnewline\cline{1-2}
+4 & \textbf{32-bit Floating Point:} each value spans 4 bytes.
+\tabularnewline\cline{1-2}
+5 & \textbf{64-bit Floating Point:} each value spans 8 bytes.
+\tabularnewline\cline{1-2}
+6 & \textbf{Byte Array:} each value holds a 32-bit length, then the bytes of the value.
+\tabularnewline\cline{1-2}
+7 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Read Column command reads the column chunk of a column extent with a single read.
+The command answers the span of the values of the chunk in the plain encoding.
+Numbers of a fixed width stand back to back.
+Each Byte Array value holds the length of the value, then the bytes.
+The command reads data pages of both page header kinds of the Apache Parquet format.
+For a chunk of two data pages or more, the command moves the values of each page behind the values before that page.
+
+\subsection{Column Extent List Example}\label{sec:ds-extent-example}
+Figure~\ref{fig:ds-extent-example} shows an example of a Column Extent List.
+In the example, a stored Parquet file holds 1,000 rows and two leaf columns.
+The first column holds 64-bit integers with a decimal scale of four.
+The second column holds Byte Array values.
+The letter M stands for the length of the page header of the first column chunk.
+The letter K stands for the length of the second column chunk.
+
+\begin{spectable}{Column Extent List Example}{|C{35.4bp}|C{40bp}|C{40bp}|C{50bp}|C{70bp}|C{70bp}|L{86.68bp}|}{\spechd{Entry} & \spechd{Kind} & \spechd{Scale} & \spechd{Rows} & \spechd{Offset} & \spechd{Length} & \spechd{Name}}\label{fig:ds-extent-example}
+0 & 2 & 4 & 1,000 & 4 & M + 8,000 & Price column.
+\tabularnewline\cline{1-7}
+1 & 6 & 0 & 1,000 & 8,004 + M & K & Comment column.
+\tabularnewline\cline{1-7}
+\end{spectable}
+
+The first column chunk starts at offset 4, directly after the Opening Mark.
+That chunk holds a page header of M bytes and 1,000 values of 8 bytes each.
+The second column chunk directly follows the first column chunk.
+A Read Column command for entry 1 reads K bytes from offset 8,004 + M with a single read.
+The answer of that command holds the span of the 1,000 Byte Array values of the chunk.
+The caller reads each value of that span as a 32-bit length, then the bytes of the value.
+A Read Column command for entry 0 reads M + 8,000 bytes, starting at offset 4 of the file.
+The answer of that command holds the span of the 1,000 integers of the chunk.
+The caller divides each integer by 10,000 to apply the decimal scale.
+
+\subsection{Carried Contents Region}\label{sec:ds-carried}
+The Carried Contents Region names the column of the carried contents of a row.
+A file of up to 4,096 bytes holds the contents of that file in that region.
+A read of such a file reads the row alone.
+Each write of such a file stages the row alone and spends a single flush.
+The Object Key column of such a row names the object key of the carried contents.
+The Size column of such a row equals the length of the carried contents.
+A Metadata command answers the same row form for carried contents and object contents.
+A Columns command on a carried Parquet file finds the column extents within the carried contents.
+The answer of that command then carries the bytes of the file with the column extents.
+A Read Column command reads the column chunk from those bytes.
+Each write of contents over 4,096 bytes moves the contents into an object.
+The row of that file then holds six columns.
+Each write of contents of up to 4,096 bytes moves the contents into the row.
+The rows of both forms carry the same first write instant across that change of form.
+
+\section{Setting Values}\label{sec:ds-settings}
+Each file store reads settings for the root and for the runtime.
+The file store kind reading each setting groups the settings.
+Each setting holds a default value and an active value.
+
+Figure~\ref{fig:ds-settings} defines the default value for each setting.
+The active value for a setting holds the value in use by the file store.
+A caller sets the active value of each setting as Figure~\ref{fig:ds-settings} describes.
+
+\begin{spectable}{Setting Values}{|L{80bp}|L{70bp}|D{285.68bp}|}{\spechd{Setting} & \spechd{File Store Kind} & \spechd{Default Value and Active Value}}\label{fig:ds-settings}
+Root Directory & Guest file store & The guest names the root upon the open.
+The active value stays for the life of the guest.
+\tabularnewline\cline{1-3}
+Request Root & Work file store & Each request of a work names the root of the command.
+The active value stays for the run of the work.
+\tabularnewline\cline{1-3}
+Attached Root & Store handle & The first attached root of a process sets the active value.
+That value stays for the life of the process.
+For a process attaching zero roots, the default value equals the Default Root.
+\tabularnewline\cline{1-3}
+Default Root & Store handle & The default value names a directory in the directory of the Cache Home setting.
+That directory takes the name of the file store, as the title of this specification spells that name.
+With zero Cache Home settings, the directory stands in the cache directory of the Home setting.
+The first Default Root of a process stays for the life of the process.
+\tabularnewline\cline{1-3}
+Cache Home & Store handle & The cache directory of the user, from the settings of the process.
+\tabularnewline\cline{1-3}
+Home & Store handle & The personal directory of the user, from the settings of the process.
+\tabularnewline\cline{1-3}
+eDMA Kind & Every kind & The runtime settings of each command name the eDMA kind.
+The default value names the first eDMA kind, the kernel ring.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Figure~\ref{fig:ds-settings-reset} gives the active value for each setting after a file store level reset.
+
+\begin{spectable}{Active Value after a File Store Level Reset}{|L{80bp}|D{366.48bp}|}{\spechd{File Store Kind} & \spechd{Active Value}}\label{fig:ds-settings-reset}
+Guest file store & The next guest names the root.
+\tabularnewline\cline{1-2}
+Work file store & Each request of the next run of the work names the request root.
+\tabularnewline\cline{1-2}
+Store handle & A process takes the Default Root from the settings of that process.
+The first attachment of the process sets the Attached Root.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The runtime settings of the next command name the eDMA kind for each file store kind.
+Two file stores or more on a single root coordinate through the locks of the table directories.
+Section~\ref{sec:fs-to-conditions} describes those locks.
+
+\section{Identifier Format and Layout}\label{sec:ds-identifiers}
+This section gives informative guidance for the identifiers of the rows and the staged files.
+
+\subsection{Object Key}\label{sec:ds-key}
+The Object Key column of the Common Row Format holds the object key.
+The 256-bit algorithm of Request for Comments 6234 computes the key from the bytes of the contents.
+The identifier holds a 256-bit number with the highest byte first.
+The text of the key holds 64 lowercase hexadecimal digits, two digits for each byte.
+
+Example:
+\begin{itemize}
+\item Object key of the contents of zero bytes.
+\end{itemize}
+
+Figure~\ref{fig:ds-key-head} shows the first three bytes of that key.
+
+\begin{spectable}{Object Key – Bytes 00 to 02}{|C{106.22bp}|C{106.22bp}|C{106.22bp}|C{106.22bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02}}\label{fig:ds-key-head}
+\textbf{Value} & 227 & 176 & 196
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+Figure~\ref{fig:ds-key-tail} shows the last three bytes of that key.
+
+\begin{spectable}{Object Key – Bytes 29 to 31}{|C{106.22bp}|C{106.22bp}|C{106.22bp}|C{106.22bp}|}{\spechd{Bytes} & \spechd{29} & \spechd{30} & \spechd{31}}\label{fig:ds-key-tail}
+\textbf{Value} & 82 & 184 & 85
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+The text of that key starts with the bytes 101, 51, 98, and 48 in that order.
+Those four bytes hold the digits of byte 00 and byte 01 of the key.
+
+\subsection{Shard Index}\label{sec:ds-shard}
+The object entry defines the Shard Index in bits 255:248 of the object key.
+The Shard Index equals byte 00 of the object key.
+The shard directory takes the first two digits of the text of the key as the name.
+
+Example:
+\begin{itemize}
+\item Object key of the contents of zero bytes, with byte 00 holding the value 227 in decimal form.
+\end{itemize}
+
+The shard directory of that key takes the name of the two bytes 101 and 51 in that order.
+The object file of that key stands in that shard directory.
+The object area thus holds that object under the shard with that Shard Index.
+
+\subsection{Bucket Name}\label{sec:ds-bucket}
+The row path defines the Bucket Name of each name segment.
+The value follows from bits 04:00 of the segment value of a name segment.
+The segment value holds a 32-bit number with the least significant byte first.
+The identifier takes a single symbol out of a set of 32 symbols.
+That set joins the ten decimal digits with the first 22 lowercase letters.
+
+Example:
+\begin{itemize}
+\item Name segment of the word orders, with the segment value 845,059,820 in decimal form.
+\end{itemize}
+
+Figure~\ref{fig:ds-bucket-example} shows the four bytes of that segment value.
+
+\begin{spectable}{Bucket Name – Segment Value}{|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|C{82.8bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03}}\label{fig:ds-bucket-example}
+\textbf{Value} & 236 & 150 & 94 & 50
+\tabularnewline\cline{1-5}
+\end{spectable}
+
+Bits 04:00 of that segment value hold the index 12 in decimal form.
+The index 12 selects the third letter of the alphabet as the Bucket Name.
+The row of a file named orders thus stands in the bucket directory of that letter.
+
+\subsection{Batch Token}\label{sec:ds-token}
+Each group commit and each publication of a statistics batch draws a batch token.
+The runtime draws the token from the random source of the node as 16 random bytes.
+The text of the token holds 32 lowercase hexadecimal digits, two digits for each byte.
+Each staged file of a group commit takes a name from the batch token of that group commit.
+Each statistics file takes the batch token of the publication in the name of the file.
+Two group commits on a root thus stage files under distinct names.
+
+\subsection{Staged Name}\label{sec:ds-staged}
+A staged file takes a staged name in the directory of the file before the publication.
+Figure~\ref{fig:ds-staged} shows the construction of a staged name of a group commit.
+A staged name starts with a dot, and a List command answers the names of published files alone.
+
+\begin{specbytes}{Staged Name Construction}[60bp]\label{fig:ds-staged}
+00 & \textbf{Dot:} contains the dot of the name.
+The byte 46 holds the dot.
+\tabularnewline\cline{1-2}
+32:01 & \textbf{Batch Token:} contains the 32 hexadecimal digits of the batch token.
+\tabularnewline\cline{1-2}
+33 & \textbf{Kind Byte:} contains the byte 111 for a staged object.
+The byte 114 marks a staged row.
+\tabularnewline\cline{1-2}
+N-5:34 & \textbf{Index:} contains the index of the file within the group commit in decimal digits.
+\tabularnewline\cline{1-2}
+N-1:N-4 & \textbf{Staged Suffix:} contains the staged suffix of the name.
+The bytes 46, 116, 109, and 112 form that suffix.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The letter N stands for the count of bytes of the staged name.
+A statistics batch stages the statistics file under a shorter staged name.
+That name holds the dot, the batch token, and the staged suffix alone.
+The rename of the publication gives each staged file the published name of that file.
+A staged object takes the object key as the published name.
+A staged row takes the name of the row file as the published name.
+A staged file of an interrupted command keeps the staged name.
+Every List command answers the published names alone.
+
+\section{List Data Structures}\label{sec:ds-lists}
+This section describes list data structures used in this specification.
+
+\subsection{Entry List}\label{sec:ds-entry-list}
+An Entry List, defined in Figure~\ref{fig:ds-entry-list}, holds the entries of a directory in byte order.
+The List command answers an Entry List for each directory.
+Each entry names a file or a child directory of the directory.
+The file store reads the 32 bucket directories of the directory side by side for the list.
+
+\begin{spectable}{Entry List Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:ds-entry-list}
+0 & \textbf{Entry 0:} this field contains the entry of the lowest name, if present.
+\tabularnewline\cline{1-2}
+1 & \textbf{Entry 1:} this field contains the entry of the second-lowest name, if present.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+N & \textbf{Entry N:} this field contains the entry of the largest name, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-entry} defines the format of each entry.
+
+\begin{spectable}{Directory Entry Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ds-entry}
+0 & \textbf{Name:} this field contains the name segment of the entry.
+\tabularnewline\cline{1-2}
+1 & \textbf{Directory:} this field holds true for a child directory and false for a file.
+\tabularnewline\cline{1-2}
+2 & \textbf{File:} this field holds true for a file and false for a child directory.
+\tabularnewline\cline{1-2}
+3 & \textbf{Symbolic Link:} this field holds false for each entry.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Name List}\label{sec:ds-name-list}
+A Name List, defined in Figure~\ref{fig:ds-name-list}, holds the names of a directory in byte order.
+The Names command answers a Name List for each directory.
+A Names command for a window answers a Name List for a window of the names.
+
+\begin{spectable}{Name List Format}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:ds-name-list}
+0 & \textbf{Name 0:} this field contains the lowest name in the list, if present.
+\tabularnewline\cline{1-2}
+1 & \textbf{Name 1:} this field contains the second-lowest name in the list, if present.
+\tabularnewline\cline{1-2}
+\ldots & \ldots
+\tabularnewline\cline{1-2}
+N & \textbf{Name N:} this field contains the largest name in the list, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A window names a start position and a count.
+The Name List of a window holds the names from the start position, up to the count.
+The answer of a window also holds the total count of the names of the directory.
+A caller reads a large directory window by window with that total count.
+Each Name List holds the names of files and of child directories alike.
+Each name of the list holds a single name segment.
+The list holds zero staged names.
+A Names command records a statistics row with the name of the List command.
+The Length column of that row holds the count of names of the directory.
+
+\section{Names of Files}\label{sec:ds-names}
+The commands of the file store identify the files and the directories of a root by name.
+The Name column of the row of each file holds the name of that file.
+A name stays with a file up to the rename or the deletion of that file.
+
+\subsection{Name Format}\label{sec:ds-name-format}
+The name of a file takes the properties of Figure~\ref{fig:ds-name-properties}.
+
+\begin{spectable}{File Name Properties}{|L{80bp}|D{366.48bp}|}{\spechd{Property} & \spechd{Description}}\label{fig:ds-name-properties}
+Encoding & Request for Comments 3629 defines the encoding of each byte.
+\tabularnewline\cline{1-2}
+Separator & The slash separates the segments of the name.
+\tabularnewline\cline{1-2}
+Name Length & A name holds up to 4,096 bytes.
+\tabularnewline\cline{1-2}
+Segment Length & Each name segment holds 1 to 240 bytes.
+\tabularnewline\cline{1-2}
+Segment Bytes & Every byte of a segment holds a value from 1 to 255 in decimal form.
+\tabularnewline\cline{1-2}
+Dot Segments & A segment differs from a single dot and from two dots.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The name of zero bytes names the top directory of the table.
+The directory commands take that name.
+A file command with the name of zero bytes completes with the Parameter Range Error kind.
+The name models/weights names the file weights in the directory models.
+The name lake/orders/part names a file in the directory lake/orders of the table.
+
+\subsection{Distinct Identifiers}\label{sec:ds-distinct}
+The identifiers of the file store include the following distinct identifiers:
+
+\begin{enumerate}
+\item Object keys, as Section~\ref{sec:ds-key} defines.
+\item Names of files, as Section~\ref{sec:ds-name-format} defines.
+\item Batch tokens, as Section~\ref{sec:ds-token} defines.
+\end{enumerate}
+
+An object key stays distinct for each distinct content across every root.
+Two rows with the same object key name the same contents.
+The name of a file stays distinct within a root.
+Two roots hold two distinct files under the same name.
+A batch token stays distinct within the staged files of a root.
+The random source of the node draws each token.
+The object key identifies contents, and the name identifies a file.
+A root together with a name identifies a file across the node.
+A root together with an object key identifies an object across the node.
+Two rows naming the same object key share a single object of the root.
+A collection of the root removes an object once zero rows name the key of that object.
+
+\section{Unicode Transformation Format String Processing}\label{sec:ds-strings}
+Callers and file stores process each string of the interface as a binary string.
+The store of a name and the match of two names give examples of such processing.
+That processing holds zero text processing specific to the Unicode standard or to a locale.
+A search for bytes outside the format forms an example of text processing.
+A Unicode normalization gives another example.
+
+Text processing of each string occurs upon the entry of the string into a caller.
+That processing also occurs upon the entry of the string into a file store.
+Points 1 and 3 in Figure~\ref{fig:ds-strings} mark those places.
+Each string crossing the file store interface keeps every byte of the string.
+Points 2 and 4 in Figure~\ref{fig:ds-strings} mark those places.
+
+At point 1, the caller processes the strings of the command line or of the user of the caller.
+The file store processes the strings of the file store settings upon entry, at point 3 of the figure.
+The caller keeps every byte of each string from the file store, at point 2 of the figure.
+At point 4, the file store keeps every byte of each string from the caller.
+The file store orders the names of a directory by the bytes of the names.
+
+\def\dsstrings{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt}]
+  \useasboundingbox (0, 0) rectangle (468, 240.00);
+  \draw[line width=0.72bp] (64.80, 12.66) rectangle (130.50, 39.66);
+  \draw[line width=0.72bp] (286.20, 10.86) rectangle (418.50, 38.76);
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (97.65, 31.30) {Caller};
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (352.35, 30.40) {File Store};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (99.00, 57.66) {String Entry};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (351.00, 57.66) {String Entry};
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (95.40, 62.00) -- (95.40, 228.66);
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (352.80, 62.00) -- (352.80, 228.66);
+  \draw[line width=0.72bp] (108.90, 71.16) rectangle (191.70, 134.16);
+  \draw[line width=0.72bp] (249.30, 71.16) rectangle (343.80, 135.06);
+  \draw[line width=0.72bp] (108.00, 149.46) rectangle (189.90, 209.76);
+  \draw[line width=0.72bp] (253.80, 149.46) rectangle (342.90, 212.46);
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (112.00, 83.00) {Text};
+    \node at (112.00, 99.00) {processed};
+    \node at (112.00, 115.00) {upon entry};
+    \node at (112.00, 131.00) {to Caller};
+    \node at (252.50, 83.00) {Text processed};
+    \node at (252.50, 99.00) {upon entry to};
+    \node at (252.50, 115.00) {the File Store};
+    \node at (111.00, 162.00) {Bytes kept};
+    \node at (111.00, 178.00) {upon receipt};
+    \node at (257.00, 162.00) {Bytes kept};
+    \node at (257.00, 178.00) {upon receipt};
+  \end{scope}
+  \foreach \x/\y/\n in {66.60/104.46/1, 66.60/180.96/2, 385.20/104.46/3, 385.20/180.96/4}{%
+    \draw[line width=0.5bp] (\x, \y) circle[radius=16bp];
+    \node[font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont] at (\x, \y) {\n};
+  }
+  \draw[line width=0.75bp, dash pattern=on 5bp off 3bp] (50.40, 144.06) -- (405.00, 144.06);
+  \draw[draw=specnavy, line width=1bp, {Triangle[length=12bp, width=12bp]}-{Triangle[length=12bp, width=12bp]}] (95.40, 228.66) -- (352.80, 228.66);
+  \node[fill=white, inner sep=1.5bp, font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (224.10, 228.66) {Commands};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode String Input Processing\label{fig:ds-strings}}
+\dsstrings%
+\end{specdrawing}
+
+The file store reads each entry name of a table directory as text of the 8-bit Unicode Transformation Format.
+An entry name with bytes outside the format completes the List command with the Encoding Error kind.

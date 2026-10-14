@@ -1,2 +1,2039 @@
-\chapter{Kubernetes Shim Operation Set}
-\label{ch:kubernetes-shim-operation-set}
+\chapter{Kubernetes Shim Operation Set}\label{ch:kubernetes-shim-operation-set}
+The Kubernetes Shim Operation Set defines the operations that a client submits to the shim.
+Section~\ref{sec:kso-requests} describes the shim operations common to all resources.
+The shim operations specific to an object part follow in Section~\ref{sec:kso-parts}.
+Section~\ref{sec:kso-control} describes the control plane operations of the shim.
+The resources of the shim follow in Section~\ref{sec:kso-registry}.
+Section~\ref{sec:kso-store} describes the object store, with the works of the image in Section~\ref{sec:kso-works}.
+
+Section~\ref{sec:kso-store} defines the store record with the fields common to all objects.
+That section also defines the sequence value common to every answer of the shim.
+This section defines the parameters and the answer of each shim operation.
+
+Each read operation of the shim proceeds with zero waits on the streams of other clients.
+For example, a watch with an open stream holds back zero Get operations.
+
+\newenvironment{ksoitems}{\itemize}{\enditemize}%
+\newenvironment{ksoletters}{\enumerate}{\endenumerate}%
+\newenvironment{ksosteps}{\steps}{\endsteps}%
+\newcommand{\ksonote}[1]{\textsuperscript{#1}}%
+The shim serves the Kubernetes interface from a file store on a machine.
+The shim keeps each object of the interface in that store and runs a control plane over the store.
+The scheduler of the shim places each pod by the free devices of each node and the placement of Polylogy.
+The shim touches zero hardware.
+The node daemon of each machine acts on the objects of the store through the control path of Polylogy.
+Section~\ref{ch:node-agent-operation-set} defines the node daemon.
+
+The shim follows the layering in Figure~\ref{fig:kso-layering}.
+Clients reach the shim through the request operations and through the operations on object parts.
+The control plane moves the store toward the declared content of each object.
+The object store holds each object with the sequence value of the last write operation on that object.
+The node daemon and the control path of Polylogy in Figure~\ref{fig:kso-layering} belong to each machine.
+The shim reads those layers through the objects of the store and changes zero settings of those layers.
+
+\def\ksodrawlayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Kubernetes Interface: Request and};
+      \node at (289.81,45.40) {Object Part Operations, Discovery,};
+      \node at (289.81,58.17) {Schema Documents, Status Objects};
+      \node at (289.81,93.74) {Scheduling, Admission, Grants,};
+      \node at (289.81,106.51) {Garbage Collection, Workloads};
+      \node at (289.81,154.85) {Control Plane Operations};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Object Store};
+      \node at (288.67,258.71) {Snapshot File and};
+      \node at (288.67,271.48) {Change File};
+      \node at (288.67,340.32) {Node Daemon};
+      \node at (288.67,353.09) {(e.g., Leases, Control Actions, Containers)};
+    \end{scope}
+    \node at (109.68,32.64) {Kubernetes Shim};
+    \node at (109.68,45.40) {(Interface};
+    \node at (109.68,58.17) {Model)};
+    \node at (109.68,121.10) {Shim Control};
+    \node at (109.68,133.87) {Plane};
+    \node at (109.68,209.56) {Shim Store};
+    \node at (109.68,305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10,69.74,179.01,233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54,288.66,297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Kubernetes Shim Layering\label{fig:kso-layering}}
+\ksodrawlayering%
+\end{specdrawing}
+
+Figure~\ref{fig:kso-operations} defines all shim operations.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Kubernetes Shim Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\ksonote{1} & \spechd{Data Transfer}\ksonote{2} & \spechd{Inputs}\ksonote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\ksonote{4}}
+\multicolumn{6}{|c|}{\textbf{Request Operations}\label{fig:kso-operations}}\tabularnewline\cline{1-6}
+
+Route & 10b & 2 & Discovery Document & Discovery: answers the groups, the releases, and the resources of the shim. &\ref{sec:kso-discovery}\tabularnewline\cline{1-6}
+
+Route & 10b & 2 & Schema Document & Schema: answers the schema documents of each group release. &\ref{sec:kso-schema}\tabularnewline\cline{1-6}
+
+Route & 11b & 1 & Query Object & Access Query: answers each access query of a client. &\ref{sec:kso-query}\tabularnewline\cline{1-6}
+
+Route & 10b & 3 & Object & Get: answers a single object of a resource. &\ref{sec:kso-get}\tabularnewline\cline{1-6}
+
+Route & 10b & 6 & Objects & List: answers the objects of a resource that the selectors pick. &\ref{sec:kso-list}\tabularnewline\cline{1-6}
+
+Route & 10b & 7 & Change Stream & Watch: streams each change of a resource from a sequence value on. &\ref{sec:kso-watch}\tabularnewline\cline{1-6}
+
+Route & 11b & 3 & Object & Create: stores an object under a name of the resource. &\ref{sec:kso-create}\tabularnewline\cline{1-6}
+
+Route & 11b & 4 & Object & Replace: replaces an object at the sequence value of the object. &\ref{sec:kso-replace}\tabularnewline\cline{1-6}
+
+Route & 11b & 5 & Object & Patch: applies a patch of a single patch form to an object. &\ref{sec:kso-patch}\tabularnewline\cline{1-6}
+
+Route & 11b & 4 & Object & Delete: deletes an object by the deletion rules of the shim. &\ref{sec:kso-delete}\tabularnewline\cline{1-6}
+
+Route & 11b & 5 & Objects & Delete Collection: deletes the objects that the selectors pick. &\ref{sec:kso-delete-collection}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Object Part Operations}}\tabularnewline\cline{1-6}
+
+Route & 11b & 4 & Object & Status: reads or replaces the status part of an object. &\ref{sec:kso-status-part}\tabularnewline\cline{1-6}
+
+Route & 11b & 4 & Scale Object & Scale: reads or writes the replica count of a workload. &\ref{sec:kso-scale}\tabularnewline\cline{1-6}
+
+Route & 01b & 3 & Status Object & Binding: binds a pending pod to a node. &\ref{sec:kso-binding}\tabularnewline\cline{1-6}
+
+Route & 01b & 3 & Status Object & Eviction: deletes a pod by the deletion rules of the shim. &\ref{sec:kso-eviction}\tabularnewline\cline{1-6}
+
+Route & 11b & 2 & Object & Finalization: replaces the finalization entries of a namespace. &\ref{sec:kso-finalization}\tabularnewline\cline{1-6}
+
+Route & 10b & 5 & Output Stream & Log: streams the output of a container of a pod. &\ref{sec:kso-log}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Control Plane Operations}}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Problems & Reconcile: runs every controller until a pass writes zero objects. &\ref{sec:kso-reconcile}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Content Removal: deletes the content of each deleting namespace. &\ref{sec:kso-namespaces}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Garbage Collection: deletes the dependents of each deleted owner. &\ref{sec:kso-gc}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Node Life Cycle: marks each node with a lost heartbeat and evicts the pods of that node. &\ref{sec:kso-nodes}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Workload: creates and deletes the pods of each workload. &\ref{sec:kso-workloads}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Volume Binding: binds each pending volume request to a volume. &\ref{sec:kso-volumes}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Endpoint: lists the pods of each service. &\ref{sec:kso-endpoints}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Scheduling: binds each pending pod to a node, with the grant of each accelerator class. &\ref{sec:kso-scheduling}\tabularnewline\cline{1-6}
+
+Route and Work & 00b & 0 & Zero Parts & Admission: grants the accelerator classes of each pod bound at creation. &\ref{sec:kso-admission}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Placement Record & Place: the placement of a demand over the graph of a node. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Lease Report & Lease: a lease on the devices of a device lease object. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Work & 11b & 1 & Heartbeat Lines & Node Daemon: the pods of a node with the device leases of those pods. &\ref{ch:node-agent-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the route, the work, or the two forms.
+The route names the route of the gateway serving the shim.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the client to the shim.
+10b names a transfer from the shim to the client, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item Section~\ref{sec:kso-requests} holds the request operations.
+Section~\ref{sec:kso-parts} holds the object part operations, with the control plane in Section~\ref{sec:kso-control}.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+Figure~\ref{fig:kso-groups} shows the three groups of shim operations.
+Request operations read and write the objects of a resource.
+Object part operations read and write a single part of an object.
+Control plane operations move the store toward the declared content of each object.
+
+\def\ksodrawgroups{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Shim Operation};
+    \node at (81.90,86.05) {Request Operations};
+    \node at (221.80,86.05) {Object Part Operations};
+    \node at (371.20,86.05) {Control Plane Operations};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Shim Operation Groups\label{fig:kso-groups}}
+\ksodrawgroups%
+\end{specdrawing}
+
+A request operation writes an object into the store or reads the objects of the store.
+An object part operation writes a single part of an object or streams the output of a pod.
+A control plane operation writes the objects that the declared content of other objects names.
+
+\section{Request Operations}\label{sec:kso-requests}
+This section describes the shim operations common to all resources.
+
+The shim serves each request over the route of the gateway of the machine.
+The route takes the paths of the interface groups and the schema paths.
+The route also takes the release path and the three health paths.
+Section~\ref{sec:kso-works} describes that route.
+
+Each request names a method, a path, a query, the accepted formats, and a body.
+The path of a resource request names the fields of Figure~\ref{fig:kso-path}.
+A request for the core group names zero groups in the path.
+The method of the request names the operation on the resource of the path.
+
+\begin{spectable}{Request \textendash{} Path Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:kso-path}
+
+1 & \textbf{Group:} this field specifies the group of the resource.
+The core group takes zero text in this field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Group Release:} this field specifies the release of the group that the request reads.
+The shim presents each object in the group release of the request.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Scope:} this field specifies the namespace of the object, for a resource in a namespace.
+A resource of the cluster scope takes zero text in this field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Resource:} this field specifies the plural name of the resource.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Name:} this field specifies the name of the object, for an operation on a single object.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Object Part:} this field specifies a part of the object.
+Section~\ref{sec:kso-parts} defines the object parts.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Read operations take the shared lock of the store.
+Write operations take the exclusive lock of the store.
+A write operation then runs the Reconcile operation under that lock, ahead of the commit of the store.
+A write operation with the Discard flag set releases the lock and keeps the store as the store stands.
+The Watch operation and the Log operation stream the answer after the release of the store lock.
+Section~\ref{sec:kso-store} defines the store lock.
+
+A request body takes the JavaScript Object Notation.
+The binary message format of the Kubernetes interface serves as a second body format.
+The typed clients of the cluster tool write that binary format.
+Each answer takes the JavaScript Object Notation, in the representation of the request.
+Figure~\ref{fig:kso-representations} defines the representations.
+
+\begin{spectable}{Request \textendash{} Representations}{|L{110bp}|D{336.48bp}|}{\spechd{Representation} & \spechd{Description}}\label{fig:kso-representations}
+
+Object & The object in the group release of the request.
+A list holds each object in the same form.
+\tabularnewline\cline{1-2}
+
+Table & The objects as the rows of a table, with the columns that the cluster tool prints.
+A resource from a resource definition takes the printer columns of that definition.
+\tabularnewline\cline{1-2}
+
+Partial Metadata & The metadata of each object alone.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The accepted formats of a request name the representation.
+A table request names the part of each object that each row carries.
+That part holds the object, the metadata of the object, or zero parts.
+
+A request that ends in an error answers a status object.
+Figure~\ref{fig:kso-status-object} defines the fields of the status object.
+Figure~\ref{fig:kso-status} defines the status values common to all shim operations.
+
+\begin{spectable}{Status Object \textendash{} Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:kso-status-object}
+
+1 & \textbf{Code:} this field specifies the status value of the answer, as Figure~\ref{fig:kso-status} defines.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Reason:} this field specifies the reason name of the status value.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Message:} this field specifies the cause of the error in text.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Details:} this field specifies the name, the group, and the plural name of the resource of the error.
+A status object with zero objects holds zero text in this field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Shim Operations \textendash{} Common Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-status}
+
+400 & \textbf{Request Error:} the body, the query, or a selector of the request holds text outside the defined format.
+\tabularnewline\cline{1-2}
+
+404 & \textbf{Object Outside the Store:} the store holds zero objects under the key of the request.
+A path that names zero resources of the registry receives this status as well.
+\tabularnewline\cline{1-2}
+
+405 & \textbf{Method Outside the Resource:} the method of the request names zero operations of the resource.
+\tabularnewline\cline{1-2}
+
+409 & \textbf{Sequence Conflict:} the sequence value of the request differs from the sequence value of the object.
+\tabularnewline\cline{1-2}
+
+422 & \textbf{Field Error:} a field of the object holds a value outside the defined set of that field.
+\tabularnewline\cline{1-2}
+
+500 & \textbf{Internal Error:} the file store of the machine answers an error to the shim.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The status object carries the status value as the code of the answer.
+Each operation section names the operation specific status values of that operation.
+
+\subsection{Discovery operation}\label{sec:kso-discovery}
+The Discovery operation answers the groups, the releases, and the resources that the shim serves.
+A client reads these documents ahead of every other operation.
+The cluster tool reads the aggregated document first.
+
+The Discovery operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-discovery-par} defines the parameters.
+
+\begin{spectable}{Discovery \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-discovery-par}
+
+1 & \textbf{Discovery Path:} this parameter specifies the document that the client reads.
+\begin{specsubvalues}[Definition][70bp]
+Root & The list of the paths that the shim serves.
+\tabularnewline\cline{1-2}
+Release & The release of the shim, from the Server Release setting.
+\tabularnewline\cline{1-2}
+Core Group & The releases of the core group.
+\tabularnewline\cline{1-2}
+Group List & Each named group, with the releases of each group.
+\tabularnewline\cline{1-2}
+Group & The releases of a single group.
+\tabularnewline\cline{1-2}
+Resource List & The resources of a single group release.
+\tabularnewline\cline{1-2}
+Health & A single line of text on each health path.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Aggregated Form:} this parameter specifies the aggregated form of the core group and of the group list.
+The accepted formats of the request carry this parameter.
+An aggregated document holds every resource of every group release.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The shim lists the groups in the cluster tool order, with the core group first.
+The groups of the shim follow the core group, as Figure~\ref{fig:kso-groups-served} lists them.
+The releases of each group take the stability order.
+A general release comes first, and the preview releases follow.
+For two releases of a single stage, the release with the higher sequence on the name comes first.
+
+Upon completion of the Discovery operation, the shim posts an answer to the client.
+The answer holds the document of the discovery path.
+The resource list names the verbs, the short names, and the categories of each resource.
+Each part of a resource joins the list as a resource, with the part name after the plural name.
+A group outside the registry ends the operation with the Object Outside the Store status.
+A group release with zero resources ends the operation with the same status.
+The Discovery operation carries zero operation specific status values.
+
+\subsection{Schema operation}\label{sec:kso-schema}
+The Schema operation answers the schema documents of the interface description of the shim.
+The cluster tool reads these documents for the field rules of each patch.
+The shim serves the interface description in two document forms.
+The combined document covers every resource of the shim.
+Each group document covers a single group release.
+
+The Schema operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-schema-par} defines the parameters.
+
+\begin{spectable}{Schema \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-schema-par}
+
+1 & \textbf{Schema Path:} this parameter specifies the document that the client reads.
+\begin{specsubvalues}[Definition][70bp]
+Combined Document & A single document for every resource of the shim.
+\tabularnewline\cline{1-2}
+Group List & The list of the group documents, with a path for each group release.
+\tabularnewline\cline{1-2}
+Group Document & A single document for a single group release.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Format:} this parameter specifies the accepted formats of the request.
+The combined document takes the JavaScript Object Notation.
+The binary message format serves that document as well.
+A request for the binary message format receives the header of that format alone.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Schema operation, the shim posts an answer to the client.
+The answer holds the document of the schema path.
+Each patch operation of a document lists the field rule parameter that the cluster tool reads.
+Figure~\ref{fig:kso-schema-status} defines the operation specific status values of the Schema operation.
+
+\begin{spectable}{Schema \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-schema-status}
+
+406 & \textbf{Representation Outside the Set:} the accepted formats name zero formats of the combined document.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A group release with zero resources ends the operation with the Object Outside the Store status.
+The group list names each group release of the registry, with the resource definitions of the store.
+
+\subsection{Access Query operation}\label{sec:kso-query}
+The Access Query operation answers each access query that a client writes.
+The shim serves every client, and each access query receives the answer true.
+A rules query receives every verb on every resource.
+That query also receives every verb on every path outside the resources.
+The cluster tool writes such queries ahead of the commands that the cluster tool runs.
+
+The Access Query operation takes the Query parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-query-par} defines the parameter.
+
+\begin{spectable}{Access Query \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-query-par}
+
+1 & \textbf{Query:} this parameter specifies the query object of the client.
+The query names a single verb on a single resource.
+A rules query names the rules list of the client.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Access Query operation, the shim posts an answer to the client.
+The answer holds the query object with the status part of the shim.
+Figure~\ref{fig:kso-query-answer} defines the status part of the answer.
+
+\begin{spectable}{Access Query Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:kso-query-answer}
+
+1 & \textbf{Access:} this part holds the value true for a query on a single verb.
+The reason of the part names the shim as the server of every client.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Resource Rules:} this part names every verb, every group, and every resource for a rules query.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Path Rules:} this part names every verb on every path outside the resources for a rules query.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The store keeps zero query objects.
+The Access Query operation carries zero operation specific status values.
+
+\subsection{Get operation}\label{sec:kso-get}
+The Get operation answers a single object of a resource, in the representation of the request.
+The operation reads the store under the shared lock.
+The answer carries the sequence value of the last write operation on the object.
+
+The Get operation takes three parameters: the resource path, the name, and the representation.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-get-par} defines the parameters.
+
+\begin{spectable}{Get \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-get-par}
+
+1 & \textbf{Resource Path:} this parameter specifies the group, the group release, the scope, and the resource.
+Figure~\ref{fig:kso-path} defines these fields.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the object.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Representation:} this parameter specifies the form of the answer.
+Figure~\ref{fig:kso-representations} defines each representation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The shim presents the object in the group release of the request.
+The answer takes the group release of the resource path.
+A table answer holds a single row with the columns of the resource.
+
+Upon completion of the Get operation, the shim posts an answer to the client.
+The answer holds the object in the representation of the request.
+An object outside the store ends the operation with the Object Outside the Store status.
+The Get operation carries zero operation specific status values.
+
+\subsection{List operation}\label{sec:kso-list}
+The List operation answers the objects of a resource that the selectors pick.
+The objects take the store key order.
+The answer carries the sequence value of the store as the sequence value of the list.
+A client starts the Watch operation from that sequence value.
+
+The List operation takes six parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-list-par} defines the parameters.
+
+\begin{spectable}{List \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-list-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+A path with zero scopes lists the objects of every namespace.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Label Selector:} this parameter specifies the label terms of the picked objects.
+Section~\ref{sec:kso-selectors} defines the terms.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Field Selector:} this parameter specifies the field terms of the picked objects.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Limit:} this parameter specifies the largest count of objects in the answer.
+A request with zero text for this parameter takes every picked object.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Continuation Token:} this parameter specifies the token of the answer ahead of this request.
+The token names the store key of the first object of the next page.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Representation:} the representation of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Selector requirements}\label{sec:kso-selectors}
+A selector joins the terms of the selector by conjunction.
+A selector with zero terms picks every object.
+Each label term names a key and a match.
+Figure~\ref{fig:kso-label-matches} defines each match.
+
+\begin{spectable}{Label Selector \textendash{} Matches}{|L{110bp}|D{336.48bp}|}{\spechd{Match} & \spechd{Description}}\label{fig:kso-label-matches}
+
+Equal & The label value of the key equals the named value.
+\tabularnewline\cline{1-2}
+
+Differ & The label value of the key differs from the named value.
+An object with zero labels of that key meets this match.
+\tabularnewline\cline{1-2}
+
+In & The label value of the key equals a member of the named set.
+\tabularnewline\cline{1-2}
+
+Outside & The label value of the key equals zero members of the named set.
+\tabularnewline\cline{1-2}
+
+Present & The object carries a label of the key.
+\tabularnewline\cline{1-2}
+
+Clear & The object carries zero labels of the key.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each field term holds a dotted field path with a match of Figure~\ref{fig:kso-label-matches}.
+That match takes the Equal value of that figure, or the Differ value.
+Field terms read the metadata name, the metadata namespace, and every dotted field of the object.
+The workload controllers read the set terms of each label selector object by the same rules.
+A node selector term of an affinity reads the labels of a node by the same rules, with the fields of that node.
+
+\subsubsection{Operation Completion}\label{sec:kso-list-completion}
+Upon completion of the List operation, the shim posts an answer to the client.
+Figure~\ref{fig:kso-list-answer} defines the parts of the answer.
+
+\begin{spectable}{List Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:kso-list-answer}
+
+1 & \textbf{List Kind:} this part names the list kind for the resource, or the list kind for the partial metadata.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Sequence Value:} this part holds the sequence value of the store.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Continuation Token:} this part holds the token of the next page, if present.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Remaining Count:} this part holds the count of picked objects beyond the limit, if present.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Items:} this part lists the picked objects of the page in the representation of the request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The shim fills each page in store key order, up to the limit.
+If objects stand beyond the limit, then the answer carries a continuation token.
+That token encodes the store key of the first object beyond the limit.
+The next request starts at the store key of the token.
+A table request receives a table with the same sequence value and the same continuation token.
+A selector or a token outside the defined format ends the operation with the Request Error status.
+The List operation carries zero operation specific status values.
+
+\subsection{Watch operation}\label{sec:kso-watch}
+The Watch operation streams each change of a resource from a sequence value on.
+Each change travels as a single frame of the stream.
+The stream reads the change file of the store outside the store lock.
+Each frame carries the change kind with the object in the form that the change gives the object.
+
+The Watch operation takes seven parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-watch-par} defines the parameters.
+
+\begin{spectable}{Watch \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-watch-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Label Selector:} the label selector of Figure~\ref{fig:kso-list-par}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Field Selector:} the field selector of Figure~\ref{fig:kso-list-par}.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Start Sequence:} this parameter specifies the sequence value that the stream starts after.
+For zero text or the value 0, the stream starts with every picked object as an Added frame.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Initial Events:} if this flag holds true, then the stream starts with every picked object.
+A bookmark frame with the initial events end mark follows those frames.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Bookmarks:} if this flag holds true, then the stream sends bookmark frames as keep-alive frames.
+If this flag holds false, then the stream sends a single line feed as the keep-alive frame.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Span:} this parameter specifies the span of the stream in seconds.
+A request with zero text for this parameter takes the Watch Span setting.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Frame requirements}\label{sec:kso-frames}
+Each frame holds a single object of the JavaScript Object Notation on a single line.
+Figure~\ref{fig:kso-frames-fig} defines the frame kinds.
+
+\begin{spectable}{Watch \textendash{} Frame Kinds}{|L{110bp}|D{336.48bp}|}{\spechd{Frame Kind} & \spechd{Description}}\label{fig:kso-frames-fig}
+
+Added & A write operation created the object of the frame.
+The initial objects of a stream also travel as Added frames.
+\tabularnewline\cline{1-2}
+
+Modified & A write operation changed the object of the frame.
+\tabularnewline\cline{1-2}
+
+Deleted & The object of the frame left the store.
+The frame carries the last form of the object.
+\tabularnewline\cline{1-2}
+
+Bookmark & The frame carries the kind and the sequence value of the stream, with zero object fields.
+The bookmark after the initial objects carries the initial events end mark.
+\tabularnewline\cline{1-2}
+
+Error & The frame carries a status object.
+The stream ends after this frame.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A frame of a table request carries the object as a table with a single row.
+A frame of a partial metadata request carries the metadata of the object alone.
+The stream decoder of a client reads each line feed of the stream as a frame separator.
+Each keep-alive frame thus holds the decoder at the next frame.
+Each keep-alive frame on a closed connection ends the stream of that connection.
+
+\subsubsection{Stream requirements}\label{sec:kso-stream}
+This section describes the procedure of a watch stream.
+The shim takes the following steps:
+
+\begin{ksosteps}
+\item If the request asks for initial objects, then the shim sends each picked object as an Added frame.
+\item If the Initial Events flag holds true, then the shim sends the bookmark with the initial events end mark.
+\item The shim reads the change file beyond the byte offset of the stream at each Watch Poll interval.
+\item A record after the start sequence turns into a frame if the key of the record sits under the resource path.
+\item The shim sends the frames of the records with objects that meet the selectors.
+\item A Keep-Alive Interval with zero frames ends with a keep-alive frame.
+\item At the end of the span, the shim ends the stream.
+\end{ksosteps}
+
+At the end of this procedure, the client lists the resource or watches from the last sequence value.
+
+Figure~\ref{fig:kso-watch-flow} shows a ladder diagram of a watch with initial events.
+The client sends a single request, and the shim answers each frame of the stream.
+
+\def\ksodrawwatch{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {INITIAL EVENTS SENT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (315.80,68.47) -- (129.59,73.55);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (315.58,149.62) -- (129.38,154.70);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (315.58,217.42) -- (129.38,222.50);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Watch Request};
+    \node at (222.47,35.85) {Added Frame};
+    \node at (222.47,64.72) {Added Frame};
+    \node at (222.47,85.10) {Bookmark Frame};
+    \node at (222.47,145.86) {Modified Frame};
+    \node at (222.47,165.44) {Deleted Frame};
+    \node at (222.47,213.66) {Keep-Alive Frame};
+    \node at (222.47,233.96) {Modified Frame};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (42.42,90.96) {Initial events end at};
+    \node at (45.89,102.97) {the store sequence};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (92.18,270.61) {CLIENT};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {SHIM};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Frame of the Span};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Watch Flow\label{fig:kso-watch-flow}}
+\ksodrawwatch%
+\end{specdrawing}
+
+The band of the figure marks the end of the initial objects of the stream.
+Every frame after that band follows a write operation on the store.
+The brace on the right covers the frames of the span.
+A Keep-Alive Interval with zero changes sends the keep-alive frame of the figure.
+The dots of the figure stand for every other frame of the span.
+
+\subsubsection{Operation Completion}\label{sec:kso-watch-completion}
+Upon completion of the Watch operation, the shim ends the stream of the client.
+The stream ends at the end of the span or after an Error frame.
+Figure~\ref{fig:kso-watch-status} defines the operation specific status values of the Watch operation.
+
+\begin{spectable}{Watch \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-watch-status}
+
+410 & \textbf{Sequence Ahead of the Kept Records:} the start sequence sits ahead of the first kept change record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The stream keeps the byte offset of the change file, with the base record of that file.
+A compaction writes a change file with another base record, as Section~\ref{sec:kso-compaction} describes.
+The stream then reads that change file from the start and sends the records beyond the last sent sequence value.
+A start sequence ahead of the first kept record receives a single Error frame with the 410 status.
+The client then lists the resource and watches from the sequence value of the list.
+A start sequence with text outside the decimal form ends the operation with the Request Error status.
+
+\subsection{Create operation}\label{sec:kso-create}
+The Create operation stores an object under a name of the resource.
+The shim sets the metadata of the object ahead of the store write, with the defaults of the object kind.
+The store write takes the next sequence value of the store.
+
+The Create operation takes three parameters: the resource path, the object, and the discard flag.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-create-par} defines the parameters.
+
+\begin{spectable}{Create \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-create-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Object:} this parameter specifies the object that the client stores.
+The object kind equals the resource kind in the path, or the object names zero kinds.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Discard:} if this flag holds true, then the shim runs the write operation and discards the store changes.
+The answer then holds the object as the write operation formed that object.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Creation requirements}\label{sec:kso-create-reqs}
+The namespace of the object meets the following requirements:
+
+\begin{ksoletters}
+\item A path namespace and an object namespace with text hold the same text.
+\item A path with zero scopes takes the namespace of the object.
+\item A request with zero namespaces in both places takes the default namespace.
+\item The namespace stands in the store with zero deletion stamps.
+\end{ksoletters}
+
+An object with zero names takes a name from the name prefix field of the metadata.
+The shim joins that prefix with five random letters and digits.
+The shim draws a name until the name stands free in the store.
+A name holds lowercase letters and digits, up to 253 symbols.
+The dash, the dot, and the colon serve as separators of a name.
+
+The shim fills the following fields into each created object:
+
+\begin{ksoitems}
+\item The identifier and the creation stamp of the object.
+\item The generation 1 for an object kind with declared content.
+\item The object kind and the group release of the resource.
+\item The defaults of the object kind, as Figure~\ref{fig:kso-defaults} defines.
+\end{ksoitems}
+
+\begin{spectable}{Create \textendash{} Defaults of Each Kind}{|L{110bp}|D{336.48bp}|}{\spechd{Object Kind} & \spechd{Defaults}}\label{fig:kso-defaults}
+
+Pod & The defaults of the pod template, the pending stage, and the service class of the pod.
+A pod with a node name at creation takes the scheduled condition.
+The pod takes the default service account and the priority 0.
+\tabularnewline\cline{1-2}
+
+Secret & The opaque secret kind, with the string data folded into the data field.
+\tabularnewline\cline{1-2}
+
+Service & A cluster address from the Service Address Range setting, with the cluster address kind.
+Each node port of the service takes the lowest free port of the Node Port Range setting.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each created namespace takes the metadata name label and the active stage.
+The namespace also takes the Kubernetes finalization entry.
+That entry holds the namespace in the store until the content of the namespace leaves.
+
+\subsubsection{Operation Completion}\label{sec:kso-create-completion}
+Upon completion of the Create operation, the shim posts an answer to the client.
+The answer holds the stored object, with the sequence value of the store write.
+The identifier, the creation stamp, and the generation of the answer come from the shim.
+A created pod carries the pending stage, and the Scheduling operation of the same request binds that pod.
+The answer of such a pod shows the node of the pod after that binding.
+Figure~\ref{fig:kso-create-status} defines the operation specific status values of the Create operation.
+
+\begin{spectable}{Create \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-create-status}
+
+400 & \textbf{Kind Conflict:} the object kind differs from the resource kind in the path.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Location Conflict:} the namespace of the object differs from the namespace of the resource path.
+\tabularnewline\cline{1-2}
+
+403 & \textbf{Deletion Stamp Present:} the namespace of the object holds a deletion stamp.
+\tabularnewline\cline{1-2}
+
+409 & \textbf{Name in Use:} the store holds an object under the key of the created object.
+\tabularnewline\cline{1-2}
+
+422 & \textbf{Name Error:} the object names zero names and zero name prefixes.
+A name with a symbol outside the name form receives this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A namespace outside the store ends the operation with the Object Outside the Store status.
+A body outside the JavaScript Object Notation ends the operation with the Request Error status.
+
+\subsection{Replace operation}\label{sec:kso-replace}
+The Replace operation replaces a stored object with the request object.
+The operation keeps the server fields of the stored object.
+The store write takes the next sequence value of the store.
+A client reads the object through the Get operation and edits the declared content of the object.
+The client then replaces the object with the edited object.
+The sequence value of the read object detects a write operation of another client after the read.
+
+The Replace operation takes four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-replace-par} defines the parameters.
+
+\begin{spectable}{Replace \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-replace-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the stored object.
+The name of the object of the request equals this name, or that object names zero names.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Object:} this parameter specifies the object that replaces the stored object.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Discard:} the discard flag of Figure~\ref{fig:kso-create-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Replacement requirements}\label{sec:kso-replacement}
+The shim serves the optimistic concurrency rule through the sequence value of each object.
+If the object of the request names a sequence value, then that value matches the stored object.
+A differing sequence value ends the operation with the Sequence Conflict status.
+An object with zero sequence values replaces the stored object with zero waits.
+
+The shim forms the stored object in the following steps:
+
+\begin{ksosteps}
+\item The identifier, the creation stamp, and the generation keep the stored values.
+\item The deletion stamp keeps the stored value, with the deletion grace seconds.
+\item A resource with a status part keeps the stored status part.
+\item The object takes the object kind, the group release, the name, and the namespace of the stored object.
+\item A secret folds the string data into the data field.
+\item A change of the declared content increments the generation.
+\end{ksosteps}
+
+The shim then writes the formed object.
+A deleting object with zero finalization entries leaves the store with the replacement.
+A pod on a node with a deletion grace span over zero seconds stays for the node daemon.
+The answer then holds the last form of the object.
+
+\subsubsection{Operation Completion}\label{sec:kso-replace-completion}
+Upon completion of the Replace operation, the shim posts an answer to the client.
+The answer holds the stored object, with the sequence value of the store write.
+Figure~\ref{fig:kso-replace-answer} defines the parts of the answer.
+
+\begin{spectable}{Replace Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:kso-replace-answer}
+
+1 & \textbf{Object:} this part holds the stored object in the group release of the request.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Sequence Value:} this part holds the sequence value of the store write.
+A store write that changes zero fields keeps the stored sequence value.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Generation:} this part holds the generation of the stored object.
+A change of the declared content increments the generation by 1.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A client reads the sequence value of the answer for the next Replace operation on the object.
+For a resource with a status part, the answer holds the stored status part.
+Figure~\ref{fig:kso-replace-status} defines the operation specific status values of the Replace operation.
+
+\begin{spectable}{Replace \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-replace-status}
+
+400 & \textbf{Name Conflict:} the name of the object differs from the name of the request path.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Patch operation}\label{sec:kso-patch}
+The Patch operation applies a patch of a single patch form to an object.
+The patched object then takes the replacement steps of the Replace operation.
+The store write takes the next sequence value of the store.
+
+The Patch operation takes five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-patch-par} defines the parameters.
+
+\begin{spectable}{Patch \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-patch-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the stored object.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Patch Form:} this parameter specifies the patch form, as Figure~\ref{fig:kso-patch-forms} defines.
+The body format of the request carries this parameter.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Patch:} this parameter specifies the patch document.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Discard:} the discard flag of Figure~\ref{fig:kso-create-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Patch \textendash{} Patch Forms}{|L{110bp}|D{336.48bp}|}{\spechd{Patch Form} & \spechd{Description}}\label{fig:kso-patch-forms}
+
+Merge Patch & The merge patch that Request for Comments 7386 defines.
+\tabularnewline\cline{1-2}
+
+Operation List Patch & The operation list that Request for Comments 6902 defines.
+The shim runs the add, remove, replace, move, and copy operations of that list.
+\tabularnewline\cline{1-2}
+
+Keyed Merge Patch & A merge with a merge key for each list field, from the registry.
+Section~\ref{sec:kso-keyed} defines the keyed merge.
+\tabularnewline\cline{1-2}
+
+Applied Configuration Patch & The applied configuration of a server-side apply, in the JavaScript Object Notation.
+The applied configuration merges into the stored object by the keyed merge rules.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Keyed Merge requirements}\label{sec:kso-keyed}
+The registry names the merge rule of each list field of each object kind.
+Figure~\ref{fig:kso-list-rules} defines the merge rules.
+
+\begin{spectable}{Keyed Merge \textendash{} List Rules}{|L{110bp}|D{336.48bp}|}{\spechd{List Rule} & \spechd{Description}}\label{fig:kso-list-rules}
+
+Merge by Key & The elements of the list merge by the value of a single key, such as the name of a container.
+\tabularnewline\cline{1-2}
+
+Merge as Set & The scalar elements of the list merge as a set.
+\tabularnewline\cline{1-2}
+
+Replace & The list of the patch replaces the stored list.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A keyed merge patch carries four directive kinds beside the fields.
+The patch directive replaces or deletes an element or a map.
+The kept keys directive names the fields that a map keeps.
+Another directive deletes the named values from a scalar list.
+The element order directive sets the element sequence of a list.
+A field that the patch adds takes the patch value with each directive stripped.
+
+A merge patch, a keyed merge patch, or an applied configuration names a sequence value in the metadata.
+Such a value takes the concurrency rule of Section~\ref{sec:kso-replacement}.
+An operation list patch takes the sequence value of the stored object.
+An applied configuration for an object outside the store creates that object through the Create operation.
+Each other patch form on an object outside the store ends with the Object Outside the Store status.
+
+\subsubsection{Operation Completion}\label{sec:kso-patch-completion}
+Upon completion of the Patch operation, the shim posts an answer to the client.
+The answer holds the stored object, with the sequence value of the store write.
+The answer carries the parts of Figure~\ref{fig:kso-replace-answer}.
+A patch that changes zero fields keeps the stored sequence value in the answer.
+An applied configuration that creates an object answers the created object of the Create operation.
+The answer of a patch on the status part holds the stored object with the patched status part.
+A client reads the generation of the answer to learn of a change of the declared content.
+The patch of a single request applies in full, or the stored object keeps every stored field.
+Figure~\ref{fig:kso-patch-status} defines the operation specific status values of the Patch operation.
+
+\begin{spectable}{Patch \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-patch-status}
+
+415 & \textbf{Patch Form Outside the Set:} the body format of the request names zero patch forms of Figure~\ref{fig:kso-patch-forms}.
+\tabularnewline\cline{1-2}
+
+422 & \textbf{Patch Error:} the patch names a path outside the object.
+A list element outside the merge rule of the list receives this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Delete operation}\label{sec:kso-delete}
+The Delete operation deletes an object by the deletion rules of the shim.
+Finalization entries hold an object in the store with a deletion stamp.
+A pod on a ready node waits for the node daemon of that node through the grace span of the pod.
+Every other object leaves the store with the request.
+
+The Delete operation takes four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-delete-par} defines the parameters.
+
+\begin{spectable}{Delete \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-delete-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the stored object.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Deletion Options:} this parameter specifies the options of Figure~\ref{fig:kso-delete-options}.
+These options travel in the request body or in the query.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Discard:} the discard flag of Figure~\ref{fig:kso-create-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Delete \textendash{} Deletion Options}{|C{50bp}|D{396.48bp}|}{\spechd{Option} & \spechd{Description}}\label{fig:kso-delete-options}
+
+1 & \textbf{Grace Seconds:} this option specifies the grace span of a pod in seconds.
+A pod with zero text for this option takes the grace span of the pod template.
+A template with zero text takes 30 seconds.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Propagation:} this option specifies the deletion of the dependents of the object.
+\begin{specsubvalues}[Definition][70bp]
+Background & The object leaves first, and the garbage collection deletes the dependents.
+\tabularnewline\cline{1-2}
+Foreground & The dependents exit first, and the object leaves after the dependents.
+\tabularnewline\cline{1-2}
+Orphan & The dependents stay and drop the owner reference to the object.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this option takes the Background value.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Orphan Dependents:} if this flag holds true, then the propagation takes the Orphan value.
+The Propagation option takes priority over this flag.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Condition Identifier:} this option specifies the identifier that the stored object carries.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Condition Sequence:} this option specifies the sequence value that the stored object carries.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Deletion requirements}\label{sec:kso-deletion}
+This section describes the procedure for deleting an object.
+The shim takes the following steps:
+
+\begin{ksosteps}
+\item The shim matches the condition identifier and the condition sequence with the stored object.
+A differing value ends the operation with the Sequence Conflict status.
+\item A namespace takes the deletion stamp and the ending stage, and the operation ends.
+\item The Foreground value adds the entry of foreground deletion to the finalization entries.
+The Orphan value adds the orphan entry.
+\item For a pod, the shim reads the grace span of the pod from the options.
+\item A pod waits for the node daemon under the following conditions:
+\begin{ksosteps}
+\item The grace span exceeds 0, and the pod names a node.
+\item The pod stands in the pending stage or the running stage.
+\item The node reads Ready, with a heartbeat within the Node Grace setting.
+\end{ksosteps}
+\item For an object with a deletion stamp, the operation writes the finalization entries and ends.
+A second delete request on a pod with a grace span of 0 and zero entries removes the pod.
+\item If the object carries finalization entries or waits for the node daemon, then the object stays.
+The deletion stamp names the end of the grace span, or the instant of the request.
+\item Every other object leaves the store.
+\end{ksosteps}
+
+At the end of this procedure, the store holds the object with a deletion stamp, or zero objects of that key.
+The garbage collection removes a held object once the finalization entries of the object reach zero.
+Section~\ref{sec:kso-gc} describes that removal.
+The node daemon acknowledges the removal of a waiting pod with a delete request of grace span 0.
+
+\subsubsection{Operation Completion}\label{sec:kso-delete-completion}
+Upon completion of the Delete operation, the shim posts an answer to the client.
+The answer holds the last form of the object.
+Figure~\ref{fig:kso-delete-answer} defines the deletion fields of the answer.
+
+\begin{spectable}{Delete Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:kso-delete-answer}
+
+1 & \textbf{Last Form:} this part holds the object as the deletion leaves the object.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Deletion Stamp:} this part holds the end of the grace span, or the instant of the request.
+An object that left the store carries zero deletion stamps.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Deletion Grace Seconds:} this part holds the grace span of a waiting pod in seconds.
+Every other object carries the value 0.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Finalization Entries:} this part lists the entries that hold the object in the store.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An object with a deletion stamp carries that stamp in the answer.
+The object then stays in the store until the finalization entries reach zero.
+A waiting pod stays until the node daemon acknowledges the end of the containers of the pod.
+A client watches the object for the Deleted frame of the removal.
+A differing condition ends the operation with the Sequence Conflict status.
+The Delete operation carries zero operation specific status values.
+
+\subsection{Delete Collection operation}\label{sec:kso-delete-collection}
+The Delete Collection operation deletes the objects of a resource that the selectors pick.
+Each picked object takes the deletion procedure of Section~\ref{sec:kso-deletion}.
+The deletion options of the request apply to each picked object.
+The operation writes each deletion under the exclusive store lock of the request.
+The control plane then runs over every deletion of the request in a single Reconcile operation.
+
+The Delete Collection operation takes five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-delete-collection-par} defines the parameters.
+
+\begin{spectable}{Delete Collection \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-delete-collection-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Label Selector:} the label selector of Figure~\ref{fig:kso-list-par}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Field Selector:} the field selector of Figure~\ref{fig:kso-list-par}.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Deletion Options:} the deletion options of Figure~\ref{fig:kso-delete-par}.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Discard:} the discard flag of Figure~\ref{fig:kso-create-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Delete Collection operation, the shim posts an answer to the client.
+The answer lists the last form of each picked object, with the sequence value of the store.
+A picked object with finalization entries stands in the answer with a deletion stamp.
+The Delete Collection operation adds the status values of the Delete operation.
+
+\section{Object Part Operations}\label{sec:kso-parts}
+This section describes the shim operations specific to an object part.
+
+An object part names a path below a single object.
+Each part serves the methods that Figure~\ref{fig:kso-parts-fig} names.
+The resource list of the Discovery operation names the parts of each resource.
+
+\begin{spectable}{Object Parts}{|L{70bp}|D{180bp}|D{130bp}|C{44.88bp}|}{\spechd{Part} & \spechd{Resources} & \spechd{Methods} & \spechd{Reference}}\label{fig:kso-parts-fig}
+
+Status & Each resource with a status part, and each resource definition with that part. & Read, replace, and patch. &\ref{sec:kso-status-part}\tabularnewline\cline{1-4}
+
+Scale & The deployments, the replica sets, the ordinal sets, and the replication controllers. & Read, replace, and patch. &\ref{sec:kso-scale}\tabularnewline\cline{1-4}
+
+Binding & The pods. & Create. &\ref{sec:kso-binding}\tabularnewline\cline{1-4}
+
+Eviction & The pods. & Create. &\ref{sec:kso-eviction}\tabularnewline\cline{1-4}
+
+Finalization & The namespaces. & Replace. &\ref{sec:kso-finalization}\tabularnewline\cline{1-4}
+
+Log & The pods. & Read. &\ref{sec:kso-log}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A part outside the parts of a resource ends the operation with the Object Outside the Store status.
+
+\subsection{Status operation}\label{sec:kso-status-part}
+The Status operation reads or replaces the status part of an object.
+A read takes the form of the Get operation.
+A write operation on this part replaces the status part alone.
+Every other field of the stored object keeps the stored value.
+
+The main path of a resource with a status part keeps the stored status part.
+The node daemon and the controllers write the status of each object through this part.
+A client writes the declared content of each object through the main path.
+
+The Status operation takes four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-status-par} defines the parameters.
+
+\begin{spectable}{Status \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-status-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the stored object.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Object or Patch:} this parameter specifies the object of a replacement, or the patch of a patch request.
+The status part of the object or of the patched object replaces the stored status part.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Patch Form:} the patch form of Figure~\ref{fig:kso-patch-par}, for a patch request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Status operation, the shim posts the stored object to the client.
+The status write takes the next sequence value of the store.
+The Status operation adds the status values of the Replace operation and of the Patch operation.
+
+\subsection{Scale operation}\label{sec:kso-scale}
+The Scale operation reads or writes the replica count of a workload as a scale object.
+The scale object carries the name of the workload, the declared count, and the counted replicas.
+The scale object also carries the label selector of the workload.
+
+The Scale operation takes four parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-scale-par} defines the parameters.
+
+\begin{spectable}{Scale \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-scale-par}
+
+1 & \textbf{Resource Path:} the resource path of Figure~\ref{fig:kso-get-par}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this parameter specifies the name of the workload.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Scale Object:} this parameter specifies a scale object for a replacement, or a patch of the scale object.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Patch Form:} the patch form of Figure~\ref{fig:kso-patch-par}, for a patch request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The shim writes the declared count of the scale object into the replica count of the workload.
+The store write increments the generation of the workload.
+The Workload operation of the same request then creates or deletes the pods of the workload.
+
+Upon completion of the Scale operation, the shim posts the scale object of the workload to the client.
+A scale object with zero declared counts ends the operation with the Field Error status.
+The Scale operation adds the status values of the Patch operation.
+
+\subsection{Binding operation}\label{sec:kso-binding}
+The Binding operation binds a pending pod to a node.
+A scheduler outside the shim writes a binding object through this operation.
+The binding collection of a namespace serves the same binding.
+
+The Binding operation takes three parameters: the scope, the pod name, and the target node.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-binding-par} defines the parameters.
+
+\begin{spectable}{Binding \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-binding-par}
+
+1 & \textbf{Scope:} this parameter specifies the namespace of the pod.
+A request with zero text for this parameter takes the default namespace.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Pod Name:} this parameter specifies the name of the pod.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Target Node:} this parameter specifies the name of the node of the binding.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The shim writes the node name into the pod and sets the scheduled condition of the pod.
+The Scheduling operation of the shim binds a pod through the same writes.
+
+Upon completion of the Binding operation, the shim posts a status object of success to the client.
+Figure~\ref{fig:kso-binding-status} defines the operation specific status values of the Binding operation.
+
+\begin{spectable}{Binding \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-binding-status}
+
+409 & \textbf{Pod Bound:} the pod names a node.
+\tabularnewline\cline{1-2}
+
+422 & \textbf{Target Error:} the binding object names zero target nodes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A pod outside the store ends the operation with the Object Outside the Store status.
+
+\subsection{Eviction operation}\label{sec:kso-eviction}
+The Eviction operation deletes a pod by the deletion rules of the shim.
+The drain of a node writes an eviction object for each pod of the node.
+The pod takes the deletion procedure of Section~\ref{sec:kso-deletion}.
+A pod on a ready node thus waits for the node daemon through the grace span of the pod.
+
+The Eviction operation takes three parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-eviction-par} defines the parameters.
+
+\begin{spectable}{Eviction \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-eviction-par}
+
+1 & \textbf{Scope:} this parameter specifies the namespace of the pod.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Pod Name:} this parameter specifies the name of the pod.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Deletion Options:} the deletion options of Figure~\ref{fig:kso-delete-options}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Eviction operation, the shim posts a status object of success to the client.
+A pod outside the store ends the operation with the Object Outside the Store status.
+The Eviction operation adds the status values of the Delete operation.
+
+\subsection{Finalization operation}\label{sec:kso-finalization}
+The Finalization operation replaces the finalization entries of the declared content of a namespace.
+The Kubernetes finalization entry of a namespace holds the namespace in the store.
+The Content Removal operation drops that entry once the content of the namespace leaves.
+A client that holds another entry on a namespace drops that entry through this operation.
+
+The Finalization operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-finalization-par} defines the parameters.
+
+\begin{spectable}{Finalization \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-finalization-par}
+
+1 & \textbf{Name:} this parameter specifies the name of the namespace.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Object:} this parameter specifies a namespace object.
+The finalization entries of the declared content of that object replace the stored entries.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Every other field of the stored namespace keeps the stored value.
+Upon completion of the Finalization operation, the shim posts the stored namespace to the client.
+A namespace outside the store ends the operation with the Object Outside the Store status.
+The Finalization operation carries zero operation specific status values.
+
+\subsection{Log operation}\label{sec:kso-log}
+The Log operation streams the output of a container of a pod.
+The node daemon writes the output of each container into two files under the runtime directory.
+The status of each container names the container identifier of those files.
+
+The Log operation takes five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:kso-log-par} defines the parameters.
+
+\begin{spectable}{Log \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:kso-log-par}
+
+1 & \textbf{Pod:} this parameter specifies the namespace and the name of the pod.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Container:} this parameter specifies the name of the container.
+A pod with a single container takes that container for zero text in this parameter.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Follow:} if this flag holds true, then the stream follows the output as the output grows.
+The stream ends once the pod leaves the store.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Tail Lines:} this parameter specifies the count of last lines that the stream starts with.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Limit Bytes:} this parameter specifies the largest count of bytes in the stream.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The stream sends the standard output file first.
+The standard error file follows the standard output file.
+A followed stream reads the growth of each file at each Watch Poll interval.
+
+Upon completion of the Log operation, the shim ends the stream of the output.
+Figure~\ref{fig:kso-log-status} defines the operation specific status values of the Log operation.
+
+\begin{spectable}{Log \textendash{} Operation Specific Status Values}{|C{35.4bp}|D{411.08bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:kso-log-status}
+
+400 & \textbf{Container Name Error:} the pod holds two containers or more, and the request names zero containers.
+The message lists the containers of the pod.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Container Start Wait:} the container status names zero container identifiers.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Control Plane Operations}\label{sec:kso-control}
+This section describes the control plane operations of the shim.
+
+Each control plane operation runs as a controller of the shim.
+A controller reads the declared content of each object of the store.
+The controller then writes the objects that the declared content names.
+Every write operation runs the controllers under the store lock, ahead of the commit of the store.
+The Control Plane Work runs the controllers at each Reconcile Interval for the changes that the clock drives.
+Heartbeats, grace spans, and job schedules form such changes.
+
+Each controller writes the store through the store operations alone.
+Each controller write takes the next sequence value of the store.
+A watch of a client thus receives each change of a controller as a frame.
+
+\subsection{Reconcile operation}\label{sec:kso-reconcile}
+The Reconcile operation runs every controller of the shim until a pass writes zero objects.
+A single pass runs the controllers in the sequence of Figure~\ref{fig:kso-controllers}.
+
+\begin{spectable}{Reconcile \textendash{} Controller Sequence}{|C{50bp}|L{150bp}|D{180bp}|C{44.88bp}|}{\spechd{Position} & \spechd{Controller} & \spechd{Writes} & \spechd{Reference}}\label{fig:kso-controllers}
+
+1 & Content Removal & The content of each deleting namespace. &\ref{sec:kso-namespaces}\tabularnewline\cline{1-4}
+
+2 & Garbage Collection & The dependents of each deleted owner. &\ref{sec:kso-gc}\tabularnewline\cline{1-4}
+
+3 & Node Life Cycle & The Ready condition, the taints, and the pods of each node. &\ref{sec:kso-nodes}\tabularnewline\cline{1-4}
+
+4 & Workload & The pods and the sets of each workload. &\ref{sec:kso-workloads}\tabularnewline\cline{1-4}
+
+5 & Volume Binding & The volume requests and the volumes. &\ref{sec:kso-volumes}\tabularnewline\cline{1-4}
+
+6 & Scheduling and Admission & The node name of each pod, with the device lease objects of the pod. &\ref{sec:kso-scheduling}\tabularnewline\cline{1-4}
+
+7 & Endpoint & The endpoints object of each service, with the endpoint slice of the service. &\ref{sec:kso-endpoints}\tabularnewline\cline{1-4}
+
+8 & Event Expiry & The events beyond the event span. &\ref{sec:kso-events}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The Reconcile operation takes the following steps:
+
+\begin{ksosteps}
+\item The operation reads the registry from the store.
+\item The operation runs each controller of Figure~\ref{fig:kso-controllers} in sequence.
+\item A controller that ends in an error adds that error to the problems of the operation.
+The other controllers of the pass run on.
+\item If the pass writes an object, then the operation runs another pass.
+\item After eight passes, the operation ends.
+\end{ksosteps}
+
+At the end of this procedure, the store holds the fixed point of the controllers.
+The request that runs the Reconcile operation keeps the answer of that request.
+The next pass resumes the work of a controller that ended in an error.
+Each work of Section~\ref{sec:kso-works} reports the errors of each pass as report events.
+
+\subsection{Content Removal operation}\label{sec:kso-namespaces}
+The Content Removal operation deletes the content of each deleting namespace.
+A deleting namespace holds the ending stage.
+The operation deletes each object of the namespace with the background propagation.
+Once the namespace holds zero objects, the Kubernetes finalization entry drops from the namespace.
+The namespace then leaves the store.
+
+A Create operation in a deleting namespace ends with the Deletion Stamp Present status.
+Each object of the namespace takes the deletion procedure of Section~\ref{sec:kso-deletion}.
+A pod of the namespace thus waits for the node daemon of the node of the pod.
+An object with finalization entries holds the namespace until the entries of that object reach zero.
+The garbage collection then removes that object, and the next pass reads the namespace.
+A namespace with another finalization entry stays in the store until a client drops that entry.
+The Finalization operation drops such an entry.
+
+\subsection{Garbage Collection operation}\label{sec:kso-gc}
+The Garbage Collection operation follows the owner references of each object.
+The operation takes the following actions:
+
+\begin{ksoitems}
+\item A dependent with every owner outside the store leaves the store.
+\item An owner with the orphan entry drops the references of the dependents to that owner.
+The owner then drops the orphan entry.
+\item An owner with the entry of foreground deletion deletes the dependents first.
+The owner leaves once zero dependents block the deletion of that owner.
+\item A deleting object with zero finalization entries leaves the store.
+A deleting pod on a node waits for the node daemon, and the Node Life Cycle operation ends that wait.
+\item A device lease object of an ended pod leaves the store.
+The devices of that lease then form free devices of the node.
+\end{ksoitems}
+
+A deleting namespace waits for the content of that namespace.
+The Content Removal operation ends that wait.
+An owner reference names the object kind, the name, and the identifier of the owner.
+A reference with an identifier outside the store names an owner outside the store.
+
+\subsection{Node Life Cycle operation}\label{sec:kso-nodes}
+The Node Life Cycle operation reads the heartbeat of each node, with the Node Grace setting as the bound.
+The heartbeat of a node takes the greater stamp of two readings.
+The node lease of the node in the node lease namespace carries the renewal stamp.
+The Ready condition of the node carries the heartbeat stamp.
+A node with zero heartbeats takes the creation stamp of the node.
+
+A node with a heartbeat age over the Node Grace setting forms a lost node.
+The operation marks the Ready condition of a lost node with the isolated value.
+The operation then adds two isolation taints to the node.
+The scheduling mode of the first taint holds pending pods off the node.
+The eviction mode of the second taint evicts the pods of the node.
+A node with a Ready condition of false takes two readiness taints of the same two modes.
+A node with a live heartbeat and a Ready condition of true drops these taints.
+
+Each pod of a lost node leaves the store after the Eviction Delay setting.
+A pod with a toleration span for the isolation taint leaves after the toleration span.
+Each evicted pod carries the reason of node loss, with a message naming the node.
+A pod on a node outside the store leaves the store with the pass.
+
+A deleting pod waits for the node daemon of the node of that pod.
+The pod leaves the store with the pass on a lost node.
+The pod also leaves once the deletion stamp falls behind the clock on a node with zero live heartbeats.
+
+\subsection{Workload operation}\label{sec:kso-workloads}
+The Workload operation creates and deletes the pods of each workload.
+Each pod of a workload carries an owner reference to the workload.
+Figure~\ref{fig:kso-workload-kinds} defines the actions for each workload kind.
+
+\begin{spectable}{Workload \textendash{} Workload Kinds}{|L{110bp}|D{336.48bp}|}{\spechd{Workload Kind} & \spechd{Actions}}\label{fig:kso-workload-kinds}
+
+Deployment & A single replica set for each pod template, named after a code of the template text.
+The replica set of the active template takes the declared replicas.
+Every other replica set scales to zero and leaves once that set holds zero pods.
+\tabularnewline\cline{1-2}
+
+Replica Set & Pods from the template until the count of active pods equals the declared replicas.
+\tabularnewline\cline{1-2}
+
+Replication Controller & The actions of a replica set.
+\tabularnewline\cline{1-2}
+
+Ordinal Set & Pods named by ordinal, with the volume requests of the volume request templates of the set.
+Under the ordered start, an ordinal starts once every lower ordinal reads Ready.
+\tabularnewline\cline{1-2}
+
+Daemon Set & A single pod for each node that the selector, the affinity, and the toleration list admit.
+\tabularnewline\cline{1-2}
+
+Job & Pods until the completions of the job succeed.
+The job ends once the pods in error exceed the retry limit of the job.
+\tabularnewline\cline{1-2}
+
+Scheduled Job & A single job for each tick of the schedule, under the concurrency policy of the scheduled job.
+The scheduled job keeps the finished jobs up to the counts that the scheduled job names.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An active pod holds zero deletion stamps and stands in the pending stage or the running stage.
+The template code follows the text of the template, and a template change yields a distinct code.
+The shim reads the five fields of each schedule in Coordinated Universal Time.
+
+\subsection{Volume Binding operation}\label{sec:kso-volumes}
+The Volume Binding operation binds each pending volume request to a volume.
+A pending volume request binds to the smallest available volume of the class of the request.
+That volume holds the requested size, the access modes, and the volume mode of the request.
+
+A class with the local volume source of the settings gives the request a volume of the request.
+The Local Volume Source setting names that source.
+The volume takes a form of the following list:
+
+\begin{ksoitems}
+\item A local volume under the Local Root setting, on the node of the first pod of the request.
+The scheduler writes that node into the request as the selected node.
+\item A volume on a path of the node, for a class with the immediate binding mode.
+\end{ksoitems}
+
+A volume with a request outside the store turns to the released stage.
+A released volume with the deletion reclaim policy leaves the store.
+The scheduler waits for a bound volume ahead of each pod with an immediate request.
+A pod with a waiting request binds first, and the request then follows the node of that pod.
+The node affinity of a local volume names the node of the volume.
+Each pod of that volume thus runs on that node.
+
+\subsection{Endpoint operation}\label{sec:kso-endpoints}
+The Endpoint operation lists the pods of each service with a selector.
+Each such service keeps a single endpoints object, with a single endpoint slice.
+
+The endpoints object lists each ready pod as an address and each other pod as a pending address.
+The target port of each service port resolves by the named ports of the containers of each pod.
+The endpoint slice lists the same pods, with the service name as a label of the slice.
+The name of the endpoint slice joins the service name with the Polylogy suffix.
+
+The cluster address of a service takes the lowest free address of the Service Address Range setting.
+Each node port of a service takes the lowest free port of the Node Port Range setting.
+The Create operation assigns both values at the creation of the service.
+A service of the load balancer kind takes node ports as well.
+The node daemon of each machine reads the endpoints object for the traffic of each service.
+
+\subsection{Scheduling operation}\label{sec:kso-scheduling}
+The Scheduling operation binds each pending pod to the node that passes every filter and scores highest.
+A pending pod names zero nodes, holds zero deletion stamps, and stands in the pending stage.
+The scheduler name of the pod names the default scheduler or the Polylogy scheduler.
+
+\subsubsection{Filter requirements}\label{sec:kso-filters}
+The operation orders the pending pods by the following keys:
+
+\begin{ksoletters}
+\item The pod with the higher priority comes first.
+\item For pods of equal priority, the pod with the smaller creation stamp comes first.
+\item For pods of equal creation second, the pod with the smaller accelerator floor comes first.
+\end{ksoletters}
+
+The accelerator floor of a pod adds the requests of the pod for each accelerator class.
+An elastic grant thus takes the free devices beyond the grants of fixed counts.
+
+A node takes a pod if the node passes each filter of the following list:
+
+\begin{ksoletters}
+\item The node reads Ready, with a heartbeat within the Node Grace setting.
+\item The node carries zero cordon marks.
+\item The pod tolerates each taint of the node with the scheduling mode or the eviction mode.
+\item The labels of the node meet the node selector and the required node affinity of the pod.
+\item Each volume request of the pod stands in the store.
+\item The volume of each bound request admits the node by the node affinity of that volume.
+\item Each volume request of the pod with zero volumes waits for the first pod of the request.
+\item The requests of the pod fit within the pod capacity of the node.
+\item The pod count of the node stays within the pod slots of the node.
+\item Each accelerator class of the pod takes a grant on the node.
+\end{ksoletters}
+
+The requests of a pod add the requests of each container of the pod.
+A container with a limit and zero requests takes the limit as the request.
+Section~\ref{sec:kso-grants} defines the grant of an accelerator class.
+
+\subsubsection{Accelerator Grant requirements}\label{sec:kso-grants}
+An extended resource that an accelerator class object names forms an elastic grant.
+The request of the pod names the fewest devices, and the limit names the largest count of devices.
+Figure~\ref{fig:kso-grant-sources} defines the source of the free devices of each node.
+
+\begin{spectable}{Accelerator Grant \textendash{} Grant Sources}{|L{110bp}|D{336.48bp}|}{\spechd{Node} & \spechd{Grant}}\label{fig:kso-grant-sources}
+
+A node with a topology object & The scheduler places the demand over the graph of the topology object.
+The free devices hold each free device of the graph outside the device lease objects of the node.
+The placement grants the largest count up to the limit that the free devices reach.
+\tabularnewline\cline{1-2}
+
+Every other node & The free count equals the capacity of the resource on the node minus the counts of the device leases.
+The grant takes the largest count up to the limit within that free count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The scheduler builds the demand of each class from the pod.
+The demand takes the class record of the accelerator class object as the class.
+The count range of the demand runs from the request to the limit of the pod.
+The pod annotations of Figure~\ref{fig:kso-demand-annotations} fill the other fields of the demand.
+
+\begin{spectable}{Accelerator Grant \textendash{} Demand Annotations}{|L{110bp}|D{336.48bp}|}{\spechd{Annotation} & \spechd{Demand Field}}\label{fig:kso-demand-annotations}
+
+Footprint Bytes & The footprint of the demand in bytes.
+\tabularnewline\cline{1-2}
+
+Counts & The listed counts of the demand, as decimal values with a comma at each join.
+\tabularnewline\cline{1-2}
+
+Workload & The workload record of the demand, in the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+
+Translated & The translation flag of the demand.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The placement of each class follows Section~\ref{sec:pos-place}.
+The placement ranks the ring orders of the free devices by the step seconds of the calibration.
+The calibration of the topology object of the node feeds that rank.
+A placement with zero rings in the count range keeps the node outside the choice for the pod.
+
+\subsubsection{Binding requirements}\label{sec:kso-bind}
+The scheduler picks a single node from the nodes that take the pod by the following keys:
+
+\begin{ksoletters}
+\item The node with the larger count of granted devices comes first.
+\item For equal counts, the node with the smaller step seconds comes first.
+\item For equal step seconds, the node with the larger processor and memory room comes first.
+\end{ksoletters}
+
+The room of a node adds the free share of the processor and the free share of the memory.
+The binding of a pod writes the following objects:
+
+\begin{ksoitems}
+\item The node name of the pod, with the scheduled condition of the pod.
+\item A single device lease object for each granted accelerator class.
+\item The grant annotation of the pod.
+\item The selected node of each volume request of the pod that waits for the first pod.
+\item A grant event for each device lease object and a scheduled event for the pod.
+\end{ksoitems}
+
+Figure~\ref{fig:kso-device-lease} defines the declared fields of a device lease object.
+The device lease object carries an owner reference to the pod.
+The garbage collection thus removes that object once the pod ends.
+
+\begin{spectable}{Device Lease Object \textendash{} Declared Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:kso-device-lease}
+
+1 & \textbf{Node Name:} this field specifies the node of the grant.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Pod:} this field specifies the namespace, the name, and the identifier of the pod.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Class:} this field specifies the name of the accelerator class object.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Resource:} this field specifies the extended resource of the class.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Request:} this field specifies the fewest devices of the grant.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Limit:} this field specifies the largest count of devices of the grant.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Count:} this field specifies the count of granted devices.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Free:} this field specifies the count of free devices of the class at the grant.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Mode:} this field specifies the lease mode.
+\begin{specsubvalues}[Definition][70bp]
+Physical & The node daemon takes the lease in the physical form.
+\tabularnewline\cline{1-2}
+Pass-Through & The node daemon takes the lease in the virtual form, for a pod of the pass-through runtime class.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Devices:} this field lists the placed devices in ring order.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Score:} this field specifies the step seconds, the offload efficiency, and the bottleneck of the placement.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The status part of the device lease object holds the stage of the lease.
+The scheduler writes the pending stage.
+The node daemon writes each other stage as the node daemon takes and releases the lease.
+Section~\ref{ch:node-agent-operation-set} defines those stages.
+
+The grant annotation names each granted resource of the pod.
+For each resource, the annotation holds the device lease name, the count, and the PCIe addresses of the devices.
+The node daemon reads that annotation for the devices of each container.
+
+If zero nodes take a pod, then the scheduled condition of the pod reads false.
+The message of that condition counts the nodes for each filter reason.
+The scheduler writes a fault event with the same message.
+
+\subsection{Admission operation}\label{sec:kso-admission}
+The Admission operation grants the accelerator classes of each pod bound at creation.
+This operation serves each pod with a node name at creation, if the pod requests an accelerator class.
+The operation grants each class on the node of the pod, as Section~\ref{sec:kso-grants} defines.
+
+If every class of the pod takes a grant, then the operation writes the binding of Section~\ref{sec:kso-bind}.
+If a class of the pod takes zero grants, then the pod ends in the error stage.
+The reason of the pod names the resource of that class.
+The message names the free devices and the count range of the grant.
+The operation also writes a fault event with the same message.
+
+A pod with a grant annotation holds the grants of that pod.
+The Admission operation thus grants each such pod once.
+The node daemon of the node starts the containers of the pod after the grant.
+A pod in the error stage keeps zero devices of the node.
+
+\subsection{Event Records}\label{sec:kso-events}
+The controllers write events on the objects of the store.
+Each event names an object, an event kind, a reason, and a message.
+Figure~\ref{fig:kso-event-kinds} defines the event kinds.
+
+\begin{spectable}{Event Records \textendash{} Event Kinds}{|L{110bp}|D{336.48bp}|}{\spechd{Event Kind} & \spechd{Description}}\label{fig:kso-event-kinds}
+
+Notice & A step of a controller with a successful outcome, such as a grant.
+\tabularnewline\cline{1-2}
+
+Fault & A step of a controller with an error, such as a pod with zero nodes or a class with zero grants.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:kso-event-fields} defines the fields of each event.
+
+\begin{spectable}{Event Records \textendash{} Event Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:kso-event-fields}
+
+1 & \textbf{Object:} this field specifies the object kind, the namespace, and the name of the object of the event.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Event Kind:} this field specifies the event kind, as Figure~\ref{fig:kso-event-kinds} defines.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Reason:} this field specifies the reason name of the event.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Message:} this field specifies the text of the event.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Count:} this field specifies the count of repeats of the event.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Last Stamp:} this field specifies the instant of the last repeat of the event.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Events with the same object, the same reason, and the same message fold into a single event.
+The folded event counts each repeat of the event.
+An event leaves the store 3,600 seconds after the last repeat of that event.
+The Event Expiry step of each pass removes such events.
+
+\section{Shim Registry}\label{sec:kso-registry}
+This section describes the resources that the shim serves.
+
+The registry names every resource of the shim, from the built-in table and from the resource definitions of the store.
+Each resource names a group, a group release, an object kind, a plural name, and a scope.
+The resource also names the short names, the categories, and the parts of that resource.
+A single row of the registry drives the discovery, the schema, the paths, and the store key of a resource.
+Figure~\ref{fig:kso-groups-served} lists the groups of the registry.
+
+\begin{spectable}{Shim Registry \textendash{} Groups}{|L{130bp}|D{316.48bp}|}{\spechd{Group} & \spechd{Resources}}\label{fig:kso-groups-served}
+
+Core & The pods, the namespaces, the services, and the nodes.
+The events, the secrets, the volumes, and the volume requests.
+Every other core resource of the interface.
+\tabularnewline\cline{1-2}
+
+Applications & Deployments, replica sets, ordinal sets, and daemon sets.
+\tabularnewline\cline{1-2}
+
+Batch & Jobs and scheduled jobs.
+\tabularnewline\cline{1-2}
+
+Volume Classes & The storage classes of the volumes.
+\tabularnewline\cline{1-2}
+
+Coordination & Leases, such as the node leases.
+\tabularnewline\cline{1-2}
+
+Endpoint Discovery & Endpoint slices.
+\tabularnewline\cline{1-2}
+
+Node & Runtime classes.
+\tabularnewline\cline{1-2}
+
+Scheduling & Priority classes.
+\tabularnewline\cline{1-2}
+
+Resource Definitions & The resource definitions of custom resources.
+\tabularnewline\cline{1-2}
+
+Access & The access queries of Section~\ref{sec:kso-query}.
+\tabularnewline\cline{1-2}
+
+Polylogy & The topology, accelerator class, device lease, and network scope objects.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Polylogy Resources}\label{sec:kso-polylogy-kinds}
+The Polylogy group carries the resources that join the shim with the graph of Polylogy.
+Figure~\ref{fig:kso-polylogy-kinds} defines the resources of that group.
+
+\begin{spectable}{Polylogy Group \textendash{} Resources}{|L{90bp}|L{80bp}|D{265.68bp}|}{\spechd{Resource} & \spechd{Scope} & \spechd{Content}}\label{fig:kso-polylogy-kinds}
+
+Topology & Cluster, named after the node & The graph of the node with the availability of each device.
+The calibration of the node.
+The free devices and the total devices of each accelerator class.
+\tabularnewline\cline{1-3}
+
+Accelerator Class & Cluster & A single device class record.
+The name field of the record names the extended resource that nodes advertise.
+\tabularnewline\cline{1-3}
+
+Device Lease & Within a namespace, owned by the pod & The declared fields of Figure~\ref{fig:kso-device-lease}.
+The stage of the lease, from the node daemon.
+\tabularnewline\cline{1-3}
+
+Network Scope & Cluster & The seeds, the communities, and the scopes of the network walk.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The node daemon of each machine writes the topology object of that machine.
+For each grant, the scheduler reads the graph of that object with the calibration of the object.
+Section~\ref{ch:discovery-operation-set} defines the graph and the availability.
+The network walk reads the network scope objects as the walk settings of the shim.
+
+\subsection{Resource Definitions}\label{sec:kso-definitions}
+A resource definition registers each served release of a custom resource with the store write.
+The registry takes the short names, the categories, and the parts of the definition.
+The status part and the scale part of the definition join the parts of the resource.
+The printer columns of the definition form the table columns of the resource.
+A definition outside the established stage registers zero resources.
+
+Each custom resource joins the discovery documents of the shim, with the schema documents.
+The resource takes the store key of the plural name and the group of the definition.
+The deletion of a definition removes the resources of that definition from the registry.
+The objects of such a resource stay in the store until the garbage collection removes those objects.
+A client reads the resources of a definition after the commit of the definition.
+
+\subsection{Initial Objects}\label{sec:kso-initial}
+A store with zero records takes the initial objects ahead of the first operation.
+Figure~\ref{fig:kso-initial-objects} defines the initial objects.
+
+\begin{spectable}{Initial Objects}{|L{110bp}|D{336.48bp}|}{\spechd{Resource} & \spechd{Objects}}\label{fig:kso-initial-objects}
+
+Scopes & The default namespace, the public namespace, and the node lease namespace.
+The namespace of the cluster services as well.
+\tabularnewline\cline{1-2}
+
+Runtime Classes & The work runtime class, the image runtime class, and the pass-through runtime class of Polylogy.
+\tabularnewline\cline{1-2}
+
+Storage Classes & The default class of the volumes from the local source.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The work runtime class runs a guest module in a work container.
+The pass-through runtime class takes the lease of each accelerator in the virtual form.
+Every other pod takes the lease in the physical form.
+A read request on a store with zero records takes the exclusive lock first.
+That request writes the initial objects and then reads the store under the shared lock.
+The initial objects take the first sequence values of the store.
+A client lists the initial objects through the List operation of each resource.
+
+\section{Shim Store}\label{sec:kso-store}
+This section describes the object store of the shim.
+
+The store sits in the store directory under the runtime directory of the settings.
+Figure~\ref{fig:kso-store-files} defines the files of the store directory.
+
+\begin{spectable}{Shim Store \textendash{} Files}{|L{110bp}|D{336.48bp}|}{\spechd{File} & \spechd{Content}}\label{fig:kso-store-files}
+
+Lock File & The store lock.
+A write operation takes an exclusive file lock, and a read operation takes a shared file lock.
+\tabularnewline\cline{1-2}
+
+Snapshot File & The sequence value of the snapshot, with each object under the store key of that object.
+\tabularnewline\cline{1-2}
+
+Change File & A base record, then a single change record for each change after the snapshot.
+Each change record carries the sequence value, the change kind, the store key, and the object.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A store key joins the storage name, the namespace, and the name of an object.
+The storage name joins the plural name of the resource with the group of the resource.
+A resource of the core group takes the plural name alone.
+An object of the cluster scope takes zero text for the namespace.
+
+\subsection{Sequence Values}\label{sec:kso-sequence}
+Each store write takes the next sequence value of the store.
+The object of the store write carries that value as the sequence value of the object.
+A list carries the sequence value of the store as the sequence value of the list.
+A store write that changes zero fields keeps the stored object and the sequence value of that object.
+
+The store opens with the snapshot and applies each change record beyond the sequence value of the snapshot.
+A commit appends the change records of the request to the change file and drops the store lock.
+A request with the Discard flag drops the store lock with zero appended records.
+A watch reads the change records from the sequence value of the request.
+The sequence value thus orders every object and every change of the store.
+
+\subsection{Compaction}\label{sec:kso-compaction}
+A change file folds into the snapshot once the file exceeds the Compaction Records setting.
+The Compaction Bytes setting starts the same fold by the size of the file.
+The compaction keeps the last change records of the Kept Records setting for the watches behind the snapshot.
+The compaction writes a change file with the base record of the kept records.
+
+Figure~\ref{fig:kso-log-format} shows the format of the change file.
+The base record names the sequence value ahead of the first change record.
+A watch reads the base record to follow the change file across each fold.
+
+\def\ksodrawlog{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Base Record};
+    \node[anchor=base, text=white] at (302.10,44.73) {Change Records (one per write)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Record 0};
+    \node at (153.63,13.89) {0};
+    \node at (166.48,13.89) {1};
+    \node at (433.59,14.16) {\textit{N}};
+    \node at (168.29,89.12) {Change File of N + 1 Records};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Change File Format\label{fig:kso-log-format}}
+\ksodrawlog%
+\end{specdrawing}
+
+The change records follow in sequence value order.
+Each change record holds the change kind Added, Modified, or Deleted.
+A Deleted record carries the last form of the object.
+A watch beyond the kept records receives the Error frame of Section~\ref{sec:kso-watch-completion}.
+
+\section{Image Works}\label{sec:kso-works}
+This section describes the route of the shim image, with the works of the image.
+
+The shim image publishes a single route for the gateway of the machine.
+That route takes every request path that Section~\ref{sec:kso-requests} names.
+The route reads the settings file of the machine for each request.
+A cluster configuration file names the gateway of the route as the server of a cluster.
+The gateway of Polylogy serves the same interface beside the operations of the gateway.
+Section~\ref{ch:gateway-operation-set} defines the gateway.
+
+Each work reads a single request from the standard input of the work.
+That request takes the JavaScript Object Notation, and a request of zero bytes takes zero fields.
+A work prints the answer on the standard output of the work.
+Figure~\ref{fig:kso-works-fig} lists the works of the shim image.
+
+\begin{spectable}{Shim Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:kso-works-fig}
+
+Reconcile & The configuration file of the store. & A single line with the store directory and the sequence values before and after the pass. &\ref{sec:kso-reconcile}\tabularnewline\cline{1-4}
+
+Control Plane & Zero fields. & A report line for each pass with object writes. &\ref{sec:kso-control}\tabularnewline\cline{1-4}
+
+Summary & The configuration file of the store. & The object count of each resource, with the stage of each pod, node, volume request, and device lease. &\ref{sec:kso-registry}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A request with zero text for the configuration file takes the configuration file of the machine.
+The Reconcile Work runs a single pass of the Reconcile operation over the store.
+The Control Plane Work runs a pass of the Reconcile operation at each Reconcile Interval.
+That work runs until the runtime ends the work.
+A pass of that work with an error reports that error, and the next pass runs on.
+The Summary Work prints the Ready condition of each node and the stage of each pod.
+Each pod line of the summary names the node and the grant annotation of the pod.
+The summary also prints the stage of each volume request, with the volume of the request.
+The node, the count, and the stage of each device lease object close the summary.

@@ -28,5 +28,5 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
-serde-json = { workspace = true, features = ["std", "float_roundtrip"] }
+serde-json = { workspace = true, features = ["float_roundtrip", "std"] }
 wasm-direct-core = { workspace = true, features = ["clap", "edma-blocking", "opentelemetry", "std", "tracing"] }

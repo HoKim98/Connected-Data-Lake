@@ -1630,7 +1630,7 @@ impl DeviceLowering for DescriptorLowering {
             // The plans in `replay::plans` order (attention chains as
             // `Attend` rows first, then the traced matrix rows and the
             // matrix-body rewrites): the first plan whose every row compiles
-            // serves.
+            // and whose text lowers serves.
             let fused = u8::try_from(cluster_pes.clamp(1, 4)).unwrap_or(1);
             let mut schedule_plan = None;
             if planned.is_some()
@@ -1654,6 +1654,15 @@ impl DeviceLowering for DescriptorLowering {
                     let mut probe = candidate.clone();
                     match probe.schedule(0).map_err(|error| (usize::MAX, error))
                         .and_then(|scheduled| crate::compiler::lower::rngd::rows::compile(&scheduled.steps, fused)
+                            .and_then(|compiled| compiled.lower_synced(
+                                &crate::compiler::lower::rngd::rows::Layout {
+                                    words: argument_values.len(),
+                                    offset: scheduled.end,
+                                    profile: None,
+                                    by_kind: false,
+                                },
+                                None,
+                            ).map_err(|error| (usize::MAX, error)))
                             .map(|_| scheduled))
                     {
                         // A plan of stores alone is the guest's bookkeeping.

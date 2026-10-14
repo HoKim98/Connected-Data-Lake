@@ -1,1 +1,1158 @@
 \chapter{Gateway Operation Set}\label{ch:gateway-operation-set}
+The Gateway Operation Set defines the operations a handler work performs on the request handle of a request.
+Section~\ref{sec:gw-handle} describes the data structures that a handler work shares with the gateway.
+The processing of each request by the gateway follows in Section~\ref{sec:gw-processing}.
+Section~\ref{sec:gw-request} describes gateway operations that read the request.
+The gateway operations that answer the request follow in Section~\ref{sec:gw-response}.
+Section~\ref{sec:gw-upgrade} describes gateway operations that upgrade the connection of a request.
+
+Section~\ref{sec:gw-handle-format} defines the request handle, with the fields common to all gateway operations.
+The error kinds of each completion follow Section~\ref{sec:ds-status}.
+This section defines the operation specific parameters and the completion of each gateway operation.
+
+Each connection of a serving thread runs as a separate work of that thread.
+A handler work submits gateway operations once the gateway calls the handler work with a request handle.
+Section~\ref{sec:arch-gateway-initialization} describes the registration of the handler work of each route.
+
+A handler work names zero devices and zero Machines.
+The handler work reaches the Machines of the node through the offload of Polytime, as every guest does.
+The code of a handler work stays the same for every set of Machines of the node.
+After the warm-up, each record of the handler work stays resident on the Machine of the record.
+Section~\ref{sec:off-warm} describes the warm-up.
+
+Figure~\ref{fig:gw-ops} defines all gateway operations.
+
+\begin{spectable}{Gateway Operations}{|L{110bp}|L{150bp}|L{100bp}|C{64.88bp}|}{\spechd{Operation} & \spechd{Parameters} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Request Operations}\label{fig:gw-ops}}\tabularnewline\cline{1-4}
+
+Method & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Version & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Scheme & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Authority & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Path & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Query & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Locator & Zero parameters & Zero Bytes &\ref{sec:gw-line}\tabularnewline\cline{1-4}
+
+Header & Field Name & Zero Bytes &\ref{sec:gw-header}\tabularnewline\cline{1-4}
+
+Header List & Zero parameters & Zero Bytes &\ref{sec:gw-header}\tabularnewline\cline{1-4}
+
+Body & Zero parameters & Peer to Guest &\ref{sec:gw-body}\tabularnewline\cline{1-4}
+
+Body Stream & Zero parameters & Peer to Guest &\ref{sec:gw-body-stream}\tabularnewline\cline{1-4}
+\multicolumn{4}{|c|}{\textbf{Response Operations}}\tabularnewline\cline{1-4}
+
+Response & Status Code & Peer to Guest &\ref{sec:gw-response-op}\tabularnewline\cline{1-4}
+
+Append Header & Field Name, Field Value & Zero Bytes &\ref{sec:gw-head}\tabularnewline\cline{1-4}
+
+Content Length & Byte Count & Zero Bytes &\ref{sec:gw-head}\tabularnewline\cline{1-4}
+
+Send & Zero parameters & Guest to Peer &\ref{sec:gw-send}\tabularnewline\cline{1-4}
+
+Send Body & Response Bytes & Guest to Peer &\ref{sec:gw-send}\tabularnewline\cline{1-4}
+
+Send File & Source File & Guest to Peer &\ref{sec:gw-send}\tabularnewline\cline{1-4}
+
+Send Stream & Item Stream & Guest to Peer &\ref{sec:gw-send-stream}\tabularnewline\cline{1-4}
+
+Error Response & Error Kind & Both Directions &\ref{sec:gw-error-response}\tabularnewline\cline{1-4}
+\multicolumn{4}{|c|}{\textbf{Upgrade Operations}}\tabularnewline\cline{1-4}
+
+Upgrade & Zero parameters & Guest to Peer &\ref{sec:gw-upgrade-op}\tabularnewline\cline{1-4}
+
+Frame Receive & Zero parameters & Both Directions &\ref{sec:gw-frame-receive}\tabularnewline\cline{1-4}
+
+Frame Send & Received Frame & Guest to Peer &\ref{sec:gw-frame-send}\tabularnewline\cline{1-4}
+
+Close & Zero parameters & Guest to Peer &\ref{sec:gw-frame-send}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Zero Bytes: the operation reads or writes the request handle alone.
+Peer to Guest: the operation receives bytes from the peer of the connection.
+Guest to Peer: the operation sends bytes to the peer of the connection.
+Both Directions: the operation receives bytes and sends bytes.}
+\end{spectable}
+
+Each gateway operation runs within the handler work on the request handle of the request.
+An operation that moves bytes submits socket operations on the connection descriptor of the handle.
+Section~\ref{ch:socket-operation-set} defines those socket operations.
+Every other operation completes within the handler work with zero requests to the runtime.
+
+\section{Request Handle}\label{sec:gw-handle}
+This section describes the data structures that a handler work shares with the gateway.
+The gateway writes the request handle of each request into the linear memory of the guest.
+A handler work publishes the handler manifest in the image of the guest.
+
+The gateway allocates the request handle once for each handler instance.
+That allocation stands in the linear memory of the guest of the instance.
+For each request, the gateway copies the parsed fields of the request into that handle.
+The copy carries the filled bytes of the Message Buffer field, with every other field of the request.
+The gateway then calls the handler work with the guest address of the handle.
+The pointer width of the port sets the width of that guest address.
+A WebAssembly module takes a guest address of 32 bits.
+A native shared object takes the parsed fields of the request in place, with zero copies.
+
+The handler work reads the request through the request handle and answers through the same handle.
+Each request takes the handle of the handler instance that serves the request.
+The handle of a request thus holds valid fields from the call of the handler to the response.
+Section~\ref{sec:gw-route} describes the handler instances of each route.
+
+\subsection{Request Handle Format}\label{sec:gw-handle-format}
+The fields of each request handle span 69,745 bytes on the 64-bit port.
+On the 32-bit port, those fields span 67,665 bytes.
+Figure~\ref{fig:gw-handle} defines the request handle on the 64-bit port.
+The 32-bit port follows in Figure~\ref{fig:gw-handle-32}.
+Each offset field and each count field spans the pointer width of the port.
+Each other field keeps the same size on both ports.
+Before each call, the gateway writes the fields from the Message Buffer field to the Body Bytes Taken field.
+
+\begin{specbytes}{Request Handle Format – 64-bit Port}[60bp]\label{fig:gw-handle}
+65535:00 & \textbf{Message Buffer:} this field holds the bytes of the request.
+The bytes keep the form that the peer sent.
+The head of the request comes first, and the first bytes of the body follow the head.
+For a response, this field holds the head of the response.
+\tabularnewline\cline{1-2}
+65543:65536 & \textbf{Buffer Length:} this field holds the count of bytes of the Message Buffer field.
+\tabularnewline\cline{1-2}
+65547:65544 & \textbf{Connection Descriptor:} this field holds the file descriptor of the connection socket.
+The value minus 1 marks a connection that ended.
+Section~\ref{sec:ds-fd} describes the format of a file descriptor.
+\tabularnewline\cline{1-2}
+65551:65548 & Reserved
+\tabularnewline\cline{1-2}
+69647:65552 & \textbf{Header List:} this field holds 128 header entries.
+The first entries hold the header fields of the request in the sequence of the request.
+Section~\ref{sec:gw-slice} defines each header entry.
+\tabularnewline\cline{1-2}
+69655:69648 & \textbf{Header Count:} this field holds the count of header entries of the request.
+\tabularnewline\cline{1-2}
+69663:69656 & \textbf{Content Length:} this field holds the value of the Content-Length field of the request.
+A request with zero such fields holds 0 in this field.
+\tabularnewline\cline{1-2}
+69679:69664 & \textbf{Authority:} this field holds a text slice of the target authority of the request.
+\tabularnewline\cline{1-2}
+69695:69680 & \textbf{Request Target:} this field holds a text slice of the request target, with the query.
+\tabularnewline\cline{1-2}
+69696 & \textbf{Method:} this field holds the method of the request.
+Figure~\ref{fig:gw-methods} defines the values of this field.
+\tabularnewline\cline{1-2}
+69697 & \textbf{Scheme:} this field holds the scheme of the request.
+Figure~\ref{fig:gw-schemes} defines the values of this field.
+\tabularnewline\cline{1-2}
+69698 & \textbf{Version:} this field holds the protocol version of the request.
+Figure~\ref{fig:gw-versions} defines the values of this field.
+\tabularnewline\cline{1-2}
+69699 & \textbf{Transfer Encoding:} this field holds the framing of the body of the request.
+\begin{specsubbits}[Description][23bp]
+07:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Chunked:} the value `1' marks a body with chunked framing.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+69703:69700 & Reserved
+\tabularnewline\cline{1-2}
+69711:69704 & \textbf{Body Offset:} this field holds the offset of the first body byte.
+The offset counts bytes from the start of the Message Buffer field.
+That offset equals the length of the head of the request.
+The value 0 marks a handle with a response in progress.
+\tabularnewline\cline{1-2}
+69719:69712 & \textbf{Body Bytes Taken:} this field holds the count of body bytes that the handler work took.
+\tabularnewline\cline{1-2}
+69724:69720 & \textbf{Status Digits:} the handler work writes the decimal digits of a status code in this field.
+\tabularnewline\cline{1-2}
+69744:69725 & \textbf{Length Digits:} the handler work writes the decimal digits of a length in this field.
+That length fills the Content-Length field of a response.
+\tabularnewline\cline{1-2}
+N:69745 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:gw-handle-32} places the same fields on the 32-bit port.
+Every field of the handle holds the least significant byte first.
+
+\begin{specbytes}{Request Handle Format – 32-bit Port}[60bp]\label{fig:gw-handle-32}
+65535:00 & \textbf{Message Buffer:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+65539:65536 & \textbf{Buffer Length:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+65543:65540 & \textbf{Connection Descriptor:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67591:65544 & \textbf{Header List:} Figure~\ref{fig:gw-handle} defines this field.
+Each header entry spans 16 bytes on this port.
+\tabularnewline\cline{1-2}
+67595:67592 & \textbf{Header Count:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67599:67596 & Reserved
+\tabularnewline\cline{1-2}
+67607:67600 & \textbf{Content Length:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67615:67608 & \textbf{Authority:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67623:67616 & \textbf{Request Target:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67624 & \textbf{Method:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67625 & \textbf{Scheme:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67626 & \textbf{Version:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67627 & \textbf{Transfer Encoding:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67631:67628 & \textbf{Body Offset:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67639:67632 & \textbf{Body Bytes Taken:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67644:67640 & \textbf{Status Digits:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+67664:67645 & \textbf{Length Digits:} Figure~\ref{fig:gw-handle} defines this field.
+\tabularnewline\cline{1-2}
+N:67665 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Text Slice}\label{sec:gw-slice}
+A text slice points to a span of the Message Buffer field of a request handle.
+Text slices carry the target authority of the request, with the request target.
+The name and the value of each header field travel as text slices as well.
+To enable a single copy of the request, text slices hold offsets within the field.
+Each text slice holds a fixed size.
+
+The pointer width of the port sets the size of each field of a text slice.
+Figure~\ref{fig:gw-slice-layout} shows the layout of a text slice.
+The Offset field comes first in that slice, with the Length field after it.
+
+\def\wdgwslice{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 22.10);
+  \fill[specshade] (70.56, 11.06) rectangle (291.78, 21.38);
+  \fill[specshade] (292.50, 11.06) rectangle (409.14, 21.38);
+  \draw[line width=0.72bp] (70.20, 10.70) -- (409.50, 10.70);
+  \draw[line width=0.72bp] (70.20, 21.74) -- (409.50, 21.74);
+  \draw[line width=0.72bp] (70.20, 0.00) -- (70.20, 21.74);
+  \draw[line width=0.72bp] (292.14, 0.00) -- (292.14, 21.74);
+  \draw[line width=0.72bp] (409.50, 0.00) -- (409.50, 21.74);
+  \begin{scope}[nodes={anchor=base west}]
+    \node at (73.00, 8.40) {127};
+    \node at (295.00, 8.40) {63};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base east}]
+    \node at (289.30, 8.40) {64};
+    \node at (406.70, 8.40) {0};
+  \end{scope}
+  \node at (181.17, 19.42) {Length};
+  \node at (350.82, 19.42) {Offset};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Text Slice Layout\label{fig:gw-slice-layout}}
+\wdgwslice%
+\end{specdrawing}
+
+Figure~\ref{fig:gw-slice} describes the definition of a text slice.
+
+\begin{specbytes}{Text Slice – Offset and Length}\label{fig:gw-slice}
+07:00 & \textbf{Offset:} this field holds the offset of the text in the Message Buffer field.
+The value 0 marks a slice of zero texts.
+Bytes 03:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Length:} this field indicates the count of bytes of the text.
+Bytes 07:04 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each header entry holds two text slices, as Figure~\ref{fig:gw-header-entry} defines.
+The name of a header field holds token characters, as Request for Comments 9110 defines.
+The value of a header field holds the bytes that the peer sent.
+
+\begin{specbytes}{Header Entry Format}\label{fig:gw-header-entry}
+15:00 & \textbf{Name:} this field holds a text slice of the name of the header field.
+The slice keeps the capital letters and the small letters of the peer.
+Bytes 07:00 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+31:16 & \textbf{Value:} this field holds a text slice of the value of the header field.
+Bytes 15:08 hold this field on the 32-bit port.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Handler Manifest}\label{sec:gw-manifest}
+The handler manifest names the route of a handler work.
+The offload attribute writes the manifest into the image of the guest.
+The manifest holds an object of JavaScript Object Notation, followed by a zero byte.
+Figure~\ref{fig:gw-manifest} defines the members of that object.
+Each member name spells the first column of the figure in small letters.
+A member appears in the object when the developer names that member in the offload attribute.
+A handler work with zero named members carries an object of zero members.
+
+\begin{spectable}{Handler Manifest Members}{|L{80bp}|D{366.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:gw-manifest}
+
+Path & \textbf{Route Pattern:} this member holds the regular expression of the route.
+The route matches a request when the expression matches a span of the path of the request.
+The anchors of the expression bind the expression to the whole path.
+With zero path members, the route matches every path.{} \tabularnewline\cline{1-2}
+
+Method & \textbf{Route Method:} this member names the method of the route in capital letters.
+Figure~\ref{fig:gw-methods} lists each method of the protocol.
+With zero method members, the route serves every method.{} \tabularnewline\cline{1-2}
+
+Arch & \textbf{Processor Classes:} this member lists the processor classes of the handler work.
+The central processor, the data processor, and the eBPF instruction set form those classes.
+The route of the gateway stays the same for every value of this member.{} \tabularnewline\cline{1-2}
+
+Protocol & \textbf{Protocols:} this member lists the protocols of the route.
+The single value names the Hypertext Transfer Protocol at the application layer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The gateway reads the path member and the method member upon the open of the module.
+If the path member holds text outside the syntax of a regular expression, then the route holds zero registrations.
+Section~\ref{sec:gw-route} describes the selection of a route for each request.
+
+A served model publishes a single handler work, as every guest of the gateway does.
+The route of that handler selects the paths of chat completions and of completions for the Post method.
+The AI Inference Serving Specification defines the requests of a served model.
+
+\section{Request Processing}\label{sec:gw-processing}
+This section describes the request receipt and completion mechanism of the gateway.
+It also describes how the gateway selects the handler work of each request.
+Figure~\ref{fig:gw-flow} shows the requests of a single connection.
+
+\def\wdgwflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {CONNECTION KEPT};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Connect};
+    \node at (222.47, 35.85) {Connection Accepted};
+    \node at (222.47, 64.72) {Request};
+    \node at (222.47, 85.10) {Response};
+    \node at (222.47, 145.86) {Initial Following Request};
+    \node at (222.47, 165.44) {Response};
+    \node at (222.47, 213.66) {Final Following Request};
+    \node at (222.47, 233.96) {Response};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Route found and};
+    \node at (45.89, 102.97) {handler called};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18, 270.61) {PEER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If connection stays};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Connection Flow\label{fig:gw-flow}}
+\wdgwflow%
+\end{specdrawing}
+
+The listener of the gateway accepts each connection of a peer.
+The gateway hands each accepted connection to a serving thread of the gateway.
+Each serving thread runs a local runtime, and each connection runs as a work of that runtime.
+For each request of the connection, the serving thread selects a route and calls the handler work of the route.
+The handler work answers the request, and the connection then carries the next request of the peer.
+Section~\ref{sec:gw-reception} describes the receipt of each request and the reuse of each connection.
+The selection of a route and of a handler instance follows in Section~\ref{sec:gw-route}.
+Section~\ref{sec:gw-replay} describes the replay of the recorded requests of a deployment.
+
+A handler work answers each request through the gateway operations of this section.
+The other connections of the thread proceed during the call of the handler work.
+Each section below describes a single rule of that processing.
+
+\subsection{Request Reception Requirements}\label{sec:gw-reception}
+The serving thread reads the head of each request into the Message Buffer field of a request handle.
+Each read takes the bytes that the connection holds, up to the free space of the field.
+The serving thread repeats the read until the head of the request ends.
+The head holds up to 128 header fields.
+
+The serving thread parses three header fields of the head.
+The thread compares each field name with capital letters and small letters treated as equal.
+The Content-Length field gives the Content Length field of the handle in decimal digits.
+The header field of the target authority gives the Authority field of the handle.
+For that field, the thread keeps the last field with text in the 8-bit Unicode Transformation Format.
+A Transfer-Encoding field with the value chunked sets the Chunked bit of the handle.
+
+If the connection ends before the first byte of a request, then the serving thread ends the connection.
+Figure~\ref{fig:gw-end} lists the other conditions that end the connection with zero responses.
+
+\begin{spectable}{Request Reception – Connection End Conditions}{|C{50bp}|D{396.48bp}|}{\spechd{Condition} & \spechd{Description}}\label{fig:gw-end}
+1 & The connection ends within the head of a request.
+\tabularnewline\cline{1-2}
+2 & The head holds bytes outside the message syntax of the protocol.
+\tabularnewline\cline{1-2}
+3 & The head holds 129 header fields or more.
+\tabularnewline\cline{1-2}
+4 & The Message Buffer field holds body bytes past the length that the Content-Length field names.
+\tabularnewline\cline{1-2}
+5 & A socket operation of the head completes with an error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The serving thread sets the Connection Descriptor field to minus 1 in each of those conditions.
+
+After the response of a request, the serving thread reads the next request from the same connection.
+Each response head of the Response operation carries the Connection field with the value Keep-Alive.
+If the handler work completes with an error, then the serving thread records the error through tracing.
+For a connection that ended within the request, the serving thread ends the connection.
+At the end of the connection, the serving thread closes the socket through the pipe operation set.
+Section~\ref{ch:pipe-operation-set} defines the close operation.
+An error of the close stays within the tracing record of that error.
+
+\subsection{Route Selection Requirements}\label{sec:gw-route}
+For each request, the serving thread selects the route of the request.
+The thread compares the path and the method of the request with each route.
+The routes come in the ascending byte sequence of the registration keys.
+Each registration key holds the path of a module file or the key of a deployment.
+
+A route matches a request when the route pattern matches the path of the request.
+The method of the route equals the method of the request, or the route names zero methods.
+The serving thread takes the first matching route that yields a handler instance.
+If zero routes match the request, then the thread sends the not found response.
+The thread then ends the connection.
+
+The status line of the not found response names the status code 404 for the request.
+A Content-Length field with the value 0 follows the status line.
+An empty line then ends the response.
+
+Each serving thread holds a pool of handler instances for each route.
+A request takes an instance from the pool of the route.
+With zero instances in the pool, the serving thread creates an instance from the handler work of the route.
+At the end of the request, the instance returns to the pool of the route.
+The pool hands out the instance that returned last.
+If the creation of an instance completes with an error, then the route yields zero instances for that request.
+
+Each registration of a route reaches every serving thread of the gateway.
+Every serving thread keeps a separate router with the same routes.
+A release of a route reaches every serving thread in the same way.
+Section~\ref{sec:arch-route-reset} describes the replacement of the module of a route.
+
+\subsection{Replay Requirements}\label{sec:gw-replay}
+The gateway replays the recorded requests of each deployment after the registration of the route.
+Section~\ref{ch:command-set} describes the deployment records.
+The file store holds a file for each recorded request.
+The directory named requests in the file store holds a child directory for each deployment.
+That child directory carries the name of the deployment and holds the recorded requests of the deployment.
+
+Each recorded request holds an object of JavaScript Object Notation.
+Figure~\ref{fig:gw-envelope} defines the members of that object.
+Each member name spells the first column of the figure in small letters.
+
+\begin{spectable}{Recorded Request Members}{|L{80bp}|D{366.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:gw-envelope}
+
+Method & \textbf{Request Method:} this member names the method of the request.
+With zero method members, the request carries the Post method.{} \tabularnewline\cline{1-2}
+
+Path & \textbf{Request Target:} this member holds the request target.
+With zero path members, the request names the root path.{} \tabularnewline\cline{1-2}
+
+Body & \textbf{Request Text:} this member holds the text of the body.
+With zero body members, the request carries a body of zero bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The replay sends the recorded requests in sequence, in the name sequence of the files.
+For each recorded request, the replay opens a connection to the listener of the gateway.
+The replay waits up to 30 seconds for each connection.
+Each replay request names the method, the path, and the version 1.1 in the request line.
+Four header fields follow the request line.
+The field of the target authority names the address of the listener.
+Next, the content media field of Request for Comments 9110 names JavaScript Object Notation.
+The Content-Length field names the count of bytes of the body.
+Last, the X-Replay field holds the value 1 for each replay request.
+
+The replay reads each response to the end of the body.
+A response with the status code 200 counts as an answered request.
+After the last recorded request, the replay records the count of answered requests through tracing.
+That record also names the count of recorded requests and the elapsed time in milliseconds.
+
+\section{Request Operations}\label{sec:gw-request}
+This section describes gateway operations that read the request.
+The Body operation receives the body from the peer, as does the Body Stream operation.
+Each other operation of this section reads the request handle alone.
+Those operations complete within the handler work and submit zero socket operations.
+
+A handler work reads the request before the Response operation.
+The Response operation writes the response head over the Message Buffer field.
+Each text slice of the request then points to bytes of the response head.
+The request operations thus answer from the call of the handler up to the Response operation.
+
+Each text answer of a request operation holds bytes of the Message Buffer field in place.
+The handler work reads that text with zero copies.
+A text answer holds text in the 8-bit Unicode Transformation Format.
+Section~\ref{sec:ds-strings} describes the processing of the strings of the interface.
+
+Section~\ref{sec:gw-line} describes the operations that read the request line and the target authority.
+The operations that read the header fields follow in Section~\ref{sec:gw-header}.
+Section~\ref{sec:gw-body} describes the Body operation.
+The Body Stream operation follows in Section~\ref{sec:gw-body-stream}.
+
+\subsection{Request Line Operations}\label{sec:gw-line}
+The request line operations read the request line and the target authority of the request.
+Each request line operation takes zero parameters.
+Figure~\ref{fig:gw-line} defines the answer of each request line operation.
+Each request line operation defines zero operation specific error kinds.
+
+\begin{spectable}{Request Line Operations}{|L{90bp}|D{356.48bp}|}{\spechd{Operation} & \spechd{Answer}}\label{fig:gw-line}
+
+Method & The method of the request, from the Method field of the handle.
+Figure~\ref{fig:gw-methods} defines the method values.{} \tabularnewline\cline{1-2}
+
+Version & The protocol version of the request, from the Version field of the handle.
+Figure~\ref{fig:gw-versions} defines the version values.{} \tabularnewline\cline{1-2}
+
+Scheme & The name of the scheme of the request, as text.
+Figure~\ref{fig:gw-schemes} defines the scheme values.{} \tabularnewline\cline{1-2}
+
+Authority & The target authority of the request, as text.
+For a request with zero authority fields, the answer holds the special-use name of the local computer.
+Request for Comments 6761 reserves that name.{} \tabularnewline\cline{1-2}
+
+Path & The request target up to the first question mark of the target.
+A request target with zero question marks forms the path in whole.{} \tabularnewline\cline{1-2}
+
+Query & The request target after the first question mark of the target.
+The query keeps the form encoding of the peer.
+A request target with zero question marks answers zero texts.{} \tabularnewline\cline{1-2}
+
+Locator & The scheme, the target authority, and the request target in a single text.
+A colon and two slashes join the scheme and the authority.
+The request target follows the authority, with the query.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:gw-methods} defines the values of the Method field.
+The request line spells each method name in capital letters, as Request for Comments 9110 defines.
+A request line with zero method names carries the Get method.
+A method name outside Figure~\ref{fig:gw-methods} gives the Unknown value.
+
+\begin{specvalues}{Request Handle – Method Values}\label{fig:gw-methods}
+0 & \textbf{Unknown:} the request names a method outside this figure.
+\tabularnewline\cline{1-2}
+1 & \textbf{Delete:} the request names the Delete method.
+\tabularnewline\cline{1-2}
+2 & \textbf{Get:} the request names the Get method.
+\tabularnewline\cline{1-2}
+3 & \textbf{Head:} the request names the Head method.
+\tabularnewline\cline{1-2}
+4 & \textbf{Options:} the request names the Options method.
+\tabularnewline\cline{1-2}
+5 & \textbf{Patch:} the request names the Patch method.
+\tabularnewline\cline{1-2}
+6 & \textbf{Post:} the request names the Post method.
+\tabularnewline\cline{1-2}
+7 & \textbf{Put:} the request names the Put method.
+\tabularnewline\cline{1-2}
+8 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:gw-schemes} defines the values of the Scheme field.
+The gateway serves each request over a plain connection.
+
+\begin{specvalues}{Request Handle – Scheme Values}\label{fig:gw-schemes}
+0 & \textbf{Hypertext Transfer Protocol:} the request arrived over a plain connection.
+\tabularnewline\cline{1-2}
+1 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:gw-versions} defines the values of the Version field.
+A request line with the minor version 0 gives the version 1.0 in this field.
+The minor version 1 gives the version 1.1, as does a request line with zero versions.
+The Response operation writes the text of this version into the status line.
+
+\begin{specvalues}{Request Handle – Version Values}\label{fig:gw-versions}
+0 & \textbf{Unknown:} the request names a version outside this figure.
+\tabularnewline\cline{1-2}
+1 & \textbf{Version 1.0:} the request names the version 1.0 of the protocol.
+\tabularnewline\cline{1-2}
+2 & \textbf{Version 1.1:} the request names the version 1.1 of the protocol.
+\tabularnewline\cline{1-2}
+3 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Header Operations}\label{sec:gw-header}
+The Header operation reads the value of a single header field of the request.
+The Header List operation reads every header field of the request.
+Both operations walk the header entries of the request handle in the sequence of the request.
+The Header Count field names the count of entries of the walk.
+
+For the Header operation, the first entry with a name equal to the Field Name parameter answers.
+The comparison treats capital letters and small letters as equal.
+The Header operation uses the parameter of Figure~\ref{fig:gw-header-par}.
+The Header List operation takes zero parameters.
+
+\begin{spectable}{Header – Operation Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-header-par}
+1 & \textbf{Field Name:} this parameter names the header field to read.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Upon completion of the Header operation, the handler work holds the value of the header field as text.
+The handler work holds zero values in two conditions.
+The first condition holds when zero header fields of the request carry the name.
+In the second condition, the value carries bytes outside the 8-bit Unicode Transformation Format.
+
+Upon completion of the Header List operation, the handler work holds a list of the header fields.
+Each item of the list holds the name of a field as text and the value of the field as bytes.
+The list keeps the sequence of the request.
+A field name that repeats keeps an item for each field.
+Each header operation defines zero operation specific error kinds.
+
+\subsection{Body operation}\label{sec:gw-body}
+The Body operation receives the whole body of the request into the linear memory of the guest.
+For a body with chunked framing, the operation joins the data of every chunk.
+The Body Stream operation reads those chunks, as Section~\ref{sec:gw-body-stream} describes.
+
+For each other body, the operation takes the body bytes of the Message Buffer field first.
+The operation then receives the remaining bytes through a single socket receive operation.
+That socket operation waits for every remaining byte of the body.
+The Content Length field of the request handle names the count of body bytes.
+If the connection ends before the last byte, then the operation ends the connection.
+The Body operation takes zero parameters.
+
+Upon completion of the Body operation, the handler work holds every byte of the body.
+The Body Bytes Taken field then equals the Content Length field.
+A served model reads each request body through the Body operation.
+Figure~\ref{fig:gw-body-errors} defines the operation specific error kinds of the Body operation.
+
+\begin{specvalues}{Body – Operation Specific Error Kinds}\label{fig:gw-body-errors}
+4 & \textbf{Pipe Closed:} the connection ended before the last byte of the body.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} a chunk of the body breaks the chunked framing.
+\tabularnewline\cline{1-2}
+35 & \textbf{Early End of File:} the connection ended within a chunk of the body.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Body Stream operation}\label{sec:gw-body-stream}
+The Body Stream operation receives the body of the request as a stream of byte chunks.
+The stream holds a separate copy of each chunk.
+Each chunk thus stays valid after the stream moves to the next chunk.
+At the start, the operation counts each byte of the body as taken in the Body Bytes Taken field.
+The Body Stream operation takes zero parameters.
+
+For a body with a Content-Length field, the first item holds the body bytes of the Message Buffer field.
+Each following item holds up to 65,536 bytes, until the last byte of the body arrives.
+
+For a body with chunked framing, each item holds the data of a single chunk.
+Each chunk starts with a size line of hexadecimal digits.
+The data of the chunk follows the size line, and a carriage return with a line feed ends the data.
+A chunk of size 0 ends the data of the body.
+The trailer section follows that chunk, and an empty line ends the trailer section.
+The trailer section of a body spans up to 65,535 bytes.
+
+Upon completion of the Body Stream operation, the handler work holds a stream of chunks.
+The stream ends after the last chunk of the body.
+An error ends the stream with the error as the last item.
+Figure~\ref{fig:gw-stream-errors} defines the operation specific error kinds of the Body Stream operation.
+
+\begin{specvalues}{Body Stream – Operation Specific Error Kinds}\label{fig:gw-stream-errors}
+4 & \textbf{Pipe Closed:} a socket operation of a chunk completed with an error.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} a size line holds text outside the hexadecimal digits.
+The data of a chunk ends with bytes apart from a line end.
+The trailer section spans 65,536 bytes or more.
+The Body Bytes Taken field exceeds the Content Length field.
+\tabularnewline\cline{1-2}
+35 & \textbf{Early End of File:} the connection ended within the body.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Response Operations}\label{sec:gw-response}
+This section describes gateway operations that answer the request.
+The Response operation starts the response head of the request.
+Two operations extend that head: the Append Header operation and the Content Length operation.
+A send operation then sends the head with the body of the response and ends the response.
+Each request receives a single response.
+A line end consists of a carriage return followed by a line feed.
+
+The response head grows in the Message Buffer field of the request handle.
+That head spans up to 65,536 bytes.
+The status line carries the version text of the request, a space, and the status code in decimal digits.
+The status line carries zero reason phrases.
+Each response keeps the connection open for the next request of the peer.
+
+The Response operation takes the request handle from the handler work.
+The operations of the head and the send operations act on the response head from that point on.
+A send operation completes the response and returns the response to the gateway.
+The gateway then reads the next request of the connection, as Section~\ref{sec:gw-reception} describes.
+If the handler work completes with an error before a send operation, then the Error Response operation answers.
+
+Section~\ref{sec:gw-response-op} describes the Response operation.
+The operations of the head follow in Section~\ref{sec:gw-head}.
+Section~\ref{sec:gw-send} describes the Send operation, the Send Body operation, and the Send File operation.
+The Send Stream operation follows in Section~\ref{sec:gw-send-stream}.
+Section~\ref{sec:gw-error-response} describes the Error Response operation.
+
+\subsection{Response operation}\label{sec:gw-response-op}
+The Response operation starts the response of a request with a status code.
+First, the operation receives the unread body bytes of the request and drops those bytes.
+Next, the operation clears the Header Count field of the request handle.
+The Content Length field returns to 0 as well.
+The operation then writes the status line into the Message Buffer field.
+The Connection field with the value Keep-Alive follows the status line.
+The Body Offset field holds 0 after the operation.
+The Response operation uses the parameter of Figure~\ref{fig:gw-response-par}.
+
+\begin{spectable}{Response – Operation Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-response-par}
+1 & \textbf{Status Code:} this parameter names the status code.
+The code spans 16 bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:gw-shorthands} defines the forms of the Response operation with a fixed status code.
+
+\begin{specvalues}{Response – Status Code Forms}[Form]\label{fig:gw-shorthands}
+200 & \textbf{Success:} the response reports a completed request.
+\tabularnewline\cline{1-2}
+204 & \textbf{Empty:} the response reports a completed request with zero content.
+\tabularnewline\cline{1-2}
+404 & \textbf{Not Found:} the response reports a target outside the resources of the handler.
+\tabularnewline\cline{1-2}
+500 & \textbf{Internal Server Error:} the response reports an error of the handler work.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Upon completion of the Response operation, the handler work holds the response head of the request.
+Figure~\ref{fig:gw-response-errors} defines the operation specific error kinds of the Response operation.
+
+\begin{specvalues}{Response – Operation Specific Error Kinds}\label{fig:gw-response-errors}
+4 & \textbf{Pipe Closed:} the connection ended before the last unread body byte.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Response Head Operations}\label{sec:gw-head}
+The Append Header operation appends a header field to the response head.
+The operation trims every space, tab, line feed, and carriage return at both ends of each parameter.
+The operation then writes the name, a colon, a space, and the value into the response head.
+A line end then ends the field.
+The response head keeps the fields in the sequence of the operations.
+
+The Content Length operation sets the length of the body of the response.
+That length fills the Content-Length field of the Send operation and of the Send File operation.
+The Send Body operation replaces that length with the length of the body.
+Figure~\ref{fig:gw-head-par} defines the parameters of both operations.
+
+\begin{spectable}{Response Head – Operation Parameters}{|L{100bp}|D{336.48bp}|}{\spechd{Operation} & \spechd{Description}}\label{fig:gw-head-par}
+Append Header & \textbf{Field Name:} this parameter names the field.
+\tabularnewline\cline{1-2}
+Append Header & \textbf{Field Value:} this parameter holds the value of the header field.
+\tabularnewline\cline{1-2}
+Content Length & \textbf{Byte Count:} this parameter specifies the count of bytes of the body.
+The count spans 64 bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Upon completion of the Append Header operation, the response head holds the header field.
+After the Content Length operation, the Content Length field of the request handle holds the count.
+Each response head operation defines zero operation specific error kinds.
+
+\subsection{Send Operations}\label{sec:gw-send}
+The Send operation sends the response head and ends the response.
+The operation writes the Content-Length field with the count of the Content Length operation.
+The Response operation sets that count to 0 at the start of each response.
+An empty line then ends the response head.
+The operation sends the head through the send operations of the socket operation set.
+The Send operation takes zero parameters.
+
+The Send Body operation sends the response head with a body and ends the response.
+The operation sets the Content Length field to the length of the body.
+Next, the operation writes the Content-Length field into the response head, followed by an empty line.
+If the free space of the Message Buffer field holds the body, then the head takes the body as well.
+The operation then sends the head and the body together.
+For each other body, the operation sends the head first.
+The body follows in a second transfer.
+
+The Send File operation sends the response head with the content of a file and ends the response.
+The operation writes the Content-Length field with the count of the Content Length operation.
+The handler work sets that count to the size of the file.
+After the head, the operation copies the file to the connection through the pipe operation set.
+The copy covers the file from the first byte to the size of the file.
+The operation then closes the file and keeps the outcome of the close out of the completion.
+Section~\ref{ch:pipe-operation-set} defines the copy operation and the close operation.
+Figure~\ref{fig:gw-send-par} defines the parameters of the send operations.
+
+\begin{spectable}{Send – Operation Parameters}{|L{100bp}|D{336.48bp}|}{\spechd{Operation} & \spechd{Description}}\label{fig:gw-send-par}
+Send Body & \textbf{Response Bytes:} this parameter holds the response body.
+\tabularnewline\cline{1-2}
+Send File & \textbf{Source File:} this parameter names an open file of the guest.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Upon completion of a send operation, the peer holds the whole response.
+Figure~\ref{fig:gw-send-errors} defines the operation specific error kinds of the send operations.
+The Send Stream operation shares those error kinds.
+A socket send operation that completes with an error completes the send operation with the same error kind.
+For the Send File operation, an error of the copy operation completes the operation in the same way.
+
+\begin{specvalues}{Send – Operation Specific Error Kinds}\label{fig:gw-send-errors}
+4 & \textbf{Pipe Closed:} the connection of the request ended before the operation.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Send Stream operation}\label{sec:gw-send-stream}
+The Send Stream operation sends the response head with a stream of chunks and ends the response.
+The operation writes the Transfer-Encoding field with the value chunked into the response head.
+The head of a stream carries zero Content-Length fields.
+An empty line then ends the head, and the operation sends the head.
+
+For each item of the stream, the operation sends a single chunk.
+The chunk starts with the length of the item in lowercase hexadecimal digits.
+A line end follows the length.
+The bytes of the item follow, and a second line end ends the chunk.
+The operation passes over each item of zero bytes.
+An item with an error ends the stream.
+At the end of the stream, the operation sends the last chunk.
+That chunk holds the digit 0, followed by two line ends.
+The Send Stream operation uses the parameter of Figure~\ref{fig:gw-send-stream-par}.
+
+\begin{spectable}{Send Stream – Operation Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-send-stream-par}
+1 & \textbf{Item Stream:} this parameter holds the stream of the body.
+Each item of the stream holds bytes of the body or an error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A served model sends each event of a generation stream through the Send Stream operation.
+The peer then receives each generated token as the decode step of the token ends.
+
+Upon completion of the Send Stream operation, the peer holds the whole response.
+If an item of the stream holds an error, then the operation completes with that error.
+The last chunk precedes that completion, and the peer holds a complete response in either outcome.
+Figure~\ref{fig:gw-send-errors} defines the operation specific error kinds of the Send Stream operation.
+
+\subsection{Error Response operation}\label{sec:gw-error-response}
+The Error Response operation answers a request with the status code of an error kind.
+If the handler work completes with an error, then the offload attribute submits this operation.
+Figure~\ref{fig:gw-error-map} maps each error kind to a status code.
+The operation answers through the Response operation, followed by the Send operation with a body of zero bytes.
+
+The operation sends a response in a single condition.
+The connection of the request stays open, and the handler work started zero responses.
+The Body Offset field holds a value of 1 or more in that condition.
+In each other condition, the operation completes with zero bytes sent.
+The Error Response operation uses the parameter of Figure~\ref{fig:gw-error-par}.
+
+\begin{spectable}{Error Response – Operation Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-error-par}
+1 & \textbf{Error Kind:} this parameter names the error kind.
+Figure~\ref{fig:ds-error-kinds} defines the error kinds.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specvalues}{Error Response – Status Code Mapping}[Status Code of the Response]\label{fig:gw-error-map}
+0 & \textbf{Address In Use:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+1 & \textbf{Address Outside Node:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+2 & \textbf{Entity Exists:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+3 & \textbf{Argument List Too Long:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+4 & \textbf{Pipe Closed:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+5 & \textbf{Connection Ended:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+6 & \textbf{Connection Reset on Open:} status code 403 answers the request.
+\tabularnewline\cline{1-2}
+7 & \textbf{Connection Reset:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+8 & \textbf{Crosses Devices:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+9 & \textbf{Deadlock:} status code 508 answers the request.
+\tabularnewline\cline{1-2}
+10 & \textbf{Directory Holds Entries:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+11 & \textbf{Executable File Busy:} status code 409 answers the request.
+\tabularnewline\cline{1-2}
+12 & \textbf{File Too Large:} status code 413 answers the request.
+\tabularnewline\cline{1-2}
+13 & \textbf{Peer Beyond Reach:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+14 & \textbf{Interrupted:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+16 & \textbf{Filename Too Long:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+18 & \textbf{Directory Named:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+19 & \textbf{Network Down:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+20 & \textbf{Network Beyond Reach:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+21 & \textbf{Directory Required:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+22 & \textbf{Socket Detached:} status code 502 answers the request.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} status code 404 answers the request.
+\tabularnewline\cline{1-2}
+24 & \textbf{Sequential File:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} status code 403 answers the request.
+\tabularnewline\cline{1-2}
+28 & \textbf{Quota Exceeded:} status code 429 answers the request.
+\tabularnewline\cline{1-2}
+29 & \textbf{Write-Protected Volume:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+30 & \textbf{Resource Busy:} status code 409 answers the request.
+\tabularnewline\cline{1-2}
+31 & \textbf{Network File Handle Dropped:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+32 & \textbf{Storage Full:} status code 507 answers the request.
+\tabularnewline\cline{1-2}
+33 & \textbf{Timed Out:} status code 504 answers the request.
+\tabularnewline\cline{1-2}
+34 & \textbf{Link Limit:} status code 507 answers the request.
+\tabularnewline\cline{1-2}
+35 & \textbf{Early End of File:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} status code 501 answers the request.
+\tabularnewline\cline{1-2}
+37 & \textbf{Wait Required:} status code 500 answers the request.
+\tabularnewline\cline{1-2}
+38 & \textbf{Zero-Byte Write:} status code 400 answers the request.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:gw-error-codes} defines the status codes of Figure~\ref{fig:gw-error-map}.
+
+\begin{specvalues}{Error Response – Status Code Values}\label{fig:gw-error-codes}
+400 & \textbf{Bad Request:} the request carries a parameter outside the defined set.
+\tabularnewline\cline{1-2}
+403 & \textbf{Forbidden:} the handler work holds zero permissions for the request.
+\tabularnewline\cline{1-2}
+404 & \textbf{Not Found:} the handler work found zero entities of the requested name.
+\tabularnewline\cline{1-2}
+409 & \textbf{Conflict:} the resource of the request serves another holder.
+\tabularnewline\cline{1-2}
+413 & \textbf{Content Too Large:} the content exceeds a size limit of the node.
+\tabularnewline\cline{1-2}
+429 & \textbf{Too Many Requests:} the request exceeds a quota.
+\tabularnewline\cline{1-2}
+500 & \textbf{Internal Server Error:} the handler work met an error of the node.
+\tabularnewline\cline{1-2}
+501 & \textbf{Not Implemented:} the platform of the node serves zero handlers for an operation of the request.
+\tabularnewline\cline{1-2}
+502 & \textbf{Bad Gateway:} the handler work met an error of the network.
+\tabularnewline\cline{1-2}
+504 & \textbf{Gateway Timeout:} the time limit of an operation of the handler work expired.
+\tabularnewline\cline{1-2}
+507 & \textbf{Insufficient Storage:} the storage holds zero free bytes, or an object holds the link limit.
+\tabularnewline\cline{1-2}
+508 & \textbf{Loop Detected:} a file lock of the handler work closes a cycle of waits.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Upon completion of the Error Response operation, the request holds a single response.
+The operation completes with a result in every condition.
+An error of the transfer stays outside the completion.
+The Error Response operation defines zero operation specific error kinds.
+
+\section{Upgrade Operations}\label{sec:gw-upgrade}
+This section describes gateway operations that upgrade the connection of a request.
+The upgrade moves the connection to the protocol that Request for Comments 6455 defines.
+After the upgrade, the connection carries frames in both directions.
+Figure~\ref{fig:gw-upgrade-flow} shows the frames of an upgraded connection.
+
+\def\wdgwupgrade{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {CONNECTION UPGRADED};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Upgrade Request};
+    \node at (222.47, 35.85) {Status 101};
+    \node at (222.47, 64.72) {Data Frame};
+    \node at (222.47, 85.10) {Data Frame};
+    \node at (222.47, 145.86) {Initial Ping Frame};
+    \node at (222.47, 165.44) {Pong Frame};
+    \node at (222.47, 213.66) {Final Ping Frame};
+    \node at (222.47, 233.96) {Pong Frame};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Frame of the};
+    \node at (45.89, 102.97) {handler returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18, 270.61) {PEER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {HANDLER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If ping frames arrive};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Upgrade Flow\label{fig:gw-upgrade-flow}}
+\wdgwupgrade%
+\end{specdrawing}
+
+Each frame starts with a frame header of 2 bytes, as Figure~\ref{fig:gw-frame} defines.
+Each frame header announces the extended length of the frame.
+The same header announces the mask key of a masked frame.
+Both fields follow the frame header in that sequence.
+The payload of the frame follows those fields.
+
+\begin{specbytes}{Frame Header Format}\label{fig:gw-frame}
+00 & \textbf{Opcode Byte:} this field holds the final bit and the opcode of the frame.
+\begin{specsubbits}[Description][23bp]
+07 & \textbf{Final:} if this bit holds `1', then the frame ends a message.
+\tabularnewline\cline{1-2}
+06:04 & Reserved
+\tabularnewline\cline{1-2}
+03:00 & \textbf{Opcode:} this field classifies the frame.
+Figure~\ref{fig:gw-opcodes} defines the values of this field.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+01 & \textbf{Length Byte:} this field holds the mask bit and the payload length of the frame.
+\begin{specsubbits}[Description][23bp]
+07 & \textbf{Mask:} if this bit holds `1', then a mask key of 4 bytes follows the length fields.
+\tabularnewline\cline{1-2}
+06:00 & \textbf{Payload Length:} a value below 126 names the count of payload bytes.
+The value 126 names an extended length of 16 bits after the frame header.
+The value 127 names an extended length of 64 bits after the frame header.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each extended length holds the high byte first.
+The mask key combines with the payload bytes in the cycle of the four key bytes.
+Figure~\ref{fig:gw-opcodes} defines the values of the Opcode field.
+
+\begin{specvalues}{Frame Header – Opcode Values}\label{fig:gw-opcodes}
+0 & \textbf{Continuation:} the frame continues a message.
+\tabularnewline\cline{1-2}
+1 & \textbf{Text:} the frame carries text.
+\tabularnewline\cline{1-2}
+2 & \textbf{Binary:} the frame carries bytes.
+\tabularnewline\cline{1-2}
+3 to 7 & Reserved
+\tabularnewline\cline{1-2}
+8 & \textbf{Close:} the frame ends the connection.
+\tabularnewline\cline{1-2}
+9 & \textbf{Ping:} the frame asks the receiver for a pong frame.
+\tabularnewline\cline{1-2}
+10 & \textbf{Pong:} the frame answers a ping frame.
+\tabularnewline\cline{1-2}
+11 to 15 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Upgrade operation}\label{sec:gw-upgrade-op}
+The Upgrade operation moves the connection of a request to the protocol that Request for Comments 6455 defines.
+The operation applies the conditions of Figure~\ref{fig:gw-upgrade-cond} to the request.
+For each header field of the figure, the first field of that name in the request gives the value.
+
+\begin{spectable}{Upgrade – Request Conditions}{|L{110bp}|D{336.48bp}|}{\spechd{Item} & \spechd{Condition}}\label{fig:gw-upgrade-cond}
+
+Connection field & The value equals the text Upgrade.{} \tabularnewline\cline{1-2}
+
+Upgrade field & The value names the protocol of Request for Comments 6455 in small letters.{} \tabularnewline\cline{1-2}
+
+Version field & The version field of that protocol holds the value 13 in decimal digits.{} \tabularnewline\cline{1-2}
+
+Key field & The key field of that protocol carries the key of the peer.{} \tabularnewline\cline{1-2}
+
+Request body & The request holds zero unread body bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+If every condition holds, then the operation sends the upgrade response.
+The status line of that response names the status code 101 with the version 1.1 of the protocol.
+Three header fields follow the status line.
+The Upgrade field names the protocol, and the Connection field holds the value Upgrade.
+The accept field holds the accept value of the key of the peer.
+Request for Comments 6455 defines the accept value for each key.
+The Upgrade operation takes zero parameters.
+
+Upon completion of the Upgrade operation, the handler work holds the upgraded connection.
+The Frame Receive operation, the Frame Send operation, and the Close operation act on that connection.
+Figure~\ref{fig:gw-upgrade-errors} defines the operation specific error kinds of the Upgrade operation.
+
+\begin{specvalues}{Upgrade – Operation Specific Error Kinds}\label{fig:gw-upgrade-errors}
+15 & \textbf{Encoding Error:} the request breaks a condition of Figure~\ref{fig:gw-upgrade-cond}.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Frame Receive operation}\label{sec:gw-frame-receive}
+The Frame Receive operation receives the frames of the peer as a stream.
+For each frame, the operation receives the frame header, the length fields, the mask key, and the payload.
+The operation removes the mask from the payload of a masked frame.
+Each frame of the stream carries the mask bit inverted from the frame of the peer.
+A frame of a peer carries a mask bit of `1', and the frame of the stream then carries `0'.
+The Frame Receive operation takes zero parameters.
+
+The operation acts on each frame by the opcode of the frame.
+Each text frame becomes the next item of the stream, as does each binary frame.
+A close frame ends the stream.
+For a ping frame, the operation sends a pong frame with the payload of the ping frame.
+The operation passes over each pong frame.
+Each continuation frame ends the stream together with the connection.
+A frame with a reserved opcode ends the stream in the same way.
+
+Upon completion of the Frame Receive operation, the handler work holds a stream of frames.
+If a socket operation of the stream completes with an error, then the stream ends together with the connection.
+The operation records that error through tracing.
+Each end of the stream by an error marks the connection as ended.
+The Frame Receive operation defines zero operation specific error kinds.
+
+\subsection{Frame Send and Close Operations}\label{sec:gw-frame-send}
+The Frame Send operation sends a frame to the peer.
+The frame comes from the stream of the Frame Receive operation.
+The operation writes the frame header, the length fields, and the payload as Figure~\ref{fig:gw-frame} defines.
+A payload below 126 bytes takes the short length.
+The extended length of 16 bits carries each other payload below 65,536 bytes.
+Each larger payload takes the extended length of 64 bits.
+The Frame Send operation uses the parameter of Figure~\ref{fig:gw-frame-send-par}.
+
+\begin{spectable}{Frame Send – Operation Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-frame-send-par}
+1 & \textbf{Received Frame:} this parameter holds a received frame.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Upon completion of the Frame Send operation, the peer holds the frame.
+The operation records each error of the transfer through tracing.
+A socket send operation that completes with an error completes the Frame Send operation with the same error kind.
+
+The Close operation ends an upgraded connection.
+The operation marks the connection as ended for the stream of the Frame Receive operation.
+The operation then sends a close frame with a payload of zero bytes.
+That frame holds two bytes, the byte 136 first and the byte 0 second.
+For a connection that ended before the operation, the operation sends zero frames.
+The Close operation takes zero parameters.
+
+Upon completion of the Close operation, the request holds a single response.
+A socket send operation that completes with an error completes the Close operation with the same error kind.

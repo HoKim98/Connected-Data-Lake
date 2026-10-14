@@ -1,2 +1,449 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+This section describes the error handling of a Polylogy service and the recovery from each error.
+It also describes how a holder recovers from a loss of communication with a gateway.
+Section~\ref{sec:err-operation} describes the errors of operations and leases.
+The errors of devices and records follow in Section~\ref{sec:err-device}.
+Section~\ref{sec:err-pcie} describes the errors of the PCIe tree.
+Internal node errors follow in Section~\ref{sec:err-internal}.
+Section~\ref{sec:err-faulted} describes the Faulted condition of a device.
+The handling of a communication loss follows in Section~\ref{sec:err-loss}.
+
+\newenvironment{erritems}{\itemize}{\enditemize}%
+\newenvironment{errletters}{\enumerate}{\endenumerate}%
+\newenvironment{errsteps}{\steps}{\endsteps}%
+\section{Operation and Lease Error Handling}\label{sec:err-operation}
+Upon a fatal error of a lease, the operations of that lease end in errors.
+The Record Format Error status of the lease record marks such a fatal error.
+Next, the holder releases that lease through the Release operation.
+The release ends each virtual machine of the lease.
+The release also returns each device of the lease to the Return Binding of the device.
+The holder takes another lease of the same class through the Lease operation.
+With that lease, the holder continues the work.
+Section~\ref{sec:pa-lease-reset} describes that lease level reset.
+
+Upon a fatal error of a Release operation, the holder resets each device of the lease.
+Each reset takes the form of a device level reset.
+The holder also resets each device of a lease upon a Release operation with zero answers.
+Section~\ref{sec:pa-device-reset} describes the device level reset.
+
+An operation specific status value of an operation leaves the lease of the operation active.
+The holder and the ledger continue with the operations of that lease.
+The holder decides on a second request for the operation of the error.
+Each error object carries a kind and a message.
+The kind names the class of the error.
+The message names the cause of the error.
+Figure~\ref{fig:gws-status} maps each error kind to the status code of a route answer.
+
+The grant of a lease runs as a single unit.
+Upon an error of a step of a grant, the ledger returns each touched device.
+Each device returns to the recorded binding of that device.
+Next, the ledger removes the lease and answers the error of that step.
+Section~\ref{sec:pa-grant-errors} describes the errors of a grant.
+
+\section{Device and Record Error Handling}\label{sec:err-device}
+If the After reading of an action differs from the target, then the action ends in an error.
+The status of that error reads Reading Differs from Target.
+The message names the function with the After reading.
+Figure~\ref{fig:cos-act-status} defines that status.
+
+A reading error ends the operation with the Reading Error status.
+For example, an error answer of the PCIe tree to a walk forms a reading error.
+The holder uses zero readings of an operation with such an error status.
+
+Upon a write error in a control action, the node stops the list of actions at that action.
+For example, an error answer of a bind attribute forms a write error.
+The answer holds the outcome of each action ahead of that action.
+The error entry of that action closes the answer.
+Section~\ref{sec:cos-act-completion} defines the outcome entry and the error entry.
+
+A record file with text outside the record format ends the operation in an error.
+The status of that error reads Record Format Error.
+The ledger keeps that record file.
+Figure~\ref{fig:los-renew-status} defines that status.
+
+Each device class specification describes the error handling of the devices of that class.
+
+\section{PCIe Error Handling}\label{sec:err-pcie}
+For a PCIe function, a link down stops the device.
+A triggered containment of the parent port stops the device as well.
+A fatal error of the Advanced Error Reporting capability stops the device likewise.
+The holder recovers from these errors through the control actions of the ledger alone.
+
+An all ones error occurs when the configuration space of a function answers all ones.
+The parent port of the function keeps an active link during such an error.
+Upon this error, the Availability operation reports the function as Faulted.
+The reason of the reading names the All Ones fault.
+Each Link Down fault reports the Faulted availability as well.
+Each Containment fault reports the Faulted availability likewise.
+Figure~\ref{fig:dos-faults} defines these fault readings.
+The Containment Clear action writes back the latched error bits of the parent port.
+Section~\ref{sec:cos-act-port} describes that action.
+
+\section{Internal Node Error Handling}\label{sec:err-internal}
+Upon a node level error, the node ends the operation with an error of the node kind.
+A write error of the ledger directory forms such a node level error.
+A route of that operation completes with the Node Error status in the answer.
+The readings of such an operation serve the error report of the holder alone.
+The holder picks a second request or an error report to the program of the holder.
+
+A tool run beyond the Tool Wait setting ends with an error of the wait kind.
+A tool exit code that differs from zero ends the action with the Tool Exit Error status.
+Figure~\ref{fig:pa-set-control} defines the Tool Wait setting.
+
+A cluster context with an error answer becomes a Faulted cluster vertex.
+The walk of every other context of the namespace runs to the end.
+Section~\ref{ch:discovery-operation-set} describes the walk of a cluster.
+
+\section{Device Faulted Status Condition}\label{sec:err-faulted}
+A device with a fatal error condition answers zero requests of the driver of the class.
+The availability of such a device reads Faulted.
+Figure~\ref{fig:pds-avail} defines the Faulted value.
+That value shows the holder a fatal error condition of the device.
+Upon this condition, the holder resets the device.
+The next grant of the device brings the device up through the ledger.
+
+Polylogy reports the Faulted condition through the availability of the device alone.
+The holder receives zero events of that condition.
+Upon a wait beyond the Ready Wait setting, the holder reads the availability of the device.
+Upon repeated errors of a device, the holder reads that availability as well.
+That reading shows any fault of the device.
+
+For a Faulted device, the holder runs a device level reset of that device.
+The holder runs that reset through a lease on the device.
+Section~\ref{sec:pa-device-reset} describes the device level reset.
+
+If the device reads Faulted after that reset, then the holder starts a machine reset.
+The machine reset runs a power cycle of the chassis of the machine.
+Section~\ref{sec:pa-machine-reset} describes the machine reset.
+
+A power cycle of the chassis takes down every PCIe link of the machine.
+That power cycle ends every lease of the machine.
+Each virtual machine and each launch of the machine ends as well.
+Section~\ref{sec:pa-active} describes the end of a lease.
+
+A holder starts the power cycle once every other lease of the machine ends.
+The power cycle waits for the end of the leases of other holders on the machine.
+Until that end, the placement of the machine grants the free devices alone.
+After the machine reset, each device of the machine reads free for the next demand.
+
+\section{Communication Loss Handling}\label{sec:err-loss}
+If a holder loses communication with a gateway, then the holder receives zero answers.
+That loss covers each in-flight operation sent to that gateway.
+An in-flight operation carries zero answers at the holder.
+The holder sent that operation to the gateway ahead of the loss.
+Section~\ref{sec:pa-active} describes the active leases of a ledger.
+Once the holder reaches that gateway a second time, the holder recovers from the loss.
+That recovery follows the procedures and requirements of this section.
+These procedures keep each device of the machine under a single lease.
+These procedures also match the lease records of the ledger to the leases of the holder.
+
+Holder recovery consists of three functional components:
+
+\begin{erritems}
+\item Section~\ref{sec:err-loss-detect} describes the detection of the loss.
+\item The end of gateway processing follows in Section~\ref{sec:err-loss-end}.
+\item Section~\ref{sec:err-retry} describes the retry of in-flight operations.
+\end{erritems}
+
+These functional components act together.
+The holder detects the loss first.
+Next, the holder determines the end of gateway processing.
+A retry that changes the ledger of a machine waits for the end of gateway processing.
+Section~\ref{sec:err-loss-end} describes that end.
+That order keeps each device under a single lease and each lease under a single holder.
+
+The shim detects the loss of a node daemon through the heartbeat of that node daemon.
+Section~\ref{sec:kso-nodes} describes the actions of the shim upon that loss.
+Through a loss of the control plane gateway, the node daemon keeps each container running.
+Section~\ref{ch:node-agent-operation-set} describes the node daemon.
+
+\subsection{Holder Communication Loss with a Gateway}\label{sec:err-loss-detect}
+A holder detects the loss of communication with a gateway upon each event below.
+
+\begin{erritems}
+\item A renewal of a lease on the gateway reaches the end of the lifetime with zero answers.
+\item The holder or the gateway closes the transport connection of a request.
+\item The transport of the network reports a loss of the route to the machine of the gateway.
+\end{erritems}
+
+Section~\ref{sec:pa-lifetime} describes the lifetime of a lease.
+Section~\ref{sec:gws-processing} describes the processing of a route request.
+
+The gateway detects a loss of communication on the clock of the gateway.
+For example, the gateway detects the loss after the holder.
+The gateway runs each request in process at the loss to the end of that request.
+The ledger of the gateway keeps each lease of the holder until the end of the lifetime of that lease.
+Section~\ref{sec:err-loss-end} explains that wait.
+
+\subsection{End of Gateway Processing of In-Flight Operations}\label{sec:err-loss-end}
+This section describes how a holder determines the end of gateway processing.
+That end covers each in-flight operation after a communication loss.
+Upon the detection of the loss, the in-flight operations carry zero answers at the holder.
+Section~\ref{sec:err-loss} defines an in-flight operation.
+
+A Launch operation starts programs that run after the answer of the operation.
+A Virtual Machine Start operation starts a guest machine likewise.
+These programs keep running through a loss of communication with the gateway.
+After such a loss, the holder tracks each program through other routes of the gateway.
+The Launch List route serves that tracking, as Section~\ref{sec:gws-launch-list} describes.
+The Virtual Machine Stop route ends each guest machine, as Section~\ref{sec:gws-vm-stop} describes.
+
+A holder with a communication loss takes the following steps for each in-flight operation:
+
+\begin{errsteps}
+\item For a peer node, the holder closes each transport connection to the gateway.
+This step applies to peer nodes alone.
+The holder of a local node reaches the ledger through the ledger lock.
+\item The holder waits for the end of each lifetime in either of the two ways below.
+\begin{errsteps}
+\item The holder waits two lifetimes from the last request of the holder to the gateway.
+The Lifetime field of the request names that lifetime.
+A request with zero lifetime fields takes the Lease Lifetime setting.
+\item The holder receives a notification of a restart of the machine of the gateway.
+A power cycle of the chassis forms such a restart.
+\end{errsteps}
+\item Next, the reclaim of the ledger returns each expired lease in either of the two ways below.
+\begin{errsteps}
+\item A Lease operation of the holder on that machine runs the reclaim ahead of the grant.
+\item The next Lease operation of any holder on that machine runs the reclaim as well.
+\end{errsteps}
+\end{errsteps}
+
+At the end of this procedure, the gateway holds zero in-flight operations of the holder.
+Section~\ref{sec:los-reclaim} describes the reclaim of an expired lease.
+
+The wait of two lifetimes takes a transport delay of up to a single lifetime per request.
+A granted lease with zero renewals expires at the end of a single lifetime.
+The sum of the transport delay and the lifetime of the lease gives two lifetimes.
+For example, a Lease Lifetime setting of 600 seconds gives a wait of 1,200 seconds.
+
+\subsection{Operation Retry After Communication Loss}\label{sec:err-retry}
+If a holder loses communication with a gateway, then the holder receives zero answers.
+That loss covers each in-flight operation sent to that gateway.
+Upon the return of communication, the holder retries the in-flight operations.
+Each retry follows the procedures and requirements of this section.
+These requirements match each lease record of the ledger to the leases of the holder.
+
+For retry purposes, every in-flight operation takes a single operation retry category.
+The three categories carry the names Immediate Retry, Delayed Retry, and Ledger-Dependent Retry.
+The category follows from the idempotent property of the operation.
+The category also follows from each change of the ledger, the hardware, or the shim store.
+Section~\ref{sec:err-idempotent} defines the idempotent operations.
+Section~\ref{sec:err-categories} defines each category, with the retry requirements of the category.
+Figure~\ref{fig:err-categories} shows the three operation retry categories.
+
+\def\errdrawcategories{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {In-Flight Operation};
+    \node at (81.90,86.05) {Immediate Retry};
+    \node at (221.80,86.05) {Delayed Retry};
+    \node at (371.20,86.05) {Ledger-Dependent Retry};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Operation Retry Categories\label{fig:err-categories}}
+\errdrawcategories%
+\end{specdrawing}
+
+\subsubsection{Idempotent Operations}\label{sec:err-idempotent}
+An idempotent operation leaves the machine in the same condition upon each repeat.
+The operation also returns the same results upon each repeat.
+That rule holds with zero other operations in the span of the repeats.
+Each operation changes ancillary records of the node.
+For example, a renewal writes the clock reading of the renewal as an ancillary record.
+An idempotent operation keeps that property across ancillary changes.
+The results of the operation include the answer value with the status.
+The results also include each change of the ledger, the hardware, or the shim store.
+The results hold zero transient status values.
+The errors of a communication loss stay outside the results as well.
+
+For example, an Availability operation on a machine acts as an idempotent operation.
+That operation answers the same availability of each device upon each repeat.
+Likewise, a Bind action binds the function to the named driver on the first run.
+Each repeat of that action writes zero registers.
+A Control Action operation with that action makes an idempotent operation as well.
+
+In contrast, a Lease operation makes a repeat-dependent operation.
+Each repeat of the Lease operation takes another lease with another lease identifier.
+A Release operation makes a repeat-dependent operation as well.
+A repeat of that operation ends with the Lease Outside the Ledger status.
+Figure~\ref{fig:los-renew-status} defines that status.
+
+\subsubsection{Operation Retry Categories and Requirements}\label{sec:err-categories}
+For retry purposes, an in-flight operation takes a single category of the three below.
+
+\begin{erritems}
+\item Immediate Retry: an idempotent operation that the holder retries with zero waits.
+That operation changes zero lease records and zero devices.
+The operation writes zero objects of the shim store as well.
+The Lease List operation forms an operation of this category.
+Section~\ref{sec:err-immediate} defines this category.
+\item Delayed Retry: an idempotent operation with changes to the ledger, the hardware, or the shim store.
+Each retry of such an operation waits for the end of gateway processing of the operation.
+Each report of that retry waits for the same end.
+A Control Action operation on the devices of a lease of the holder takes this category.
+Section~\ref{sec:err-delayed} defines this category.
+\item Ledger-Dependent Retry: a repeat-dependent operation, such as a Lease operation.
+An idempotent operation that acts on the leases of other holders takes this category as well.
+The recovery from such an operation follows how far the gateway processed the operation.
+Section~\ref{sec:err-dependent} defines this category.
+\end{erritems}
+
+The three sections that follow define each operation retry category.
+These sections also describe the requirements on each retry of a holder.
+
+\paragraph{Immediate Retry Operations}\label{sec:err-immediate}
+An in-flight operation makes an Immediate Retry operation upon both conditions below.
+
+\begin{errletters}
+\item The operation acts as an idempotent operation, as Section~\ref{sec:err-idempotent} defines.
+\item The operation changes ancillary records of the node alone, such as the readings of a walk.
+\end{errletters}
+
+For an Immediate Retry operation, every condition below holds.
+
+\begin{erritems}
+\item The operation writes zero lease records.
+\item The operation runs zero control actions.
+\item The operation writes zero objects of the shim store.
+\item The operation starts zero programs.
+\end{erritems}
+
+These four conditions hold for each report operation of the ledger.
+For example, the Lease List operation makes a report operation.
+Section~\ref{sec:los-report} describes the report operations.
+Any change of these four kinds makes a Delayed Retry operation.
+A change on the leases of other holders makes a Ledger-Dependent Retry operation.
+
+A holder retries each in-flight Immediate Retry operation upon the return of communication.
+That retry runs ahead of the steps of Section~\ref{sec:err-loss-end}.
+A holder also handles an Immediate Retry operation as a Delayed Retry operation.
+The handling of a Ledger-Dependent Retry operation applies to that operation too.
+
+\paragraph{Delayed Retry Operations}\label{sec:err-delayed}
+An in-flight operation makes a Delayed Retry operation upon both conditions below.
+
+\begin{errletters}
+\item The operation acts as an idempotent operation, as Section~\ref{sec:err-idempotent} defines.
+\item The operation changes the ledger, the hardware, or the shim store.
+\end{errletters}
+
+For example, a Control Action operation on a device of a lease of the holder meets both conditions.
+Each change of such an operation stays within the leases of the holder.
+A holder confines each Delayed Retry operation to the devices of the leases of that holder.
+
+A Delayed Retry operation carries ordering requirements toward other operations.
+The program of the holder sets those ordering requirements.
+Section~\ref{sec:pa-ordering} describes the demand ordering requirements.
+Hence, a holder reports the status of such an operation to the program at a single moment.
+That moment follows the end of gateway processing of the operation and of each retry.
+That rule covers the errors of a communication loss as well.
+A report ahead of that moment splits the devices of the program from the ledger.
+
+A holder meets this report rule through a delay of each retry of a Delayed Retry operation.
+That delay lasts until the end of gateway processing of the first operation.
+The end of gateway processing of each retry sent ahead closes that delay as well.
+With that delay, the holder reports each completion upon the answer of the completion.
+
+A holder also handles a Delayed Retry operation as a Ledger-Dependent Retry operation.
+
+Each holder following the requirements of this section matches the program to the ledger.
+
+\paragraph{Ledger-Dependent Retry Operations}\label{sec:err-dependent}
+A Ledger-Dependent Retry operation changes the ledger, the hardware, or the shim store.
+That operation also meets either condition below.
+
+\begin{errletters}
+\item The operation acts as a repeat-dependent operation, as Section~\ref{sec:err-idempotent} defines.
+\item The changes of the operation act on the leases of other holders.
+\end{errletters}
+
+A holder retries such an operation once the holder picks a retry as the recovery action.
+A retry of such an operation yields any of three results:
+
+\begin{erritems}
+\item Results that differ from the results of the first operation.
+\item A repeat of the results of the first operation.
+\item An action on the leases of other holders.
+\end{erritems}
+
+The program of the holder picks the recovery action for such an operation.
+That choice follows how far the gateway processed the operation.
+That program also sets the ordering requirements of the operations.
+Section~\ref{sec:pa-ordering} describes those ordering requirements.
+
+For an in-flight Lease operation, the holder reads the Lease List route of the gateway.
+A lease record with the holder name of the holder marks the in-flight grant.
+That record also carries the class of the demand.
+The Granted field of that record holds a clock reading after the request.
+If such a record stands in the ledger, then the holder takes the lease of that record.
+The holder renews that lease or releases that lease after the record list.
+With zero such records in the ledger, the holder sends the Lease operation a second time.
+Section~\ref{sec:gws-lease-list} describes the Lease List route.
+
+Figure~\ref{fig:err-flow} shows the recovery of an in-flight Lease operation as a ladder diagram.
+The transport closes the connection ahead of the answer to the lease request.
+Upon the return of communication, the holder reads the record list of the gateway.
+The band of the figure marks a lease record with the holder name of the holder.
+The brace on the right covers the renewal of each found lease.
+
+\def\errdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {IN-FLIGHT LEASE ON RECORD};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Lease Request};
+    \node at (222.47,35.85) {Connection Closed};
+    \node at (222.47,64.72) {Lease List Request};
+    \node at (222.47,85.10) {Record List};
+    \node at (222.47,145.86) {Renew Request};
+    \node at (222.47,165.44) {Lease Record};
+    \node at (222.47,213.66) {Renew Request};
+    \node at (222.47,233.96) {Lease Record};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (70.42,90.96) {Lease of the};
+    \node at (52.89,102.97) {holder on record};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (86.18,270.61) {HOLDER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Found Lease};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Lease Recovery Flow\label{fig:err-flow}}
+\errdrawflow%
+\end{specdrawing}
+
+The dots of the figure stand for the renewal of every other found lease.
+A holder with two found leases sends two renewal requests.
+The gateway answers a lease record for each renewal.
+A holder ending the use of a found lease sends a release request for that lease.
+
+A Ledger-Dependent Retry operation carries ordering requirements toward other operations.
+The program of the holder sets those ordering requirements.
+Hence, a holder reports the status of such an operation to the program at a single moment.
+That moment follows the end of gateway processing of the operation and of each retry.
+That rule covers the errors of a communication loss as well.
+A report ahead of that moment leaves a lease of the machine outside the program.
+
+Each holder following these requirements keeps each lease under a single holder.

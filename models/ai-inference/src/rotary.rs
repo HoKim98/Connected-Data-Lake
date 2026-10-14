@@ -1,18 +1,17 @@
-//! 원문: Furiosa NPU 패치본 SDK 2026.3.0의 site-packages/furiosa/models/.
-//! 인용한 Python 21개 파일은 설치된 SDK 2026.4.0b7과 바이트 단위로 일치한다.
-//! 아래 좌표는 Python 연산 또는 그 연산의 Rust 저장공간·형상 어댑터를 가리킨다.
+//! Source coordinates of the line notes: the Furiosa SDK 2026.3.0
+//! `site-packages/furiosa/models/` (21 quoted Python files, byte-equal to
+//! SDK 2026.4.0b7), the Python operator each Rust line translates.
 //! ROPE = core/operators/rotary_embedding.py.
-//! RNGD는 runner plan.json.cards의 할당 장치다. RNGD 주석은 stage 채택·bucket
-//! 일치 조건의 경로다. CPU는 그 밖의 본체 실행과 메타데이터를 담당한다.
-//! Tensor/View/Option은 메타데이터·저장공간 어댑터다. CPU가 호출하고, stage 내부
-//! 주소·분기 계산은 NPU PE(AArch64) 또는 컴파일 상수로 표현한다. 텐서 ISA는 아래 op가 결정한다.
-//! EXEC(...) 값은 subunits mask: TRF=0x141, DPE=0x27/0x2f, vector=0x2b/0x20b.
-//! TUC opcode: EXEC=16, WAIT=17, DMA_W=22, LOADSFR=4 (isa.rs).
-//! 명령 소스 루트: contrib/polytime-machine-npu/src/compiler/; TucCommand는
-//! isa.rs에 정의한다. 기능 동일 판정은 공식 EDF와 실행 stage의 명령·Main/Sub
-//! SFR·자료형·누산 순서 및 출력 비교를 함께 요구한다. 명령 계열 대응은 아래에
-//! 표시하며, 모델별 실행 판정은 examples/furiosa-inference의 benchmark 결과에
-//! 둔다.
+//!
+//! The second line of each note names where the call runs: `RNGD` is the
+//! card of the runner's `plan.json.cards`, and a line there names the TUC
+//! commands the stage that holds the call compiles it to
+//! (`contrib/polytime-machine-npu/src/compiler/lower/rngd`): DMA_W (opcode
+//! 22) tensor descriptors, LOADSFR (4) of Main and Sub images, EXEC (16) on
+//! the subunits mask (DPE 0x27/0x2f, TRF 0x141, vector 0x2b/0x20b) and WAIT
+//! (17). `CPU` is the host: shapes, views, allocations and checkpoint
+//! loading. An allocation inside a device stage is an arena place in device
+//! linear memory and takes zero commands.
 
 //! The rotary embedding of the Furiosa decoders,
 //! `furiosa.models.core.layers.rotary_embedding.RotaryEmbeddingLayer` over
@@ -50,12 +49,12 @@ fn split_last(x: View, first: usize, second: usize) -> Option<View> {
     let mut strides = x.strides;
     extents[rank - 1] = first;
     extents[rank] = second;
-    // 원문 ROPE:168-175; stride 보존은 Rust View 어댑터.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // ROPE:168 z = z.view(*z.shape[:-1], pair_dim, 2)  (strides)
+    // CPU: view metadata.
     strides[rank - 1] = stride.checked_mul(isize::try_from(second).ok()?)?;
     strides[rank] = stride;
-    // 원문 ROPE:168-175; stride 보존은 Rust View 어댑터.
-    // CPU View: 주소·형상·stride 구성; 자체 텐서 명령 없음.
+    // ROPE:174 z = z.view(*z.shape[:-1], 2, pair_dim)
+    // CPU: view metadata.
     Some(View::new(
         x.address,
         x.encoding,
@@ -75,116 +74,118 @@ pub fn apply_rotary_emb(
 ) -> Option<Tensor> {
     let rank = z.rank;
     let width = z.extents[rank - 1];
+    // ROPE:162 pair_dim = int(z.shape[-1] // 2)
+    // CPU: an integer of the shape.
     let pair_dim = width / 2;
-    // z = z.view(*z.shape[:-1], pair_dim, 2), or z.view(*z.shape[:-1], 2,
-    // pair_dim).transpose(-2, -1)
+    // ROPE:164 if is_interleaved:
+    // CPU: a branch of the configuration.
     let z = if is_interleaved {
-        // 원문 ROPE:156-175.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:168 z = z.view(*z.shape[:-1], pair_dim, 2)
+        // CPU: view metadata.
         split_last(z, pair_dim, 2)?
     } else {
-        // 원문 ROPE:156-175.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:174 z = z.view(..., 2, pair_dim); ROPE:175 z.transpose(-2, -1)
+        // CPU: view metadata.
         split_last(z, 2, pair_dim)?.transpose(rank - 1, rank)
     };
-    // The Furiosa export branch casts the matrices and uses one bmm:
-    // products accumulate together before the cast to the output dtype.
+    // ROPE:198 head_dim = z_shape[-3]
+    // CPU: an integer of the shape.
     let heads = z.extents[z.rank - 3];
-    // 원문 ROPE:156-175.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:200 rotary_matrix.reshape([-1, 2, 2])  (rows of the -1 axis)
+    // CPU: an integer of the shape.
     let positions = z.sizes()[..z.rank - 3]
-        // 원문 ROPE:156-175.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:200 reshape([-1, 2, 2])
+        // CPU: the product of the leading extents.
         .iter()
-        // 원문 ROPE:156-175.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:200 reshape([-1, 2, 2])
+        // CPU: the product of the leading extents.
         .try_fold(1_usize, |count, &extent| count.checked_mul(extent))?;
-    // 원문 ROPE:178.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // ROPE:200 rot_new = rotary_matrix.reshape([-1, 2, 2])
+    // CPU: an integer of the shape.
     let batches = positions.checked_mul(pair_dim)?;
-    // 원문 ROPE:178.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // ROPE:178 rotary_matrix = rotary_matrix.to(z.dtype)
+    // CPU: allocation; arena place inside a stage.
     let mut matrices = Tensor::empty(z.encoding, rotary_matrix.sizes());
-    // 원문 ROPE:178.
-    // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+    // ROPE:178 rotary_matrix = rotary_matrix.to(z.dtype)
+    // RNGD: a BF16 copy that folds into the products' factor view.
     op::copy(matrices.out(), rotary_matrix).ok()?;
-    // 원문 ROPE:200.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:200 rot_new = rotary_matrix.reshape([-1, 2, 2])
+    // CPU: view metadata.
     let matrices = matrices.reshaped(&[batches, 2, 2]);
 
-    // z.transpose(-2, -3).transpose(-1, -2).reshape([-1, 2, heads])
+    // ROPE:202 z_new = z.transpose(-2, -3).transpose(-1, -2) ...
+    // CPU: view metadata.
     let transposed = z
-        // 원문 ROPE:202.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:202 z.transpose(-2, -3)
+        // CPU: view metadata.
         .transpose(z.rank - 2, z.rank - 3)
-        // 원문 ROPE:202.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:202 .transpose(-1, -2)
+        // CPU: view metadata.
         .transpose(z.rank - 1, z.rank - 2);
-    // 원문 ROPE:202.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // ROPE:202 z_new = ... .reshape([-1, 2, head_dim])
+    // CPU: allocation; arena place inside a stage.
     let mut columns = Tensor::empty(z.encoding, transposed.sizes());
-    // 원문 ROPE:202.
-    // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+    // ROPE:202 z_new = ... .reshape([-1, 2, head_dim])
+    // RNGD: a copy that folds into the products' factor view.
     op::copy(columns.out(), transposed).ok()?;
-    // 원문 ROPE:202.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:202 .reshape([-1, 2, head_dim])
+    // CPU: view metadata.
     let columns = columns.reshaped(&[batches, 2, heads]);
-    // 원문 ROPE:205.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // ROPE:205 torch.bmm(rot_new, z_new)
+    // CPU: allocation; arena place inside a stage.
     let mut rotated = Tensor::empty(z.encoding, &[batches, 2, heads]);
-    // 원문 ROPE:205.
-    // RNGD: K=2 BF16은 LOADSFR→EXEC(0x2b), FP32 Mul0/Add 후 BF16 저장 (replay.rs의 소행렬 전개).
+    // ROPE:205 torch.bmm(rot_new, z_new)
+    // RNGD dpe transpose (matrices, once), Convert, chain mul, add (0x2b).
     op::matmul(rotated.out(), matrices.view(), columns.view()).ok()?;
 
-    // Fold the batch dimensions back, then restore [..., heads, pair, 2].
-    // 원문 ROPE:206-209.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:206 .reshape([-1, pair_dim, 2, head_dim])
+    // CPU: the leading extents.
     let mut folded = z.sizes()[..z.rank - 3].to_vec();
-    // 원문 ROPE:206-209.
-    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+    // ROPE:206 .reshape([-1, pair_dim, 2, head_dim])
+    // CPU: the trailing extents.
     folded.extend_from_slice(&[pair_dim, 2, heads]);
     let rotated = rotated
-        // 원문 ROPE:206-209.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:205 torch.bmm(...)  (its answer)
+        // CPU: view metadata.
         .view()
-        // 원문 ROPE:206-209.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:206 .reshape([-1, pair_dim, 2, head_dim])
+        // CPU: view metadata.
         .view(&folded)
-        // 원문 ROPE:206-209.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:207 .transpose(-1, -2)
+        // CPU: view metadata.
         .transpose(z.rank - 1, z.rank - 2)
-        // 원문 ROPE:206-209.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:208 .transpose(-2, -3)
+        // CPU: view metadata.
         .transpose(z.rank - 2, z.rank - 3);
-    // 원문 ROPE:206-209.
-    // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+    // ROPE:209 z_rot = ... .reshape(z_shape)
+    // CPU: allocation; arena place inside a stage.
     let mut z_rot = Tensor::empty(z.encoding, z.sizes());
-    // 원문 ROPE:206-209.
-    // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+    // ROPE:209 z_rot = ... .reshape(z_shape)
+    // RNGD DMA_W: one strided copy descriptor; WAIT.
     op::copy(z_rot.out(), rotated).ok()?;
-    // 원문 ROPE:206-209.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:235 z_rot.transpose(-2, -1)  (its extents)
+    // CPU: the extents of the answer.
     let mut stacked = z.sizes().to_vec();
-    // z_rot = z_rot.transpose(-2, -1).contiguous()
+    // ROPE:232 is_interleaved  (the chunked Neox layout)
+    // CPU: a branch of the configuration.
     if !is_interleaved {
-        // 원문 ROPE:235.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:235 z_rot.transpose(-2, -1)
+        // CPU: the swapped extents.
         stacked.swap(rank - 1, rank);
-        // 원문 ROPE:235.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:235 z_rot = z_rot.transpose(-2, -1).contiguous()
+        // CPU: allocation; arena place inside a stage.
         let mut chunked = Tensor::empty(z.encoding, &stacked);
-        // 원문 ROPE:235.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // ROPE:235 z_rot = z_rot.transpose(-2, -1).contiguous()
+        // RNGD DMA_W: one strided copy descriptor; WAIT.
         op::copy(chunked.out(), z_rot.view().transpose(rank - 1, rank)).ok()?;
         z_rot = chunked;
     }
-    // z_rot = z_rot.reshape(*z_rot.shape[:-2], -1)
-    // 원문 ROPE:238.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:238 z_rot = z_rot.reshape(*z_rot.shape[:-2], -1)
+    // CPU: the extents of the answer.
     let mut flat = z.sizes()[..rank].to_vec();
     flat[rank - 1] = width;
-    // 원문 ROPE:238.
-    // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+    // ROPE:240 return z_rot
+    // CPU: view metadata.
     Some(z_rot.reshaped(&flat))
 }
 
@@ -202,32 +203,34 @@ impl RotaryEmbeddingLayer {
         rotary_dim: usize,
         is_neox_style: bool,
     ) -> Option<Self> {
+        // ROPE:540 cos_sin_cache: torch.Tensor
+        // CPU: binds the published rotary matrices.
         let cos_sin_cache =
-            // 원문 core/layers/rotary_embedding.py:75-91.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // ROPE:540 cos_sin_cache  ({name}.cos_sin_cache)
+            // CPU: binds the checkpoint view.
             parameter(tensors, &alloc::format!("{name}.cos_sin_cache"))
-                // 원문 core/layers/rotary_embedding.py:75-91.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // ROPE:540 cos_sin_cache  (the table another layer names)
+                // CPU: a search of the checkpoint names.
                 .or_else(|| {
-                    // 원문 core/layers/rotary_embedding.py:75-91.
-                    // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                    // ROPE:540 cos_sin_cache  (the table another layer names)
+                    // CPU: a search of the checkpoint names.
                     tensors.iter().find_map(|(key, cache)| {
-                        // 원문 core/layers/rotary_embedding.py:75-91.
-                        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                        // ROPE:540 cos_sin_cache  (its name suffix)
+                        // CPU: one name comparison.
                         (key.ends_with(".rotary_emb.cos_sin_cache")
-                            // 원문 core/layers/rotary_embedding.py:75-91.
-                            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                            // ROPE:581 rotary_dim, rotary_matrix.shape[-3] * 2
+                            // CPU: one extent comparison.
                             && cache.extents[1].checked_mul(2)
-                                // 원문 core/layers/rotary_embedding.py:75-91.
-                                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                                // ROPE:581 rotary_matrix.shape[-3] * 2
+                                // CPU: one extent comparison.
                                 == Some(rotary_dim))
-                        // 원문 core/layers/rotary_embedding.py:75-91.
-                        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                        // ROPE:540 cos_sin_cache
+                        // CPU: the matching view.
                         .then_some(*cache)
                     })
                 })?;
-        // 원문 core/layers/rotary_embedding.py:75-91.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:533 def compute(self, positions, query, key, cos_sin_cache, ...)
+        // CPU: the layer binds its table.
         Some(Self {
             cos_sin_cache,
             head_size,
@@ -245,31 +248,31 @@ impl RotaryEmbeddingLayer {
         query: View,
         key: View,
     ) -> Option<(Tensor, Tensor)> {
-        // rotary_matrix = cos_sin_cache[positions]
+        // ROPE:578 rotary_matrix = cos_sin_cache[positions]
         let table = self.cos_sin_cache;
-        // 원문 ROPE:578.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:578 cos_sin_cache[positions]  (the shape of positions)
+        // CPU: the extents of positions.
         let mut gathered = positions.sizes().to_vec();
-        // 원문 ROPE:578.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:578 cos_sin_cache[positions]  ([.., D, 2, 2])
+        // CPU: the extents of one table row.
         gathered.extend_from_slice(&table.sizes()[1..]);
-        // 원문 ROPE:578.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:578 rotary_matrix = cos_sin_cache[positions]
+        // CPU: allocation; arena place inside a stage.
         let mut rotary_matrix = Tensor::empty(table.encoding, &gathered);
-        // 원문 ROPE:578.
-        // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+        // ROPE:578 rotary_matrix = cos_sin_cache[positions]
+        // RNGD dma Gather at the positions; the stage's layers share it.
         op::index_select(rotary_matrix.out(), table, 0, positions).ok()?;
         if self.rotary_dim != table.extents[1] * 2 {
             return None;
         }
-        // 원문 ROPE:597-608.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:613 return query.view(query_shape), key.view(key_shape)
+        // CPU: the pair of answers.
         Some((
-            // 원문 ROPE:597-608.
-            // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+            // ROPE:597 query_rot = _apply_rotary_emb(query_rot, ...)
+            // RNGD: the rows of apply_rotary_emb and rotate.
             self.rotate(query, rotary_matrix.view())?,
-            // 원문 ROPE:597-608.
-            // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+            // ROPE:607 key_rot = _apply_rotary_emb(key_rot, ...)
+            // RNGD: the rows of apply_rotary_emb and rotate.
             self.rotate(key, rotary_matrix.view())?,
         ))
     }
@@ -278,34 +281,34 @@ impl RotaryEmbeddingLayer {
     /// its first `rotary_dim` channels turned, the rest passed,
     /// `torch.cat((x_rot, x_pass), dim=-1)` and `x.view(x_shape)`.
     fn rotate(&self, x: View, rotary_matrix: View) -> Option<Tensor> {
-        // 원문 ROPE:594-595.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:594 query_shape = query.shape
+        // CPU: the extents of x.
         let x_shape = x.sizes();
         let last = x.rank - 1;
-        // 원문 ROPE:594-595.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:595 query.view(*query.shape[:-1], -1, head_size)  (the -1)
+        // CPU: an integer of the shape.
         let heads = x_shape[last].checked_div(self.head_size)?;
-        // 원문 ROPE:594-595.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ROPE:595 query = query.view(*query.shape[:-1], -1, head_size)
+        // CPU: view metadata.
         let x = split_last(x, heads, self.head_size)?;
-        // 원문 ROPE:596-598.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:596 query_rot = query[..., :rotary_dim]
+        // CPU: view metadata.
         let x_rot = x.slice(last + 1, 0, self.rotary_dim, 1);
         let x_rot =
-            // 원문 ROPE:596-598.
-            // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+            // ROPE:597 _apply_rotary_emb(query_rot, rotary_matrix, ...)
+            // RNGD: the rows of apply_rotary_emb.
             apply_rotary_emb(x_rot, rotary_matrix, !self.is_neox_style)?;
-        // 원문 ROPE:600.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:600 query_pass = query[..., rotary_dim:]
+        // CPU: view metadata.
         let x_pass = x.slice(last + 1, self.rotary_dim, self.head_size, 1);
-        // 원문 ROPE:601.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ROPE:601 query = torch.cat((query_rot, query_pass), dim=-1)
+        // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(x.encoding, x.sizes());
-        // 원문 ROPE:601.
-        // RNGD: DMA_W→WAIT 전송·간접 선택. Fill·Arange는 상수 staging.
+        // ROPE:601 query = torch.cat((query_rot, query_pass), dim=-1)
+        // RNGD DMA_W: one copy per part into its slice; WAIT.
         op::cat(out.out(), &[x_rot.view(), x_pass], last + 1).ok()?;
-        // 원문 ROPE:613.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // ROPE:613 query.view(query_shape)
+        // CPU: view metadata.
         Some(out.reshaped(x_shape))
     }
 }

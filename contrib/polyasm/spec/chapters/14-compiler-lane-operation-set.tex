@@ -1,2 +1,1052 @@
-\chapter{Compiler Lane Operation Set}
-\label{ch:compiler-lane-operation-set}
+\chapter{Compiler Lane Operation Set}\label{ch:compiler-lane-operation-set}
+\def\clnoteone{\textsuperscript{1}}%
+\def\clnotetwo{\textsuperscript{2}}%
+\def\clnotethree{\textsuperscript{3}}%
+\newenvironment{clbullets}{\itemize}{\enditemize}%
+\newenvironment{clletters}{\enumerate}{\endenumerate}%
+
+The Compiler Lane Operation Set defines the operations that the compiler performs on a compiler lane.
+Section~\ref{sec:cl-common} describes compiler lane operations common to all compiler lanes.
+The operations specific to the Low Level Virtual Machine lane follow in Section~\ref{sec:cl-llvm}.
+Section~\ref{sec:cl-cranelift} describes compiler lane operations specific to the Cranelift lane.
+
+The structure of the image follows in Section~\ref{sec:ds-image}, together with the fields common to all images.
+The section table follows in Section~\ref{sec:ds-section-table}, together with each section kind.
+This section defines the lane specific parts of each operation.
+Those parts cover the arguments of each operation, the units of each lane, and the outcome of each build.
+
+The operations of each lane keep the units of the other lane as those units stand.
+For example, each build on the Cranelift lane writes zero archives of the other lane.
+
+A compiler lane names the path through which the compiler builds a guest into PolyASM bytecode.
+The Low Level Virtual Machine lane forms the first lane of the compiler.
+The first lane lowers each body through the compiler of the Low Level Virtual Machine project.
+The Cranelift lane forms the second lane of the compiler.
+The Cranelift lane lowers each body through the Cranelift compiler within the process of the compiler.
+Each build takes a single lane, from the first library of the build to the image.
+The guest stays plain, device-agnostic Rust on both lanes.
+Figure~\ref{fig:cl-lanes} shows the two compiler lanes.
+
+\def\cldrawlanes{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Compiler Lane};
+    \node at (81.90,86.05) {Low Level Virtual Machine Lane};
+    \node at (371.20,86.05) {Cranelift Lane};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Compiler Lane Types\label{fig:cl-lanes}}
+\cldrawlanes%
+\end{specdrawing}
+
+Each lane reaches the Frontend of that lane through the Frontend role of Polytime alone.
+The first lane reaches the Low Level Virtual Machine Frontend.
+The Cranelift lane reaches the Cranelift Frontend.
+As a source, each such Frontend reads the units of the lane into PolyASM IR\@.
+The image carries the encoded container of that PolyASM IR\@.
+The Polytime Base Specification defines each Frontend in both directions.
+
+Figure~\ref{fig:cl-operations} defines all compiler lane operations.
+Figure~\ref{fig:cl-support} defines the required and optional operations of each lane.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Compiler Lane Operations}{|C{64bp}|C{76bp}|C{80bp}|C{72bp}|C{60bp}|C{51.28bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Operation by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{Program Kind} & \spechd{Lane} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Input\clnoteone}} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Output\clnotetwo}} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Operation}} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}
+\multicolumn{6}{|c|}{\label{fig:cl-operations}\textbf{Common Operations}}\tabularnewline\cline{1-6}
+Every Program. & Both Lanes. & Concrete Bodies. & Lane Units. & Lower. &\ref{sec:cl-lower}\tabularnewline\cline{1-6}
+Library. & Both Lanes. & Lane Units. & Library Archive. & Archive. &\ref{sec:cl-archive}\tabularnewline\cline{1-6}
+Final Program. & Both Lanes. & Lane Units of the Graph. & Image. & Publish. &\ref{sec:cl-publish}\tabularnewline\cline{1-6}
+Final Program. & Both Lanes. & Image of Each Width. & Image of Two Ports. & Port. &\ref{sec:cl-port}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Low Level Virtual Machine Lane Specific Operations}}\tabularnewline\cline{1-6}
+Every Program. & Low Level Virtual Machine. & Concrete Bodies. & Binary Modules. & Module Write. &\ref{sec:cl-module}\tabularnewline\cline{1-6}
+Final Program. & Low Level Virtual Machine. & Binary Modules of the Graph. & PolyASM IR\@. & Graph Link. &\ref{sec:cl-graph}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Cranelift Lane Specific Operations}}\tabularnewline\cline{1-6}
+Every Program. & Cranelift. & Concrete Bodies. & Relocatable Objects. & Object Write. &\ref{sec:cl-object}\tabularnewline\cline{1-6}
+Final Program. & Cranelift. & Relocatable Objects of the Graph. & PolyASM IR\@. & Object Join. &\ref{sec:cl-join}\tabularnewline\cline{1-6}
+\specnotes{6}{%
+\item The Input column names the units that the operation reads.
+\item The Output column names the units that the operation writes.
+\item Every operation outside this figure stays reserved.}
+\end{spectable}}
+
+The compiler builds each library of a guest into a library archive.
+The compiler builds the final program of a guest into an image.
+A final program forms an executable or a dynamic library.
+The graph of a final program holds the final program together with every library that the program links.
+
+\begin{spectable}{Compiler Lane Operation Support Requirements}{|L{100bp}|L{150.08bp}|C{60bp}|C{60bp}|C{44bp}|}{\spechd{Operation} & \spechd{Description} & \multicolumn{2}{c|}{\cellcolor{specshade}\textbf{Lane Support Requirements\clnoteone}} & \spechd{Reference}\tabularnewline\hhline{|~|~|--|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{Low Level Virtual Machine Lane} & \spechd{Cranelift Lane} & \cellcolor{specshade}}\label{fig:cl-support}
+
+Lower. & Lowers the concrete bodies of a program into lane units. & \multicolumn{2}{c|}{M} &\ref{sec:cl-lower}\tabularnewline\cline{1-5}
+
+Archive. & Writes the lane units of a library into a library archive. & \multicolumn{2}{c|}{M} &\ref{sec:cl-archive}\tabularnewline\cline{1-5}
+
+Publish. & Writes the image of a final program. & \multicolumn{2}{c|}{M} &\ref{sec:cl-publish}\tabularnewline\cline{1-5}
+
+Port.\clnotetwo{} & Bundles the image of each width into a single image. & \multicolumn{2}{c|}{M} &\ref{sec:cl-port}\tabularnewline\cline{1-5}
+
+Module Write. & Writes a binary module for each lowering unit. & M & R &\ref{sec:cl-module}\tabularnewline\cline{1-5}
+
+Graph Link. & Hands the binary modules of the graph to the Frontend of the lane. & M & R &\ref{sec:cl-graph}\tabularnewline\cline{1-5}
+
+Object Write. & Writes a relocatable object for each program. & R & M &\ref{sec:cl-object}\tabularnewline\cline{1-5}
+
+Object Join. & Hands the relocatable objects of the graph to the Cranelift Frontend. & R & M &\ref{sec:cl-join}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M/R definition: O = Optional, M = Required, R = Reserved.
+A spanning cell names the level for both lanes.
+\item The Port operation serves a final program of the PolyASM target alone.}
+\end{spectable}
+
+Figure~\ref{fig:cl-layering} shows the layering of a compiler lane from the guest code to the image.
+Each layer reaches the layer under that layer alone.
+
+\def\cldrawlayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Guest Code in Plain Rust,};
+      \node at (289.81, 45.40) {A Final Program and the Libraries};
+      \node at (289.81, 58.17) {of the Final Program};
+      \node at (289.81, 93.74) {Lower Operation,};
+      \node at (289.81, 106.51) {Concrete Bodies of Each Program};
+      \node at (289.81, 154.85) {Lane Units and Library Archives};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Frontend of the Lane};
+      \node at (288.67, 258.71) {Source Direction,};
+      \node at (288.67, 271.48) {PolyASM IR of the Graph};
+      \node at (288.67, 340.32) {Image of the Target};
+      \node at (288.67, 353.09) {(e.g., 32-Bit, 64-Bit, Two Ports)};
+    \end{scope}
+    \node at (109.68, 32.64) {Guest Software};
+    \node at (109.68, 45.40) {Device-Agnostic};
+    \node at (109.68, 58.17) {Code};
+    \node at (109.68, 121.10) {Compiler};
+    \node at (109.68, 133.87) {Lane};
+    \node at (109.68, 209.56) {Polytime};
+    \node at (109.68, 305.67) {Image};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Compiler Lane Layering\label{fig:cl-layering}}
+\cldrawlayering%
+\end{specdrawing}
+
+Guest code stands in the top layer of the figure.
+The image of the target stands in the bottom layer.
+The compiler holds the two layers under the guest code.
+The Frontend of the lane holds the two layers over the image.
+Each lane unit carries bodies of the guest as the lane writes them.
+The Frontend reads those units into PolyASM IR, and the image carries that PolyASM IR\@.
+Thus, every Machine receives the same image from either lane.
+
+\section{Common Compiler Lane Operations}\label{sec:cl-common}
+
+This section describes compiler lane operations common to all compiler lanes.
+Each lane holds a separate tool chain.
+The libraries of that tool chain carry the units of that lane, the core library included.
+Thus, each build on a lane reads library archives of the same lane.
+The compiler names the lane of each build through the lowering option of the compiler.
+Every program of that build takes the same lowering option.
+
+The compiler performs the operations of each build in these steps:
+
+\begin{steps}
+\item The compiler lowers each library of the graph through the Lower operation.
+\item The compiler writes the library archive of each library through the Archive operation.
+\item The compiler lowers the final program through the Lower operation.
+\item For the PolyASM target, a companion compilation lowers each program at the second width.
+\item The compiler writes the image of the final program through the Publish operation.
+\item For the PolyASM target, the Port operation bundles the image of each width before that write.
+\end{steps}
+
+At the end of these steps, the output holds the image of the final program.
+Each library archive stays in place for the next build of the same lane.
+
+\subsection{Lower operation}\label{sec:cl-lower}
+
+The Lower operation lowers the concrete bodies of a specific program into the units of the lane.
+The compiler fixes every generic argument of each body before the operation.
+Next, the compiler divides the concrete bodies of the program into lowering units.
+The lane then lowers each unit in a fixed sequence of the bodies within the unit.
+
+The Lower operation uses the arguments of Figure~\ref{fig:cl-lower-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Lower \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-lower-arguments}
+1. & \textbf{Program:} this argument specifies the program of the operation.
+The program holds the bodies that the operation lowers.
+\tabularnewline\cline{1-2}
+2. & \textbf{Target:} this argument specifies the target of the program.
+Figure~\ref{fig:ar-types} shows the three targets.
+The target fixes the width of every pointer of the program.
+\tabularnewline\cline{1-2}
+3. & \textbf{Lane:} this argument specifies the compiler lane of the program.
+The two lanes of Figure~\ref{fig:cl-lanes} form the defined values of this argument.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The PolyASM target lowers each program twice, once for each width.
+Section~\ref{sec:cl-port} describes the second lowering.
+The 32-bit target and the 64-bit target lower each program once.
+
+\subsubsection{Publication requirements}\label{sec:cl-lower-publication}
+
+Each publication of a guest goes through the export attribute alone.
+The offload attribute extends the export attribute.
+Section~\ref{ch:exposure-operation-set} defines both attributes.
+A guest program links the core library of the guest.
+If a function of a guest program carries a fixed symbol, then the compiler reads the expansion data of that symbol.
+The compiler admits the symbol where either attribute produced the symbol.
+The compiler also admits a symbol that the Rust language fixes, such as the panic handler.
+For every other symbol, the compiler ends the build at the function and names the symbol.
+The core library of the guest names the symbols of the allocator and of the runtime itself.
+
+Both lanes apply these rules before the first body of the program.
+Thus, every image of a guest carries the publications of the two attributes alone.
+
+\subsubsection{Body requirements}\label{sec:cl-lower-body}
+
+Each lane drops the marker of every compiler hint from the concrete bodies of the program.
+A marker names a property at compile time and carries zero operations at run time.
+The call of a marker thus leaves zero instructions in the lane units.
+The request of a Property Marker hint travels on the call that the hint marks.
+If a call receives two different requests, then the compiler ends the build at that call.
+Section~\ref{sec:hs-marker} defines the Property Marker hint.
+
+Each call of an intrinsic function lowers to a symbol of the instruction.
+That symbol joins a fixed PolyASM prefix with the intrinsic name.
+The opcode registry answers the row for that symbol.
+An intrinsic function with a portable body passes that body as the record of the row.
+Section~\ref{sec:io-name} defines the spelling of each intrinsic name.
+
+The entry function of a final program stands at the root of the program under the entry name of PolyASM\@.
+Each lane keeps the entry function as a separate record.
+Section~\ref{sec:cl-graph} and Section~\ref{sec:cl-object} describe the entry of each lane.
+
+\subsubsection{Layout requirements}\label{sec:cl-lower-layout}
+
+Each lane fixes the layout of every value at the width of the target.
+Both lanes share a single layout for each width, as Figure~\ref{fig:cl-layout} defines.
+
+\begin{spectable}{Lower \textendash{} Data Layout}{|L{150bp}|D{144.24bp}|D{144.24bp}|}{\spechd{Item} & \spechd{32-Bit Layout} & \spechd{64-Bit Layout}}\label{fig:cl-layout}
+Byte Order. & The least significant byte comes first. & The least significant byte comes first.
+\tabularnewline\cline{1-3}
+Pointer Width. & 32 bits. & 64 bits.
+\tabularnewline\cline{1-3}
+Alignment of a 64-Bit Integer. & 8 bytes. & 8 bytes.
+\tabularnewline\cline{1-3}
+Alignment of a 128-Bit Integer. & 16 bytes. & 16 bytes.
+\tabularnewline\cline{1-3}
+Native Integer Widths. & 32 bits and 64 bits. & 32 bits and 64 bits.
+\tabularnewline\cline{1-3}
+Stack Alignment. & 16 bytes. & 16 bytes.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Each lane holds every call of the C convention to the value classes of Figure~\ref{fig:cl-classes}.
+The register files of each call follow Section~\ref{sec:ar-register-files}.
+
+\begin{spectable}{Lower \textendash{} Call Value Classes}{|L{150bp}|D{296.48bp}|}{\spechd{Value Class} & \spechd{Passing}}\label{fig:cl-classes}
+Answer of 128 Bits. & The answer leaves the record in a pair of integer registers.
+\tabularnewline\cline{1-2}
+Integer Below 32 Bits. & The value widens to 32 bits before the call.
+The same rule holds for an argument and for an answer.
+\tabularnewline\cline{1-2}
+Composite Value. & The value stays in linear memory, and the call carries the address of the value.
+\tabularnewline\cline{1-2}
+Memory Value. & The C convention passes such a value through memory.
+The value stays in linear memory, and the call carries the address of the value.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The register pair of a 128-bit answer matches the wide arithmetic of the base instruction set.
+Every other value follows the classes of the WebAssembly convention of the same width.
+
+\subsubsection{Operation Completion}\label{sec:cl-lower-completion}
+
+Upon completion of the Lower operation, the lane holds the units of the program.
+The first lane holds a binary module for each lowering unit.
+The Cranelift lane holds a single relocatable object for the program.
+The same lane holds a second object for the allocator of the program, where the program names an allocator.
+Figure~\ref{fig:cl-lower-outcomes} defines each build outcome of the Lower operation.
+
+\begin{spectable}{Lower \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-lower-outcomes}
+Units Written. & The lane writes the units of the program, and the build goes on.
+\tabularnewline\cline{1-2}
+Direct Publication. & A function of a guest program carries a symbol outside the two attributes.
+The build ends at the function, and the report names the symbol.
+\tabularnewline\cline{1-2}
+Conflicting Requests. & A call receives two different requests.
+The build ends at the call.
+\tabularnewline\cline{1-2}
+Lane Specific Outcome. & Figure~\ref{fig:cl-module-outcomes} and Figure~\ref{fig:cl-object-outcomes} define each outcome of a lane.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at a function writes zero images.
+The report of each such build names the source position of the function.
+
+\subsection{Archive operation}\label{sec:cl-archive}
+
+The Archive operation writes the units of a specific library into a library archive.
+The next build of a final program reads the library archive as a part of the graph of that program.
+The Archive operation serves every program kind outside the final program kinds.
+For a program with a final kind and a library kind, the Publish operation runs first.
+
+The Archive operation uses the arguments of Figure~\ref{fig:cl-archive-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Archive \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-archive-arguments}
+1. & \textbf{Units:} this argument specifies the units of the library.
+The Lower operation answers those units.
+\tabularnewline\cline{1-2}
+2. & \textbf{Lane:} this argument specifies the lane of the units.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Member requirements}\label{sec:cl-archive-member}
+
+Each lane member of a library archive holds a unit of the lane of the archive.
+A library archive of the first lane holds binary modules.
+A library archive of the Cranelift lane holds relocatable objects.
+Each relocatable object opens with the format identifier of the relocatable object.
+The Publish operation of each lane reads the members of that lane alone.
+
+The first lane runs the optimization passes of each unit on that unit, for each library.
+Thus, each library reaches the final program in the optimized form of that library.
+The Cranelift lane writes the object of a library as Section~\ref{sec:cl-object} defines.
+
+\subsubsection{Operation Completion}\label{sec:cl-archive-completion}
+
+Upon completion of the Archive operation, the library archive holds a member for each unit of the library.
+The library archive also carries the metadata of the library.
+The compiler reads that metadata for each program that links the library.
+The Publish operation reads the lane members of the archive alone.
+Figure~\ref{fig:cl-archive-members} lists the lane member of each lane.
+
+\begin{spectable}{Archive \textendash{} Members}{|L{110bp}|D{196.48bp}|D{130bp}|}{\spechd{Lane} & \spechd{Member} & \spechd{Reading Operation}}\label{fig:cl-archive-members}
+Low Level Virtual Machine Lane. & A binary module of the lane, for each lowering unit. & Graph Link, Section~\ref{sec:cl-graph}.
+\tabularnewline\cline{1-3}
+Cranelift Lane. & A relocatable object, for the program and for the allocator of the program. & Object Join, Section~\ref{sec:cl-join}.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A library archive serves the lane of the archive alone.
+The Publish operation of the other lane ends the build at such an archive.
+Thus, each tool chain carries the library archives of a single lane.
+The core library and the allocation library of each tool chain follow the same rule.
+
+\subsection{Publish operation}\label{sec:cl-publish}
+
+The Publish operation writes the image of a specific final program.
+The operation gathers the units of the full graph of the final program.
+The Frontend of the lane then reads those units into PolyASM IR\@.
+Next, the operation writes the encoded container of that PolyASM IR as the image.
+
+The Publish operation uses the arguments of Figure~\ref{fig:cl-publish-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Publish \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-publish-arguments}
+1. & \textbf{Program Kind:} this argument specifies the form of the final program.
+An executable and a dynamic library form the defined values of this argument.
+\tabularnewline\cline{1-2}
+2. & \textbf{Output:} this argument specifies the output of the image.
+An output path receives the image under the poly extension.
+The output name of a single hyphen-minus sends the image to the standard output.
+\tabularnewline\cline{1-2}
+3. & \textbf{Graph:} this argument specifies the library archives that the final program links.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Graph requirements}\label{sec:cl-publish-graph}
+
+The Publish operation reads the units of the final program first.
+The units of the allocator of the final program follow.
+Next, the operation reads each library archive that the final program links.
+The operation reads those library archives in ascending sequence of path, each path once.
+Within a library archive, the operation reads the members in archive sequence.
+
+If a library archive holds zero members of the lane, then the operation ends the build at that archive.
+The report names the library archive.
+Each lane thus links library archives of that lane alone.
+
+\subsubsection{Frontend requirements}\label{sec:cl-publish-frontend}
+
+The Publish operation reaches the Frontend of the lane through the Frontend role of Polytime alone.
+The operation hands the gathered units to the Frontend as the source.
+As a source, the Frontend reads those units into PolyASM IR\@.
+The program of that PolyASM IR carries the encoded container of the image.
+
+If the Frontend stops, then the build ends with the report of the Frontend.
+If the program carries zero containers, then the operation ends the build.
+The Graph Link operation of Section~\ref{sec:cl-graph} hands the units of the first lane.
+The Object Join operation of Section~\ref{sec:cl-join} hands the units of the Cranelift lane.
+
+\subsubsection{Output requirements}\label{sec:cl-publish-output}
+
+The Publish operation writes the image as bytes, in a single write.
+For the PolyASM target, the Port operation of Section~\ref{sec:cl-port} precedes that write.
+After the image, the operation removes each scratch unit of the final program.
+Each build that keeps scratch files keeps those units.
+If the build asks for a notice of each artifact, then the operation writes a link notice for the image.
+
+The final program kinds receive the image alone.
+Each library output of the same program receives a library archive through the Archive operation.
+
+\subsubsection{Operation Completion}\label{sec:cl-publish-completion}
+
+Upon completion of the Publish operation, the output holds the image.
+Figure~\ref{fig:cl-publish-outcomes} defines each build outcome of the Publish operation.
+
+\begin{spectable}{Publish \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-publish-outcomes}
+Image Written. & The output holds the image, and the build goes on.
+\tabularnewline\cline{1-2}
+Archive Outside the Lane. & A library archive holds zero members of the lane.
+The build ends at the archive.
+\tabularnewline\cline{1-2}
+Frontend Stop. & The Frontend of the lane stops on the source.
+The build ends with the report of the Frontend.
+\tabularnewline\cline{1-2}
+Zero Containers. & The program of the Frontend carries zero containers.
+The build ends at the final program.
+\tabularnewline\cline{1-2}
+Output Stop. & The output takes zero bytes of the image.
+The build ends, and the report names the output.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at the Publish operation writes zero images.
+Thus, every image of an output carries the full graph of the final program.
+
+\subsection{Port operation}\label{sec:cl-port}
+
+The Port operation joins the two compilations of a specific final program of the PolyASM target.
+The build lowers the program at 32 bits.
+A companion compilation lowers the same program at 64 bits, under the 64-bit target.
+The operation bundles the image of each width into a single image of the PolyASM target.
+Section~\ref{sec:ar-unfixed} defines the image of the PolyASM target.
+
+The Port operation uses the arguments of Figure~\ref{fig:cl-port-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Port \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-port-arguments}
+1. & \textbf{Build Image:} this argument specifies the image of the build at 32 bits.
+\tabularnewline\cline{1-2}
+2. & \textbf{Companion Image:} this argument specifies the image of the companion compilation at 64 bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:cl-port-flow} shows the companion compilation as a ladder diagram.
+
+\def\cldrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {BOTH WIDTHS LOWERED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Start at the 64-Bit Target};
+    \node at (222.47,35.85) {Companion Running};
+    \node at (222.47,64.72) {Join Before the Metadata};
+    \node at (222.47,85.10) {Exit Status};
+    \node at (222.47,145.86) {Read of the Port Path};
+    \node at (222.47,165.44) {Image of 64 Bits};
+    \node at (222.47,213.66) {Read of the Port Path};
+    \node at (222.47,233.96) {Image of 64 Bits};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Metadata written};
+    \node at (45.89,102.97) {after the join};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {BUILD};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {COMPANION};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For Each Image};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Companion Compilation Flow\label{fig:cl-port-flow}}
+\cldrawflow%
+\end{specdrawing}
+
+The build starts the companion compilation before the build lowers the program.
+The build waits for the companion compilation before the build writes the metadata of the program.
+After the join, each next program of the graph finds the companion outputs in place.
+For each final image, the build reads the image of 64 bits at the port path.
+
+\subsubsection{Companion requirements}\label{sec:cl-port-companion}
+
+The build starts the companion compilation for a program of the PolyASM target under these conditions:
+
+\begin{clbullets}
+\item The build reads the program from a file.
+\item The build links the program into an image.
+\item The build prints zero facts of the compiler.
+\end{clbullets}
+
+Every other build of the PolyASM target runs alone.
+The companion compilation takes the arguments of the build with the changes of Figure~\ref{fig:cl-port-changes}.
+Every other argument carries over as written.
+Thus, both widths compile the same program under the same options.
+
+\begin{spectable}{Port \textendash{} Companion Arguments}{|L{150bp}|D{296.48bp}|}{\spechd{Argument} & \spechd{Companion Value}}\label{fig:cl-port-changes}
+Target. & The 64-bit target.
+\tabularnewline\cline{1-2}
+Output Files. & The same name, in the companion directory under the directory of the output.
+\tabularnewline\cline{1-2}
+Library Archives and Metadata Inputs. & The companion output of the same library.
+\tabularnewline\cline{1-2}
+Search Directories of Companion Outputs. & The companion directory under the search directory.
+\tabularnewline\cline{1-2}
+Incremental Directory. & The companion directory under the incremental directory.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The companion directory carries the name of the 64-bit target.
+The companion compilation writes the reports of the companion into a log in that directory.
+Each library of the companion compilation reads the companion outputs of each preceding library.
+Thus, each width reads the metadata of that width through the full graph.
+The library archives of each width follow the same rule.
+
+If the companion compilation stops, then the build copies the log of the companion to the report stream.
+The build then ends with a single report that names the companion compilation.
+If the build ends before the join, then the build ends the companion compilation as well.
+The log of the companion leaves the companion directory after the join.
+
+\subsubsection{Bundle requirements}\label{sec:cl-port-bundle}
+
+The build image takes the width 32, and the companion image takes the width 64.
+The bundle orders the ports by width.
+Section~\ref{sec:ar-unfixed} defines the conditions that end a bundle with an error.
+If the companion compilation leaves zero images at the port path, then the build writes the build image alone.
+Each build that writes the image to the standard output writes the build image alone as well.
+
+\subsubsection{Operation Completion}\label{sec:cl-port-completion}
+
+Upon completion of the Port operation, the image holds a port section for each width.
+Figure~\ref{fig:cl-port-image} shows the image of the PolyASM target.
+
+\def\cldrawports{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (300.98,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (302.09,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Outer Container};
+    \node[anchor=base, text=white] at (232.19,44.73) {Port Section, 32 Bits};
+    \node[anchor=base, text=white] at (371.44,44.73) {Port Section, 64 Bits};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (166.48,13.89) {\textit{P}};
+    \node at (305.17,13.89) {\textit{Q}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+  \end{scope}
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] at (238.04,89.12) {Image of the PolyASM Target of Size \textit{N} Bytes};
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Port \textendash{} Image of Two Ports\label{fig:cl-port-image}}
+\cldrawports%
+\end{specdrawing}
+
+The outer container names zero function records and zero source records.
+Each port section opens with a byte that holds the width of the port in bits.
+The complete container of that width follows the byte.
+Figure~\ref{fig:cl-port-outcomes} defines each build outcome of the Port operation.
+
+\begin{spectable}{Port \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-port-outcomes}
+Two Ports Written. & The image holds a port section for each width.
+\tabularnewline\cline{1-2}
+Build Image Alone. & The companion compilation leaves zero images at the port path.
+The image holds the build image of 32 bits.
+\tabularnewline\cline{1-2}
+Companion Stop. & The companion compilation stops.
+The build ends with the log of the companion and a single report.
+\tabularnewline\cline{1-2}
+Bundle Stop. & The bundle meets a condition of Section~\ref{sec:ar-unfixed}.
+The build ends at the bundle.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Low Level Virtual Machine Lane Operations}\label{sec:cl-llvm}
+
+This section describes compiler lane operations specific to the Low Level Virtual Machine lane.
+The lane lowers each body into the IR of the Low Level Virtual Machine project.
+The lane writes zero machine code.
+The Low Level Virtual Machine Frontend reads that IR of the full graph into PolyASM IR\@.
+
+The lane takes the data model of the WebAssembly target of the same width.
+That data model forms the single part the lane takes from WebAssembly.
+The lane reports zero target features for each PolyASM target.
+Thus, each body of the lane reaches the Frontend with zero features of a specific processor.
+
+The Module Write operation writes the units of every program.
+The Graph Link operation hands the units of a final program to the Frontend.
+A library archive of the lane carries the units of each library from the first operation to the second.
+The Frontend of the lane runs the passes on the full graph of the final program.
+Thus, the Frontend reads every call edge of the graph in place.
+
+\subsection{Module Write operation}\label{sec:cl-module}
+
+The Module Write operation writes the lowering units of a specific program as binary modules.
+Each binary module carries the IR of a single lowering unit, in the binary encoding of that IR\@.
+A library archive of the lane carries those modules as members.
+
+The Module Write operation uses the arguments of Figure~\ref{fig:cl-module-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Module Write \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-module-arguments}
+1. & \textbf{Unit:} this argument specifies the lowering unit of the module.
+\tabularnewline\cline{1-2}
+2. & \textbf{Program Kind:} this argument specifies whether the unit belongs to a library or to a final program.
+A library and a final program form the defined values of this argument.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Pass requirements}\label{sec:cl-module-passes}
+
+For a library, the lane runs the optimization passes of each unit on that unit.
+For a final program, the lane runs zero optimization passes on the units of the program.
+The final program also takes zero link-time passes on the units of the program.
+The Frontend of the lane runs the passes of the image after the Frontend links the full graph.
+A pass on a single unit erases edges of the call graph before the Frontend reads those edges.
+
+Both vector passes of the optimization stay off on every PolyASM target.
+The first vector pass works on loops.
+The second vector pass works on straight-line code.
+The lowering selects scalar steps together with the vector registers that the guest names itself.
+The passes of the Frontend keep both vector passes off as well.
+
+\subsubsection{Call Graph requirements}\label{sec:cl-module-calls}
+
+The lane keeps the entry function as a separate record across the passes on the call graph.
+The lane marks that record to stay outside every inline step and outside every optimization pass.
+Figure~\ref{fig:cl-module-attributes} lists the action of the lane on each attribute of that record.
+
+\begin{spectable}{Module Write \textendash{} Attributes of a Kept Record}{|L{150bp}|D{296.48bp}|}{\spechd{Attribute} & \spechd{Action of the Lane}}\label{fig:cl-module-attributes}
+Inline in Every Call. & The lane takes the attribute from the record.
+\tabularnewline\cline{1-2}
+Inline Hint. & The lane takes the attribute from the record.
+\tabularnewline\cline{1-2}
+Smallest Size. & The lane takes the attribute from the record.
+\tabularnewline\cline{1-2}
+Size Optimization. & The lane takes the attribute from the record.
+\tabularnewline\cline{1-2}
+Inline in Zero Calls. & The lane adds the attribute to the record.
+\tabularnewline\cline{1-2}
+Optimization Off. & The lane adds the attribute to the record.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The lane writes the request of a Property Marker hint onto the marked call as a pair of names.
+The first name holds the property, and the second name holds the architecture.
+The lane keeps the marked callable as a separate record, the same as the entry function.
+Each inline attribute of the marked call leaves the call.
+Thus, the Frontend of the lane finds the request on a call of a separate record.
+
+Each entry of the global allocator stays a call of a separate record.
+That rule holds in the program of the allocator and in every program that calls the allocator.
+The Frontend reads each allocation as a distinct buffer of the call of the allocation.
+
+\subsubsection{Packet requirements}\label{sec:cl-module-packet}
+
+Each packet intrinsic function keeps a separate declaration in the module.
+The Frontend of the lane reads each such declaration as a packet row.
+A packet load and a read of a packet boundary stay outside the reach of the passes.
+A packet access that stops ends the full invocation.
+
+The lane follows each concrete call, each drop, and each recursive component of a packet graph.
+The lane marks a call with zero unwinding where the called graph holds zero unwinding.
+A call into a record outside the program keeps every outcome of the record.
+A closed graph with zero packet accesses keeps the attributes of ordinary Rust.
+
+A graph that reaches packet storage takes the panic strategy that ends the program at the panic.
+That strategy forms the default strategy of PolyASM\@.
+An explicit unwind strategy ends the build for such a graph.
+The packet range row answers a truth value for each outcome of the range.
+A range length over 4,294,967,295 ends the build.
+
+\subsubsection{Operation Completion}\label{sec:cl-module-completion}
+
+Upon completion of the Module Write operation, each lowering unit holds a binary module.
+For a library, the Archive operation writes those modules into the library archive.
+For a final program, the Graph Link operation reads those modules first.
+Each module keeps the entry function and each marked callable as separate records.
+Each module also carries the request of each marked call as a pair of names.
+The lane writes zero machine code into any module.
+Thus, every module reaches the Frontend of the lane as IR alone.
+Figure~\ref{fig:cl-module-outcomes} defines each build outcome of the Module Write operation.
+
+\begin{spectable}{Module Write \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-module-outcomes}
+Modules Written. & Each lowering unit holds a binary module, and the build goes on.
+\tabularnewline\cline{1-2}
+Unwind on a Packet Graph. & A graph that reaches packet storage carries an explicit unwind strategy.
+The build ends at the graph.
+\tabularnewline\cline{1-2}
+Range Over 32 Bits. & A packet range length exceeds 4,294,967,295.
+The build ends at the call.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Graph Link operation}\label{sec:cl-graph}
+
+The Graph Link operation hands the binary modules of the full graph of a specific final program to the Frontend.
+The Low Level Virtual Machine Frontend links those modules into a single module.
+The Frontend then reads that module into PolyASM IR\@.
+
+The Graph Link operation uses the arguments of Figure~\ref{fig:cl-graph-arguments}.
+All other operation specific arguments stay reserved.
+Each argument forms a setting of the Frontend of the lane.
+
+\begin{spectable}{Graph Link \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-graph-arguments}
+1. & \textbf{Source Module:} this argument specifies the first module of the graph.
+The Frontend of the lane reads that module as the source.
+\tabularnewline\cline{1-2}
+2. & \textbf{Linked Modules:} this argument specifies every other module of the graph.
+Before the Frontend reads the source, the Frontend joins every linked module to the source.
+\tabularnewline\cline{1-2}
+3. & \textbf{Entry:} this argument specifies the name of the entry function of the final program.
+Section~\ref{sec:cl-graph-entry} defines the form of the name.
+\tabularnewline\cline{1-2}
+4. & \textbf{Body Merge:} this argument specifies the merge of identical bodies.
+The operation sets this argument to off, and identical bodies stay apart.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Module Sequence requirements}\label{sec:cl-graph-order}
+
+The modules of the build come first, the module of the allocator included.
+Next come the binary modules of each library archive that the final program links.
+The library archives follow ascending sequence of path, each path once.
+The operation unpacks each member into a scratch directory, as the Frontend reads files.
+The scratch directory leaves the build after the image.
+Each build that keeps scratch files keeps the scratch directory.
+
+The operation reads a member as a binary module where the member opens with a form of Figure~\ref{fig:cl-graph-forms}.
+The operation proceeds to the next member for every other member of the archive.
+
+\begin{spectable}{Graph Link \textendash{} Binary Module Forms}{|L{110bp}|D{336.48bp}|}{\spechd{Form} & \spechd{Opening Bytes}}\label{fig:cl-graph-forms}
+Plain Module. & The bytes 66, 67, 192, and 222 in order.
+\tabularnewline\cline{1-2}
+Wrapped Module. & The bytes 222, 192, 23, and 11 in order.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+If a library archive holds zero binary modules, then the operation ends the build at that archive.
+The report names the archive, together with a rebuild of the archive under the tool chain of the lane.
+
+\subsubsection{Entry Name requirements}\label{sec:cl-graph-entry}
+
+The Entry argument names the entry function at the root of the final program.
+The name joins four parts with zero separators:
+
+\begin{clletters}
+\item The count of bytes of the name of the final program, in decimal digits.
+\item The name of the final program.
+\item The count of bytes of the entry name, in decimal digits.
+\item The entry name of PolyASM\@.
+\end{clletters}
+
+Thus, the name holds the path of the entry function in the length-prefixed form of the Rust language.
+The lane keeps the entry function as a separate record, as Section~\ref{sec:cl-module-calls} describes.
+
+\subsubsection{Operation Completion}\label{sec:cl-graph-completion}
+
+Upon completion of the Graph Link operation, the Frontend of the lane answers the program of the image.
+The Publish operation writes the encoded container of that program.
+Figure~\ref{fig:cl-graph-outcomes} defines each build outcome of the Graph Link operation.
+
+\begin{spectable}{Graph Link \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-graph-outcomes}
+Program Answered. & The Frontend of the lane answers the program, and the build goes on.
+\tabularnewline\cline{1-2}
+Zero Modules. & The build answers zero modules for the final program.
+The build ends at the final program.
+\tabularnewline\cline{1-2}
+Unit With Zero Modules. & A lowering unit of the build holds zero binary modules.
+The build ends, and the report names the unit.
+\tabularnewline\cline{1-2}
+Archive With Zero Modules. & A library archive holds zero binary modules.
+The build ends at the archive.
+\tabularnewline\cline{1-2}
+Scratch Stop. & The scratch directory or a scratch member takes zero bytes.
+The build ends, and the report names the path.
+\tabularnewline\cline{1-2}
+Setting Stop. & The Frontend of the lane stops on a setting.
+The build ends with the report of the Frontend.
+\tabularnewline\cline{1-2}
+Frontend Stop. & The Frontend of the lane stops on the source.
+The build ends with the report of the Frontend.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Cranelift Lane Operations}\label{sec:cl-cranelift}
+
+This section describes compiler lane operations specific to the Cranelift lane.
+The Cranelift lane lowers each body into Cranelift IR within the process of the compiler.
+That lowering runs with zero outside compilers and zero platform linkers.
+The Cranelift Frontend reads the Cranelift IR into PolyASM IR\@.
+
+Cranelift ties each pointer to a concrete instruction set.
+The lane reads that instruction set off the width of the target.
+Figure~\ref{fig:cl-cranelift-sets} lists the instruction set of each target.
+
+\begin{spectable}{Cranelift Lane \textendash{} Instruction Set of Each Target}{|L{150bp}|D{296.48bp}|}{\spechd{Target} & \spechd{Instruction Set of the Lane}}\label{fig:cl-cranelift-sets}
+PolyASM Target. & The Pulley instruction set of 32 bits, for the build at 32 bits.
+The companion compilation takes the Pulley instruction set of 64 bits.
+\tabularnewline\cline{1-2}
+32-Bit Target. & The Pulley instruction set of 32 bits.
+\tabularnewline\cline{1-2}
+64-Bit Target. & The Pulley instruction set of 64 bits.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The triple of each such instruction set names zero operating systems.
+Pulley then selects the compact bank of integer registers for the narrow Machines of PolyASM\@.
+Thus, an image of 64 bits differs from an image of 32 bits beyond the name of the target.
+
+\subsection{Object Write operation}\label{sec:cl-object}
+
+The Object Write operation writes the relocatable object of a specific program.
+The lane defines each lowering unit of the program into a unit of the Cranelift Frontend.
+The units then merge into the Cranelift Frontend of the program.
+That Frontend answers the records that the relocatable object carries.
+
+The Object Write operation uses the arguments of Figure~\ref{fig:cl-object-arguments}.
+All other operation specific arguments stay reserved.
+
+\begin{spectable}{Object Write \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-object-arguments}
+1. & \textbf{Units:} this argument specifies the lowering units of the program.
+Each unit takes the name of the unit as a name space within the Cranelift Frontend.
+\tabularnewline\cline{1-2}
+2. & \textbf{Width:} this argument specifies the width of a pointer of the program.
+Figure~\ref{fig:cl-cranelift-sets} gives the instruction set of each width.
+\tabularnewline\cline{1-2}
+3. & \textbf{Service Imports:} this argument specifies the service imports of every loaded program.
+Section~\ref{sec:cl-object-imports} defines the name of each service import.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Unit requirements}\label{sec:cl-object-unit}
+
+Each concrete body of a unit names a function or a closure.
+Each body of any other category ends the build.
+Two bodies of a single unit under a single name keep a single category.
+
+Each of these bodies ends the build at the body:
+
+\begin{clbullets}
+\item A function whose body holds assembly alone.
+\item A body with inline assembly.
+\item A program with global assembly.
+\end{clbullets}
+
+A guest defines zero functions under the reserved names of the atomic rows of PolyASM\@.
+The lane holds those names for the atomic rows of the bytecode.
+A guest function under such a name ends the build.
+
+\subsubsection{Marker requirements}\label{sec:cl-object-marker}
+
+The lane drops each marker of a compiler hint from the lowering units.
+The lane replaces each call of a marker before the lane writes a reference to the marker.
+A record of a marker that survives the lowering shows a marker in use as a value.
+The lane then ends the build at that marker.
+Thus, every object carries zero records of a marker.
+
+\subsubsection{Service Import requirements}\label{sec:cl-object-imports}
+
+A service import forms the single open symbol that the Object Join operation accepts.
+The lane reads the service imports of the program and of every loaded library.
+The lane names each service import by the module and the name of the import.
+An import of the default module takes the name of the import alone.
+Every other import joins the module name, two colons, and the import name.
+Thus, the name of each service import matches a name of the registered service table.
+
+\subsubsection{Entry requirements}\label{sec:cl-object-entry}
+
+The entry record of the object comes from the entry function at the root of the program.
+That entry function holds a single concrete form.
+If the entry function holds two or more concrete forms, then the lane ends the build.
+A program with zero entry functions takes the main function of the Rust language as the entry.
+
+\subsubsection{Operation Completion}\label{sec:cl-object-completion}
+
+Upon completion of the Object Write operation, the program holds a relocatable object.
+Figure~\ref{fig:cl-object-parts} defines the parts of the relocatable object.
+
+\begin{spectable}{Object Write \textendash{} Object Parts}{|L{110bp}|D{336.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cl-object-parts}
+Program Name. & The name of the program.
+\tabularnewline\cline{1-2}
+Domain. & The function records, the source records, and the requests of the calls.
+The domain also holds the names of each index.
+\tabularnewline\cline{1-2}
+Entry. & The name of the entry record, if the program holds an entry.
+\tabularnewline\cline{1-2}
+Offload Roots. & The callable bodies that the image keeps beyond the graph of the entry.
+\tabularnewline\cline{1-2}
+Interchange Records. & The records that the Cranelift Frontend lowered for the program.
+\tabularnewline\cline{1-2}
+Service Imports. & The name of each service import of the program.
+\tabularnewline\cline{1-2}
+Work Table. & The life cycle records of each work of the program.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A marker subject joins the offload roots once the subject runs.
+A callable body a schedule hint sets aside stays outside the lowering.
+The source record of each source file holds the bytes of the file as the file stands.
+The object of the allocator takes the program name with a dot and the word allocator.
+That object holds a domain of zero records, zero entries, and the interchange records alone.
+Figure~\ref{fig:cl-object-outcomes} defines each build outcome of the Object Write operation.
+
+\begin{spectable}{Object Write \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-object-outcomes}
+Object Written. & The program holds a relocatable object, and the build goes on.
+\tabularnewline\cline{1-2}
+Body Outside the Categories. & A concrete body names a category outside the function and the closure.
+The build ends at the body.
+\tabularnewline\cline{1-2}
+Assembly Function. & The program holds a function whose body holds assembly alone.
+The build ends at the function.
+\tabularnewline\cline{1-2}
+Assembly. & The program holds inline assembly or global assembly.
+The build ends at the program.
+\tabularnewline\cline{1-2}
+Reserved Atomic Name. & A guest function takes a reserved name of an atomic row.
+The build ends at the function.
+\tabularnewline\cline{1-2}
+Marker as a Value. & A record of a marker survives the lowering.
+The build ends at the marker.
+\tabularnewline\cline{1-2}
+Two Entry Forms. & The entry function holds two or more concrete forms.
+The build ends at the entry function.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Object Join operation}\label{sec:cl-join}
+
+The Object Join operation hands the relocatable objects of a specific final program to the Cranelift Frontend.
+The operation covers every object of the full graph of that final program.
+The operation writes those objects back to back, the object of the final program first.
+The Cranelift Frontend reads that run of objects as the source.
+The Frontend then answers the program of the image.
+
+The Object Join operation uses the arguments of Figure~\ref{fig:cl-join-arguments}.
+All other operation specific arguments stay reserved.
+The Heap End argument, the Library argument, and the Width argument form settings of the Frontend.
+
+\begin{spectable}{Object Join \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:cl-join-arguments}
+1. & \textbf{Objects:} this argument specifies the run of objects of the graph.
+Figure~\ref{fig:cl-join-source} shows the run in sequence.
+\tabularnewline\cline{1-2}
+2. & \textbf{Heap End:} this argument specifies the end of the heap of the image.
+The heap ends at the base of the stack window of the width.
+\tabularnewline\cline{1-2}
+3. & \textbf{Library:} this argument specifies the library form of the image.
+The operation sets this argument for a dynamic library.
+\tabularnewline\cline{1-2}
+4. & \textbf{Width:} this argument specifies the width of a pointer of the image.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\def\cldrawsource{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (163.40,18.65) rectangle (300.98,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (302.09,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Final Program Object};
+    \node[anchor=base, text=white] at (232.19,44.73) {Allocator Object};
+    \node[anchor=base, text=white] at (371.44,44.73) {Library Archive Objects};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (166.48,13.89) {\textit{A}};
+    \node at (305.17,13.89) {\textit{L}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+  \end{scope}
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] at (238.04,89.12) {Source of the Cranelift Frontend of Size \textit{N} Bytes};
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Object Join \textendash{} Source Format\label{fig:cl-join-source}}
+\cldrawsource%
+\end{specdrawing}
+
+\subsubsection{Object Sequence requirements}\label{sec:cl-join-order}
+
+The object of the final program opens the run.
+The object of the allocator follows where the program kind links the allocator of the program.
+Next come the objects of each library archive that the final program links.
+The library archives follow ascending sequence of path, each path once.
+Within a library archive, the operation takes each member that opens with the format identifier of an object.
+The operation proceeds to the next member for every other member of the archive.
+
+If a library archive holds zero objects and holds binary modules, then the operation ends the build.
+The report names the archive, together with the lowering option of the other lane.
+A tool chain of the other lane produced such an archive.
+If a library archive holds zero objects and zero binary modules, then the operation ends the build as well.
+The report names the archive, together with a rebuild of the libraries of the tool chain.
+
+\subsubsection{Heap requirements}\label{sec:cl-join-heap}
+
+The heap of the image ends at the base of the stack window of the width of the image.
+Section~\ref{sec:ar-linear-memory} defines the heap of a guest together with the stack window.
+The loader places the heap at the heap base, up to the heap end of the image.
+Each port of the PolyASM target thus carries the heap end of the width of that port.
+
+\subsubsection{Operation Completion}\label{sec:cl-join-completion}
+
+Upon completion of the Object Join operation, the Cranelift Frontend answers the program of the image.
+The Publish operation writes the encoded container of that program.
+Figure~\ref{fig:cl-join-outcomes} defines each build outcome of the Object Join operation.
+
+\begin{spectable}{Object Join \textendash{} Build Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:cl-join-outcomes}
+Program Answered. & The Cranelift Frontend answers the program, and the build goes on.
+\tabularnewline\cline{1-2}
+Archive of the Other Lane. & A library archive holds binary modules and zero objects.
+The build ends at the archive, and the report names the lowering option of the other lane.
+\tabularnewline\cline{1-2}
+Archive With Zero Objects. & A library archive holds zero objects and zero binary modules.
+The build ends at the archive.
+\tabularnewline\cline{1-2}
+Frontend Stop. & The Cranelift Frontend stops on the source.
+The build ends with the report of the Frontend.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at the Object Join operation writes zero images.
+Thus, every image of the Cranelift lane carries the objects of the Cranelift lane alone.

@@ -20611,6 +20611,265 @@ impl Emitter for Emission<'_> {
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_0129)?;
+        self.assembler.word(0xaa09_03ec)?;
+        self.assembler.word(0x3dc00180)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: super::Register::X12,
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b0c_028c)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_018c)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800180)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_0129)?;
+        self.assembler.word(0xaa09_03ec)?;
+        self.assembler.word(0x3dc00180)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        self.assembler.word(0x3dc00580)?;
+        let offset = super::vector_offset(value.register)? + 16;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: super::Register::X12,
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b0c_028c)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_018c)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800180)?;
+        let offset = super::vector_offset(value.register)? + 16;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800580)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b09_0289)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_0129)?;
+        self.assembler.word(0xaa09_03ec)?;
+        self.assembler.word(0x3dc00180)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        self.assembler.word(0x3dc00580)?;
+        let offset = super::vector_offset(value.register)? + 16;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        self.assembler.word(0x3dc00980)?;
+        let offset = super::vector_offset(value.register)? + 32;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        self.assembler.word(0x3dc00d80)?;
+        let offset = super::vector_offset(value.register)? + 48;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3d80_0120)?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: super::Register::X12,
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(0x8b0c_028c)?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.word(0x8b0a_018c)?;
+        let offset = super::vector_offset(value.register)?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800180)?;
+        let offset = super::vector_offset(value.register)? + 16;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800580)?;
+        let offset = super::vector_offset(value.register)? + 32;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800980)?;
+        let offset = super::vector_offset(value.register)? + 48;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(offset),
+        })?;
+        self.assembler.word(0x8b09_0269)?;
+        self.assembler.word(0x3dc00120)?;
+        self.assembler.word(0x3d800d80)?;
+        Ok(())
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &carried::XLoad8U32O64<'_>,

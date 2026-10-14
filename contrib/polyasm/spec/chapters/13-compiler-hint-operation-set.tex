@@ -1,2 +1,766 @@
-\chapter{Compiler Hint Operation Set}
-\label{ch:compiler-hint-operation-set}
+\chapter{Compiler Hint Operation Set}\label{ch:compiler-hint-operation-set}
+\def\hsnoteone{\textsuperscript{1}}%
+\def\hsnotetwo{\textsuperscript{2}}%
+\def\hsnotethree{\textsuperscript{3}}%
+\newenvironment{hsbullets}{\itemize}{\enditemize}%
+\newenvironment{hsletters}{\enumerate}{\endenumerate}%
+
+The Compiler Hint Operation Set defines the compiler hints of a guest.
+A guest places each compiler hint on a function, on a closure, or on an expression.
+Section~\ref{sec:hs-placement} describes compiler hints specific to the placement of a body.
+The hints specific to a condition of a body or of an expression follow in Section~\ref{sec:hs-condition}.
+Section~\ref{sec:hs-schedule} describes compiler hints specific to the schedule of a body.
+
+The Frame Request field common to all placement hints follows in Section~\ref{sec:ds-frame-request}.
+Section~\ref{sec:ar-capabilities} defines the capability bits common to all condition hints.
+This section defines the hint specific fields of the Compiler Hint Operation Set.
+Those fields cover the arguments of each hint, the hint record, and the scope report.
+
+A compiler hint selects zero instructions.
+The marked body keeps the shape the guest gives the body.
+Every Machine runs that same body.
+The guest names the property of the body in the hint alone.
+The guest also names the target of the body in the hint alone.
+Thus, the hint forms the single dependence on hardware in the bytecode of a guest.
+A change of the target in a hint moves the marked call to the second target.
+The guest code stays as written through that change.
+
+Figure~\ref{fig:hs-hints} defines all compiler hints.
+Figure~\ref{fig:ar-attribute-support} defines the required and optional compiler hints of each target.
+
+\begin{spectable}{Compiler Hints}{|C{70bp}|C{62bp}|C{96bp}|L{128bp}|C{58.08bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Hint by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{Subject} & \spechd{Admission\hsnoteone} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Image Record\hsnotetwo}} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Hint}} & \multirow{-2}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}
+\multicolumn{5}{|c|}{\label{fig:hs-hints}\textbf{Placement Hints}}\tabularnewline\cline{1-5}
+Function or Closure. & Both. & Frame Request and Hint Record. & Property Marker, Established Form. &\ref{sec:hs-marker}\tabularnewline\cline{1-5}
+Function or Closure. & Runtime. & Frame Request and Hint Record. & Property Marker, Requested Form. &\ref{sec:hs-marker}\tabularnewline\cline{1-5}
+Function or Closure. & Runtime. & Function Header. & Dot Product Budget. &\ref{sec:hs-budget}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Condition Hints}}\tabularnewline\cline{1-5}
+Function or Closure. & Compile Time. & Scope Report. & Condition, Holding Sense. &\ref{sec:hs-cond}\tabularnewline\cline{1-5}
+Function or Closure. & Compile Time. & Scope Report. & Condition, Contrary Sense. &\ref{sec:hs-cond}\tabularnewline\cline{1-5}
+Expression. & Compile Time. & Scope Report. & Statement Condition. &\ref{sec:hs-statement}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Schedule Hints}}\tabularnewline\cline{1-5}
+Function or Closure. & Compile Time. & Bound Callable. & Schedule Binding. &\ref{sec:hs-binding}\tabularnewline\cline{1-5}
+Callable Pair. & Compile Time. & Direct Call. & Schedule Selection. &\ref{sec:hs-selection}\tabularnewline\cline{1-5}
+\specnotes{5}{%
+\item Compile Time: the compiler establishes the property before the image exists.
+Runtime: the runtime environment walks the called record before the offload.
+Both: the two admissions apply.
+\item The record the compiler writes for the hint.
+Section~\ref{sec:ds-frame-request} defines the Frame Request field.
+The hint record follows in Figure~\ref{fig:hs-hint-record}.
+Figure~\ref{fig:hs-scope-report} defines the scope report.
+The function header follows in Figure~\ref{fig:ds-fh}.
+\item Every hint outside this figure stays reserved.}
+\end{spectable}
+
+Figure~\ref{fig:hs-properties} lists the properties a compiler hint names.
+The figure gives the request bit of each property together with the capability bit.
+A property with zero request bits adds zero bits to the request.
+The architecture of such a request names the target of the request.
+
+\begin{spectable}{Hint Properties}{|L{100bp}|C{44bp}|D{232.88bp}|C{48bp}|}{\spechd{Property} & \spechd{Request Bit\hsnoteone} & \spechd{Description} & \spechd{Capability Bit\hsnotetwo}}\label{fig:hs-properties}
+Accelerator. & 00 & A portable accelerator lane reaches the body. & 09
+\tabularnewline\cline{1-4}
+Compiler Bridge. & Zero Bits. & The body crosses the bridge into the Low Level Virtual Machine compiler. & 15
+\tabularnewline\cline{1-4}
+Data Path. & Zero Bits. & The body lowers onto an accelerator on the data path of a network. & 12
+\tabularnewline\cline{1-4}
+Dot Product Budget. & 00 & The dot products of the body stay within the budget of Section~\ref{sec:hs-budget}. & Zero Bits.
+\tabularnewline\cline{1-4}
+eBPF\@. & 02 & The eBPF instruction set spells the body. & 02
+\tabularnewline\cline{1-4}
+Express Data Path. & Zero Bits. & The body runs on the express data path of the Linux network stack. & 03
+\tabularnewline\cline{1-4}
+Graphics Assembly. & Zero Bits. & The body lowers to the virtual assembly of a graphics processor. & 13
+\tabularnewline\cline{1-4}
+Graphics Compute. & Zero Bits. & The body lowers through the compute platform of a graphics processor. & 11
+\tabularnewline\cline{1-4}
+Kernel Safe. & 03 & The body fits Linux kernel space. & 07
+\tabularnewline\cline{1-4}
+Native. & Zero Bits. & The body runs on the native lowering of the runtime processor. & 10
+\tabularnewline\cline{1-4}
+Packet Processor. & Zero Bits. & The body lowers onto a programmable processor of packets. & 14
+\tabularnewline\cline{1-4}
+Rust. & Zero Bits. & The body stays a Rust body. & 01
+\tabularnewline\cline{1-4}
+Static Clock. & 04 & The timing of the body holds fixed at compile time. & 08
+\tabularnewline\cline{1-4}
+Static Memory. & 05 & The body addresses memory fixed before the run alone. & 05
+\tabularnewline\cline{1-4}
+Static Memory Bound. & 06 & The body addresses memory below a fixed bound alone. & 06
+\tabularnewline\cline{1-4}
+Verilog. & Zero Bits. & The body lowers to Verilog with each linear memory access established. & 04
+\tabularnewline\cline{1-4}
+WebAssembly. & Zero Bits. & The body lowers to WebAssembly with every guard of linear memory in place. & 00
+\tabularnewline\cline{1-4}
+\specnotes{4}{%
+\item Figure~\ref{fig:ds-rc} defines each bit of the Properties field of a request.
+\item Figure~\ref{fig:ar-capabilities} defines each capability bit of a scope report.}
+\end{spectable}
+
+The three static properties cover Static Clock, Static Memory, and Static Memory Bound.
+Figure~\ref{fig:hs-admission} lists the properties the compiler admits on each architecture.
+The Value column holds the value of the Architecture field of Figure~\ref{fig:ds-ra}.
+For each other pair of property and architecture, the property breaks on that architecture.
+
+\begin{spectable}{Property Admission by Architecture}{|C{44bp}|L{120bp}|D{271.68bp}|}{\spechd{Value} & \spechd{Architecture} & \spechd{Admitted Properties}}\label{fig:hs-admission}
+7 and 9 & Runtime Processor. PolyASM Machine. & Every property of Figure~\ref{fig:hs-properties}.
+\tabularnewline\cline{1-3}
+1, 10, and 12 & Arm Architecture. Open Reduced Instruction Set. Intel 64 Architecture. & Native, Rust, and WebAssembly, with the static properties.
+\tabularnewline\cline{1-3}
+2 & Compute Express Link. & Static Memory, Static Memory Bound, and WebAssembly.
+\tabularnewline\cline{1-3}
+3, 6, and 8 & Data Processing Unit. Graphics Processing Unit. Neural Processing Unit. & Accelerator, with the static properties.
+\tabularnewline\cline{1-3}
+4 & eBPF Machine. & eBPF and Kernel Safe, with the static properties.
+\tabularnewline\cline{1-3}
+5 & Gate Array. & Static Memory, Static Memory Bound, and Verilog.
+\tabularnewline\cline{1-3}
+11 & WebAssembly. & WebAssembly, with the static properties.
+\tabularnewline\cline{1-3}
+13 & Express Data Path. & Kernel Safe and Express Data Path, with the static properties.
+\tabularnewline\cline{1-3}
+14 to 16 & Gate Array Boards 1 to 3. & Verilog, with the static properties.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\section{Placement Hints}\label{sec:hs-placement}
+
+This section describes the compiler hints for the placement of a body.
+A developer marks a function for the offload with a placement hint at each call.
+The compiler adds the request of the hint to the metadata of that call.
+A call with zero placement hints keeps the function local.
+Such a call also leaves the choice to the Placement of Polytime.
+The runtime environment walks each marked call before the offload of that call.
+The call reaches the requested Machine once the walk establishes portability to that Machine.
+
+Figure~\ref{fig:hs-layering} shows the layering of a placement hint from the guest code to the Machine.
+Each layer reaches the layer under that layer alone.
+
+\def\hsdrawlayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Guest Code in Plain Rust,};
+      \node at (289.81, 45.40) {A Marked Call of a Function};
+      \node at (289.81, 58.17) {or of a Closure};
+      \node at (289.81, 93.74) {Compiler Hint,};
+      \node at (289.81, 106.51) {A Property and an Architecture};
+      \node at (289.81, 154.85) {Frame Request and Hint Record};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Placement Search Order};
+      \node at (288.67, 258.71) {Walk of the Called Record,};
+      \node at (288.67, 271.48) {Admission of the Property};
+      \node at (288.67, 340.32) {Machine of the Call};
+      \node at (288.67, 353.09) {(e.g., GPU, NPU, DPU)};
+    \end{scope}
+    \node at (109.68, 32.64) {Guest Software};
+    \node at (109.68, 45.40) {Device-Agnostic};
+    \node at (109.68, 58.17) {Code};
+    \node at (109.68, 121.10) {PolyASM};
+    \node at (109.68, 133.87) {Image};
+    \node at (109.68, 209.56) {Placement};
+    \node at (109.68, 305.67) {Machine};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement Hint Layering\label{fig:hs-layering}}
+\hsdrawlayering%
+\end{specdrawing}
+
+Guest code stands in the top layer of the figure.
+The Machine of the marked call stands in the bottom layer.
+The image holds the two layers under the guest code.
+The Placement reads the request in the image to order the search over the Machines.
+The walk over the steps of the called record decides the Machine.
+Thus, the request carries zero trust.
+A guest names a target once, in the hint, and every lower layer follows the request.
+
+\subsection{Property Marker hint}\label{sec:hs-marker}
+
+The Property Marker hint requests the placement of a specific function or closure onto a target.
+The hint answers the same callable.
+The guest calls that answer with the arguments of the call.
+The Placement of Polytime decides the placement of the marked call.
+For example, the requested Machine takes the call.
+In a second example, the call stays on the Machine of the caller.
+
+The compiler processes the Property Marker hint at the direct call of the marked callable.
+Two forms of admission apply to a marked call:
+
+\begin{hsbullets}
+\item In the established form, the compiler establishes the property of the body before the image exists.
+The runtime environment also walks the called record before the offload.
+\item In the requested form, the compiler records the request alone.
+The runtime environment establishes the property through the walk before the offload.
+\end{hsbullets}
+
+The established form ends the build at the hint once the property breaks on the target.
+The same form ends the build where the property stays open.
+The requested form leaves the property to the walk of the runtime environment.
+A guest uses the established form where the build itself settles the property of the body.
+
+The Property Marker hint uses the arguments of Figure~\ref{fig:hs-marker-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Property Marker \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-marker-arguments}
+1 & \textbf{Property:} this argument specifies the property of the body.
+The marked body holds that property on the target.
+Figure~\ref{fig:hs-properties} defines the values of this argument.
+\tabularnewline\cline{1-2}
+2 & \textbf{Architecture:} this argument specifies the target of the placement.
+Figure~\ref{fig:ds-ra} lists the values of this argument.
+\tabularnewline\cline{1-2}
+3 & \textbf{Callable:} this argument specifies the function item or the closure of the placement.
+The hint answers the same callable.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each call carries the request of that call.
+Two calls of a single function from a single body thus carry two requests.
+A call of the same function with zero hints carries a request with zero properties and zero targets.
+
+\subsubsection{Direct Call requirements}\label{sec:hs-marker-call}
+
+If a guest places a Property Marker hint, then the guest invokes the answer in the same expression.
+That invocation takes the form of a single direct call.
+The compiler writes the request onto that direct call.
+If the compiler finds zero direct calls of the answer, then the compiler ends the build at the hint.
+
+For example, a guest takes the following steps:
+
+\begin{hsbullets}
+\item The guest places a Property Marker hint on a function.
+\item The guest stores the answer of the hint in a variable.
+\item The guest calls the variable in a second statement.
+\end{hsbullets}
+
+The compiler ends the build at the hint of that guest.
+
+If two hints give a single call two different requests, then the build ends at that call.
+If two hints give a single call equal requests, then the call carries that request once.
+The Callable argument names a function item or a closure.
+A function pointer carries zero body identity.
+Thus, a hint on a function pointer ends the build.
+A Dot Product Budget hint on the same callable writes the budget into the record of the callable.
+Section~\ref{sec:hs-budget} defines that hint.
+
+\subsubsection{Hint Completion}\label{sec:hs-marker-completion}
+
+Upon completion of the Property Marker hint, the compiler writes the request onto the direct call.
+The compiler removes the call of the hint from the record.
+The record carries zero instructions for the hint.
+In an executable record, the request takes the Frame Request field of the call frame.
+Section~\ref{sec:ds-frame-request} defines that field.
+In a domain record, the request takes a hint record.
+Figure~\ref{fig:hs-hint-record} shows the hint record.
+
+\begin{specbytes}{Hint Record}\label{fig:hs-hint-record}
+00 & \textbf{Hint Kind:} this field specifies the layer that reads the hint.
+\begin{specsubvalues}
+0 & \textbf{Machine:} the Machine reads the hint.
+\tabularnewline\cline{1-2}
+1 & \textbf{Compiler:} the compiler and the Placement read the hint.
+\tabularnewline\cline{1-2}
+2 & \textbf{Runtime:} the runtime environment reads the hint.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+Every other value of this field stays reserved.
+\tabularnewline\cline{1-2}
+03:01 & Reserved
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Start:} this field specifies the index of the first instruction of the hint.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{End:} this field specifies the index after the last instruction of the hint.
+\tabularnewline\cline{1-2}
+19:12 & \textbf{Value:} this field specifies the value of the hint.
+Figure~\ref{fig:hs-offload-value} defines the value of a request.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each hint record holds 20 bytes.
+The Start field holds a value below the End field.
+The End field stays within the count of instructions of the record.
+A hint record of the Machine kind holds a Value field of 1 or more.
+Each reserved byte holds 0.
+A decoder reports a hint error for each hint record outside these rules.
+
+For a request, the compiler writes a hint record of the Compiler kind.
+The Start field holds the index of the call instruction.
+The End field holds that index plus 1.
+Figure~\ref{fig:hs-offload-value} defines the Value field of that record.
+
+\begin{specbits}{Hint Record \textendash{} Request Value}\label{fig:hs-offload-value}
+63:16 & \textbf{Request Tag:} this field specifies the tag of a request.
+This field holds 20294 in bits 63:48 and 17996 in bits 47:32 of the tag.
+The same field holds 20289 in bits 31:16 of the tag.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Architecture:} this field specifies the target of the request.
+Figure~\ref{fig:ds-ra} lists the values of this field.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Properties:} this field specifies the properties of the request.
+Figure~\ref{fig:ds-rc} defines each bit of this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The two low bytes of the value hold the bytes of the Frame Request field.
+Figure~\ref{fig:hs-marker-outcomes} defines each hint outcome of the Property Marker hint.
+
+\begin{spectable}{Property Marker \textendash{} Hint Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:hs-marker-outcomes}
+Request Written. & The compiler writes the request onto the call, and the build goes on.
+\tabularnewline\cline{1-2}
+Property Breaks. & In the established form, the compiler ends the build at the hint.
+The compiler names the operation that breaks the property.
+\tabularnewline\cline{1-2}
+Property Open. & In the established form, the compiler ends the build at the hint and names the hint.
+\tabularnewline\cline{1-2}
+Stored Answer. & The compiler ends the build at the hint.
+\tabularnewline\cline{1-2}
+Conflicting Requests. & The compiler ends the build at the call.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each build that ends at a hint writes zero images.
+The request carries the word of the producer.
+Any holder of the image rewrites the request.
+The Placement reads the request to order the search over the Machines.
+A walk over the steps of the called record decides the Machine.
+Section~\ref{sec:to-admission} describes that walk.
+
+\subsection{Dot Product Budget hint}\label{sec:hs-budget}
+
+The Dot Product Budget hint carries an error budget for the dot products of a specific callable.
+The budget bounds the error of each dot product of the body over finite inputs.
+The bound equals 2 to the power of minus the exponent, times a sum.
+That sum adds the absolute products of the inputs and the weights.
+The hint answers the same callable.
+
+The Dot Product Budget hint travels with the body as the word of the producer.
+The Machine computes the bound of the body from the decoded body.
+The Machine also reads the arithmetic path it selects for the body.
+The Machine admits the body once that bound stays within the budget.
+
+The Dot Product Budget hint uses the arguments of Figure~\ref{fig:hs-budget-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Dot Product Budget \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-budget-arguments}
+1 & \textbf{Exponent:} this argument specifies the exponent of the budget.
+The values 1 to 127 form the defined values of this argument.
+\tabularnewline\cline{1-2}
+2 & \textbf{Accumulator:} this argument specifies the format of the sum of each dot product.
+The 32-bit float stands as the single defined value of this argument.
+\tabularnewline\cline{1-2}
+3 & \textbf{Callable:} this argument specifies the function item or the closure of the budget.
+The hint answers the same callable.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The arguments of the hint hold constants of the guest source.
+
+\subsubsection{Exponent requirements}\label{sec:hs-budget-exponent}
+
+Exponent values from 1 to 127 form the defined values of the argument.
+If the Exponent argument holds 0 or a value from 128 to 255, then the build ends at the hint.
+The compiler reads the Exponent argument at compile time.
+The compiler reads the Accumulator argument at compile time as well.
+The accumulator holds the 32-bit float as the single defined format.
+Every other format of the accumulator stays reserved.
+
+Each step of the exponent halves the budget.
+Thus, an exponent of 1 names half of the sum, and an exponent of 127 names the smallest budget.
+The budget scales with the sum of the absolute products of the inputs and the weights.
+Thus, a single exponent fits inputs of every scale.
+
+A guest places the Dot Product Budget hint on the marked callable of a Property Marker hint.
+The property of the budget requests the Accelerator bit of Figure~\ref{fig:ds-rc}.
+Thus, the Placement weighs the accelerator Machines first for the marked call.
+The budget carries the word of the producer.
+Each Machine computes the bound of the body on the arithmetic path of that Machine.
+
+\subsubsection{Hint Completion}\label{sec:hs-budget-completion}
+
+Upon completion of the Dot Product Budget hint, the compiler writes the budget into the marked record.
+The function header of that record holds the budget in the Dot Product Budget field.
+Figure~\ref{fig:ds-fh} defines that field.
+Figure~\ref{fig:hs-budget-field} shows the bytes of that field for a budget.
+
+\begin{specbytes}{Dot Product Budget \textendash{} Function Header Bytes}\label{fig:hs-budget-field}
+07 & \textbf{Kind:} this field holds the value 1, the budget over 32-bit floats.
+\tabularnewline\cline{1-2}
+08 & \textbf{Exponent:} this field holds the Exponent argument of the hint.
+\tabularnewline\cline{1-2}
+09 & \textbf{Accumulator:} this field holds the value 23, the scalar kind for the 32-bit float.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A record with zero budgets holds 0 in each byte of the Dot Product Budget field.
+An import holds 0 in each byte of the same field.
+The budget belongs to the record of the marked callable.
+Every call of that record reads the same budget.
+The Machine reads the budget during the admission of the record.
+A Machine compares the bound of the arithmetic path of that Machine with the budget.
+If the bound exceeds the budget, then the call keeps the Machine of the caller.
+Thus, the budget names the precision of the guest in a single field.
+The guest code keeps the same dot products on every Machine.
+
+\section{Condition Hints}\label{sec:hs-condition}
+
+This section describes the compiler hints for a condition of a body or of an expression.
+The compiler computes a scope report for every function, every closure, and every statement.
+Those reports arise with zero hints.
+A condition hint asks the compiler to end the build where the marked code departs from the condition.
+Thus, a condition hint names a rule of the source.
+The scope reports give the facts of the body.
+
+The compiler reads a body after each argument of the body takes a concrete form.
+The compiler then reads each body the marked body calls.
+A property holds for a body where the property holds for each called body as well.
+Each analysis of a property answers an outcome of Figure~\ref{fig:hs-analysis}.
+
+\begin{spectable}{Condition Analysis Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:hs-analysis}
+Holds. & The compiler establishes the property for the body on the architecture.
+\tabularnewline\cline{1-2}
+Breaks. & The compiler finds a concrete operation in the body, and that operation breaks the property.
+The compiler names the source position of that operation.
+\tabularnewline\cline{1-2}
+Open. & The analysis settles zero outcomes for the property on the architecture.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A pair of property and architecture outside Figure~\ref{fig:hs-admission} answers the Breaks outcome.
+The call of a condition hint adds zero work to the run of the guest.
+The compiler removes each such call from the record.
+The record carries zero instructions for the hint.
+
+\subsection{Condition hint}\label{sec:hs-cond}
+
+The Condition hint requests a property of a specific function or closure on a target.
+The compiler establishes that property at compile time.
+The Condition hint takes the holding sense or the contrary sense:
+
+\begin{hsbullets}
+\item In the holding sense, the build goes on once the analysis answers the Holds outcome.
+\item In the contrary sense, the build goes on once the analysis answers the Breaks outcome.
+\end{hsbullets}
+
+The holding sense names a property that holds on every path of the body.
+The contrary sense names a concrete reason for the property to break.
+
+The Condition hint uses the arguments of Figure~\ref{fig:hs-cond-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Condition \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-cond-arguments}
+1 & \textbf{Property:} this argument specifies the property of the condition.
+Figure~\ref{fig:hs-properties} defines the values of this argument.
+\tabularnewline\cline{1-2}
+2 & \textbf{Architecture:} this argument specifies the architecture of the condition.
+Figure~\ref{fig:ds-ra} lists the values of this argument.
+\tabularnewline\cline{1-2}
+3 & \textbf{Callable:} this argument specifies the function item or the closure of the condition.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Callable requirements}\label{sec:hs-cond-callable}
+
+The Callable argument names a function item or a closure.
+The compiler reads the body the item names.
+A function pointer carries zero body identity.
+Thus, a hint on a function pointer ends the build.
+If the environment of a closure requires a drop, then the compiler ends the build at the hint.
+The compiler keeps the identity of the callable through every step of the build.
+
+The compiler reads the callable after each argument of the callable takes a concrete form.
+Each concrete form of a generic body thus takes a separate outcome.
+A signature bound that asks a property of a callable takes the analysis of a Condition hint.
+The compiler reads such a bound after the bound names a concrete callable.
+Thus, a bound in a signature carries the same weight as an explicit hint.
+
+\subsubsection{Hint Completion}\label{sec:hs-cond-completion}
+
+Upon completion of the Condition hint, the compiler goes on with the build.
+The root scope report of the callable carries the capability bits of the body.
+Figure~\ref{fig:hs-scope-report} shows the scope report.
+
+\begin{specbytes}{Scope Report}\label{fig:hs-scope-report}
+00 & \textbf{Scope Kind:} this field specifies the scope of the report.
+\begin{specsubvalues}
+0 & \textbf{Closure:} the root scope of a closure.
+\tabularnewline\cline{1-2}
+1 & \textbf{Function:} the root scope of a function.
+\tabularnewline\cline{1-2}
+2 & \textbf{Statement:} a single statement of a body.
+\tabularnewline\cline{1-2}
+3 & \textbf{Statement Range:} the range of instructions of a Statement Condition hint.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+Every other value of this field stays reserved.
+\tabularnewline\cline{1-2}
+03:01 & Reserved
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Block:} this field specifies the block of a statement.
+A root scope holds all 32 bits of this field set to `1'.
+A Statement Range holds the index of the first instruction of the range.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Instruction:} this field specifies the instruction of a statement within the block.
+A root scope holds all 32 bits of this field set to `1'.
+A Statement Range holds the index after the last instruction of the range.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Capabilities:} this field specifies the capability bits of the scope.
+Figure~\ref{fig:ar-capabilities} defines each bit of this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each scope report holds 16 bytes.
+Each body holds a single root scope report.
+The same body holds a statement scope report for each statement.
+Each reserved byte holds 0.
+The scope reports carry the word of the producer.
+A Machine computes the capabilities of a body from the body itself.
+Figure~\ref{fig:hs-cond-outcomes} defines each hint outcome of the Condition hint.
+
+\begin{spectable}{Condition \textendash{} Hint Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:hs-cond-outcomes}
+Holds in the Holding Sense. & The build goes on.
+\tabularnewline\cline{1-2}
+Breaks in the Holding Sense. & The compiler ends the build at the hint.
+The compiler names the operation that breaks the property.
+\tabularnewline\cline{1-2}
+Breaks in the Contrary Sense. & The build goes on.
+\tabularnewline\cline{1-2}
+Holds in the Contrary Sense. & The compiler ends the build at the hint.
+The compiler names the body, together with the property of the body.
+\tabularnewline\cline{1-2}
+Open in Either Sense. & The compiler ends the build at the hint and names the hint.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Statement Condition hint}\label{sec:hs-statement}
+
+The Statement Condition hint requests a property of a specific expression on a target.
+The compiler establishes that property at compile time.
+The hint answers the value of the expression.
+A block expression holds a run of statements.
+A single hint thus covers each statement of that run.
+
+The Statement Condition hint uses the arguments of Figure~\ref{fig:hs-statement-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Statement Condition \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-statement-arguments}
+1 & \textbf{Property:} this argument specifies the property of the hint.
+Figure~\ref{fig:hs-properties} defines the values of this argument.
+\tabularnewline\cline{1-2}
+2 & \textbf{Architecture:} this argument specifies the architecture of the condition.
+Figure~\ref{fig:ds-ra} lists the values of this argument.
+\tabularnewline\cline{1-2}
+3 & \textbf{Expression:} this argument specifies the expression of the condition.
+The hint answers the value of this expression.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Expression Scope requirements}\label{sec:hs-statement-scope}
+
+The compiler keeps the source range of the Expression argument through every step of the build.
+The compiler also keeps the exact set of steps of the body for the expression.
+If the compiler loses the source range, then the compiler ends the build at the hint.
+The build also ends at the hint where the compiler loses the set of steps.
+The Property argument and the Architecture argument take a concrete form before the analysis.
+If an argument holds an open form, then the compiler ends the build at the hint.
+
+Two different expressions produce values of the same kind.
+Thus, the compiler binds the hint to the source range of the expression.
+The analysis reads the steps of the expression alone.
+A step before the expression or after the expression stays outside the analysis.
+The compiler computes a scope report for every statement with zero hints.
+The Statement Condition hint adds a rule of the source for the marked expression.
+Thus, the build ends where the steps of the expression differ from the property.
+
+\subsubsection{Hint Completion}\label{sec:hs-statement-completion}
+
+Upon completion of the Statement Condition hint, the compiler writes a scope report.
+That report takes the Statement Range kind.
+The record of the enclosing body holds that scope report.
+The Block field holds the index of the first instruction of the expression.
+The Instruction field holds the index after the last instruction of the expression.
+The Capabilities field holds the capability bits of the range.
+The range holds 1 instruction or more.
+Figure~\ref{fig:hs-scope-report} defines the scope report.
+
+The hint outcomes of the holding sense in Figure~\ref{fig:hs-cond-outcomes} apply to this hint.
+On the Breaks outcome, the compiler names the expression.
+The compiler also names the operation that breaks the property.
+The range of the report covers the instructions of the expression alone.
+A reader of the image finds the marked expression through the range.
+The scope report of the range carries the word of the producer.
+A Machine computes the capabilities of the range from the instructions of the range.
+
+\section{Schedule Hints}\label{sec:hs-schedule}
+
+This section describes the compiler hints for the schedule of a body in clock cycles.
+A schedule names the clock rate of a target together with a count of cycles.
+The elapsed time of a schedule equals the count of cycles divided by the clock rate.
+The clock rate of a schedule holds 1 hertz or more.
+
+The compiler compares two schedules by elapsed time.
+The compiler multiplies the cycles of each schedule by the clock rate of the other schedule.
+Each product takes 128 bits.
+The two products order the two schedules.
+A smaller product names the faster schedule.
+The difference of two schedules holds a numerator over a denominator, in seconds.
+The compiler divides both by the greatest common divisor of the two.
+Thus, each difference holds a single spelling.
+Two differences match where both numerators match and both denominators match.
+If a product exceeds 128 bits, then the comparison ends with zero answers.
+For two registered schedules, each comparison holds an answer.
+Thus, a schedule hint orders two bodies on two different boards by elapsed time.
+The cycle counts of two such bodies differ, and the elapsed times decide the order.
+A schedule hint compares bodies at compile time.
+The guest code then calls the selected body as a plain function.
+
+\subsection{Schedule Binding hint}\label{sec:hs-binding}
+
+The Schedule Binding hint binds an exact schedule to a specific function or closure.
+The schedule stands on a registered gate array board.
+The compiler computes the schedule of the body from the timing table of the board.
+The hint answers a bound callable.
+That callable holds the function or closure together with the schedule.
+
+The Schedule Binding hint uses the arguments of Figure~\ref{fig:hs-binding-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Schedule Binding \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-binding-arguments}
+1 & \textbf{Architecture:} this argument specifies the board of the schedule.
+The board stands as a registered gate array board.
+The values 14 to 16 of Figure~\ref{fig:ds-ra} form the defined values of this argument.
+\tabularnewline\cline{1-2}
+2 & \textbf{Cycles:} this argument specifies the exact count of clock cycles of the body.
+\tabularnewline\cline{1-2}
+3 & \textbf{Callable:} this argument specifies the function item or the closure of the schedule.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Board requirements}\label{sec:hs-binding-board}
+
+The Architecture argument names a registered gate array board.
+Each registered board carries a single clock rate and a single timing table.
+The gate array of value 5 carries zero registered clock rates.
+A hint on that architecture ends the build.
+The body holds the Static Clock property on the board, as Figure~\ref{fig:hs-admission} admits.
+If the computed count of cycles differs from the Cycles argument, then the build ends at the hint.
+The compiler then names the computed count of cycles.
+
+The board record of each registered board holds the clock rate of that board.
+The compiler reads the clock rate from that record alone.
+Thus, the clock rate of a schedule matches the clock rate of the emission and of the run.
+The timing table of the board gives the cycles of each instruction class.
+The compiler adds the cycles of each instruction of the body under the timing table.
+A body with zero exact schedules on the board ends the build at the hint.
+
+\subsubsection{Hint Completion}\label{sec:hs-binding-completion}
+
+Upon completion of the Schedule Binding hint, the hint answers the bound callable.
+The bound callable holds the schedule of Figure~\ref{fig:hs-schedule-fields}.
+
+\begin{spectable}{Schedule Binding \textendash{} Bound Schedule}{|L{90bp}|D{356.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:hs-schedule-fields}
+Clock Rate. & The clock rate of the board in hertz.
+The board record of the Architecture argument gives this value.
+\tabularnewline\cline{1-2}
+Cycle Count. & The count of cycles of the hint.
+\tabularnewline\cline{1-2}
+Elapsed Bound. & The least count of whole nanoseconds that covers the elapsed time of the schedule.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The compiler computes the schedule ahead of every run.
+The compiler writes the record of a bound callable once a call of that callable exists.
+The bound callable carries the schedule as part of the value.
+The schedule of a bound callable thus travels with the callable to the Schedule Selection hint.
+The guest reads the schedule of a bound callable as a plain value.
+The elapsed bound gives each cost figure a count of nanoseconds.
+The fraction of a comparison keeps the exact elapsed time.
+
+\subsection{Schedule Selection hint}\label{sec:hs-selection}
+
+The Schedule Selection hint runs the faster of two specific callable values.
+The choice of the hint occurs at compile time.
+The compiler compares the schedules of the two callable values by elapsed time.
+Section~\ref{sec:hs-schedule} defines that comparison.
+Equal schedules select the left callable.
+
+The Schedule Selection hint takes a bound form, an exact form, or an architecture form:
+
+\begin{hsbullets}
+\item The bound form takes two bound callable values of the Schedule Binding hint.
+\item The exact form takes two callable values with the exact cycle count of each in the arguments.
+\item The architecture form takes two callable values and a single architecture for both.
+\end{hsbullets}
+
+The Schedule Selection hint uses the arguments of Figure~\ref{fig:hs-selection-arguments}.
+All other hint specific arguments stay reserved.
+
+\begin{spectable}{Schedule Selection \textendash{} Arguments}{|L{90bp}|D{356.48bp}|}{\spechd{Argument} & \spechd{Description}}\label{fig:hs-selection-arguments}
+1 & \textbf{Left:} this argument specifies the left callable.
+\tabularnewline\cline{1-2}
+2 & \textbf{Right:} this argument specifies the right callable.
+\tabularnewline\cline{1-2}
+3 & \textbf{Left Cycles:} this argument specifies the cycle count of the left callable in the exact form.
+The other forms hold this argument reserved.
+\tabularnewline\cline{1-2}
+4 & \textbf{Right Cycles:} this argument specifies the cycle count of the right callable in the exact form.
+The other forms hold this argument reserved.
+\tabularnewline\cline{1-2}
+5 & \textbf{Architecture:} this argument specifies the shared architecture of the architecture form.
+In the other forms, each callable carries the architecture of that callable.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Selection requirements}\label{sec:hs-selection-rules}
+
+In the bound form and in the exact form, each callable holds the Static Clock property.
+Each callable holds that property on the board of that callable.
+The two callable values of those forms stand on two different boards or on a single board.
+Thus, a guest compares a body on a first board with a body on a second board.
+
+In the architecture form, each callable takes the form of a function item or a closure.
+The environment of each such closure holds zero values.
+On a registered board, the compiler applies the timing table of that board.
+On a virtual architecture, the compiler counts the instructions of each callable by instruction class.
+The compiler selects a callable once each class count stays within the matching count.
+The matching count belongs to the other callable.
+If a class count of each callable exceeds the other callable, then the build ends at the hint.
+On a target outside the PolyASM targets, the architecture form answers a property error.
+
+A plain branch of the guest over two schedules keeps both bodies reachable.
+Thus, a guest compares two schedules through the Schedule Selection hint alone.
+
+\subsubsection{Hint Completion}\label{sec:hs-selection-completion}
+
+Upon completion of the Schedule Selection hint, the compiler replaces the hint with a direct call.
+That call enters the selected body.
+The compiler writes zero records for the other body.
+The image thus holds the records of the selected body alone.
+In the exact form, the choice occurs before the compiler writes any record.
+Figure~\ref{fig:hs-selection-outcomes} defines each hint outcome of the Schedule Selection hint.
+
+\begin{spectable}{Schedule Selection \textendash{} Hint Outcomes}{|L{110bp}|D{336.48bp}|}{\spechd{Outcome} & \spechd{Description}}\label{fig:hs-selection-outcomes}
+Left Selected. & The left elapsed time stays within the right elapsed time.
+The compiler writes a direct call to the left body.
+\tabularnewline\cline{1-2}
+Right Selected. & The right elapsed time stays below the left elapsed time.
+The compiler writes a direct call to the right body.
+\tabularnewline\cline{1-2}
+Crossed Profile. & In the architecture form on a virtual architecture, each callable holds a larger class count.
+The compiler ends the build at the hint.
+\tabularnewline\cline{1-2}
+Property Error. & In the architecture form on a target outside the PolyASM targets, the hint answers this error.
+\tabularnewline\cline{1-2}
+\end{spectable}

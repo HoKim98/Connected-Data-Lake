@@ -10073,6 +10073,108 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::VectorLoadX128O64 { .. } = row;
+        self.queue(
+            Opcode::VectorLoadX128O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        self.queue(
+            Opcode::VectorStoreX128O64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::VectorLoadX256O64 { .. } = row;
+        self.queue(
+            Opcode::VectorLoadX256O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        self.queue(
+            Opcode::VectorStoreX256O64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::VectorLoadX512O64 { .. } = row;
+        self.queue(
+            Opcode::VectorLoadX512O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        self.queue(
+            Opcode::VectorStoreX512O64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
+        Ok(())
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         row: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,

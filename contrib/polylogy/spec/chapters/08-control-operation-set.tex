@@ -1,2 +1,1564 @@
-\chapter{Control Operation Set}
-\label{ch:control-operation-set}
+\chapter{Control Operation Set}\label{ch:control-operation-set}
+This operation set defines the operations a holder submits to the control path of a node.
+Section~\ref{sec:cos-common} describes the control operations common to local nodes and peer nodes.
+The control operations specific to the virtual form follow in Section~\ref{sec:cos-virtual}.
+Section~\ref{sec:cos-launch} describes the control operations specific to launches.
+The works of the image that carry these operations follow in Section~\ref{sec:cos-works}.
+
+Section~\ref{ch:data-structures} defines the lease record with the return binding of each leased device.
+That section also defines the control settings that each control operation reads.
+This section defines the parameters and the answer of each control operation.
+
+Each control operation outside Section~\ref{sec:cos-virtual} proceeds with zero waits on the ledger lock.
+For example, a grant that holds the ledger lock delays zero Control Action operations.
+
+\newenvironment{cositems}{\itemize}{\enditemize}%
+\newenvironment{cosletters}{\enumerate}{\endenumerate}%
+\newenvironment{cossteps}{\steps}{\endsteps}%
+\newcommand{\cosnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:cos-operations} defines all control operations.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Control Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\cosnote{1} & \spechd{Data Transfer}\cosnote{2} & \spechd{Inputs}\cosnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\cosnote{4}}
+\multicolumn{6}{|c|}{\textbf{Common Operations}\label{fig:cos-operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Settings & Configuration: the control settings in force on the node. &\ref{sec:cos-config}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Outcome List & Control Action: control actions in order, with the reading of each. &\ref{sec:cos-act}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Function Data & Identify Function: the identity and the capabilities of each function. &\ref{sec:cos-identify}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Holder Map & Lock Holder: the holder of each named external lock. &\ref{sec:cos-locks}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Tool Exit & Run: a run of a tool of the machine to the end of the run. &\ref{sec:cos-run}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Path Map & Tool Path: the absolute path of each tool name. &\ref{sec:cos-tools}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Virtual Form Operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Machine Plan & Virtual Machine Plan: the command line of a virtual machine. &\ref{sec:cos-vm-plan}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Running Machine & Virtual Machine Start: the start of the virtual machine of a lease. &\ref{sec:cos-vm-start}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Lease Record & Virtual Machine Stop: the stop of the virtual machine of a lease. &\ref{sec:cos-vm-stop}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Launch Operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 5 & Launch Record & Launch: a program in a control group of that program. &\ref{sec:cos-launch-op}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Launch Records & Launch List: every launch on file, with the processes of each launch. &\ref{sec:cos-launch-list}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Process Identifiers & Process List: the processes of a control group. &\ref{sec:cos-procs}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Stop Record & Stop: the stop of every process of a control group. &\ref{sec:cos-stop}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Standing List & Class Standing: the standing of every function of a class. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Class Records & Classes: every device class record on file. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Lease Records & Lease List: every lease on file in the ledger. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Lease Report & Lease: a lease on the placed devices. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Lease Record & Renew: the lease record after the renewal. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Release Report & Release: the release report of the lease. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 10b & 0 & Release Reports & Reclaim: the release of each expired lease of an ended holder. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the node.
+10b names a transfer from the node to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item Section~\ref{sec:cos-common} holds the common control operations.
+Section~\ref{sec:cos-virtual} holds the virtual form operations, with the launch operations in Section~\ref{sec:cos-launch}.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+A holder runs each control action of a machine through the control path of that machine.
+The ledger lock orders the virtual machine operations of a machine with the grants of that machine.
+If a grant holds the ledger lock, then a Virtual Machine Start operation waits for the lock.
+Each virtual machine operation then reads the lease record after the grant ahead of that operation.
+
+\section{Common Control Operations}\label{sec:cos-common}
+This section describes the control operations common to local nodes and peer nodes.
+
+The control path carries every hardware change of a machine.
+Each control action of a grant, of a release, and of a reclaim runs through this path.
+A holder runs a control action outside a grant through the Control Action operation.
+The ledger runs the control actions of each grant through the same path.
+Section~\ref{sec:pa-privileged} names the privileged actions of that path.
+
+Each control action reads the condition of the hardware under the action.
+The action writes the hardware where that condition differs from the target of the action.
+The action then reads the condition a second time.
+The outcome of the action carries both readings.
+A second run of the same action on the same hardware writes zero registers.
+The outcome of that run carries two equal readings, with the Changed flag cleared.
+
+The control path reaches the hardware through three kernel file trees and the device nodes.
+The attribute tree of the kernel carries the functions, the drivers, and the modules.
+The process tree carries the processes of each holder.
+The control group tree carries the control groups of each launch and of each virtual machine.
+The mount settings of Figure~\ref{fig:pds-ctl} name the mount of each tree.
+A cluster node with read rights supports zero operations of this section.
+
+\subsection{Configuration operation}\label{sec:cos-config}
+The Configuration operation answers the control settings in force on the node.
+The node reads the configuration file of the machine for these settings.
+A configuration file with zero control settings gives the default value for every setting.
+Section~\ref{sec:pa-settings} describes the configuration file of a node.
+The Configuration operation takes zero parameters.
+
+Upon completion of the Configuration operation, the node posts an answer to the holder.
+The answer indicates the status for the Configuration operation.
+Figure~\ref{fig:cos-config-answer} defines the parts of the answer.
+
+\begin{spectable}{Configuration Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cos-config-answer}
+
+1 & \textbf{Runtime Directory:} this part names the runtime directory of the node.
+That directory holds the ledger, the class records, the process output, and the machine files.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Attribute Mount:} this part names the mount of the attribute tree of the kernel.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Device Node Mount:} this part names the mount of the device nodes.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Process Mount:} this part names the mount of the process tree.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Control Group Mount:} this part names the mount of the control group tree.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Control Group Parent:} this part names the control group above every launch of Polylogy.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Tool Directories:} this part lists the directories for the lookup of a tool name.
+The list follows the search order.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Lease Lifetime:} this part holds the lease lifetime from renewal to renewal, in seconds.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Readiness Poll:} this part holds the interval of each readiness poll, in milliseconds.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Readiness Bound:} this part holds the longest wait for the readiness of a function.
+The bound counts seconds.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Tool Bound:} this part holds the longest run of a tool, in seconds.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Lock Owner:} this part names the owner in each directory lock of the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:pds-ctl} defines the default value of each part.
+The Configuration operation adds the Configuration Error status of Figure~\ref{fig:nos-open-status}.
+With that status value, the answer holds zero settings.
+Every other control operation of the node reads the same settings at the start of that operation.
+
+\subsection{Control Action operation}\label{sec:cos-act}
+The Control Action operation applies a list of control actions to the hardware of the node.
+The node applies each action of the list in list order, as Section~\ref{sec:cos-act-reqs} describes.
+If an action ends in an error, then the node stops the list at that action.
+The node applies zero actions after that action.
+The changes of the actions ahead of that action stay in place.
+
+The Control Action operation takes the Action List parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-act-par} defines the parameter.
+
+\begin{spectable}{Control Action \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-act-par}
+
+1 & \textbf{Action List:} this parameter specifies the control actions of the operation, in order.
+Each action names an action kind and the fields of that kind.
+Figure~\ref{fig:cos-act-kinds} defines each action kind, and Figure~\ref{fig:cos-act-fields} defines each field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:cos-act-groups} shows the three groups of action kinds.
+Binding actions change the driver of a function.
+Port and function actions change the condition of a function or of a port.
+Kernel module actions load and unload the kernel modules of the machine.
+
+\def\cosdrawgroups{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Control Action};
+    \node at (81.90,86.05) {Binding Actions};
+    \node at (221.80,86.05) {Port and Function Actions};
+    \node at (371.20,86.05) {Kernel Module Actions};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Control Action Groups\label{fig:cos-act-groups}}
+\cosdrawgroups%
+\end{specdrawing}
+
+Figure~\ref{fig:cos-act-kinds} defines the action kinds of each group.
+
+\begin{spectable}{Control Action \textendash{} Action Kinds}{|L{90bp}|L{80bp}|D{265.68bp}|}{\spechd{Action Kind} & \spechd{Fields} & \spechd{Description}}
+\multicolumn{3}{|c|}{\textbf{Binding Actions}\label{fig:cos-act-kinds}}\tabularnewline\cline{1-3}
+
+Bind & Function, Driver & Binds the function to the driver.
+\tabularnewline\cline{1-3}
+
+Unbind & Function & Takes the function off the bound driver.
+\tabularnewline\cline{1-3}
+
+Driver Override & Function, Driver & Sets the driver override of the function to the driver.
+An action with zero text for the Driver field clears the driver override.
+\tabularnewline\cline{1-3}
+
+Driver Match & Function & Asks the PCIe core to match the function with each driver of the kernel.
+\tabularnewline\cline{1-3}
+
+Automatic Binding & Enabled & Sets or clears the automatic driver binding of the PCIe bus.
+\tabularnewline\cline{1-3}
+\multicolumn{3}{|c|}{\textbf{Port and Function Actions}}\tabularnewline\cline{1-3}
+
+Function Reset & Function & Resets a function with zero bound drivers through the reset method.
+\tabularnewline\cline{1-3}
+
+Function Removal & Function & Removes the function from the PCIe tree of the kernel.
+\tabularnewline\cline{1-3}
+
+Bus Scan & Zero fields & Scans every PCIe bus of the machine for functions.
+\tabularnewline\cline{1-3}
+
+Function Enable & Function, Enabled & Sets or clears the enable attribute of the function.
+\tabularnewline\cline{1-3}
+
+Containment Clear & Function & Writes back the latched containment status bits of a port.
+\tabularnewline\cline{1-3}
+
+Access Control & Function, Set Bits, Clear Bits & Sets and clears control bits of a port.
+The bits sit in the Access Control Services capability, within the port.
+\tabularnewline\cline{1-3}
+\multicolumn{3}{|c|}{\textbf{Kernel Module Actions}}\tabularnewline\cline{1-3}
+
+Module File Load & Path, Parameters & Loads a module file, with the automatic driver binding paused.
+\tabularnewline\cline{1-3}
+
+Module Name Load & Module, Parameters & Loads a module by name, with the automatic driver binding paused.
+The load includes each module that the named module depends on.
+\tabularnewline\cline{1-3}
+
+Module Unload & Module & Unloads a resident module from the kernel.
+\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item Every action kind outside this figure stays reserved.}
+\end{spectable}
+
+\begin{spectable}{Control Action \textendash{} Action Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:cos-act-fields}
+00 & \textbf{Kind:} the action kind, as Figure~\ref{fig:cos-act-kinds} defines.
+\tabularnewline\cline{1-2}
+01 & \textbf{Function:} this field specifies the PCIe address of the function or of the port.
+Section~\ref{sec:pds-pcie-address} defines the PCIe address.
+\tabularnewline\cline{1-2}
+02 & \textbf{Driver:} this field specifies the name of a driver of the kernel.
+\tabularnewline\cline{1-2}
+03 & \textbf{Enabled:} if this flag holds true, then the action sets the named setting.
+If this flag holds false, then the action clears that setting.
+\tabularnewline\cline{1-2}
+04 & \textbf{Set Bits:} this field specifies the control bits that the action sets, as a 16-bit value.
+\tabularnewline\cline{1-2}
+05 & \textbf{Clear Bits:} this field specifies the control bits that the action clears, as a 16-bit value.
+\tabularnewline\cline{1-2}
+06 & \textbf{Path:} this field specifies the path of a module file.
+\tabularnewline\cline{1-2}
+07 & \textbf{Module:} this field specifies the name of a module.
+\tabularnewline\cline{1-2}
+08 & \textbf{Parameters:} this field lists the parameters of the module load, in order.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each action carries the fields of the action kind, as Figure~\ref{fig:cos-act-kinds} names them.
+Every other field of the action stays reserved.
+
+\subsubsection{Control Action requirements}\label{sec:cos-act-reqs}
+This section describes the procedure for applying a single control action.
+The node takes the following steps:
+
+\begin{cossteps}
+\item The node reads the condition of the hardware under the action.
+That reading becomes the Before reading of the action.
+\item If the condition matches the target of the action, then the node proceeds to the fourth step.
+\item The node writes the target through the attribute or the register of the action.
+\item Next, the node reads the condition a second time.
+The node keeps this second reading as the After reading of the action.
+\item If the After reading differs from the target, then the action ends with an error.
+The status of that error reads Reading Differs from Target.
+\item Last, the node records the outcome of the action with both readings and the Changed flag.
+\end{cossteps}
+
+At the end of this procedure, the outcome holds the readings of the action.
+Figure~\ref{fig:cos-act-readings} defines the reading of each action kind.
+
+\begin{spectable}{Control Action \textendash{} Readings}{|L{110bp}|D{336.48bp}|}{\spechd{Action Kind} & \spechd{Reading}}\label{fig:cos-act-readings}
+
+Bind, Unbind, Driver Override, Driver Match & The driver and the driver override of the function.
+A function with zero drivers reads a single dash for the driver.
+\tabularnewline\cline{1-2}
+
+Automatic Binding & The automatic driver binding of the PCIe bus: true or false.
+\tabularnewline\cline{1-2}
+
+Function Reset & The reset method, the command register, and the link of the function.
+\tabularnewline\cline{1-2}
+
+Function Removal & The function as present in the PCIe tree or as outside the tree.
+\tabularnewline\cline{1-2}
+
+Bus Scan & The count of functions of the PCIe tree.
+\tabularnewline\cline{1-2}
+
+Function Enable & The enable attribute of the function: true or false.
+\tabularnewline\cline{1-2}
+
+Containment Clear & The capability offset, with the containment status register.
+\tabularnewline\cline{1-2}
+
+Access Control & The capability offset, the capability register, and the control register.
+\tabularnewline\cline{1-2}
+
+Kernel Module Actions & The module as resident in the kernel or as outside the kernel.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\paragraph{Binding Action requirements}\label{sec:cos-act-binding}
+A Bind action on a function bound to the named driver writes zero registers.
+A Bind action on a function bound to another driver ends with the Function Bound status.
+For a function with zero bound drivers, the node writes the PCIe address to the bind attribute.
+The bind attribute belongs to the named driver.
+
+An Unbind action on a function with zero bound drivers writes zero registers.
+A Driver Override action that names the driver override in force writes zero registers as well.
+A Driver Match action on a bound function writes zero registers.
+
+For a Driver Match action, the node writes the PCIe address to the match attribute of the PCIe bus.
+The first driver of the kernel that takes the function binds the function.
+If zero drivers take the function, then the PCIe core answers the request with an error.
+The node then reports the function with zero drivers, and the action ends with a successful status.
+
+The automatic driver binding of the PCIe bus binds a matching driver to each joining function.
+An Automatic Binding action sets or clears that binding for the whole machine.
+
+\paragraph{Function Action requirements}\label{sec:cos-act-function}
+A Function Reset action takes a function with zero bound drivers.
+A Function Reset action on a function with a bound driver ends with the Function Bound status.
+The node writes the value 1 to the reset attribute of the function.
+The function then resets through the reset method that the kernel names for that function.
+The Changed flag of a Function Reset action holds true.
+
+A Function Removal action on a function outside the PCIe tree writes zero registers.
+For a present function, the node writes the value 1 to the removal attribute of the function.
+The Changed flag of that action holds true.
+
+For a Bus Scan action, the node writes the value 1 to the scan attribute of the PCIe bus.
+Each bus of the machine then joins each function in reach to the PCIe tree.
+The Changed flag of a Bus Scan action holds true.
+
+A Function Enable action writes the enable attribute where the reading differs from the Enabled field.
+Through that attribute, the kernel opens the memory space and the port space of the function.
+
+\paragraph{Port Action requirements}\label{sec:cos-act-port}
+The Containment Clear action acts on a port of the PCIe tree, as does the Access Control action.
+The node walks the extended capability list of the port for the matching capability.
+A port with zero such capabilities ends the action with the Capability Outside the Port status.
+The node writes each register through the configuration space of the port.
+
+For a Containment Clear action, the node reads the containment status register of the port.
+That register sits at offset 8h of the capability.
+The trigger status bit 00 latches on each containment event, as does the interrupt status bit 03 of the register.
+Each of these bits clears where the node writes the value 1 to the bit.
+The node writes the value 1 to each latched bit and reads the register a second time.
+If the second reading holds a latched bit, then the action ends with an error.
+The status of that error reads Reading Differs from Target.
+A port with zero latched bits reports the action with the Changed flag cleared.
+
+For an Access Control action, the node reads the capability register at offset 4h of the capability.
+The node also reads the control register at offset 6h of the capability.
+The capability register grants a subset of the control bits 06:00 of the port.
+For the target of the control register, the node sets the Set Bits in the reading.
+The node then clears the Clear Bits in that target.
+A Set Bits value that sets a control bit outside the capability register ends the action.
+The status of that end reads Capability Outside the Port.
+If the target matches the reading, then the node writes zero registers.
+
+\paragraph{Module Action requirements}\label{sec:cos-act-module}
+Each module load pauses the automatic driver binding of the machine during the load.
+Section~\ref{sec:pa-fused} describes that fused control action.
+The loaded driver then binds the functions that the ledger names alone.
+The load of a resident module writes zero registers, and the Changed flag of that load holds false.
+
+The node takes the following steps for each module load:
+
+\begin{cossteps}
+\item The node reads the automatic driver binding of the PCIe bus.
+\item If that reading holds true, then the node clears the automatic driver binding.
+The node then reads the setting back.
+\item The node runs the module load tool with the path or the name and with the parameters.
+\item Next, the node writes back the automatic driver binding from the first step.
+\item Last, the node reads the module, and a module outside the kernel ends the action with an error.
+\end{cossteps}
+
+The node writes back the automatic driver binding for a load with an error as well.
+The kernel names a module by the file name of the module.
+That name takes the part of the file name ahead of the module suffix.
+Each hyphen of that part becomes an underscore of the name.
+The Module Unload action on a module outside the kernel writes zero registers.
+For a resident module, the node runs the module unload tool and reads the module a second time.
+
+Figure~\ref{fig:cos-module-flow} shows the module load of a grant in the physical form as a ladder diagram.
+The node clears the automatic driver binding of the machine and reads the setting back.
+Next, the node loads the module, and the kernel reports the module as resident.
+The band of the figure marks the restore of the automatic driver binding.
+The brace on the right covers the bind of each function of the lease.
+
+\def\cosdrawmodule{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {AUTOMATIC BINDING RESTORED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Automatic Binding Cleared};
+    \node at (222.47,35.85) {Setting Reading};
+    \node at (222.47,64.72) {Module Load};
+    \node at (222.47,85.10) {Module Reading};
+    \node at (222.47,145.86) {Bind Function};
+    \node at (222.47,165.44) {Binding Reading};
+    \node at (222.47,213.66) {Bind Function};
+    \node at (222.47,233.96) {Binding Reading};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Module reported};
+    \node at (71.89,102.97) {as resident};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (96.18,270.61) {NODE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {KERNEL};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Leased Function};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Module Load Flow\label{fig:cos-module-flow}}
+\cosdrawmodule%
+\end{specdrawing}
+
+The dots of the figure stand for the bind of every other function of the lease.
+A lease of two functions sends two bind messages, and the kernel answers a reading for each bind.
+The ledger brings the functions of a grant up in this order, as Section~\ref{sec:pa-ledger-usage} describes.
+
+\subsubsection{Operation Completion}\label{sec:cos-act-completion}
+Upon completion of the Control Action operation, the node posts an answer to the holder.
+The answer indicates the status for the Control Action operation.
+The answer lists an outcome entry for each applied action, in list order.
+Figure~\ref{fig:cos-act-outcome} defines each outcome entry.
+
+\begin{spectable}{Control Action Operation \textendash{} Outcome Entry}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-act-outcome}
+
+1 & \textbf{Action:} this field holds the control action of the entry.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Before:} this field holds the Before reading of the action, as text.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{After:} this field holds the After reading of the action, as text.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Changed:} if this flag holds true, then the action writes to the hardware.
+If this flag holds false, then the action writes zero registers.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Error:} this field holds the error object of an action that ends in an error.
+An entry with this field carries zero readings and zero Changed flags.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An action that ends in an error closes the list.
+The answer holds the outcome of each action ahead of that action, followed by the error entry.
+An error of an action leaves the status of the Control Action operation successful.
+The holder reads the error entry to find the action of the error.
+Figure~\ref{fig:cos-act-status} defines the status values of an error entry.
+
+\begin{spectable}{Control Action \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:cos-act-status}
+
+Function Bound & A Bind action names a function bound to another driver.
+A Function Reset action names a function with a bound driver.
+The message names the function, with the bound driver.
+\tabularnewline\cline{1-2}
+
+Reading Differs from Target & The After reading of the action differs from the target of the action.
+The message names the function, with the After reading.
+\tabularnewline\cline{1-2}
+
+Capability Outside the Port & The action kind matches zero capabilities on the port.
+An Access Control action with a set bit outside the capability register ends with this status.
+\tabularnewline\cline{1-2}
+
+Register Outside the Configuration Space & A register of the action sits beyond the configuration space.
+\tabularnewline\cline{1-2}
+
+Tool Exit Error & The exit code of the module tool differs from zero.
+The message names the tool, the arguments, the exit code, and the standard error of the tool.
+\tabularnewline\cline{1-2}
+
+Tool Outside the Tool Directories & The name of a tool resolves to zero files of the Tool Directories setting.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Identify Function operation}\label{sec:cos-identify}
+The Identify Function operation answers a data structure for each named function of the machine.
+The node reads the attribute tree and the configuration space of each function.
+The Identify Function operation writes zero registers.
+
+The Identify Function operation takes the Functions parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-identify-par} defines the parameter.
+
+\begin{spectable}{Identify Function \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-identify-par}
+
+1 & \textbf{Functions:} this parameter lists the PCIe addresses of the functions, in order.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Capability List requirements}\label{sec:cos-identify-caps}
+The node reads both capability lists of each function from the configuration space of that function.
+The node takes the following steps:
+
+\begin{cossteps}
+\item The node reads the status register at offset 06h of the configuration space.
+If that register sets bit 04, then the node reads the capability pointer at offset 34h of the space.
+\item The node follows each next pointer of the capability list, up to 64 entries.
+The list ends at an offset under 40h of the configuration space.
+\item Next, the node reads the extended capability list from offset 100h, up to 64 entries.
+The extended list ends at a header with every bit cleared or with every bit set.
+\end{cossteps}
+
+At the end of this procedure, the node holds each capability with the identifier and the offset.
+From the PCIe capability, the node reads the port kind and the link of the function.
+The extended list gives the Access Control Services capability and the containment capability.
+
+\subsubsection{Operation Completion}\label{sec:cos-identify-completion}
+Upon completion of the Identify Function operation, the node posts an answer to the holder.
+The answer lists a function data structure for each named function, in parameter order.
+Figure~\ref{fig:cos-identify-data} defines the function data structure.
+
+\begin{spectable}{Identify Function Operation \textendash{} Function Data}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-identify-data}
+
+1 & \textbf{Function:} this field holds the identity and the binding of the function.
+\begin{specsubtable}{|C{30bp}|D{344.40bp}|}{\spechd{Fields} & \spechd{Description}}
+00 & \textbf{Address:} the PCIe address of the function.
+\tabularnewline\cline{1-2}
+01 & \textbf{Vendor Identifier:} the vendor identifier of the function.
+\tabularnewline\cline{1-2}
+02 & \textbf{Device Identifier:} the device identifier of the function.
+\tabularnewline\cline{1-2}
+03 & \textbf{Class Code:} the class code of the function.
+\tabularnewline\cline{1-2}
+04 & \textbf{Memory Domain:} the memory domain of the function, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Translation Group:} the address translation group of the function, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Binding:} the driver and the driver override of the function.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Chain:} this field lists the functions from the root port down to the function.
+The function itself closes the list.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Switch:} this field names the switch port toward the root complex above the function.
+A function under a root port carries zero text for this field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Port Kind:} this field holds the port kind from the PCIe capability, if present.
+The PCIe Base Specification names each port kind.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Link:} this field holds the link speed and the link width of the function, if present.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Capabilities:} this field lists the capabilities of both lists.
+Each entry names the capability identifier, the offset, and the extended flag of the capability.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Access Control:} this field holds the Access Control Services capability, if present.
+The field names the offset, the capability register, and the control register.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Containment:} this field holds the containment capability, if present.
+The field names the offset with the capability register, the control register, and the status register.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Group Members:} this field lists the functions of the translation group of the function.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Group Open:} this flag holds true where a process holds the translation group open.
+The node reads this flag for a function under the pass-through driver alone.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Reset Method:} this field names the reset method of the function, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The switch of a function follows the chain of that function.
+If a switch port toward the devices sits above the function, then the node reads the next port up.
+A switch port toward the root complex at that place names the switch of the function.
+
+The pass-through driver admits a single open of the device node of a translation group.
+To read the Group Open flag, the node opens that device node for reading and writing.
+A successful open shows a closed group, and the node closes the device node after the open.
+A busy answer to the open shows a group that another process holds open.
+
+Figure~\ref{fig:cos-identify-status} defines the operation specific status values of the Identify Function operation.
+
+\begin{spectable}{Identify Function \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:cos-identify-status}
+
+Function Outside the PCIe Tree & A PCIe address of the request names zero functions of the machine.
+\tabularnewline\cline{1-2}
+
+Attribute Format Error & An identity attribute of the function holds text outside the hexadecimal form.
+The message names the attribute, with the text of that attribute.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Lock Holder operation}\label{sec:cos-locks}
+The Lock Holder operation answers the holder of each named external lock.
+An external lock takes the form of a directory or of a locked file.
+Section~\ref{sec:pds-module-record} defines the external lock record of a device class.
+The operation holds a file lock for the reading of that lock alone, and takes zero directory locks.
+
+The Lock Holder operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-locks-par} defines the parameters.
+
+\begin{spectable}{Lock Holder \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-locks-par}
+
+1 & \textbf{Directory Locks:} this parameter lists the paths of the directory locks.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{File Locks:} this parameter lists the paths of the file locks.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A directory lock names the holder of that lock in the owner file of the directory.
+For each directory lock, the node reads the owner file of the directory.
+A path with zero directories names zero holders.
+A directory with zero owner files names a holder of zero bytes.
+
+For each file lock, the node requests the exclusive lock of the file with zero waits.
+If the node takes the lock, then the node drops the lock and reports the lock as free.
+If another holder keeps the lock, then the node reports the lock as held.
+
+Upon completion of the Lock Holder operation, the node posts an answer to the holder.
+Figure~\ref{fig:cos-locks-answer} defines the parts of the answer.
+
+\begin{spectable}{Lock Holder Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cos-locks-answer}
+
+1 & \textbf{Directory Lock Holders:} this part maps each directory lock to the holder of that lock.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{File Lock Readings:} this part maps each file lock to a flag.
+The flag holds true for a free lock and false for a held lock.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Automatic Binding:} this part holds the automatic driver binding of the PCIe bus.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Lock Holder operation carries zero operation specific status values.
+An error of the file tree on a named path ends the Lock Holder operation with that error.
+The ledger takes each external lock of a class through the same two forms during a grant.
+
+\subsection{Run operation}\label{sec:cos-run}
+The Run operation runs a tool of the machine to the end of the run and answers the exit of the run.
+The node resolves the tool name as Section~\ref{sec:cos-tools} describes.
+The node starts the tool in the root directory of the machine.
+The standard output and the standard error of the tool go to two files of the runtime directory.
+
+The node polls the status of the tool on each Readiness Poll interval.
+A run beyond the Tool Bound setting ends with the end of the tool.
+The node then reads both files, removes the files, and answers the exit of the tool.
+
+The Run operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-run-par} defines the parameters.
+
+\begin{spectable}{Run \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-run-par}
+
+1 & \textbf{Tool:} this parameter specifies the name or the absolute path of the tool.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Arguments:} this parameter lists the arguments of the run, in order.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Run operation, the node posts an answer to the holder.
+The answer holds the exit of the tool, as Figure~\ref{fig:cos-run-exit} defines.
+
+\begin{spectable}{Run Operation \textendash{} Tool Exit}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-run-exit}
+
+1 & \textbf{Program:} this field names the absolute path of the tool.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Arguments:} this field lists the arguments of the run, in order.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Exit Code:} this field holds the exit code of the tool.
+The value -2 marks the end of the tool through a signal.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Standard Output:} this field holds the standard output of the tool, as text.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Standard Error:} this field holds the standard error of the tool, as text.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Milliseconds:} this field holds the wall clock time of the run.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Run operation answers an exit code that differs from zero with a successful status.
+The holder reads the Exit Code field for the result of the tool.
+The Run operation adds the Tool Outside the Tool Directories status of Figure~\ref{fig:cos-act-status}.
+
+\subsection{Tool Path operation}\label{sec:cos-tools}
+The Tool Path operation answers the absolute path of each tool name.
+A name that starts with a slash names an absolute path.
+The node takes such a path where the file at that path carries the run permission.
+For every other name, the node joins each directory of the Tool Directories setting with the name.
+The node walks those directories in setting order.
+The first file with the run permission gives the path of the name.
+
+The Tool Path operation takes the Names parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-tools-par} defines the parameter.
+
+\begin{spectable}{Tool Path \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-tools-par}
+
+1 & \textbf{Names:} this parameter lists the tool names, in order.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Tool Path operation, the node posts an answer to the holder.
+The answer maps each tool name to the absolute path of that tool.
+A name with zero matching files maps to the message of the Tool Outside the Tool Directories status.
+The Tool Path operation carries zero operation specific status values.
+Every other control operation resolves each tool name through these steps.
+
+\section{Virtual Form Control Operations}\label{sec:cos-virtual}
+This section describes the control operations specific to the virtual form.
+A lease in the virtual form holds each device under the pass-through driver.
+The virtual machine of the lease takes those devices.
+Section~\ref{sec:pa-lease-status} describes the virtual form of a lease.
+
+Each virtual machine runs in a control group under the Control Group Parent setting.
+The name of that control group joins a fixed prefix with the lease identifier.
+The virtual machine takes the lease identifier as the identity of the machine.
+The firmware identity table of the virtual machine carries that identifier.
+A walk within the virtual machine reads that identity.
+The graph then places the guest machine under the lease.
+Section~\ref{sec:pa-machine-id-use} describes that placement.
+
+The files of each virtual machine sit in the virtual machine directory of the runtime directory.
+These files hold the process identifier of the virtual machine, the control socket, and the serial output.
+The control socket carries the control protocol of the virtual machine.
+Figure~\ref{fig:pds-form} defines the Virtual Machine field of the lease record.
+
+Each virtual machine operation takes a machine description.
+Figure~\ref{fig:cos-vm-description} defines the fields of a machine description.
+A description with zero text for a field takes the default value of that field.
+
+\begin{spectable}{Virtual Machine \textendash{} Machine Description}{|L{88bp}|C{64bp}|D{283.68bp}|}{\spechd{Field} & \spechd{Default} & \spechd{Description}}\label{fig:cos-vm-description}
+
+Machine Tool & Implementation Specific & The name of the machine tool of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Machine Model & Implementation Specific & The machine model, with the accelerator of the kernel.
+\tabularnewline\cline{1-3}
+
+Processor Model & Implementation Specific & The processor model of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Virtual Processors & Zero & The count of virtual processors.
+The value 0 takes every processor of the memory domain of the virtual machine.
+With zero memory domains, the value 0 takes a single processor.
+\tabularnewline\cline{1-3}
+
+Memory & 8,192 units & The size of the guest memory, in units of 2\textasciicircum{}20 bytes.
+\tabularnewline\cline{1-3}
+
+Memory Domain & Shared Domain & The memory domain of the virtual machine.
+A description with zero text for this field takes the memory domain of every leased function.
+\tabularnewline\cline{1-3}
+
+Translation Unit & False & If this flag holds true, then the machine carries a virtual translation unit.
+\tabularnewline\cline{1-3}
+
+Mirror Switches & False & If this flag holds true, then the machine mirrors each switch over the leased functions.
+Section~\ref{sec:cos-vm-topology} describes the virtual switches.
+\tabularnewline\cline{1-3}
+
+Kernel & Zero text & The kernel image of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Initial Image & Zero text & The initial memory image of the kernel.
+\tabularnewline\cline{1-3}
+
+Kernel Command Line & Zero text & The command line of the kernel.
+\tabularnewline\cline{1-3}
+
+Drives & Zero entries & The drive descriptions of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Network Back Ends & Zero entries & The network back end descriptions of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Devices & Zero entries & The extra device descriptions of the virtual machine.
+\tabularnewline\cline{1-3}
+
+Remote Shell & Zero text & The address of the remote shell of the virtual machine.
+The lease record keeps this address.
+\tabularnewline\cline{1-3}
+
+Closing Arguments & Zero entries & The arguments at the end of the command line, in order.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Virtual Machine Plan operation}\label{sec:cos-vm-plan}
+The Virtual Machine Plan operation answers the command line of a virtual machine over named functions.
+The Virtual Machine Plan operation starts zero processes and writes zero registers.
+The Virtual Machine Start operation builds the command line of a lease through the same steps.
+
+The Virtual Machine Plan operation takes three parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-vm-plan-par} defines the parameters.
+
+\begin{spectable}{Virtual Machine Plan \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-vm-plan-par}
+
+1 & \textbf{Identifier:} this parameter specifies the identity of the virtual machine.
+A plan for a lease names the lease identifier.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Functions:} this parameter lists the PCIe addresses of the functions of the virtual machine.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine Description:} the machine description of Figure~\ref{fig:cos-vm-description}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For each function, the node reads the following:
+
+\begin{cositems}
+\item The switch above the function, as Figure~\ref{fig:cos-identify-data} defines.
+\item The memory domain of the function.
+\item The window bytes of the function.
+\end{cositems}
+
+The window bytes count the 64-bit memory windows of the function with the read-ahead attribute.
+The node reads the first six base address register windows of the function for these bytes.
+The size of each 64-bit window with the read-ahead attribute counts toward the window bytes.
+
+\subsubsection{Memory Placement requirements}\label{sec:cos-vm-memory}
+The memory placement names the memory domains for the guest memory of the virtual machine.
+The node picks the memory placement in the following steps:
+
+\begin{cossteps}
+\item The node takes the Memory Domain field of the description.
+\item If that field holds zero text, then the node takes the memory domain of every function.
+\item If the functions span two memory domains or more, then the placement reads Anywhere.
+\item The node reads the free memory of the memory domain, with the page cache of that domain.
+\item If those two hold the guest memory, then the placement reads Bound.
+\item If the guest memory exceeds those two, then the placement reads Domain First.
+\end{cossteps}
+
+Figure~\ref{fig:cos-vm-placement} defines each memory placement.
+
+\begin{spectable}{Virtual Machine \textendash{} Memory Placements}{|L{90bp}|D{356.48bp}|}{\spechd{Placement} & \spechd{Description}}\label{fig:cos-vm-placement}
+
+Anywhere & The guest memory takes any memory domain of the machine.
+The control group of the virtual machine names zero memory domains.
+\tabularnewline\cline{1-2}
+
+Bound & The guest memory takes the memory domain of the virtual machine alone.
+The control group of the virtual machine names that memory domain.
+\tabularnewline\cline{1-2}
+
+Domain First & The guest memory takes the memory domain of the virtual machine first.
+The rest of the guest memory takes the other online memory domains of the machine.
+The control group of the virtual machine names every online memory domain.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The virtual processors run on the processors of the memory domain of the virtual machine.
+The control group of the virtual machine names those processors in the processor set of the group.
+
+\subsubsection{Topology requirements}\label{sec:cos-vm-topology}
+The virtual machine holds a PCIe tree of root ports over the leased functions.
+Each leased function takes a root port of the virtual machine.
+With the Mirror Switches flag set, the functions under a switch of the machine share a virtual switch.
+That virtual switch hangs under a single root port.
+The virtual switch holds a port toward the root complex, with a port toward the devices per function.
+
+Each root port reserves a 64-bit memory window with the read-ahead attribute.
+That window serves the functions under the root port.
+The size of that window takes the smallest power of two at or over the window bytes.
+A root port over functions with zero window bytes reserves zero windows.
+The virtual switch form serves firmware that sizes each bridge window to the largest window under it.
+
+Figure~\ref{fig:cos-vm-tree} shows a virtual machine with two root ports.
+Root Port 0 holds a virtual switch over two ports toward the devices.
+Device 0 and Device 1 sit under those two ports, as under the switch of the machine.
+Root Port 1 holds Device 2 alone, as a function with zero switches above the function.
+
+\def\cosdrawtree{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,160.50);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,160.00);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63,9.55) {Root Bus};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22,58.67) -- (137.22,49.70) -- (327.79,49.70) -- (327.79,58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22,103.51) rectangle (182.06,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (182.06,103.51) rectangle (226.90,119.21);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (182.06,119.21) rectangle (226.90,150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,78.67) {Root Port 0};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06,89.48) {Virtual Switch};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,78.67) {Root Port 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95,89.48) {Single Function};
+    \node at (159.64,114.15) {Slot 0};
+    \node at (204.48,114.15) {Slot 1};
+    \node at (260.53,114.15) {Slot 0};
+    \node at (159.64,133.00) {Device};
+    \node at (159.64,142.57) {0};
+    \node at (204.48,133.00) {Device};
+    \node at (204.48,142.57) {1};
+    \node at (260.53,133.00) {Device};
+    \node at (260.53,142.57) {2};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Virtual Machine with Two Root Ports\label{fig:cos-vm-tree}}
+\cosdrawtree%
+\end{specdrawing}
+
+Each leased function joins the virtual machine through the pass-through driver.
+The dashed outline of the figure marks the virtual machine.
+The root bus of the virtual machine carries both root ports.
+Each port toward the devices carries the slot number that the figure prints on the port.
+
+\subsubsection{Operation Completion}\label{sec:cos-vm-plan-completion}
+Upon completion of the Virtual Machine Plan operation, the node posts an answer to the holder.
+Figure~\ref{fig:cos-vm-plan-answer} defines the parts of the answer.
+
+\begin{spectable}{Virtual Machine Plan Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cos-vm-plan-answer}
+
+1 & \textbf{Functions:} each function, with the switch, the memory domain, and the window bytes.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Memory Domain:} this part names the memory domain of the virtual machine, if present.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Memory Placement:} this part names the memory placement of Figure~\ref{fig:cos-vm-placement}.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Virtual Processors:} this part holds the count of virtual processors.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Control Group:} this part names the control group of the virtual machine.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Command Line:} this part lists the arguments of the machine tool, in order.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The command line names the parts of the virtual machine in the following order:
+
+\begin{cosletters}
+\item The identity of the virtual machine, with the firmware identity table.
+\item The machine model, the processor model, and the count of virtual processors.
+\item The guest memory, with the memory placement.
+\item The virtual translation unit, if present.
+\item The root ports, the virtual switches, and the pass-through functions.
+\item The extra devices, the drives, and the network back ends.
+\item The kernel, the initial memory image, and the kernel command line, if present.
+\item The control socket, the serial output file, and the process identifier file.
+\item The closing arguments.
+\end{cosletters}
+
+The machine tool runs in the background after the start.
+The Virtual Machine Plan operation adds the status values of Figure~\ref{fig:cos-identify-status}.
+
+\subsection{Virtual Machine Start operation}\label{sec:cos-vm-start}
+The Virtual Machine Start operation starts the virtual machine of a lease in the virtual form.
+The node holds the ledger lock during the operation.
+
+The Virtual Machine Start operation takes two parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-vm-start-par} defines the parameters.
+
+\begin{spectable}{Virtual Machine Start \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-vm-start-par}
+
+1 & \textbf{Lease Identifier:} this parameter specifies the lease of the virtual machine.
+Section~\ref{sec:pds-lease-id} defines the lease identifier.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine Description:} the machine description of Figure~\ref{fig:cos-vm-description}.
+A request with zero text for this parameter takes the default value of each field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Start requirements}\label{sec:cos-vm-start-reqs}
+This section describes the procedure for starting the virtual machine of a lease.
+The node takes the following steps:
+
+\begin{cossteps}
+\item The node takes the ledger lock and reads the lease record of the lease identifier.
+\item If the lease holds the devices in the physical form, then the operation ends with an error.
+The status of that error reads Lease Form Error.
+\item For each leased function, the node reads the switch, the memory domain, and the window bytes.
+\item The node picks the memory placement as Section~\ref{sec:cos-vm-memory} describes.
+\item The node creates the control group of the virtual machine.
+That group carries the processor set of the placement, with the memory domain set.
+\item Next, the node starts the machine tool within the control group of the virtual machine.
+The machine tool takes the command line of Section~\ref{sec:cos-vm-plan}.
+\item The node awaits the exit of the starting process within the Readiness Bound setting.
+\item The node polls the process identifier file on each Readiness Poll interval.
+The polls end at the Readiness Bound setting.
+\item Last, the node records the virtual machine in the lease record.
+A label of the lease record names the control group.
+\end{cossteps}
+
+At the end of this procedure, the virtual machine runs with the leased functions.
+The node then drops the ledger lock.
+
+If the exit code of the starting process differs from zero, then the node removes the control group.
+The operation then ends with the Machine Tool Error status.
+If the process identifier file holds zero text at the Readiness Bound, then the operation ends.
+The status of that end reads Process Identifier Wait.
+
+Each process of the control group of the virtual machine keeps the holder of the lease alive.
+Section~\ref{sec:pa-process-lifetime} describes the lifetime of such a lease.
+
+\subsubsection{Operation Completion}\label{sec:cos-vm-start-completion}
+Upon completion of the Virtual Machine Start operation, the node posts an answer to the holder.
+Figure~\ref{fig:cos-vm-start-answer} defines the parts of the answer.
+
+\begin{spectable}{Virtual Machine Start Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cos-vm-start-answer}
+
+1 & \textbf{Lease Record:} this part holds the lease record with the Virtual Machine field.
+Figure~\ref{fig:pds-form} defines that field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Running Machine:} this part describes the virtual machine.
+\begin{specsubtable}{|C{30bp}|D{344.40bp}|}{\spechd{Fields} & \spechd{Description}}
+00 & \textbf{Identifier:} the lease identifier of the virtual machine.
+\tabularnewline\cline{1-2}
+01 & \textbf{Process Identifier:} the process of the virtual machine.
+\tabularnewline\cline{1-2}
+02 & \textbf{Memory Domain:} the memory domain of the virtual machine, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Virtual Processors:} the count of virtual processors.
+\tabularnewline\cline{1-2}
+04 & \textbf{Control Group:} the control group of the virtual machine.
+\tabularnewline\cline{1-2}
+05 & \textbf{Files:} the process identifier file, the control socket, and the serial output file.
+\tabularnewline\cline{1-2}
+06 & \textbf{Command Line:} the program path of the machine tool, with the arguments.
+\tabularnewline\cline{1-2}
+07 & \textbf{Remote Shell:} the address of the remote shell, if present.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:cos-vm-status} defines the operation specific status values of the virtual machine operations.
+
+\begin{spectable}{Virtual Machine Operations \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:cos-vm-status}
+
+Lease Outside the Ledger & Zero lease records of the ledger carry the lease identifier.
+\tabularnewline\cline{1-2}
+
+Lease Form Error & The lease holds the devices in the physical form.
+\tabularnewline\cline{1-2}
+
+Machine Tool Error & The exit code of the starting process of the machine tool differs from zero.
+The message names the lease, with the standard error of the machine tool.
+\tabularnewline\cline{1-2}
+
+Process Identifier Wait & The process identifier file holds zero text at the Readiness Bound setting.
+\tabularnewline\cline{1-2}
+
+Tool Outside the Tool Directories & Figure~\ref{fig:cos-act-status} defines this status.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With any of these status values, the lease record keeps zero virtual machines.
+
+\subsection{Virtual Machine Stop operation}\label{sec:cos-vm-stop}
+The Virtual Machine Stop operation stops the virtual machine of a lease and keeps the lease.
+The node holds the ledger lock during the operation.
+The node stops every process of the control group of the virtual machine and removes that group.
+Section~\ref{sec:cos-stop} describes the stop of a control group.
+The node also removes the process identifier file and the control socket of the virtual machine.
+Next, the node clears the Virtual Machine field of the lease record.
+The node then removes the label of the control group from the lease record.
+
+A stop of a lease with zero running virtual machines stops zero processes.
+The devices of the lease stay under the pass-through driver after the stop.
+A Virtual Machine Start operation on the same lease starts another virtual machine over those devices.
+
+The Virtual Machine Stop operation takes the Lease Identifier parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-vm-stop-par} defines the parameter.
+
+\begin{spectable}{Virtual Machine Stop \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-vm-stop-par}
+
+1 & \textbf{Lease Identifier:} this parameter specifies the lease of the virtual machine.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Virtual Machine Stop operation, the node posts an answer to the holder.
+The answer holds the lease record after the stop.
+Figure~\ref{fig:cos-vm-status} defines the operation specific status values of this operation.
+
+A release of a lease in the virtual form stops the virtual machine of that lease first.
+The release then returns the devices of the lease.
+Section~\ref{sec:pa-local-release} describes that release.
+
+\section{Launch Control Operations}\label{sec:cos-launch}
+This section describes the control operations specific to launches.
+A launch runs a program in a control group of that launch.
+The launch names the environment and the working directory of that program.
+Polylogy starts each launch through the control path of the machine.
+
+Launches start programs of three runtime kinds.
+Figure~\ref{fig:cos-runtimes} shows these runtime kinds.
+
+\def\cosdrawruntimes{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Launch Runtime};
+    \node at (81.90,86.05) {Native Program};
+    \node at (221.80,86.05) {Guest Work};
+    \node at (371.20,86.05) {Container Image};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Launch Runtime Kinds\label{fig:cos-runtimes}}
+\cosdrawruntimes%
+\end{specdrawing}
+
+Each native program runs from the absolute path of a tool of the machine.
+For a guest work, the guest module runtime runs a work of the guest module.
+The container engine of the machine runs each container image.
+At the end of the run, the engine removes the container.
+
+Each launch carries a control group description.
+Figure~\ref{fig:cos-group} defines the fields of that description.
+
+\begin{spectable}{Launch \textendash{} Control Group}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:cos-group}
+00 & \textbf{Path:} the path of the group under the Control Group Mount.
+A path with zero text joins the Control Group Parent setting with the launch name.
+\tabularnewline\cline{1-2}
+01 & \textbf{Processor Set:} this field specifies the processors of the group, if present.
+\tabularnewline\cline{1-2}
+02 & \textbf{Memory Domain Set:} this field specifies the memory domains of the group, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Memory Limit:} this field specifies the largest memory of the group in bytes, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Process Limit:} this field specifies the largest count of processes of the group, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Processor Weight:} this field specifies the processor share weight of the group, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Control Group requirements}\label{sec:cos-group-reqs}
+This section describes the procedure for creating the control group of a launch.
+The node takes the following steps:
+
+\begin{cossteps}
+\item For each directory from the mount down to the group, the node reads the controllers of the parent.
+\begin{cossteps}
+\item The parent enables the processor set controller and the processor controller.
+The parent also enables the memory controller and the process controller.
+\item The node adds each of these controllers outside the controller list of the parent to that list.
+\end{cossteps}
+\item The node creates the directory of the group.
+\item Next, the node writes each named limit of the group to the attribute of that limit.
+\item Last, the node reads each limit back.
+\end{cossteps}
+
+At the end of this procedure, the group carries each named limit.
+The node then holds the reading of each limit.
+A virtual machine of Section~\ref{sec:cos-virtual} takes a control group through the same procedure.
+
+\subsection{Launch operation}\label{sec:cos-launch-op}
+The Launch operation starts a program in a control group of that program.
+The node creates the control group of the launch as Section~\ref{sec:cos-group-reqs} describes.
+The node then starts the program within the group.
+The Launch operation answers the launch record once the program starts.
+
+The Launch operation takes five parameters.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-launch-par} defines the parameters.
+
+\begin{spectable}{Launch \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-launch-par}
+
+1 & \textbf{Name:} this parameter specifies the launch name.
+The control group of the launch carries this name, as does the container of the launch.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Runtime:} this parameter specifies the runtime kind for the launch, with the fields of that kind.
+\begin{specsubvalues}[Definition][70bp]
+Native Program & The Program field names the tool, and the Arguments field lists the arguments.
+\tabularnewline\cline{1-2}
+Guest Work & The Module field names the guest module of the work.
+The work takes the name of the Name field within the namespace of the Namespace field.
+The Arguments field lists the arguments of the work.
+\tabularnewline\cline{1-2}
+Container Image & The Image field names the image, and the Arguments field lists the arguments.
+The Devices field lists the device nodes of the machine for the container.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Environment:} this parameter maps each environment name of the program to a value.
+The program starts with these entries alone.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Control Group:} the control group description of Figure~\ref{fig:cos-group}.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Working Directory:} this parameter specifies the working directory of the program.
+A request with zero text for this parameter takes the root directory of the machine.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Command Line requirements}\label{sec:cos-launch-command}
+This section describes the procedure for building the command line of a launch.
+The node takes the following steps:
+
+\begin{cossteps}
+\item The node names the control group tool first.
+That tool starts the program within the control group of the launch.
+\item Next, the node names the environment tool with a cleared environment.
+Each entry of the Environment parameter follows.
+\item The node appends the command line of the runtime kind.
+\begin{cossteps}
+\item For a native program, the node appends the absolute path of the tool with the arguments.
+\item For a guest work, the node appends the guest module runtime with the namespace of the work.
+The name of the work follows, then the arguments and the module.
+\item For a container image, the node appends the container engine with the launch name.
+The split control group mode of the engine follows, with each named device of the machine.
+The image and the arguments close the command line.
+\end{cossteps}
+\end{cossteps}
+
+At the end of this procedure, the command line runs the program within the control group.
+The program takes the named environment alone.
+The node starts that command line in the working directory of the launch.
+The standard output and the standard error of the program go to two files of the runtime directory.
+
+\subsubsection{Operation Completion}\label{sec:cos-launch-completion}
+Upon completion of the Launch operation, the node posts an answer to the holder.
+The answer holds the launch record of Figure~\ref{fig:cos-launch-record}.
+
+\begin{spectable}{Launch Operation \textendash{} Launch Record}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-launch-record}
+
+1 & \textbf{Name:} this field holds the launch name.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Control Group:} this field holds the control group description of the launch.
+The Path field of that description holds the path in force.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Settings:} this field lists the reading of each named limit of the control group.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Command Line:} this field lists the arguments of the command line of the launch, in order.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Process:} this field describes the started process.
+\begin{specsubtable}{|C{30bp}|D{344.40bp}|}{\spechd{Fields} & \spechd{Description}}
+00 & \textbf{Handle:} the handle of the process within the starting runtime.
+\tabularnewline\cline{1-2}
+01 & \textbf{Output Name:} the name of the output files of the process.
+\tabularnewline\cline{1-2}
+02 & \textbf{Standard Output File:} the file of the standard output of the process.
+\tabularnewline\cline{1-2}
+03 & \textbf{Standard Error File:} the file of the standard error of the process.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:cos-launch-status} defines the operation specific status values of the launch operations.
+
+\begin{spectable}{Launch Operations \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:cos-launch-status}
+
+Control Group Error & The control group tree answers an error to a controller list entry or to a limit.
+The message names the attribute of that entry or of that limit.
+\tabularnewline\cline{1-2}
+
+Control Group Outside the Tree & The control group tree holds zero groups of the named path.
+\tabularnewline\cline{1-2}
+
+Process Wait & The control group keeps processes beyond the Readiness Bound setting after the stop.
+\tabularnewline\cline{1-2}
+
+Tool Outside the Tool Directories & Figure~\ref{fig:cos-act-status} defines this status.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Launch List operation}\label{sec:cos-launch-list}
+The Launch List operation answers every launch on file, with the processes of each launch.
+The node keeps a launch record for each launch of the Launch Work.
+These records sit in the launch directory of the runtime directory.
+Section~\ref{sec:cos-launch-work} describes that work.
+The Launch List operation takes zero parameters.
+
+Upon completion of the Launch List operation, the node posts an answer to the holder.
+The answer lists an entry for each launch record on file.
+Each entry holds the launch record, with the process identifiers of the control group of the launch.
+A launch whose control group holds zero processes lists zero processes.
+A node with zero launch records answers a list of zero entries.
+The Launch List operation carries zero operation specific status values.
+
+\subsection{Process List operation}\label{sec:cos-procs}
+The Process List operation answers the process identifiers of a control group.
+The node reads the process list of the group from the control group tree.
+
+The Process List operation takes the Control Group parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:cos-procs-par} defines the parameter.
+
+\begin{spectable}{Process List \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cos-procs-par}
+
+1 & \textbf{Control Group:} the control group description of Figure~\ref{fig:cos-group}.
+The Path field names the group.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Process List operation, the node posts an answer to the holder.
+The answer lists the process identifiers of the group.
+Figure~\ref{fig:cos-launch-status} defines the operation specific status values of this operation.
+
+\subsection{Stop operation}\label{sec:cos-stop}
+The Stop operation stops every process of a control group and removes the group.
+The Stop operation takes the Control Group parameter of Figure~\ref{fig:cos-procs-par}.
+Every other parameter stays reserved.
+
+The node takes the following steps for the stop of a control group:
+
+\begin{cossteps}
+\item If the control group tree holds zero groups of the path, then the node answers zero processes.
+\item The node counts the processes of the group.
+\item If that count exceeds zero, then the node writes the value 1 to the stop attribute of the group.
+\item Next, the node reads the processes of the group on each Readiness Poll interval.
+The reads end at the Readiness Bound setting.
+\item Last, the node removes the directory of the group.
+\end{cossteps}
+
+At the end of this procedure, the group holds zero processes.
+The control group tree then holds zero groups of the path.
+
+Upon completion of the Stop operation, the node posts an answer to the holder.
+The answer names the control group, with the count of stopped processes.
+Figure~\ref{fig:cos-launch-status} defines the operation specific status values of the Stop operation.
+
+\section{Image Works}\label{sec:cos-works}
+This section describes the control operations specific to the works of the image.
+
+Each work reads a single request and writes a single answer.
+The answer of each work takes the format of Figure~\ref{fig:nos-work-answer}.
+Section~\ref{sec:nos-works} describes the request and the answer of a work.
+Figure~\ref{fig:cos-works} lists the works of this section.
+
+\begin{spectable}{Control Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:cos-works}
+
+Control & The operation name and the parameters of that operation. & The answer of the named operation. &\ref{sec:cos-control-work}\tabularnewline\cline{1-4}
+
+Control Action & The control actions, in order. & The control actions in order, with the reading of each action. &\ref{sec:cos-act-work}\tabularnewline\cline{1-4}
+
+Virtual Machine & The lease identifier, the machine description, and the stop flag. & The virtual machine of a lease. &\ref{sec:cos-vm-work}\tabularnewline\cline{1-4}
+
+Launch & The fields of a launch, with the machine of the launch. & A program in a control group. &\ref{sec:cos-launch-work}\tabularnewline\cline{1-4}
+
+Launch List & Zero fields beside the common fields. & Every launch on file. &\ref{sec:cos-launch-list-work}\tabularnewline\cline{1-4}
+
+Stop & The name of a launch. & The stop of that launch. &\ref{sec:cos-stop-work}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Every work of this section outside the Control Work takes the common fields of Figure~\ref{fig:nos-work-request}.
+Every work awaits the return of the dropped grants ahead of the answer of that work.
+Section~\ref{ch:gateway-operation-set} defines the routes of the gateway that carry these operations.
+
+\subsection{Control Work}\label{sec:cos-control-work}
+The Control Work runs a single control operation of this section or of the lease operation set.
+The Operation field of the request names the operation of Figure~\ref{fig:cos-operations}.
+The other fields of the request carry the parameters of that operation.
+The Control Work takes zero common fields.
+The work reads the configuration file of the machine for the control settings.
+
+\begin{spectable}{Control Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-control-work-request}
+
+1 & \textbf{Operation:} this field names the control operation of the request.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Parameters:} the parameters of the named operation, each in a field of the request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Control Work, the work prints the answer of the named operation.
+A request outside the format of the request ends the work with the Request Format Error status.
+The work then prints the error object of that status.
+
+\subsection{Control Action Work}\label{sec:cos-act-work}
+The Control Action Work opens the node and runs the Control Action operation.
+The Actions field of the request carries the Action List parameter of Figure~\ref{fig:cos-act-par}.
+Upon completion of the Control Action Work, the work prints the outcome entries.
+Figure~\ref{fig:cos-act-outcome} defines each outcome entry.
+
+\subsection{Virtual Machine Work}\label{sec:cos-vm-work}
+The Virtual Machine Work starts or stops the virtual machine of a lease in the virtual form.
+Figure~\ref{fig:cos-vm-work-request} defines the request fields of the Virtual Machine Work.
+
+\begin{spectable}{Virtual Machine Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:cos-vm-work-request}
+
+1 & \textbf{Lease Identifier:} this field specifies the lease of the virtual machine.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine Description:} the machine description of Figure~\ref{fig:cos-vm-description}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Stop:} if this flag holds true, then the work runs the Virtual Machine Stop operation.
+If this flag holds false, then the work runs the Virtual Machine Start operation.
+The start takes the machine description of the request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Virtual Machine Work, the work prints the answer of the operation of the Stop field.
+
+\subsection{Launch Work}\label{sec:cos-launch-work}
+The Launch Work starts a launch on this machine or on the machine of a peer gateway.
+The request carries the parameters of Figure~\ref{fig:cos-launch-par}, with the Machine field.
+The Machine field names the machine by vertex identifier or by machine identifier.
+
+If the Machine field names a machine beside this machine, then the node reads the graph of the namespace.
+The node finds the peer gateway of the named machine in that graph.
+The node then forwards the launch to that gateway, with zero text for the Machine field.
+A named machine outside the graph ends the Launch Work with the Machine Outside the Graph status.
+
+For a launch on this machine, the node runs the Launch operation.
+The node writes the launch record to the launch directory of the runtime directory.
+The launch name names the record file.
+A launch record replaces the record on file with the same launch name.
+
+Upon completion of the Launch Work, the work prints the answer of Figure~\ref{fig:cos-launch-work-answer}.
+
+\begin{spectable}{Launch Work \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cos-launch-work-answer}
+
+1 & \textbf{Peer:} this part names the peer gateway of the launch.
+A launch on this machine names a gateway of zero bytes.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Launch:} this part holds the launch record of Figure~\ref{fig:cos-launch-record}.
+For a launch on a peer machine, this part holds the answer of the peer gateway.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Launch List Work}\label{sec:cos-launch-list-work}
+The Launch List Work runs the Launch List operation.
+The request carries zero fields beside the common fields.
+Upon completion of the Launch List Work, the work prints the answer of Section~\ref{sec:cos-launch-list}.
+
+\subsection{Stop Work}\label{sec:cos-stop-work}
+The Stop Work stops a launch by the launch name.
+The Name field of the request names the launch.
+
+The node reads the launch record of the name for the control group of the launch.
+A name with zero launch records names the control group of that name under the Control Group Parent setting.
+The node stops the control group as Section~\ref{sec:cos-stop} describes.
+The node then removes the launch record of the name.
+
+Upon completion of the Stop Work, the work prints the launch name, with the control group of the stop.
+Figure~\ref{fig:cos-work-status} defines the operation specific status values of the works of this section.
+
+\begin{spectable}{Control Works \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:cos-work-status}
+
+Request Format Error & The request holds text outside the format of the request of the work.
+\tabularnewline\cline{1-2}
+
+Machine Outside the Graph & The Machine field names zero machines of the graph with a peer gateway.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each work adds the status values of the operation that the work runs.

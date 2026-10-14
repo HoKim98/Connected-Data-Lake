@@ -23,7 +23,7 @@ The warm-up profile (`offload/profile.rs`) times each bound call from its arriva
 ## Observation
 
 - A selected candidate whose closure computes zero operator rows keeps its CPU body untraced: a command schedule holds rows.
-- A traced bucket that differs from every held bucket of its variant in two or more value words carries call data in its key (a prompt's token ids, for one): a runtime word stands for one value word alone, so the callee yields, its buckets leave the plan and the calls inside it take their own observation (`offload.rs::yields`).
+- A traced bucket that differs from every held bucket of its variant in value words moving by two or more amounts carries call data in its key (a prompt's token ids, for one): the words one position sets (the end, a mask extent, a mask stride) move by one amount and count once (`offload.rs::value_changes`), and a runtime word stands for one such amount alone, so the callee yields, its buckets leave the plan and the calls inside it take their own observation (`offload.rs::yields`).
 - A stop whose cause lies in the rows the stopped call computes (row-written bytes, a row the units leave unlowered: `ENCLOSED_STOPS`) is the verdict of every untraced candidate enclosing that call (`enclose_stop`).
 
 ## Records

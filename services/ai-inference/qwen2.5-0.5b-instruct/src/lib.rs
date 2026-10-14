@@ -18,8 +18,8 @@ pub mod config;
 pub mod consts;
 pub mod model;
 
-// 원문 furiosa_llm/server/serving_completions.py:114, serving_chat.py:303,320의 engine.generate 진입.
-// CPU: HTTP·토큰화·응답; 모델 텐서 호출의 RNGD 명령과 원문 좌표는 model.rs 및 공유 layer/rotary/fp8.rs.
+// serving_completions.py:114 engine.generate(...) (serving_chat.py:303)
+// CPU: HTTP, tokens and answers; the RNGD notes stand in model.rs.
 ::cdl_model_ai_inference::serve! {
     model = model::Qwen2ForCausalLM,
     template = ::cdl_model_ai_inference::template::ChatMl {

@@ -2121,6 +2121,60 @@ impl<
                 }
                 Selected::VectorShuffle8X512(*operands)
             }
+            OpCode::VectorLoadX128O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorLoadX128O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorLoadX128O64(*operands)
+            }
+            OpCode::VectorStoreX128O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorStoreX128O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorStoreX128O64(*operands)
+            }
+            OpCode::VectorLoadX256O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorLoadX256O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorLoadX256O64(*operands)
+            }
+            OpCode::VectorStoreX256O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorStoreX256O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorStoreX256O64(*operands)
+            }
+            OpCode::VectorLoadX512O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorLoadX512O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorLoadX512O64(*operands)
+            }
+            OpCode::VectorStoreX512O64(operands) => {
+                if !self.options.simd {
+                    bail!(
+                        Unsupported,
+                        "VectorStoreX512O64 names the vector file, and this module declares none"
+                    )
+                }
+                Selected::VectorStoreX512O64(*operands)
+            }
             OpCode::XLoad8U32O64(operands) => Selected::XLoad8U32O64(*operands),
             OpCode::XLoad8S32O64(operands) => Selected::XLoad8S32O64(*operands),
             OpCode::XLoad16LeU32O64(operands) => {
@@ -4061,6 +4115,24 @@ impl<
                     .emit(&OpCode::VectorShiftRightSigned8X512(*operands)),
                 Selected::VectorShuffle8X512(operands) => {
                     machine.emit(&OpCode::VectorShuffle8X512(*operands))
+                }
+                Selected::VectorLoadX128O64(operands) => {
+                    machine.emit(&OpCode::VectorLoadX128O64(*operands))
+                }
+                Selected::VectorStoreX128O64(operands) => {
+                    machine.emit(&OpCode::VectorStoreX128O64(*operands))
+                }
+                Selected::VectorLoadX256O64(operands) => {
+                    machine.emit(&OpCode::VectorLoadX256O64(*operands))
+                }
+                Selected::VectorStoreX256O64(operands) => {
+                    machine.emit(&OpCode::VectorStoreX256O64(*operands))
+                }
+                Selected::VectorLoadX512O64(operands) => {
+                    machine.emit(&OpCode::VectorLoadX512O64(*operands))
+                }
+                Selected::VectorStoreX512O64(operands) => {
+                    machine.emit(&OpCode::VectorStoreX512O64(*operands))
                 }
                 Selected::XLoad8U32O64(operands) => {
                     machine.emit(&OpCode::XLoad8U32O64(*operands))
@@ -15237,6 +15309,108 @@ impl<
         bail!(
             Unsupported,
             "WebAssembly has no standalone instruction for VectorShuffle8X512"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorLoadX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorLoadX128O64"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorStoreX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorStoreX128O64"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorLoadX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorLoadX256O64"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorStoreX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorStoreX256O64"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorLoadX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorLoadX512O64"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::VectorStoreX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        let _ = (value, base, displacement);
+        bail!(
+            Unsupported,
+            "WebAssembly carries zero standalone instructions for VectorStoreX512O64"
         )
     }
 

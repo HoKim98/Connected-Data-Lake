@@ -1,2 +1,411 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+
+This section describes the error reporting and recovery mechanism of the file store.
+It also describes how each caller recovers from the error of a command.
+Section~\ref{sec:er-command} describes the handling of errors at commands and at rings.
+The handling of errors at the storage device follows in Section~\ref{sec:er-media}.
+Section~\ref{sec:er-memory} describes the handling of memory errors.
+The handling of internal file store errors follows in Section~\ref{sec:er-internal}.
+Section~\ref{sec:er-fatal} describes the file store fatal status condition.
+The handling of a loss of communication follows in Section~\ref{sec:er-loss}.
+
+Every command completes with a result or with an error.
+The answer of a command carries the error kind for each error.
+The statistics row of the command names the same error kind.
+Section~\ref{sec:ds-outcome} defines the Outcome column of that row.
+
+\newenvironment{wdfserbullets}{\itemize}{\enditemize}%
+\newenvironment{wdfserletters}{\enumerate}{\endenumerate}%
+\section{Command and Ring Error Handling}\label{sec:er-command}
+
+Serious error conditions stop the operation of the associated submission ring and completion ring.
+A ring capacity outside the powers of two gives an example of such a condition.
+In this condition, the guest ends the file store holding the ring pair.
+The end of a file store ends every pending command of the file store.
+The end also releases every lock of the file store.
+The guest then opens a second file store on the root to continue with operation.
+Section~\ref{sec:arch-store-reset} describes this end as a File Store Level Reset.
+
+For serious error conditions of a group commit, the caller resets the entire batch.
+Section~\ref{sec:arch-batch-reset} describes this Batch Level Reset.
+The caller also resets the entire batch after an error at the publication of a row of the batch.
+The rows published ahead of that error stay in the table.
+
+For every other command error, the ring pair stays intact.
+The caller and the file store then continue to process commands.
+The caller decides on a retry of a command completing with an error.
+The error kind in the answer guides the caller on a retry of the command.
+For example, a lock busy across the Lock Request Limit yields the Resource Busy error kind.
+A retry after the release of the lock clears that error kind.
+
+\section{Media and Data Error Handling}\label{sec:er-media}
+
+If the storage device stops the requested operation, then the command completes with an error.
+That error carries a kernel error kind indicating the cause of the stop.
+Section~\ref{sec:ds-kernel-kinds} defines the kernel error kinds.
+
+Read errors, such as the Encoding Error kind, occur during the processing of a command.
+Upon a read error, the file store stops the transfer into the caller memory or completes the transfer.
+The caller discards the bytes in the memory locations of each command completing with such an error.
+
+Write errors, such as the Storage Full error kind, occur during the processing of a command as well.
+Upon a write error, the file store either stops or completes the transfer into the staged file.
+In both conditions, the file store removes each staged file of the command.
+The published file of the name keeps the contents of the file.
+Section~\ref{sec:arch-atomic} describes these atomic operations.
+
+The section of each command describes the error handling specific to the command.
+Section~\ref{ch:filesystem-command-set} defines the command specific error kinds of each File command.
+
+\section{Memory Error Handling}\label{sec:er-memory}
+
+For guest file stores, memory errors stop the processing of a command.
+A guest buffer beyond the linear memory of the guest gives an example of such an error.
+Recovery from these serious errors takes the intervention of the guest.
+
+A buffer error occurs when the guest hands the file store an address beyond the linear memory.
+When this occurs, the runtime completes the kernel call with the Memory Limit error kind.
+The file store then completes the command with the same error kind.
+
+A read of a whole file reserves memory for the Size column of the row ahead of the first part.
+A reservation beyond the guest memory completes the command with the Memory Limit error kind.
+For a store handle, the thread limit of the node yields the same error kind.
+Figure~\ref{fig:scs-common-kinds} defines that error kind for the store handle.
+
+\section{Internal File Store Error Handling}\label{sec:er-internal}
+
+If a file store level error occurs during a command, then the command completes with an error.
+An error code of the kernel outside every named error kind gives an example of such an error.
+That error carries the Other error kind, as the runtime specification defines.
+Each data transfer of the command holds partial bytes or bytes outside the defined set.
+The caller reads those bytes for error reporting alone.
+The caller submits the command a second time or reports the error to the program of the caller.
+
+\section{File Store Fatal Status Condition}\label{sec:er-fatal}
+
+A file store with a serious error condition posts zero answers to the caller.
+In that condition, the run of the file store ends.
+For a work file store, the exit status of the run reports that end to the caller.
+The end of the guest reports the end of a guest file store.
+For a store handle, the command completes with the Pipe Closed error kind.
+Figure~\ref{fig:scs-common-kinds} defines that error kind.
+This end indicates a serious error condition to the caller.
+When this condition occurs, the caller resets the file store and initializes it a second time.
+Section~\ref{sec:arch-initialization} describes the initialization of each file store kind.
+
+The fatal status condition reaches the caller at the end of the run alone.
+Upon time limit conditions or repeated errors, the caller reads the statistics rows of the root.
+The Outcome column of those rows names the error kind for each command of the root.
+From that column, the caller determines the presence of a more serious error.
+Section~\ref{sec:ds-outcome} defines the Outcome column.
+
+For a file store in the fatal status condition, the caller issues a File Store Level Reset.
+
+If the condition holds after that reset, then the caller resets the storage device of the root.
+The caller resets the function of that storage device through Polylogy.
+That reset forms a Root Level Reset for every root on the storage device.
+Section~\ref{sec:arch-root-reset} describes the Root Level Reset.
+
+A reset of a storage device ends the commands of every root on that storage device.
+Every caller with commands on those roots meets the effects of that end.
+For example, a group commit of another caller ends with staged files and zero published rows.
+
+The caller resets a storage device after the commands of every other root of the device end.
+A gateway sharing the device with roots of other callers takes the File Store Level Reset alone.
+
+\section{Communication Loss Handling}\label{sec:er-loss}
+
+If a caller loses communication with a file store, then each pending command gets zero answers.
+Section~\ref{sec:arch-pending} defines the pending commands.
+A caller recovers through another file store on the same root.
+A restored path to the original file store serves the recovery as well.
+Every such recovery follows the procedures and requirements in this section.
+These procedures keep the contents of files intact.
+The same procedures keep the entities of the root intact.
+
+Caller recovery from communication loss with a file store consists of three functional components.
+
+\begin{wdfserbullets}
+\item Section~\ref{sec:er-loss-detect} describes the caller determination of the loss of communication.
+\item The caller determination of the end of file store processing follows in Section~\ref{sec:er-loss-end}.
+\item Section~\ref{sec:er-retry} describes the caller retry of pending commands after the loss.
+\end{wdfserbullets}
+
+These functional components interact.
+The caller detects the loss before the caller determines the end of file store processing.
+Each retry of a pending command changing contents or entities of the root waits for that end.
+A retry ahead of that end corrupts the contents of a file.
+Such a retry also repeats a change to the entities of the root.
+Section~\ref{sec:er-loss-end} describes that end.
+
+\subsection{Caller Communication Loss with a File Store}\label{sec:er-loss-detect}
+
+A caller determines the loss of communication with a file store upon each event of this list.
+
+\begin{wdfserbullets}
+\item The time limit of the caller on the answer of the command expires.
+\item For message-based file stores, the pipe of the request closes at either end.
+\item For call-based file stores, a task of the guest drops the awaited command.
+\item The runtime reports the end of the run of the file store, such as the exit of a work.
+\end{wdfserbullets}
+
+A file store detects a loss of communication at another moment from the caller.
+For example, a work file store detects the loss upon writing the answer to standard output.
+Each command of a work thus reaches the commit point ahead of that detection.
+Section~\ref{sec:er-loss-end} describes the added span a file store takes to stop processing commands.
+
+\subsection{End of File Store Processing of Pending Commands}\label{sec:er-loss-end}
+
+This section describes how a caller determines the end of file store processing after a loss.
+The pending commands of the caller then hold zero answers because of that loss.
+Section~\ref{sec:arch-pending} defines the pending commands.
+
+Two commands run steps after the commit point of the command.
+A Delete command on a directory removes the rows of the directory after the commit point.
+An Import command publishes each batch of node files after the first batch.
+These steps continue after a loss of communication with the file store running the steps.
+Those steps end with the run of that file store.
+After such a loss, the caller tracks those steps through List commands on another file store.
+
+A caller losing communication with a file store determines the end of processing in these steps.
+
+\begin{steps}
+\item For a work file store, close the pipes of the run and end the run.
+A store handle takes zero actions at this step.
+For a guest file store, drop each pending command of the guest.
+The runtime then submits a cancel request for each kernel call of that command in flight.
+\item Wait for the file store to detect the loss through a wait of this list.
+\begin{steps}
+\item For a work file store, wait for the exit of the run, as the runtime reports that exit.
+\item Wait for the end of the store thread of the command, for a store handle.
+\item With a guest file store, wait for the completion of each cancel request on the completion ring.
+\end{steps}
+\item Wait for the file store to stop processing commands through a wait of this list.
+\begin{steps}
+\item If the statistics area holds rows of the command name, then wait for the largest Elapsed value.
+That wait starts at the submission of the command.
+\item For zero rows of the command name, wait for an implementation specific span, such as 10 seconds.
+The settings of the caller name that span.
+\end{steps}
+\end{steps}
+
+The wait of step 3 covers each kernel call of the file store ahead of the loss.
+The Elapsed column holds the microseconds from the start to the end of a command.
+Figure~\ref{fig:ds-stats-result} defines that column.
+The largest Elapsed value of a command name thus spans the processing of a command of that name.
+That span covers the steps ahead of the commit point plus the steps after the commit point.
+A kernel call of a dropped command in the kernel completes in the kernel.
+The result of that call stays in the root.
+For example, a rename of a staged row in the kernel publishes the row.
+
+\subsection{Command Retry After Communication Loss}\label{sec:er-retry}
+
+If a caller loses communication with a file store, then each pending command gets zero answers.
+A caller reaching the same root through another file store retries pending commands for recovery.
+A restored path to the original file store serves those retries as well.
+Every caller retry of a pending command after the loss follows the procedures of this section.
+Those procedures keep the contents of files intact.
+The same procedures keep the entities of the root intact.
+The rows of the table and the condition keys of those rows give examples of such entities.
+Section~\ref{sec:fs-to-conditions} describes the condition keys.
+
+For command retry, every pending command takes a single category of three command retry categories.
+The three categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior of the command, as Section~\ref{sec:er-idempotent} defines.
+The category also follows from the changes of the command to contents or to entities of the root.
+Section~\ref{sec:er-categories} defines these categories and the requirements on retries in each category.
+
+\subsubsection{Idempotent Commands}\label{sec:er-idempotent}
+
+An idempotent command yields the same end condition of the root for each submission.
+The command also returns the same results for each submission with zero intervening commands.
+Each command recording a statistics row changes ancillary records of the root.
+Each Write command also renews the column of the last write instant in the row.
+These ancillary changes keep the command idempotent.
+The results of the command include the error kind plus the data returned to the caller.
+The results also include each change of the command to contents or to entities of the root.
+The error kinds of a loss of communication stay outside those results.
+
+For example, a Read command on a published name makes up an idempotent command.
+That command returns the same contents with a successful completion for each submission.
+Similarly, a Write command with zero condition keys writes the same contents for each submission.
+That command also makes up an idempotent command.
+
+A Rename command makes up a repeat-sensitive command.
+A repeat of the Rename command on the moved name completes with the Zero Entities error kind.
+Section~\ref{sec:fcs-rename} defines the Rename command.
+Similarly, a conditional Write command makes up a repeat-sensitive command.
+A repeat of that command after the commit point meets a row with another object key.
+That repeat completes with the Resource Busy error kind.
+Section~\ref{sec:fcs-write-conditional} defines the conditional Write command.
+
+\subsubsection{Command Retry Categories and Requirements}\label{sec:er-categories}
+
+For command retry, a pending command takes a single category of the three categories of this list.
+
+\begin{wdfserbullets}
+\item Immediate Retry: the pending command makes up an idempotent command for a retry with zero restrictions.
+That command keeps the contents of files intact, together with the entities of the root.
+A Read command gives an example.
+Section~\ref{sec:er-immediate} defines this category.
+\item Delayed Retry: the pending command makes up an idempotent command changing contents or entities of the root.
+Each retry and each report of the result of a retry wait for the end of file store processing.
+A Write command with zero condition keys gives an example.
+Section~\ref{sec:er-delayed} defines this category.
+\item Caller-Decided Retry: the pending command makes up a repeat-sensitive command.
+An idempotent command changing the behavior of other callers takes this category as well.
+The recovery from such a command follows the extent of the file store processing of that command.
+Section~\ref{sec:er-caller} defines this category.
+\end{wdfserbullets}
+
+Sections~\ref{sec:er-immediate},~\ref{sec:er-delayed}, and~\ref{sec:er-caller} define each command retry category.
+The same sections describe the caller requirements and restrictions on retries of pending commands.
+Those requirements keep the contents of files intact under a retry.
+The same requirements keep the entities of the root intact.
+Figure~\ref{fig:er-categories} lists the command retry category of each File command.
+
+\begin{spectable}{File Commands – Command Retry Categories}{|L{90bp}|L{100bp}|D{190.88bp}|C{44bp}|}{\spechd{Command} & \spechd{Command Retry Category} & \spechd{Details} & \spechd{Reference}}\label{fig:er-categories}
+
+Collect & Caller-Decided Retry & A repeat answers another object count.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Columns & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Delete & Caller-Decided Retry & A repeat completes with the Zero Entities error kind.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Flush & Immediate Retry & Changes the statistics area alone.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Import & Caller-Decided Retry & A repeat answers other counts of files.
+An import with removal deletes the node files of the source.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+List & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Metadata & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Names & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Publish Object & Delayed Retry & Each repeat publishes the same object under the same object key.{} &\ref{sec:er-delayed}\tabularnewline\cline{1-4}
+
+Publish Rows & Caller-Decided Retry & Each repeat publishes another row file under another batch token.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Read & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Read Object & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Read Range & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Rename & Caller-Decided Retry & A repeat completes with the Zero Entities error kind.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Write & Delayed Retry & Each repeat writes the same contents under the same name.{} &\ref{sec:er-delayed}\tabularnewline\cline{1-4}
+
+Conditional Write & Caller-Decided Retry & A repeat completes with the Resource Busy error kind.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Export & Delayed Retry & Each repeat copies the same bytes to the same node path.{} &\ref{sec:er-delayed}\tabularnewline\cline{1-4}
+
+Node File Read & Immediate Retry & Reads a node file with zero changes to the node file.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Node File Write & Caller-Decided Retry & Changes an attribute of the kernel or of a device of the node.{} &\ref{sec:er-caller}\tabularnewline\cline{1-4}
+
+Read Column & Immediate Retry & An idempotent command with zero locks.{} &\ref{sec:er-immediate}\tabularnewline\cline{1-4}
+
+Write Batch & Delayed Retry & Each repeat writes the same contents under the same names.{} &\ref{sec:er-delayed}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item A Work command takes the category of the File command of Figure~\ref{fig:wcs-types} behind the work.
+\item A Store command takes the category of the File commands of Figure~\ref{fig:scs-commands} behind the command.
+\item A Streamed Write command takes the Caller-Decided Retry category of the conditional Write command.
+\item The Root Attachment command and the key form of the Object Path command take the Immediate Retry category.}
+\end{spectable}
+
+\paragraph{Immediate Retry Commands}\label{sec:er-immediate}
+
+A pending command takes the Immediate Retry category upon both conditions of this list.
+
+\begin{wdfserletters}
+\item The command makes up an idempotent command, as Section~\ref{sec:er-idempotent} defines.
+\item The command changes ancillary records alone, such as the Length column of a statistics row.
+\end{wdfserletters}
+
+An Immediate Retry command also meets both conditions of this list.
+
+\begin{wdfserbullets}
+\item The Lock column of the command in Figure~\ref{fig:fcs-commands} holds the Zero Locks value.
+\item The command stands outside the privileged actions of Section~\ref{sec:arch-privileged}.
+\end{wdfserbullets}
+
+A command naming a lock or taking a privileged action takes another command retry category.
+
+At the choice of the caller, the caller retries such a command at the loss of communication.
+That retry comes ahead of the end of file store processing of the command.
+At the choice of the caller, the rules of the two other categories also apply to such a command.
+
+\paragraph{Delayed Retry Commands}\label{sec:er-delayed}
+
+A pending command takes the Delayed Retry category upon both conditions of this list.
+
+\begin{wdfserletters}
+\item The command makes up an idempotent command, as Section~\ref{sec:er-idempotent} defines.
+\item The command changes contents or entities of the root, and those changes reach the caller alone.
+\end{wdfserletters}
+
+A Write command with zero condition keys gives an example.
+A Publish Object command gives a second example.
+Callers coordinate the changes to a shared file through the condition key of the row.
+Section~\ref{sec:fs-to-conditions} describes that coordination.
+A Write command with zero condition keys serves zero coordination of callers.
+
+The caller handles a Delayed Retry command under ordering requirements toward other commands.
+The program of the caller, such as a database, sets those ordering requirements.
+Section~\ref{sec:arch-ordering} describes the ordering of commands.
+For each such command, the caller reports the outcome to that program at a fixed moment.
+That moment comes at the end of file store processing of the command and of each retry.
+The rule covers the errors of a loss of communication as well.
+A report ahead of that end corrupts the contents of a file.
+The program then writes other contents under the same name.
+The Write command of the first submission then lands after that write.
+The file then holds the contents of the first submission.
+
+The caller meets this reporting rule by delaying each retry of a Delayed Retry command.
+Each retry waits for the end of file store processing of the first command and of each prior retry.
+That delay lets the caller report each completion upon the receipt of the answer.
+
+At the choice of the caller, the Caller-Decided Retry rules also apply to a Delayed Retry command.
+
+Every caller follows the requirements of this section for Delayed Retry commands.
+These requirements keep the contents of files intact.
+
+\paragraph{Caller-Decided Retry Commands}\label{sec:er-caller}
+
+The Caller-Decided Retry category covers a command changing contents or entities of the root.
+Such a command also meets a condition of this list.
+
+\begin{wdfserletters}
+\item The command makes up a repeat-sensitive command, as Section~\ref{sec:er-idempotent} defines.
+\item The changes of the command reach other callers and change the behavior of those callers.
+\end{wdfserletters}
+
+A Node File Write command on a device attribute gives an example of the second condition.
+
+The caller retries such a command once the program of the caller picks that recovery action.
+Such a retry yields other results or repeats the results of the first command.
+Such a retry also changes the behavior of other callers in a second way.
+The program of the caller, such as a database, picks the recovery action.
+That program holds the extent of the file store processing of the command.
+That program also sets the ordering of commands, as Section~\ref{sec:arch-ordering} describes.
+
+For example, a program holds a pending conditional Write command after a loss.
+The program reads the row of the name through a Metadata command on another file store.
+A row naming the object key of the written contents marks a command beyond the commit point.
+The program then takes the command as completed.
+A row naming the condition key marks a command ahead of the commit point.
+The program then submits the command a second time.
+
+The caller handles such a command under the ordering requirements of the program of the caller.
+For each such command, the caller reports the outcome to that program at a fixed moment.
+That moment comes at the end of file store processing of the command and of each retry.
+The rule covers the errors of a loss of communication as well.
+A report ahead of that end corrupts the contents of a file or repeats a change to the root.
+For example, another caller writes a second file under the source name of a Rename command.
+A retry of that Rename command then moves the second file over the first file.
+
+Every caller follows these requirements for Caller-Decided Retry commands.
+These requirements keep the contents of files intact.
+The same requirements keep the entities of the root intact.

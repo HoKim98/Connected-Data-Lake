@@ -1,1 +1,772 @@
 \chapter{Offload Operation Set}\label{ch:offload-operation-set}
+The Offload Operation Set defines the operations the runtime submits for the records of a guest.
+Section~\ref{sec:off-common} describes offload operations common to all Machines.
+The offload operations specific to the Machines that take complete records follow in Section~\ref{sec:off-warm}.
+
+Section~\ref{sec:ds-sqe} defines the request entry, with the fields common to all offload operations.
+The return slot, with the fields common to all offload operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+
+A full completion ring of a guest delays zero offload operations.
+The eDMA rings of a guest carry the service operations, and the offload operations stay off those rings.
+
+A guest names zero offload operations.
+The runtime submits each offload operation for a record of the guest through the Runtime of Polytime.
+The code of the guest stays as written for every offload operation.
+Each operation reaches the role of Polytime that Figure~\ref{fig:off-ops} names for that operation.
+The Polytime Base Specification defines each role.
+
+Figure~\ref{fig:off-ops} defines all offload operations.
+
+\begin{spectable}{Offload Operations}{|L{78bp}|L{88bp}|L{132bp}|L{60bp}|C{56.08bp}|}{\spechd{Operation} & \spechd{Role} & \spechd{Arguments} & \spechd{Data Transfer} & \spechd{Reference}}\label{fig:off-ops}
+
+Role & Runtime of Polytime & Machine Index, Required Roles & Zero Bytes &\ref{sec:off-require}\tabularnewline\cline{1-5}
+
+Admit & Plugin & Record, Requested Properties, Requested Architecture & Zero Bytes &\ref{sec:off-admit}\tabularnewline\cline{1-5}
+
+Place & Placement & Record, From Machine & Zero Bytes &\ref{sec:off-place}\tabularnewline\cline{1-5}
+
+Compile & Frontend and Backend & Entry Record, Compile Options & Runtime to Machine &\ref{sec:off-compile}\tabularnewline\cline{1-5}
+
+Bind & Machine & Caller Record and Call Step, Called Record, Resident Entry and Resident Context, Bind Options & Zero Bytes &\ref{sec:off-bind}\tabularnewline\cline{1-5}
+
+Call & Machine & Record, Call Step & Both Directions &\ref{sec:off-call}\tabularnewline\cline{1-5}
+
+Write Back & Machine & Guest Address, Length & Machine to Runtime &\ref{sec:off-write-back}\tabularnewline\cline{1-5}
+
+Release & Machine & Capacity, Release Options & Machine to Runtime &\ref{sec:off-release}\tabularnewline\cline{1-5}
+
+Warm & Machine & Record, Register Count, Guest Stack Pointer, Registers & Runtime to Machine &\ref{sec:off-warm-op}\tabularnewline\cline{1-5}
+
+Work Answered & Machine & Zero arguments & Zero Bytes &\ref{sec:off-answered}\tabularnewline\cline{1-5}
+
+\end{spectable}
+
+Figure~\ref{fig:off-warm-ops} lists each offload operation with a restriction during the warm-up of an image.
+Every other offload operation runs during the warm-up as that operation runs after the warm-up.
+Section~\ref{sec:arch-images} describes the warm-up.
+
+\begin{spectable}{Warm-Up – Offload Operation Restrictions}{|L{110bp}|D{336.48bp}|}{\spechd{Offload Operation} & \spechd{Restrictions during the Warm-Up}}\label{fig:off-warm-ops}
+
+Compile & For a Machine taking complete records, the Compile operation follows the Warm operations of each record.{} \tabularnewline\cline{1-2}
+
+Call & The Machine clears the Completed on Machine bit of each Call operation.
+That rule holds until the deployment of the Machine serves.
+The record then runs on the Machine of the caller.
+A runtime with the Wait setting holds each call until the deployment serves.{} \tabularnewline\cline{1-2}
+
+Warm & The runtime submits the Warm operation during the warm-up alone.{} \tabularnewline\cline{1-2}
+
+Work Answered & The Value field holds the Warming residency.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Common Offload Operations}\label{sec:off-common}
+This section describes offload operations common to all Machines.
+
+Figure~\ref{fig:off-flow} shows the sequence of the Machine operations for a marked call.
+First, the runtime binds each marked call of the image to the Machine.
+The warm-up then hands each entry into a record to the Machine of the record.
+After the warm-up, the record stays resident on the Machine, and each call of the record reaches that resident record.
+
+\def\wdoffflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {RECORD RESIDENT};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Bind Marked Calls};
+    \node at (222.47, 35.85) {Bindings};
+    \node at (222.47, 64.72) {Warm Entry};
+    \node at (222.47, 85.10) {Entry Taken};
+    \node at (222.47, 145.86) {Initial Call};
+    \node at (222.47, 165.44) {Answer};
+    \node at (222.47, 213.66) {Final Call};
+    \node at (222.47, 233.96) {Answer};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Bindings and};
+    \node at (45.89, 102.97) {entries returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (76.18, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {MACHINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If the Machine serves};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Offload Call Flow\label{fig:off-flow}}
+\wdoffflow%
+\end{specdrawing}
+
+The Role operation, the Admit operation, the Place operation, and the Compile operation come first.
+The Bind operation follows those four operations.
+Each section below defines a single offload operation.
+
+\subsection{Role operation}\label{sec:off-require}
+The Role operation compares the Plugin roles a Machine names with the Plugin roles of the Runtime.
+Each Machine names the Plugin roles the emission of the Machine stands on.
+The Runtime of Polytime submits the Role operation before each operation that meets a Machine.
+Such operations include the Compile operation and the Call operation.
+A single walk of the Plugin chain of the Runtime answers every role together.
+
+If the Plugin chain holds a Plugin for each role the Machine names, then the operation completes with success.
+For each other Plugin chain, the operation completes with an error.
+The operation that follows then meets zero Machines.
+That error names the first role with zero Plugins in the chain, together with the instruction set of the Machine.
+The caller then adds a Plugin of that role to the chain.
+
+The Role operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Role – Operation Arguments}\label{fig:off-require-args}
+11:08 & \textbf{Machine Index:} this field names the Machine.
+The index counts the Machines in the sequence the caller holds the Machines.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Required Roles:} this field specifies the Plugin roles the Machine names.
+Each bit of this field stands for the role with a value in Figure~\ref{fig:off-roles} equal to the bit index.
+The value `1' names that role.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:off-roles} defines the Plugin role values.
+
+\begin{specvalues}{Role – Plugin Role Values}\label{fig:off-roles}
+0 & \textbf{Bounds:} the role for the bounds of each access.
+That role establishes that every access of a body lands within a window the body holds.
+\tabularnewline\cline{1-2}
+1 & \textbf{Cost:} the role counting the cost of a body in the unit the Machine names.
+\tabularnewline\cline{1-2}
+2 & \textbf{Fuel:} the role spending a budget as a body runs each step.
+That role stops the body at the end of the budget.
+\tabularnewline\cline{1-2}
+3 & \textbf{Loops:} the role establishing that every loop of a body ends.
+\tabularnewline\cline{1-2}
+4 & \textbf{Identity:} the single link of a chain with zero Plugins.
+\tabularnewline\cline{1-2}
+5 to 31 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Upon completion of the Role operation, the runtime posts the completion into the return slot.
+The Role operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:off-require-errors} defines the operation specific error kinds of the Role operation.
+
+\begin{specvalues}{Role – Operation Specific Error Kinds}\label{fig:off-require-errors}
+36 & \textbf{Platform Limit:} the Plugin chain holds zero Plugins of a role.
+The Machine names that role.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Admit operation}\label{sec:off-admit}
+The Admit operation walks a record of a guest before the offload of that record.
+The Plugin of Polytime performs the walk.
+The walk reads every step of the record and establishes the properties of the record.
+
+A developer marks a guest function, or a guest closure, with a compiler hint.
+The hint names a property together with a target.
+The compiler writes the hint as the offload request of the record holding the body of the marked function.
+The offload request occupies two bytes of the record.
+The first byte holds the requested properties, with the requested architecture in the second byte.
+The PolyASM Base Specification defines the record.
+A record with zero hints carries a request of zero properties and zero targets.
+Such a request keeps the record local, or hands the choice to the Placement.
+
+The offload request carries zero trust.
+The producer of an image writes the request, and each holder of the image file rewrites the request freely.
+The Placement reads the request to order the Machines the Placement weighs.
+The established properties of the walk decide the Machine of the record.
+Where the requested properties and the established properties differ, the established properties decide.
+A request thus reorders the search of the Placement and keeps the length of that search.
+
+The Admit operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Admit – Operation Arguments}\label{fig:off-admit-args}
+11:08 & \textbf{Record:} this field names the record of the walk.
+The field counts records in the numbering of the image.
+\tabularnewline\cline{1-2}
+12 & \textbf{Requested Properties:} this field holds the requested properties of the record.
+Figure~\ref{fig:off-properties} defines this field.
+\tabularnewline\cline{1-2}
+13 & \textbf{Requested Architecture:} this field holds the requested architecture of the record.
+Figure~\ref{fig:off-arch} defines the values of this field.
+\tabularnewline\cline{1-2}
+15:14 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The Requested Properties field holds a single bit for each property, as Figure~\ref{fig:off-properties} defines.
+
+\begin{specbits}{Admit – Requested Properties}\label{fig:off-properties}
+07 & \textbf{Uniform Branch:} the property of uniform branches.
+If this bit holds `1', then every lane takes each branch of the record alike.
+A wide Machine reads this property before taking a body onto lanes that step together.
+\tabularnewline\cline{1-2}
+06 & \textbf{Static Memory Upper:} if this bit holds `1', then every address of the record stays below a fixed bound.
+\tabularnewline\cline{1-2}
+05 & \textbf{Static Memory:} if this bit holds `1', then the record addresses memory fixed before the run alone.
+\tabularnewline\cline{1-2}
+04 & \textbf{Static Clock:} if this bit holds `1', then the timing of the record stays fixed at compile time.
+\tabularnewline\cline{1-2}
+03 & \textbf{Linux Kernel:} if this bit holds `1', then the record suits the kernel space of Linux.
+\tabularnewline\cline{1-2}
+02 & \textbf{eBPF:} if this bit holds `1', then the record takes a form in the eBPF instruction set.
+\tabularnewline\cline{1-2}
+01 & \textbf{Bounded Loops:} if this bit holds `1', then every loop of the record holds a bound.
+\tabularnewline\cline{1-2}
+00 & \textbf{Accelerator:} if this bit holds `1', then the record gains from a move to an attached accelerator.
+The offload request of a compiler hint for an accelerator sets this bit.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Each bit of the Requested Properties field forms a request alone.
+The bits outside Figure~\ref{fig:off-properties} belong to producers outside this specification.
+The runtime completes the Admit operation for such a record with an error.
+
+Figure~\ref{fig:off-arch} defines the values of the Requested Architecture field.
+
+\begin{specvalues}{Admit – Requested Architecture Values}\label{fig:off-arch}
+0 & \textbf{Zero Targets:} the record names zero targets.
+\tabularnewline\cline{1-2}
+1 & \textbf{Arm 64-bit:} the record names the 64-bit Arm architecture.
+\tabularnewline\cline{1-2}
+2 & \textbf{Compute Express Link:} the record names a memory device on Compute Express Link.
+\tabularnewline\cline{1-2}
+3 & \textbf{Data Processor:} the record names a data processor.
+\tabularnewline\cline{1-2}
+4 & \textbf{eBPF:} the record names the eBPF instruction set.
+\tabularnewline\cline{1-2}
+5 & \textbf{Gate Array:} the record names a field-programmable gate array.
+\tabularnewline\cline{1-2}
+6 & \textbf{Graphics Processor:} the record names a graphics processor.
+\tabularnewline\cline{1-2}
+7 & \textbf{Central Processor:} the record names the central processor of the node.
+\tabularnewline\cline{1-2}
+8 & \textbf{Neural Processor:} the record names a neural processor.
+\tabularnewline\cline{1-2}
+9 & \textbf{PolyASM:} the record names the PolyASM Machine.
+\tabularnewline\cline{1-2}
+10 & \textbf{Reduced Instruction Set Five 64-bit:} the record names the 64-bit fifth reduced instruction set.
+\tabularnewline\cline{1-2}
+11 & \textbf{WebAssembly 32-bit:} the record names 32-bit WebAssembly.
+\tabularnewline\cline{1-2}
+12 & \textbf{Intel 64-bit:} the record names the 64-bit architecture of Intel processors.
+The processors of Advanced Micro Devices share that architecture.
+\tabularnewline\cline{1-2}
+13 & \textbf{Express Data Path:} the record names the express data path of the Linux kernel.
+\tabularnewline\cline{1-2}
+14 & \textbf{Gate Array Chip at 100 MHz:} the record names a gate array chip of Advanced Micro Devices.
+That chip runs at 100 MHz.
+\tabularnewline\cline{1-2}
+15 & \textbf{Gate Array Card at 250 MHz:} the record names a gate array card of Advanced Micro Devices.
+That card runs at 250 MHz.
+\tabularnewline\cline{1-2}
+16 & \textbf{Intel Gate Array at 300 MHz:} the record names a gate array of Intel.
+That gate array runs at 300 MHz.
+\tabularnewline\cline{1-2}
+17 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The requested architecture names the class of the target and leaves the device open.
+The Placement chooses the device from the established properties and from the Machines the caller offers.
+A change of the compiler hint from the neural processor to the graphics processor moves the record.
+The record then runs on a graphics processor.
+That change of the hint makes up the whole change for the move.
+The rest of the guest stays as written.
+
+Upon completion of the Admit operation, the runtime posts the completion into the return slot.
+The Value field of the return slot holds the results of the walk, as Figure~\ref{fig:off-admit-value} defines.
+
+\begin{specbits}{Admit – Completion Value}\label{fig:off-admit-value}
+63:32 & \textbf{Steps:} this field holds the count of steps of the record.
+The count follows the passes of the Plugins.
+\tabularnewline\cline{1-2}
+31:16 & \textbf{Widest Access:} this field holds the size in bytes of the widest single access of the record.
+\tabularnewline\cline{1-2}
+15:14 & Reserved
+\tabularnewline\cline{1-2}
+13 & \textbf{Register Call:} if this bit holds `1', then a step of the record enters a record a register names.
+\tabularnewline\cline{1-2}
+12 & \textbf{Service Call:} if this bit holds `1', then a step of the record reaches a service of the runtime.
+\tabularnewline\cline{1-2}
+11 & \textbf{Divide:} if this bit holds `1', then a step of the record divides.
+\tabularnewline\cline{1-2}
+10 & \textbf{Atomic:} if this bit holds `1', then a step of the record holds an atomic access or a fence.
+\tabularnewline\cline{1-2}
+09 & \textbf{Vector:} if this bit holds `1', then a step of the record holds a vector operation.
+\tabularnewline\cline{1-2}
+08 & \textbf{Floating:} if this bit holds `1', then a step of the record holds a floating operation.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Established Properties:} this field holds the properties the walk establishes for the record.
+The layout of this field matches Figure~\ref{fig:off-properties}.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:off-admit-errors} defines the operation specific error kinds of the Admit operation.
+
+\begin{specvalues}{Admit – Operation Specific Error Kinds}\label{fig:off-admit-errors}
+15 & \textbf{Encoding Error:} the request holds a value outside this specification.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} the Record field names a record outside the image.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsubsection{Walk Requirements}\label{sec:off-walk}
+The walk reads the needs of the record off the steps of the record.
+Each result of the walk describes the body of the record.
+The walk establishes the needs of the record and the widest single access of the record.
+The walk also counts the steps of the record.
+The walk then establishes the properties the steps of the record meet.
+A runtime with zero Plugins establishes zero properties.
+Each Machine that demands a property then takes zero records.
+
+A Machine takes a record when the Machine meets every need of the record.
+Figure~\ref{fig:off-conditions} defines the condition each need of a record sets on a Machine.
+The Machine also meets the widest access of the record and every property the Machine demands.
+
+\begin{spectable}{Admit – Machine Conditions}{|L{100bp}|D{346.48bp}|}{\spechd{Need} & \spechd{Condition on the Machine}}\label{fig:off-conditions}
+
+Floating & The Machine holds a floating lane.{} \tabularnewline\cline{1-2}
+
+Vector & The Machine holds a vector lane of 128 bits or wider.{} \tabularnewline\cline{1-2}
+
+Divide & The Machine holds an integer divide lane.{} \tabularnewline\cline{1-2}
+
+Atomic & The Machine holds an atomic lane.{} \tabularnewline\cline{1-2}
+
+Service Call & The Machine reaches the services of the runtime.{} \tabularnewline\cline{1-2}
+
+Register Call & The Machine runs code, and a synthesized design takes records with zero register calls.{} \tabularnewline\cline{1-2}
+
+Widest Access & The widest single access of the record fits the access window of the Machine.{} \tabularnewline\cline{1-2}
+
+Properties & The established properties hold each property of the Machine and of the Plugins of the Machine.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The walk reads every need, for every record.
+That reading keeps each body off a Machine that stops the body at a following step.
+The answer of the Placement thus places each record on a Machine that runs the record.
+The walk reads the requested properties of the record to order the Machines alone.
+The established properties decide the Machine of every record.
+
+\subsubsection{Comparison Requirements}\label{sec:off-comparison}
+The runtime admits a record at compile time and at run time.
+At compile time, the compiler shows the property of the compiler hint for the body of the record.
+At run time, the runtime compares the answers of the Machine with the answers of the stepping form.
+Each comparison runs on a separate copy of the guest memory.
+Each comparison keeps the guest memory as the guest writes it.
+
+For a record naming the central processor, the runtime runs sample calls on two sides.
+The first side runs the stepping form, and the second side runs a native kernel of the runtime.
+The runtime admits the record for a kernel when the results of both sides match in every byte.
+Until the comparison ends, each bound call runs the record on the Machine of the caller.
+If every kernel differs, then each bound call runs the record on the Machine of the caller for the life of the module.
+
+For a record on a device Machine, the runtime runs the first call of the record on the device.
+The stepping form runs the same call over a copy of the guest memory from before the call.
+The runtime admits the record when both sides write equal bytes and return equal answers.
+The device result then answers the call.
+For each other outcome, the record stays on the Machine of the caller.
+The device memory then returns to the guest bytes.
+A device error keeps the record on the Machine of the caller as well.
+
+\subsection{Place operation}\label{sec:off-place}
+The Place operation asks the Placement of Polytime for the Machine of a record.
+The Placement weighs the record against what each Machine says of the Machine itself.
+The Placement also weighs the Machine where the caller of the record runs.
+A cost model reads the cost of the crossing to the Machine, with the cost of the body on that Machine.
+Polylogy reports the topology of the node, the links of each device, and the availability of each device.
+The Placement weighs the cost of each Machine for the record from that report.
+
+The answer of the Placement covers every record.
+A record zero Machines take runs in the stepping form, and the stepping form holds zero Machines.
+Every record of a guest thus finds a place, and every guest runs.
+The Placement that moves zero records answers Machine 0 for every record.
+Every other Placement holds that Placement as the reference.
+
+The Place operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Place – Operation Arguments}\label{fig:off-place-args}
+11:08 & \textbf{Record:} this field names the record to place.
+The field counts records in the numbering of the image.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{From Machine:} this field specifies the index of the Machine where the caller of the record runs.
+For the entry record of the image, this field holds 0.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Place operation, the runtime posts the completion into the return slot.
+The Value field of the return slot holds the place of the record, as Figure~\ref{fig:off-place-value} defines.
+The Place operation completes with a value for every record of the image.
+
+\begin{specbits}{Place – Completion Value}\label{fig:off-place-value}
+63:32 & \textbf{Machine Index:} this field holds the index of the Machine.
+The index counts the Machines in the sequence the caller offers the Machines.
+If the Machine Placed bit holds `0', then this field stays reserved.
+\tabularnewline\cline{1-2}
+31:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Machine Placed:} if this bit holds `1', then the Machine Index field names the Machine of the record.
+If this bit holds `0', then the record runs in the stepping form.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Place operation defines zero operation specific error kinds.
+
+\subsection{Compile operation}\label{sec:off-compile}
+The Compile operation carries the PolyASM IR of the records of a guest to the target.
+The Frontend of Polytime carries the PolyASM IR all the way to the target.
+The Frontend carries that code in the form the Backend defines, for the Machine.
+The Machine stands as the target.
+Every combination of a Frontend, a Backend form, and a Machine target composes a Runtime of Polytime.
+
+The Compile operation covers two scopes.
+For the whole program, the Backend shapes the program once.
+The Backend then settles the Machine of every record with the Placement of the Runtime.
+The Backend directs each record at the Machine of that record.
+For a call closure, the Backend collects every record a call reaches from the entry record.
+The Backend lays each record of the closure into a single Machine, in the sequence of the calls.
+A Machine taking a single entry with the records the entry calls takes the call closure.
+A kernel program, a device image, a synthesized design, and a standalone executable show such Machines.
+
+Each Machine meets the Role operation before the Compile operation.
+A device program compiles and loads within the warm-up and stays resident on the device.
+A run or a gateway keeps the compiled form of each port of an image in the store.
+Each open of a stored port reuses the compiled form of that port.
+
+The Compile operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Compile – Operation Arguments}\label{fig:off-compile-args}
+11:08 & \textbf{Entry Record:} this field names the first record of the call closure.
+If the Closure bit of the Compile Options field holds `0', then this field stays reserved.
+\tabularnewline\cline{1-2}
+12 & \textbf{Compile Options:} this field specifies the scope of the operation.
+\tabularnewline\cline{1-2}
+15:13 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:off-compile-options} defines the Compile Options field.
+
+\begin{specbits}{Compile – Compile Options}\label{fig:off-compile-options}
+07:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Closure:} the scope of the operation.
+If this bit holds `1', then the operation lays the call closure of the Entry Record.
+The operation lays that closure into a single Machine.
+If this bit holds `0', then the operation shapes the whole program and directs each record at a Machine.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Upon completion of the Compile operation, the runtime posts the completion into the return slot.
+The Value field of the return slot holds the record counts of the operation.
+Figure~\ref{fig:off-compile-value} defines the Value field.
+Each record the Machine stops runs in the stepping form.
+
+\begin{specbits}{Compile – Completion Value}\label{fig:off-compile-value}
+63:32 & \textbf{Records Stopped:} this field holds the count of records that the Machine stops.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Records Directed:} this field holds the count of records the operation directs into the Machine.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:off-compile-errors} defines the operation specific error kinds of the Compile operation.
+
+\begin{specvalues}{Compile – Operation Specific Error Kinds}\label{fig:off-compile-errors}
+17 & \textbf{Parameter Range Error:} the Entry Record exceeds the records of the image.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the Plugin chain holds zero Plugins of a role.
+A Machine of the operation names that role.
+A strict Backend posts the same error kind at the first record the Machine stops.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Bind operation}\label{sec:off-bind}
+The Bind operation binds a marked call of an image to a resident record of a Machine.
+The call at the Call Step of the Caller Record into the Called Record enters the Resident Entry.
+That call hands the Resident Context to the Resident Entry, and the call leaves the guest body at rest.
+The Machine binds each marked call the Machine takes.
+A marked call that a native kernel of the runtime serves stays with that kernel.
+A call with zero bindings runs the guest body of the called record.
+
+The runtime holds the bindings of an image for the life of the module.
+The bindings stay the same for every thread that runs the module.
+The bindings of an image name the entries the Machine holds, and the guest holds zero bindings.
+
+The Bind operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+Each Machine defines the bytes after byte 40 of the Bind operation.
+
+\begin{specbytes}{Bind – Operation Arguments}\label{fig:off-bind-args}
+11:08 & \textbf{Caller Record:} this field names the record holding the call.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Call Step:} this field specifies the step index of the call within the Caller Record.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Called Record:} this field specifies the record the call enters.
+\tabularnewline\cline{1-2}
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Resident Entry:} this field specifies the address of the resident entry the call enters.
+\tabularnewline\cline{1-2}
+39:32 & \textbf{Resident Context:} this field specifies the context the resident entry receives.
+\tabularnewline\cline{1-2}
+40 & \textbf{Bind Options:} this field specifies the call protocol of the call.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:off-bind-options} defines the Bind Options field.
+
+\begin{specbits}{Bind – Bind Options}\label{fig:off-bind-options}
+07:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Linear Call:} the call protocol.
+If this bit holds `1', then the call stores every argument register into the runtime.
+The call then hands the guest stack pointer to the resident entry as the fourth word.
+If this bit holds `0', then the call hands the argument registers alone.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Upon completion of the Bind operation, the runtime posts the completion into the return slot.
+The Bind operation returns zero bytes, and the return slot spans 2 bytes.
+
+\subsection{Call operation}\label{sec:off-call}
+The Call operation runs a placed record on the Machine of the record at an ordinary call.
+The runtime carries the arguments and the answers of the call across the Machines.
+After the record completes, the Machine sets the Completed on Machine bit to `1'.
+The Machine publishes every write of the record before that completion.
+The caller then resumes after the call.
+If the Machine clears the Completed on Machine bit to `0', then the record runs on the Machine of the caller.
+
+Each call of a resident record reaches the resident record with zero compiles and zero loads.
+The run of a resident record takes the time of a run through the driver of the device, part for part.
+
+A call stays atomic.
+If the body of a call reaches an exception or a service of the runtime, then the Machine clears the bit.
+Before that completion, every byte the call writes returns to the guest bytes.
+The record then runs on the Machine of the caller from the start of the record.
+
+Every byte a call writes reaches the guest memory by the end of the call.
+A Machine mirroring the guest memory uploads each page the runtime writes from each call to the following call.
+After the body returns, each byte the body writes returns to the guest memory.
+The span below the guest stack pointer of the caller holds the frames of returned calls.
+That span stays on the device.
+
+The Call operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Call – Operation Arguments}\label{fig:off-call-args}
+11:08 & \textbf{Record:} this field names the record to run.
+The field counts records in the numbering of the image.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Call Step:} this field specifies the step index of the call within the calling record.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Call operation, the runtime posts the completion into the return slot.
+The Value field of the return slot holds the outcome of the call, as Figure~\ref{fig:off-call-value} defines.
+
+\begin{specbits}{Call – Completion Value}\label{fig:off-call-value}
+63:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Completed on Machine:} the outcome of the call.
+If this bit holds `1', then the record completed on the Machine.
+The Machine then published every write of the record.
+If this bit holds `0', then the record runs on the Machine of the caller.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\subsection{Write Back operation}\label{sec:off-write-back}
+The Write Back operation brings the bytes of a device back to the guest memory.
+Before the runtime serves a service operation of a guest, the runtime submits this operation to each Machine.
+The operation covers each range of the guest memory the service operation reads or writes.
+Figure~\ref{fig:off-ranges} defines those ranges for each class of service operation.
+For a service operation with open ranges, the operation covers the whole guest memory.
+Each Machine also observes each service call of the guest before the runtime serves the call.
+
+The Write Back operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Write Back – Operation Arguments}\label{fig:off-write-back-args}
+15:08 & \textbf{Guest Address:} the first byte of the range.
+This field holds the guest address of that byte.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Length:} this field specifies the count of bytes of the range.
+A Length of 0 names zero bytes, and the operation then completes with zero writes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:off-ranges} lists the ranges of each class of service operation.
+
+\begin{spectable}{Write Back – Service Operation Ranges}{|L{150bp}|D{231.68bp}|C{54bp}|}{\spechd{Service Operation Class} & \spechd{Ranges} & \spechd{Reference}}\label{fig:off-ranges}
+
+Positional pipe read and write operations & The return slot with the data buffer.{} &\ref{ch:pipe-operation-set}\tabularnewline\cline{1-3}
+
+Pipe read and write operations & The return slot with the data buffer.{} &\ref{ch:pipe-operation-set}\tabularnewline\cline{1-3}
+
+Pipe copy and pipe close operations & The return slot alone.{} &\ref{ch:pipe-operation-set}\tabularnewline\cline{1-3}
+
+Pipe size operations & The return slot alone.{} &\ref{ch:pipe-operation-set}\tabularnewline\cline{1-3}
+
+Socket send and receive operations & The return slot with the data buffer.{} &\ref{ch:socket-operation-set}\tabularnewline\cline{1-3}
+
+Local socket bind and connect operations & The return slot with the path.{} &\ref{ch:socket-operation-set}\tabularnewline\cline{1-3}
+
+Socket accept, bind, connect, and listen operations & The return slot alone.{} &\ref{ch:socket-operation-set}\tabularnewline\cline{1-3}
+
+File open, file status, and directory list operations & The return slot with the path.{} &\ref{ch:file-system-operation-set}\tabularnewline\cline{1-3}
+
+Directory create and remove operations, with file remove operations & The return slot with the path.{} &\ref{ch:file-system-operation-set}\tabularnewline\cline{1-3}
+
+Link read and rename operations & The return slot with both regions of the operation.{} &\ref{ch:file-system-operation-set}\tabularnewline\cline{1-3}
+
+File sync and file lock operations & The return slot alone.{} &\ref{ch:file-system-operation-set}\tabularnewline\cline{1-3}
+
+Random fill operations & The return slot with the buffer.{} &\ref{ch:clock-operation-set}\tabularnewline\cline{1-3}
+
+Wall clock operations & The return slot alone.{} &\ref{ch:clock-operation-set}\tabularnewline\cline{1-3}
+
+Sleep operations & The return slot alone.{} &\ref{ch:time-operation-set}\tabularnewline\cline{1-3}
+
+Process spawn operations & The return slot with the five regions of the spawn.{} &\ref{ch:process-operation-set}\tabularnewline\cline{1-3}
+
+Process status and process wait operations & The return slot alone.{} &\ref{ch:process-operation-set}\tabularnewline\cline{1-3}
+
+Process end and process release operations & The return slot alone.{} &\ref{ch:process-operation-set}\tabularnewline\cline{1-3}
+
+Each other service operation & The whole guest memory.{} &\ref{ch:command-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Upon completion of the Write Back operation, the runtime posts the completion into the return slot.
+The Write Back operation returns zero bytes, and the return slot spans 2 bytes.
+After the completion, the range holds every byte the Machine writes into the range.
+
+\subsection{Release operation}\label{sec:off-release}
+The Release operation ends the hold of a Machine on the memory of a guest work.
+When a guest work ends, the runtime submits the Release operation to each Machine of the module.
+The device bytes the work leaves in the memory of the work come back to that memory.
+With the Last bit set to `1', the memory of the work leaves the Machine as well.
+The release of each device follows the end of the holding entity.
+Polylogy then reports the device as available to the next holder.
+
+The runtime holds zero fixed device addresses.
+Every device of the node enters the runtime through the availability of Polylogy.
+Every device returns to Polylogy through the Release operation and the end of the holding entity.
+A Machine thus holds a device from the grant of the device to the release of the device.
+
+The Release operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Release – Operation Arguments}\label{fig:off-release-args}
+15:08 & \textbf{Capacity:} this field specifies the count of bytes of the memory of the work.
+\tabularnewline\cline{1-2}
+16 & \textbf{Release Options:} this field specifies the scope of the release.
+\tabularnewline\cline{1-2}
+23:17 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:off-release-options} defines the Release Options field.
+
+\begin{specbits}{Release – Release Options}\label{fig:off-release-options}
+07:01 & Reserved
+\tabularnewline\cline{1-2}
+00 & \textbf{Last:} the scope of the release.
+If this bit holds `1', then the memory of the work leaves the Machine.
+The release then covers every byte the Machine holds.
+If this bit holds `0', then the release covers the Capacity field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Upon completion of the Release operation, the runtime posts the completion into the return slot.
+The Release operation returns zero bytes, and the return slot spans 2 bytes.
+
+\section{Warm-Up Offload Operations}\label{sec:off-warm}
+This section describes offload operations specific to the Machines that take complete records.
+A Machine that takes a record whole reads the calls the record takes.
+The argument words of each entry, with the guest bytes of those words, shape the device program.
+The warm-up of an image steps through every work of the image once in the stepping form.
+Every entry into a record the Placement leaves to such a Machine reaches that Machine as a Warm operation.
+In the Compile operation that follows, the Frontend carries those records to the Machine.
+The entries of those records shape that Compile operation.
+For every other Machine, the Backend directs a record from the program alone.
+
+The device program of each such record compiles once and loads once, within the warm-up.
+After the warm-up, the device program stays resident on the device.
+Each call of the record then reaches the resident device program.
+A gateway warms each deployment through the requests the guests of the deployment recorded.
+The deployment thus warms up with zero manual requests.
+The file store keeps the warm-up record of each image, with the compiled device programs of the image.
+Each open of the same image reuses the compiled device programs from the file store.
+
+\subsection{Warm operation}\label{sec:off-warm-op}
+The Warm operation hands a single entry into a record to the Machine of the record.
+The entry carries the record, the integer argument registers, and the guest stack pointer at the entry.
+The Machine reads the guest linear memory at the entry in place.
+The request carries zero copies of that memory.
+A Machine that takes each record from the program alone leaves each Warm operation as the operation stands.
+
+The warm-up profile of an image ranks the marked records by the run time of each record.
+The Compile operation carries the records with the largest share of the run time first.
+Each open of the image reads the same profile from the file store.
+
+The Warm operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Warm – Operation Arguments}\label{fig:off-warm-args}
+11:08 & \textbf{Record:} this field names the record of the entry.
+The field counts records in the numbering of the image.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Register Count:} this field specifies the count of integer argument registers.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Guest Stack Pointer:} this field specifies the guest stack pointer at the entry into the record.
+\tabularnewline\cline{1-2}
+N:24 & \textbf{Registers:} this field holds the integer argument registers at the entry into the record.
+Each register spans 8 bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Warm operation, the runtime posts the completion into the return slot.
+The Warm operation returns zero bytes, and the return slot spans 2 bytes.
+
+\subsection{Work Answered operation}\label{sec:off-answered}
+The Work Answered operation tells each Machine of a module that the guest answered a single work.
+The runtime submits the operation after each work of the guest the module answers.
+The Machine reads the operation to mark the end of the work.
+The Machine then reports the residency of the module.
+The operation reserves all operation specific fields.
+
+Upon completion of the Work Answered operation, the runtime posts the completion into the return slot.
+The Value field of the return slot holds the residency of the module, as Figure~\ref{fig:off-residency} defines.
+A module reports the Warming residency during the warm-up of the module.
+The Serving residency follows once the records of the module stay resident on the Machine.
+
+\begin{specvalues}{Work Answered – Residency Values}\label{fig:off-residency}
+0 & \textbf{Guest Body:} the residency of a work on the central processor.
+The marked records of the work ran the guest bodies on the central processor.
+\tabularnewline\cline{1-2}
+1 & \textbf{Warming:} the Machine binds marked calls of the module, and the warm-up of the module runs.
+\tabularnewline\cline{1-2}
+2 & \textbf{Serving:} the records of the module stay resident on the Machine.
+Each call reaches the resident records.
+\tabularnewline\cline{1-2}
+3 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}

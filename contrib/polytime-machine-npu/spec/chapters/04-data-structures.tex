@@ -1,2 +1,1904 @@
-\chapter{Data Structures}
-\label{ch:data-structures}
+\chapter{Data Structures}\label{ch:data-structures}
+
+This section describes data structures used by the Machine interface of the card.
+
+Section~\ref{sec:ds-command} describes the command entries of the four command sets of the card.
+The completion entries and the status of a command follow in Section~\ref{sec:ds-completion}.
+Section~\ref{sec:ds-layouts} describes the descriptors and the images of the units.
+The capability values of a card follow in Section~\ref{sec:ds-capability}.
+Section~\ref{sec:ds-identifiers} gives informative examples of the identifiers of a card.
+The list data structures follow in Section~\ref{sec:ds-lists}.
+Section~\ref{sec:ds-names} describes the names of the stages of a stage set.
+The processing of Unicode strings closes this section in Section~\ref{sec:ds-strings}.
+
+Every integer field of a command and of a descriptor holds the least significant byte first.
+Bit 0 names the least significant bit of a field.
+Each range of bytes or bits names the higher number first, as in bits 07:04 of a byte.
+Every number in this section prints in decimal form.
+A Reserved field holds `0' in every bit.
+
+The compiler of this Machine writes the commands, the descriptors, and the images of each stage.
+The driver of Polytime writes the entries of the management queue and of each PE queue.
+The same driver writes the command entries of each channel.
+Each unit of the card reads these data structures in the byte order of Section~\ref{sec:intro-byte-word}.
+
+\section{Command Entry}\label{sec:ds-command}
+
+This section describes the data structures that describe the commands of the card.
+A command entry describes a single command of a command set.
+The core of a processing element writes the commands of the Tensor Unit Controller into the ring.
+The driver writes the entries of the management queue and of each PE queue.
+The driver writes the command entries of each channel as well.
+Each command set names a command through an opcode or through a command identifier.
+
+Section~\ref{sec:ds-tuc-format} defines the Common Command Format of the Tensor Unit Controller.
+The batch entry of a schedule follows in Section~\ref{sec:ds-batch}.
+Section~\ref{sec:ds-mgmt-entry} defines the management command entry.
+The PE queue command entry follows in Section~\ref{sec:ds-pe-entry}.
+Section~\ref{sec:ds-channel-entry} defines the channel command entry.
+
+\subsection{Tensor Unit Controller Command Common Format}\label{sec:ds-tuc-format}
+
+Each Tensor Unit Controller command spans 4 bytes in a command cell.
+A command reads up to four operands, and each operand spans 8 bytes in an operand cell.
+The Opcode field holds a common definition for every command of the Tensor Unit Controller.
+The operand cell fields hold a common definition for every command with operands.
+The commands Start and Wait carry immediate fields in bits 24:00 of the command word.
+Figure~\ref{fig:ds-cw} defines the command word.
+
+\begin{specbits}{Command Word}\label{fig:ds-cw}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command.
+Figure~\ref{fig:ds-opc} lists the opcodes.
+\tabularnewline\cline{1-2}
+24:19 & \textbf{First Operand Cell:} the operand cell of the first operand.
+The field holds an index of the 64 operand cells.
+\tabularnewline\cline{1-2}
+18:13 & \textbf{Second Operand Cell:} the operand cell of the second operand.
+\tabularnewline\cline{1-2}
+12:07 & \textbf{Third Operand Cell:} the operand cell of the third operand.
+\tabularnewline\cline{1-2}
+06:01 & \textbf{Fourth Operand Cell:} the operand cell of the fourth operand.
+\tabularnewline\cline{1-2}
+00 & \textbf{Option:} the option bit of the command.
+Every command of this specification holds `0' in this bit.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A command reads the operands of the operand cell fields in field order.
+The opcode of the command sets the count of operands.
+The operand cell fields after the last operand hold `0'.
+Figure~\ref{fig:ds-opc} lists each opcode with the count of operands of the opcode.
+
+\begin{specvalues}{Opcodes and Operand Counts}[Command][52bp]\label{fig:ds-opc}
+1 & \textbf{Set Register Immediate:} the command reads a single operand.
+\tabularnewline\cline{1-2}
+2 & \textbf{Set Register:} the command reads two operands.
+\tabularnewline\cline{1-2}
+4 & \textbf{Load Registers:} the command reads a single operand.
+\tabularnewline\cline{1-2}
+16 & \textbf{Start:} the command reads zero operands.
+\tabularnewline\cline{1-2}
+17 & \textbf{Wait:} the command reads zero operands.
+\tabularnewline\cline{1-2}
+18 & \textbf{Interrupt:} the command reads zero operands.
+\tabularnewline\cline{1-2}
+22 & \textbf{Direct Memory Access:} the command reads four operands.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every other opcode stays reserved.
+Section~\ref{ch:tuc-command-set} defines each command of the Tensor Unit Controller.
+The commands Start and Wait place three immediate fields in bits 24:00 of the command word.
+Figure~\ref{fig:ds-cwi} defines that immediate form.
+
+\begin{specbits}{Command Word – Immediate Form}\label{fig:ds-cwi}
+31:25 & \textbf{Opcode:} the opcode of the command.
+The value 16 names a Start command, and the value 17 names a Wait command.
+\tabularnewline\cline{1-2}
+24 & \textbf{Context:} the context of the Main image.
+A value of `0' names the first context, and a value of `1' names the second context.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Selector:} the start identifier of a Start command.
+The start identifier also names the Main image of the start.
+For a Wait command, this field selects the completion of the wait.
+\begin{specsubvalues}
+0 & \textbf{Start Identifier:} the Wait command holds the ring until the start completes.
+\tabularnewline\cline{1-2}
+1 & \textbf{Transfer Tag:} the Wait command holds the ring until the transfer completes.
+\tabularnewline\cline{1-2}
+2 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Immediate Value:} the unit mask of a Start command.
+For a Wait command, this field holds the start identifier or the tag.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Set Register Immediate command carries an immediate value of 19 bits in bits 18:00 of the word.
+Bits 24:19 of that command name the operand cell with the address of the written register.
+Section~\ref{ch:tuc-command-set} defines the unit mask and the immediate value of each command.
+
+Each operand cell holds 8 bytes.
+The meaning of an operand follows the command and the position of the operand.
+Figure~\ref{fig:ds-of} lists the operand forms of the commands.
+
+\begin{spectable}{Operand Forms}{|L{100bp}|D{335.68bp}|}{\spechd{Form} & \spechd{Description}}\label{fig:ds-of}
+Value & The value of 1 to 8 bytes that a Set Register command writes.
+The value fills the first operand of the command.
+\tabularnewline\cline{1-2}
+Register Address & The width and the address of the written registers.
+The second operand of a Set Register command takes this form.
+The operand of a Set Register Immediate command takes this form as well.
+\tabularnewline\cline{1-2}
+Register Block & The image of a Load Registers command.
+The operand names the register address, the length, and the place of the image.
+\tabularnewline\cline{1-2}
+Descriptor Pointer & The descriptor of a transfer with the tag of the transfer.
+Each operand of a Direct Memory Access command takes this form.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Register Address operand names the written registers of a Set Register command.
+Figure~\ref{fig:ds-rao} defines the Register Address operand.
+
+\begin{specbits}{Register Address Operand}\label{fig:ds-rao}
+63:32 & \textbf{Width:} the count of written bytes, from 1 byte to 8 bytes.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Register Address:} the address of the first written register.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The Register Block operand names an image of local memory together with the registers of the image.
+Figure~\ref{fig:ds-rbo} defines the Register Block operand.
+
+\begin{specbits}{Register Block Operand}\label{fig:ds-rbo}
+63:32 & \textbf{Register Address:} the address of the first register of the block.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Length:} the count of 8-byte units of the block.
+A Main image of 1,320 bytes takes a Length of 165 units.
+\tabularnewline\cline{1-2}
+23:00 & \textbf{Local Memory Address:} the address of the image in local memory.
+The image sits in the local memory of the processing element of the command.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Section~\ref{sec:ds-pointer} defines the Descriptor Pointer operand.
+
+\subsection{Batch Entry}\label{sec:ds-batch}
+
+Figure~\ref{fig:ds-bef} shows the common batch entry of a schedule.
+The text of each stage holds the batches of the schedule of the stage in a batch table.
+A batch entry holds a batch header, the operand cells of the batch, and the command words of the batch.
+At each batch, the core copies the operand cells of the entry into the ring.
+The cells of the batch take a half of the operand cells of the ring.
+The core then writes the command words into the command cells from the tail of the ring.
+A store of the Command Ring Tail property publishes the batch.
+Each batch holds up to 31 commands and up to 32 operand cells.
+Two batches thus fit in the ring together, each in a separate half of the operand cells.
+
+\begin{specbytes}{Batch Entry Format}[52bp]\label{fig:ds-bef}
+07:00 & \textbf{Batch Header:} the counts and the flags of the batch.
+Figure~\ref{fig:ds-bh} defines the batch header.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Operand Cells:} the operand cells of the batch, 8 bytes each.
+The Cell Count field of the batch header gives the count of operand cells.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Command Words:} the command words of the batch, 4 bytes each.
+The Command Count field of the batch header gives the count of command words.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Padding:} zero bytes up to the next boundary of 8 bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The operand cell fields of each command word name cells within the half of the batch.
+Figure~\ref{fig:ds-bh} defines the batch header.
+
+\begin{specbits}{Batch Header}\label{fig:ds-bh}
+63:32 & \textbf{Record Offset:} the offset of the record of a control header.
+The offset counts bytes from the start of the text.
+A Jump header holds the offset of the landing within the batch table.
+A Mark header holds the profiled step.
+A batch header of commands holds `0' in this field.
+\tabularnewline\cline{1-2}
+31 & Reserved
+\tabularnewline\cline{1-2}
+30 & \textbf{Settled:} if this bit holds `1', then the header reads the integers with zero drains.
+A Gate header or a Branch header carries this flag.
+\tabularnewline\cline{1-2}
+29 & \textbf{Loop:} if this bit holds `1', then the core drains the ring and reads the integer of the record.
+Within the range of the record, the core moves the table cursor back to the landing.
+\tabularnewline\cline{1-2}
+28 & \textbf{Jump:} if this bit holds `1', then the core moves the table cursor to the Record Offset.
+\tabularnewline\cline{1-2}
+27 & \textbf{Branch:} if this bit holds `1', then the core drains the ring and reads the integer of the record.
+Outside the range of the record, the core moves the table cursor to the landing.
+\tabularnewline\cline{1-2}
+26 & \textbf{Gate:} if this bit holds `1', then the core drains the ring and reads the guard records.
+The core then resolves the late fields of the gate.
+\tabularnewline\cline{1-2}
+25 & \textbf{Barrier:} if this bit holds `1', then the core drains the ring and meets the other clusters.
+\tabularnewline\cline{1-2}
+24 & \textbf{Mark:} if this bit holds `1', then the core drains the ring and records the cycle counter.
+\tabularnewline\cline{1-2}
+23:17 & Reserved
+\tabularnewline\cline{1-2}
+16 & \textbf{Half:} the half of the operand cells of the batch.
+A value of `0' names the low half of the operand cells.
+A value of `1' names the high half of the operand cells.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Cell Count:} the count of operand cells of the batch, up to 32 cells.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Command Count:} the count of command words of the batch, up to 31 words.
+A control header holds 0 in this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A batch header with a Command Count of 1 or greater holds `0' in bits 31:24 of the header.
+A control header holds a Command Count of 0 with a single flag of bits 29:24 of the header.
+A Gate header or a Branch header carries the Settled flag beside the flag of the header.
+A header with `0' in every bit closes the batch table.
+To drain the ring, the core reads the Command Ring Head property until the head equals the tail.
+Section~\ref{sec:ds-guards} defines the guard records together with the record of each branch.
+
+\subsection{Management Command Common Entry}\label{sec:ds-mgmt-entry}
+
+Each management command entry spans 2 to 31 double words.
+The Command Word field holds a common definition for every management command.
+The Payload Count field holds a common definition as well.
+The command identifier in the Command Word field names the management command.
+Section~\ref{ch:management-command-set} defines the payload words of each management command.
+Figure~\ref{fig:ds-mce} defines the management command entry.
+
+\begin{specbytes}{Management Command Entry}\label{fig:ds-mce}
+03:00 & \textbf{Command Word:} the command of the entry.
+\begin{specsubbits}[Description][24bp]
+31:16 & \textbf{Command Specific:} the command specific bits of the command word.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Command Identifier:} the management command of the entry.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Payload Count:} the count of payload double words, up to 29 words.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Payload Words:} the payload double words of the command, in order.
+The Payload Count field gives the count of payload words.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The management queue of a card holds 32 double words in the doorbell memory of the card.
+The driver writes each entry at the first double word of the submission area.
+The driver then advances the submission tail by the double words of the entry.
+The tail wraps at the end of the 32 double words of the queue.
+The driver writes an entry once both queues hold equal head and tail values.
+The management queue thus holds a single command at a time.
+
+\subsection{PE Queue Command Common Entry}\label{sec:ds-pe-entry}
+
+Each PE queue record spans 8 bytes.
+A PE queue entry holds a record header followed by the payload records of the entry.
+The Request Identifier field holds a common definition for every entry of a PE queue.
+The Opcode field holds a common definition as well.
+Figure~\ref{fig:ds-prh} defines the record header.
+
+\begin{specbits}{PE Queue Record Header}\label{fig:ds-prh}
+63:56 & \textbf{Opcode:} the operation of the entry.
+\begin{specsubvalues}
+0 & \textbf{Write Request:} the node writes a stage task frame to the cluster.
+The reply carries a single signed status of 8 bytes.
+\tabularnewline\cline{1-2}
+1 & \textbf{Command Request:} the node sends a stage task frame and receives a reply frame.
+The reply carries up to 2,032 bytes.
+\tabularnewline\cline{1-2}
+2 to 127 & Reserved
+\tabularnewline\cline{1-2}
+128 & \textbf{Element Transfer:} the core asks the node for a transfer of bytes.
+The payload carries the source address, the destination address, and the length.
+\tabularnewline\cline{1-2}
+129 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+55:48 & \textbf{Payload Count:} the count of payload records after the header.
+\tabularnewline\cline{1-2}
+47:32 & Reserved
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Request Identifier:} the request of the entry.
+The completion entry of the request carries the same identifier.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The submission queue of a cluster holds 127 records in the window of the third Base Address Register.
+Each cluster takes a queue index equal to 8 times the index of the virtual card.
+The index of the first processing element of the cluster adds to that product.
+The payload records of a request carry a stage task frame.
+Each stage task frame opens with a frame header of 16 bytes and spans up to 1,000 bytes.
+Figure~\ref{fig:ds-sfh} defines the frame header.
+
+\begin{specbytes}{Stage Task Frame Header}\label{fig:ds-sfh}
+03:00 & \textbf{Signature:} the bytes 80, 84, 78, and 48 in order.
+\tabularnewline\cline{1-2}
+05:04 & \textbf{Operation:} the operation of the frame.
+\begin{specsubvalues}
+1 & \textbf{Initialize:} the frame starts the task loop of the cluster.
+\tabularnewline\cline{1-2}
+2 & \textbf{Load:} the frame names the text of a task in card memory.
+\tabularnewline\cline{1-2}
+3 & \textbf{Run:} the frame enters a task with the argument words of the frame.
+\tabularnewline\cline{1-2}
+4 & \textbf{Copy:} the frame moves bytes through the copy records of the frame.
+\tabularnewline\cline{1-2}
+5 & \textbf{Run with Copies:} the frame runs the copy records and then enters the task.
+\tabularnewline\cline{1-2}
+6 & \textbf{Run Cached:} the frame enters a task through a frame of the frame cache.
+\tabularnewline\cline{1-2}
+7 & \textbf{Run Batch:} the frame enters a list of cached frames in order.
+\tabularnewline\cline{1-2}
+8 & \textbf{Place:} the frame names the program cache address of each listed task.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+Every other value stays reserved.
+\tabularnewline\cline{1-2}
+07:06 & Reserved
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Task Identifier:} the task of the frame.
+A frame for the whole cluster holds 0 in this field.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Body Length:} the count of body bytes after the header.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Body:} the body of the operation.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Section~\ref{ch:pe-queue-command-set} defines the body of each operation.
+Section~\ref{sec:ds-task-id} defines the task identifier.
+
+\subsection{Channel Command Common Entry}\label{sec:ds-channel-entry}
+
+Each channel command carries a command body of 16 bytes at byte 48 of the submission entry of the node.
+The command body names a list of channel descriptors in node memory.
+The operation code of the submission entry names the direction of the transfer.
+Figure~\ref{fig:ds-cce} defines the command body of the copy commands.
+
+\begin{specbytes}{Channel Command Body}\label{fig:ds-cce}
+07:00 & \textbf{Descriptor Count:} the count of channel descriptors of the command.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Descriptor List Address:} the node address of the first channel descriptor.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The commands for an exported buffer name the buffer in bytes 03:00 of the command body.
+Figure~\ref{fig:ds-cceb} defines that command body.
+
+\begin{specbytes}{Channel Command Body – Exported Buffer}\label{fig:ds-cceb}
+03:00 & \textbf{Buffer Handle:} the file handle of the exported buffer.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Descriptor Count:} the count of channel descriptors of the command.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Descriptor List Address:} the node address of the first channel descriptor.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-cop} lists the operation codes of the channel commands.
+Section~\ref{sec:ds-channel-desc} defines the channel descriptor.
+
+\begin{specvalues}{Channel Operation Codes}[Description][52bp]\label{fig:ds-cop}
+0 & \textbf{Card to Node:} the channel moves bytes from card memory to node memory.
+\tabularnewline\cline{1-2}
+1 & \textbf{Node to Card:} the channel moves bytes from node memory to card memory.
+\tabularnewline\cline{1-2}
+2 & \textbf{Card Copy:} the channel moves bytes within card memory.
+\tabularnewline\cline{1-2}
+3 & \textbf{Exported Buffer, First Direction:} the channel joins card memory with an exported buffer.
+The bytes take the direction of the Card to Node code.
+\tabularnewline\cline{1-2}
+4 & \textbf{Exported Buffer, Second Direction:} the channel joins card memory with an exported buffer.
+The bytes take the direction of the Node to Card code.
+\tabularnewline\cline{1-2}
+5 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Completion Entry}\label{sec:ds-completion}
+
+This section describes the data structures that describe the completion of a command.
+A completion entry names the completed command and the status of that command.
+The card posts each completion entry of the management queue into the doorbell memory.
+The core of a cluster posts each completion entry of a PE queue into node memory.
+A core reads the completion of each command of the ring through the head of the ring.
+The command ring itself holds zero completion entries.
+
+Section~\ref{sec:ds-mgmt-cqe} defines the completion entry of the management queue.
+The completion entry of a PE queue follows in Section~\ref{sec:ds-pe-cqe}.
+Section~\ref{sec:ds-status} defines the values of the Status field.
+The head and tail words follow in Section~\ref{sec:ds-head-tail}.
+
+\subsection{Management Command Common Completion Entry}\label{sec:ds-mgmt-cqe}
+
+Each completion entry of the management queue spans 2 to 31 double words.
+Figure~\ref{fig:ds-mcl} describes the layout of the first 16 bytes of the completion entry.
+The contents of the response words follow the command of the entry.
+If a command returns zero response words, then the entry spans 2 double words.
+Figure~\ref{fig:ds-mc0} defines the first double word.
+The second double word follows Figure~\ref{fig:ds-mc1}.
+
+\def\rngddsdrawmcl{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 55.10);
+  \fill[specyellow] (15.86, 10.66) rectangle (51.14, 20.96);
+  \fill[specyellow] (15.86, 21.68) rectangle (51.14, 31.98);
+  \fill[specyellow] (15.86, 32.70) rectangle (51.14, 43.00);
+  \fill[specyellow] (15.86, 43.72) rectangle (51.14, 54.02);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (452.47, 10.30);
+  \draw[line width=0.72bp] (15.50, 21.32) -- (452.47, 21.32);
+  \draw[line width=0.72bp] (15.50, 32.34) -- (452.47, 32.34);
+  \draw[line width=0.72bp] (15.50, 43.36) -- (452.47, 43.36);
+  \draw[line width=0.72bp] (15.50, 54.38) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 54.38);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 54.38);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (137.92, -0.36) -- (137.92, 10.30);
+  \draw[line width=0.72bp] (209.91, -0.36) -- (209.91, 10.30);
+  \draw[line width=0.72bp] (226.83, -0.36) -- (226.83, 21.32);
+  \draw[line width=0.72bp] (313.25, -0.36) -- (313.25, 10.30);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (94.71, 8.40) {31};
+    \node at (179.92, 8.40) {23};
+    \node at (270.04, 8.40) {15};
+    \node at (364.80, 8.40) {7};
+    \node at (400.84, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+  \end{scope}
+  \node at (139.17, 19.42) {Status};
+  \node at (339.65, 19.42) {Command Identifier};
+  \node at (251.99, 30.44) {Payload Count};
+  \node at (251.99, 41.46) {Response Word 0};
+  \node at (251.99, 52.48) {Response Word 1};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Management Completion Entry Layout\label{fig:ds-mcl}}
+\rngddsdrawmcl%
+\end{specdrawing}
+
+\begin{specbits}{Management Completion Entry: Double Word 0}\label{fig:ds-mc0}
+31:16 & \textbf{Status:} the status of the command, as a signed number of 16 bits.
+Section~\ref{sec:ds-status} defines the Status field.
+\tabularnewline\cline{1-2}
+15:00 & \textbf{Command Identifier:} the identifier of the completed command.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\begin{specbits}{Management Completion Entry: Double Word 1}\label{fig:ds-mc1}
+31:00 & \textbf{Payload Count:} the count of response words, up to 29 words.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The driver reads the response words of the entry.
+The driver then advances the completion head by 2 plus the Payload Count.
+The head wraps at the end of the 32 double words of the queue.
+The driver matches the Command Identifier of the entry with the submitted command identifier.
+If the two identifiers differ, then the driver holds the management queue of the card faulted.
+A Payload Count of 30 or greater faults the queue as well.
+The queue stays faulted until a reset of the card.
+
+\subsection{PE Queue Common Completion Entry}\label{sec:ds-pe-cqe}
+
+Each completion entry of a PE queue holds a record header followed by the payload records of the reply.
+The record header follows Figure~\ref{fig:ds-prh}.
+The Request Identifier field names the request of the reply.
+Figure~\ref{fig:ds-pcp} defines the payload of each opcode.
+
+\begin{specvalues}{PE Queue Completion Payloads}[Payload][52bp]\label{fig:ds-pcp}
+0 & \textbf{Write Reply:} a single signed status of 8 bytes.
+Section~\ref{sec:ds-status} defines the status.
+\tabularnewline\cline{1-2}
+1 & \textbf{Command Reply:} the reply frame of the stage task, up to 2,032 bytes.
+\tabularnewline\cline{1-2}
+128 & \textbf{Element Transfer:} the source address, the destination address, and the length.
+Each value spans 8 bytes.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The node answers each Element Transfer entry with a signed status under the request identifier of the entry.
+Each reply frame opens with a frame header of 16 bytes.
+Figure~\ref{fig:ds-rfh} defines the reply frame header.
+
+\begin{specbytes}{Stage Task Reply Frame Header}\label{fig:ds-rfh}
+03:00 & \textbf{Signature:} the bytes 80, 84, 78, and 48 in order.
+\tabularnewline\cline{1-2}
+05:04 & \textbf{Operation:} the operation of the request frame.
+\tabularnewline\cline{1-2}
+07:06 & Reserved
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Task Identifier:} the task of the request frame.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Status:} the status of the frame, as a signed number of 32 bits.
+Section~\ref{sec:ds-status} defines the Status field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The driver matches the Signature, the Operation, and the Task Identifier of each reply with the request frame.
+A reply with a different identity completes the request with the Input and Output Error status.
+
+\subsection{Status Field Definition}\label{sec:ds-status}
+
+The Status field defines the status for the command named in the completion entry, defined in Figure~\ref{fig:ds-sv}.
+A value of 0 for the Status field names a successful command completion, with zero error conditions.
+Every other value of the Status field holds 0 minus the error code for the completion.
+If two or more conditions hold for a command, then the completing party reports a single error code.
+
+\begin{specvalues}{Error Code Values}[Description][52bp]\label{fig:ds-sv}
+0 & \textbf{Successful Completion:} the command completed.
+\tabularnewline\cline{1-2}
+5 & \textbf{Input and Output Error:} the completion of the command reached the node outside the defined layout.
+\tabularnewline\cline{1-2}
+14 & \textbf{Bad Address:} a copy of node memory for the command faulted.
+\tabularnewline\cline{1-2}
+16 & \textbf{Device Busy:} the target of the command serves another owner.
+A start of a group reports this error for a group that another owner started.
+\tabularnewline\cline{1-2}
+22 & \textbf{Argument Outside Encoding:} a field of the command holds a value outside the defined encoding.
+\tabularnewline\cline{1-2}
+90 & \textbf{Message Too Long:} the reply of the command exceeds the capacity of the request.
+\tabularnewline\cline{1-2}
+110 & \textbf{Timed Out:} the completion of the command missed the time limit of the request.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:ds-sv} follows the error codes of the Linux Kernel Documentation.
+The core of the cluster receives a task status at the end of each stage task.
+The reply frame of the request carries that task status in the Status field.
+Figure~\ref{fig:ds-tsv} defines the task status values.
+
+\begin{specvalues}{Task Status Values}[Description][52bp]\label{fig:ds-tsv}
+0 & \textbf{Successful Completion:} every batch of the task completed.
+\tabularnewline\cline{1-2}
+1 & \textbf{Guard Miss:} an integer of the call stands outside the range of a guard of the stage.
+The Runtime takes the call back from the stage.
+\tabularnewline\cline{1-2}
+2 & Reserved
+\tabularnewline\cline{1-2}
+3 & \textbf{Task Error:} a part of the task reached the error exit of the task.
+\tabularnewline\cline{1-2}
+4 to 36 & Reserved
+\tabularnewline\cline{1-2}
+37 & \textbf{Ring Stall:} the head of the command ring held a fixed place through the whole poll budget.
+\tabularnewline\cline{1-2}
+38 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Head and Tail Words}\label{sec:ds-head-tail}
+
+The head and tail words mark the posted entries of a queue or a ring.
+The head and tail words of each queue of this specification follow these rules:
+\begin{itemize}
+\item {The producer of the entries writes the tail word.}
+\item {The consumer of the entries writes the head word.}
+\item {The entries from the head to the tail hold the posted entries.}
+\item {A head equal to the tail marks a queue with zero posted entries.}
+\end{itemize}
+
+Figure~\ref{fig:ds-htw} lists the head and tail words of each queue and each ring.
+
+\begin{spectable}{Head and Tail Words}{|L{110bp}|D{325.68bp}|}{\spechd{Queue} & \spechd{Writers and Entries}}\label{fig:ds-htw}
+Command Ring & The core writes the tail.
+The Tensor Unit Controller writes the head.
+The ring holds 64 command cells.
+\tabularnewline\cline{1-2}
+Event Ring & The Tensor Unit Controller writes the tail, and the core writes the head.
+The ring holds 16 events.
+\tabularnewline\cline{1-2}
+Management Submission Queue & The driver writes the tail, and the management processor writes the head.
+The queue holds 32 double words.
+\tabularnewline\cline{1-2}
+Management Completion Queue & The management processor writes the tail, and the driver writes the head.
+The queue holds 32 double words.
+\tabularnewline\cline{1-2}
+PE Submission Queue & The driver writes the tail, and the core of the cluster writes the head.
+The queue holds 127 records.
+\tabularnewline\cline{1-2}
+PE Completion Queue & The core of the cluster writes the tail, and the driver writes the head.
+The queue holds 255 records.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The PE completion queue of a cluster occupies 4,096 bytes of node memory.
+Figure~\ref{fig:ds-pcq} defines the PE completion queue.
+
+\begin{specbytes}{PE Completion Queue Format}[52bp]\label{fig:ds-pcq}
+03:00 & \textbf{Tail Word:} the slot after the last posted record.
+The core of the cluster writes this word.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Head Word:} the slot of the first posted record.
+The driver writes this word.
+\tabularnewline\cline{1-2}
+2047:08 & \textbf{Record Slots:} the 255 record slots of the queue, 8 bytes each.
+\tabularnewline\cline{1-2}
+4095:2048 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-hte} shows an example of the moves of the head and the tail of a command ring.
+In this example, the core submits batches, and the Tensor Unit Controller completes commands.
+
+\begin{spectable}{Head and Tail Example}{|C{24bp}|D{290bp}|D{110.88bp}|}{\spechd{T} & \spechd{Condition} & \spechd{Ring Indices}}\label{fig:ds-hte}
+0 & The driver starts the group with zero commands in the ring. & Cell 0 for the head, cell 0 for the tail.
+\tabularnewline\cline{1-3}
+1 & The core publishes a batch of 3 commands at cells 0 to 2. & Cell 0 for the head, cell 3 for the tail.
+\tabularnewline\cline{1-3}
+2 & The Tensor Unit Controller completes 2 commands. & Cell 2 for the head, cell 3 for the tail.
+\tabularnewline\cline{1-3}
+3 & The Tensor Unit Controller completes the Wait command of the batch. & Cell 3 for the head, cell 3 for the tail.
+\tabularnewline\cline{1-3}
+4 & The core publishes a batch of 31 commands at cells 3 to 33. & Cell 3 for the head, cell 34 for the tail.
+\tabularnewline\cline{1-3}
+5 & The Tensor Unit Controller completes the batch. & Cell 34 for the head, cell 34 for the tail.
+\tabularnewline\cline{1-3}
+6 & The core publishes 31 commands at cells 34 to 63 and at cell 0. & Cell 34 for the head, cell 1 for the tail.
+\tabularnewline\cline{1-3}
+7 & The Tensor Unit Controller completes the batch. & Cell 1 for the head, cell 1 for the tail.
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T = Time sequence.}
+\end{spectable}
+
+At time 0, the driver starts the group of the cluster with zero commands in the ring.
+
+The core writes three commands at time 1 and stores 3 as the tail index.
+The third command of the batch forms the Wait command of the batch.
+
+Time 2 finds the head beyond two completed commands.
+
+By time 3, the head reaches the tail, and the core ends the wait for the batch.
+
+Times 4 and 5 run a batch of 31 commands from cell 3 up to the end of cell 33.
+
+The batch of time 6 wraps from the last cell to the first cell, and the core stores 1 as the tail index.
+The head wraps likewise at time 7 and reaches the tail.
+
+\section{Descriptor and Image Layouts}\label{sec:ds-layouts}
+
+This section describes the data structures that describe the layout of data for the units and the channels.
+A descriptor pointer names a direct memory access descriptor.
+A direct memory access descriptor describes a tensor transfer of a direct memory access engine.
+An index list holds the byte offsets of an offset transfer.
+A channel descriptor describes a region of a channel transfer.
+The images of a unit hold the register values for a Start command.
+
+\subsection{Descriptor Pointer}\label{sec:ds-pointer}
+
+A descriptor pointer points to a direct memory access descriptor.
+Descriptor pointers fill the operand cells of each Direct Memory Access command.
+To enable efficient fused transfers, each pointer holds a fixed size of 8 bytes.
+Figure~\ref{fig:ds-dpl} shows the layout of a descriptor pointer.
+
+\def\rngddsdrawpointer{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 23.40);
+  \fill[specshade] (175.00, 11.70) rectangle (230.00, 22.80);
+  \draw[line width=0.48bp] (30.00, 0.60) rectangle (438.00, 22.80);
+  \draw[line width=0.48bp] (30.00, 11.70) -- (438.00, 11.70);
+  \foreach \x in {130.00, 175.00, 230.00, 290.00} \draw[line width=0.48bp] (\x, 0.60) -- (\x, 22.80);
+  \node[anchor=base west] at (32.50, 9.00) {63};
+  \node[anchor=base east] at (127.50, 9.00) {48};
+  \node[anchor=base] at (152.50, 9.00) {47};
+  \node[anchor=base west] at (177.50, 9.00) {46};
+  \node[anchor=base east] at (227.50, 9.00) {45};
+  \node[anchor=base west] at (232.50, 9.00) {44};
+  \node[anchor=base east] at (287.50, 9.00) {40};
+  \node[anchor=base west] at (292.50, 9.00) {39};
+  \node[anchor=base east] at (435.50, 9.00) {0};
+  \node[anchor=base] at (80.00, 20.10) {Record Identifier};
+  \node[anchor=base] at (152.50, 20.10) {Extra};
+  \node[anchor=base] at (202.50, 20.10) {Reserved};
+  \node[anchor=base] at (260.00, 20.10) {Tag};
+  \node[anchor=base] at (364.00, 20.10) {Descriptor Address};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Descriptor Pointer Layout\label{fig:ds-dpl}}
+\rngddsdrawpointer%
+\end{specdrawing}
+
+The definition of a descriptor pointer follows in Figure~\ref{fig:ds-dpe}.
+
+\begin{specbits}{Descriptor Pointer}\label{fig:ds-dpe}
+63:48 & \textbf{Record Identifier:} the identifier of the extra record of the transfer.
+A pointer with `0' in the Extra Record field holds 0 in this field.
+\tabularnewline\cline{1-2}
+47 & \textbf{Extra Record:} if this field holds `1', then the engine writes an extra record of the transfer.
+The schedules of this Machine hold `0' in this field.
+\tabularnewline\cline{1-2}
+46:45 & Reserved
+\tabularnewline\cline{1-2}
+44:40 & \textbf{Tag:} the tag of the transfer, of the 32 tags of the engine.
+A Wait command with the Transfer Tag selector names the transfer by this tag.
+\tabularnewline\cline{1-2}
+39:00 & \textbf{Descriptor Address:} the address of the descriptor.
+The address aligns to 256 bytes.
+A global address names a descriptor in the local memory of another processing element.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Operand slot P of a Direct Memory Access command runs on the engine at ordinal P of the group.
+An operand cell with `1' in bits 31:00 and `0' in bits 63:32 marks an idle slot.
+The engine of an idle slot moves zero bytes.
+Each tag tracks a single transfer in flight.
+A schedule thus gives each transfer in flight a tag of the transfer alone.
+A Wait command for that tag follows the transfer.
+A tag in two or more slots of a command names the transfers of all those slots.
+A single Wait command for that tag then covers every such slot.
+
+\subsection{Direct Memory Access Descriptor}\label{sec:ds-descriptor}
+
+A direct memory access descriptor describes a tensor transfer of a direct memory access engine.
+The engine reads the descriptor of each descriptor pointer.
+Each descriptor spans 256 bytes at a boundary of 256 bytes.
+The descriptor names a source, a destination, and the shape of the transfer on both sides.
+A shape holds eight limits with eight byte strides, with the first axis first.
+The source shape and the destination shape name the same count of bytes.
+Figure~\ref{fig:ds-dmad} defines the direct memory access descriptor.
+
+\begin{specbytes}{Direct Memory Access Descriptor}[52bp]\label{fig:ds-dmad}
+07:00 & \textbf{Mode:} the addressing mode of the transfer.
+\begin{specsubvalues}
+0 & \textbf{Direct:} the shape alone places every fragment.
+\tabularnewline\cline{1-2}
+1 & \textbf{Source Offset:} the index entries offset each fragment of the source.
+\tabularnewline\cline{1-2}
+2 & \textbf{Destination Offset:} the index entries offset each fragment of the destination.
+\tabularnewline\cline{1-2}
+3 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+Bytes 07:01 of this field hold the value zero.
+\tabularnewline\cline{1-2}
+09:08 & \textbf{Index Selector:} the axis and the form of the index entries.
+\begin{specsubbits}[Description][24bp]
+15:09 & Reserved
+\tabularnewline\cline{1-2}
+08 & \textbf{List Mode:} a value of `1' selects the list form of the index entries.
+A value of `0' selects the inline form.
+\tabularnewline\cline{1-2}
+07:03 & Reserved
+\tabularnewline\cline{1-2}
+02:00 & \textbf{Selected Axis:} the axis that the index entries offset.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+11:10 & Reserved
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Access Count:} the count of index accesses of the transfer.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Source Address:} the address of the first byte of the source.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Destination Address:} the address of the first byte of the destination.
+\tabularnewline\cline{1-2}
+47:32 & \textbf{Source Limits:} eight limits of 2 bytes each.
+Each limit holds 1 or greater.
+\tabularnewline\cline{1-2}
+79:48 & \textbf{Source Strides:} eight byte strides of 4 bytes each.
+\tabularnewline\cline{1-2}
+95:80 & \textbf{Destination Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+127:96 & \textbf{Destination Strides:} eight byte strides of 4 bytes each.
+\tabularnewline\cline{1-2}
+255:128 & \textbf{Index Entries:} 32 entries of 4 bytes each.
+In the inline form, each entry holds a signed byte offset.
+In the list form, each entry locates an index list.
+A Direct descriptor holds 0 in this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The following rules govern the shape of a transfer:
+\begin{itemize}
+\item {The stride of axis 0 gives the width of a fragment in bytes.}
+\item {The limit of axis 0 holds the value 1.}
+\item {A fragment spans up to 8,192 bytes.}
+\item {An axis with a stride of 0 repeats the same address, and a broadcast thus takes zero copies.}
+\item {Each stride counts bytes upward from the address of the side.}
+\item {The bytes of a transfer equal the fragment width times the product of the higher limits.}
+\end{itemize}
+
+In an offset mode, element N of the selected axis lands at a sum of three parts.
+Those parts hold the address of the side, N times the stride of the axis, and the offset of the element.
+For a List Mode of `0', the Access Count holds 1, and index entry N holds the offset of element N of the axis.
+For a List Mode of `1', index entry K locates index list K of the axis.
+That list holds the offsets of the 64 elements from the element at 64 times K upward.
+The list form takes a selected limit of up to 2,048 elements.
+The Access Count of the list form holds the count of index lists times the product of the higher limits.
+That count stays below 16,777,216 accesses.
+
+\subsection{Index List}\label{sec:ds-index-list}
+
+An index list, defined in Figure~\ref{fig:ds-ilf}, holds 64 signed byte offsets.
+Each index entry of a descriptor in the list form locates an index list.
+The list sits in the local memory of the processing element of the transfer.
+A list for a partial run of elements holds 0 in each offset beyond the run.
+
+\begin{specbytes}{Index List Format}[52bp]\label{fig:ds-ilf}
+03:00 & \textbf{Offset 0:} the byte offset of the first element of the list.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Offset 1:} the byte offset of the second element of the list.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+255:252 & \textbf{Offset 63:} the byte offset of the last element of the list.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A gather of rows takes a Source Offset descriptor.
+A scatter of rows takes a Destination Offset descriptor.
+A selected axis with a stride of 0 lets the 32 index entries place up to 32 rows through a single descriptor.
+The rows of a single transfer with the same destination complete in any order.
+
+\subsection{Channel Descriptor}\label{sec:ds-channel-desc}
+
+A channel descriptor, defined in Figure~\ref{fig:ds-chd}, describes a single region of a channel transfer.
+Each channel descriptor spans 24 bytes.
+The command body of a channel command names a list of channel descriptors.
+
+\begin{specbytes}{Channel Descriptor}\label{fig:ds-chd}
+07:00 & \textbf{Source Address:} the address of the first source byte of the region.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Destination Address:} the address of the first destination byte of the region.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Length:} the count of bytes of the region.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+For a transfer from node memory to the card, the source address names node memory.
+The destination address of that transfer names card memory.
+Each address of card memory names a byte of the usable card memory.
+The usable card memory spans the card memory beyond the first 536,870,912 bytes.
+The firmware of the card reserves those first bytes.
+The driver divides each region into descriptors of the channel engine.
+Each such descriptor spans up to 16,777,215 bytes.
+
+\subsection{Main Image}\label{sec:ds-main-image}
+
+An image holds the register values that a unit reads at a Start command.
+A Main image holds 1,320 bytes.
+The first 352 bytes of a Main image hold the fetch part, the dot product part, and the commit part.
+The bytes from 352 to 1,319 hold the vector part.
+The Load Registers command copies a Main image from local memory into the registers of a context.
+Each Main context starts at the register address 16,715,776 plus 2,048 times the context number.
+Figure~\ref{fig:ds-mi} defines the fetch part, the dot product part, and the commit part.
+
+\begin{specbytes}{Main Image – Fetch, Dot Product, and Commit Parts}[52bp]\label{fig:ds-mi}
+07:00 & \textbf{Fetch Mode:} the fetch mode of the stream.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Last Axis Information:} the padding and the conversion of the last axis.
+\begin{specsubbits}[Description][24bp]
+63:56 & \textbf{Zero Point Axes:} the axes with a zero point.
+\tabularnewline\cline{1-2}
+55 & Reserved
+\tabularnewline\cline{1-2}
+54 & \textbf{Left Pad Mode:} the mode of the padding on the left of the last axis.
+\tabularnewline\cline{1-2}
+53:52 & Reserved
+\tabularnewline\cline{1-2}
+51:48 & \textbf{Conversion:} the conversion of the fetched elements.
+Figure~\ref{fig:ds-cv} lists the conversions.
+\tabularnewline\cline{1-2}
+47 & Reserved
+\tabularnewline\cline{1-2}
+46:40 & \textbf{Left Pad Size:} the count of padded elements on the left of the last axis.
+\tabularnewline\cline{1-2}
+39:36 & \textbf{Rightmost Count Axis:} the axis of the Rightmost Count field.
+\tabularnewline\cline{1-2}
+35 & \textbf{Pad Order:} the order of the padding.
+\tabularnewline\cline{1-2}
+34:32 & \textbf{Last Axis:} the last axis of the stream.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Pad Value:} the value of each padded element.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Rightmost Count:} the count of fetched elements at the right end of the last axis.
+\tabularnewline\cline{1-2}
+27:24 & \textbf{Fetch Base:} the address of the fetch in slice memory.
+\tabularnewline\cline{1-2}
+28 & \textbf{Fetch Width:} the bytes of each fetch, as 8 bytes, 16 bytes, or 32 bytes.
+\tabularnewline\cline{1-2}
+31:29 & Reserved
+\tabularnewline\cline{1-2}
+47:32 & \textbf{Fetch Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+79:48 & \textbf{Fetch Strides:} eight signed byte strides of 4 bytes each.
+\tabularnewline\cline{1-2}
+83:80 & \textbf{Flit Count:} the count of flits of the stream.
+\tabularnewline\cline{1-2}
+85:84 & \textbf{Words per Packet:} the count of 8-byte source words of each packet.
+\tabularnewline\cline{1-2}
+87:86 & Reserved
+\tabularnewline\cline{1-2}
+95:88 & \textbf{Network Geometry:} the slices that join the stream.
+\tabularnewline\cline{1-2}
+127:96 & Reserved
+\tabularnewline\cline{1-2}
+128 & \textbf{Main Route:} the unit of the stream.
+\begin{specsubvalues}
+9 & \textbf{Dot Product Route:} the dot product engines take the stream.
+\tabularnewline\cline{1-2}
+10 & \textbf{Vector Route:} the vector units take the stream.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+129 & \textbf{Channel Route:} the route of the channels of the stream.
+\tabularnewline\cline{1-2}
+135:130 & Reserved
+\tabularnewline\cline{1-2}
+247:136 & \textbf{Dot Product Part:} the fields of the dot product engine.
+Figure~\ref{fig:ds-dpp} defines the dot product part.
+\tabularnewline\cline{1-2}
+249:248 & Reserved
+\tabularnewline\cline{1-2}
+250 & \textbf{Tensor Field:} a value of 1 or greater opens the tensor unit to the unit mask.
+\tabularnewline\cline{1-2}
+255:251 & Reserved
+\tabularnewline\cline{1-2}
+256 & \textbf{Commit Conversion:} the conversion of the committed elements.
+\tabularnewline\cline{1-2}
+263:257 & Reserved
+\tabularnewline\cline{1-2}
+267:264 & \textbf{Commit Base:} the address of the commit in slice memory.
+\tabularnewline\cline{1-2}
+268 & \textbf{Commit Input Width:} the bytes of each element at the input of the commit.
+\tabularnewline\cline{1-2}
+269 & \textbf{Commit Output Width:} the bytes of each element that the commit writes.
+\tabularnewline\cline{1-2}
+271:270 & Reserved
+\tabularnewline\cline{1-2}
+287:272 & \textbf{Commit Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+319:288 & \textbf{Commit Strides:} eight signed byte strides of 4 bytes each.
+\tabularnewline\cline{1-2}
+351:320 & \textbf{Commit Mask:} the mask of the committed bytes of each packet.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each limits field of the fetch and of the commit opens the matching part of the unit mask.
+A part of the unit mask opens once every limit of the field holds 1 or greater.
+The Network Geometry field takes three forms.
+The first form sends the stream of each slice to the dot product engine of that slice.
+The second form gathers the streams of a group of 2 to the power N consecutive slices.
+Every slice of that group then receives the gathered stream.
+The third form gathers four slices at a distance of 16 slices.
+Figure~\ref{fig:ds-cv} lists the values of the Conversion field.
+
+\begin{specvalues}{Fetch Conversion Values}[Description][52bp]\label{fig:ds-cv}
+0 & \textbf{Plain Fetch:} the fetch keeps every element as stored.
+\tabularnewline\cline{1-2}
+1 & \textbf{Integer 4 to Integer 5:} each 4-bit integer widens to 5 bits.
+\tabularnewline\cline{1-2}
+2 & \textbf{Integer 4 to Integer 32:} each 4-bit integer widens to 32 bits.
+\tabularnewline\cline{1-2}
+3 & \textbf{Integer 8 to Integer 9:} each 8-bit integer widens to 9 bits.
+\tabularnewline\cline{1-2}
+4 & \textbf{Integer 8 to Integer 32:} each 8-bit integer widens to 32 bits with the sign bit.
+\tabularnewline\cline{1-2}
+5 & \textbf{Integer 16 to Integer 32:} each 16-bit integer widens to 32 bits with the sign bit.
+\tabularnewline\cline{1-2}
+6 & \textbf{Narrow Float to Float 32:} each 8-bit float with 4 exponent bits widens to 32 bits.
+\tabularnewline\cline{1-2}
+7 & \textbf{Wide Float to Float 32:} each 8-bit float with 5 exponent bits widens to 32 bits.
+\tabularnewline\cline{1-2}
+8 & \textbf{Brain Float to Float 32:} each 16-bit brain float widens to 32 bits.
+\tabularnewline\cline{1-2}
+9 & \textbf{Half Float to Float 32:} each 16-bit half float widens to 32 bits.
+\tabularnewline\cline{1-2}
+10 & \textbf{Float 32 to Brain Float:} each 32-bit float narrows to a 16-bit brain float.
+\tabularnewline\cline{1-2}
+11 & \textbf{Integer 4 to Integer 9:} each 4-bit integer widens to 9 bits.
+\tabularnewline\cline{1-2}
+12 & \textbf{Integer 16 to Integer 9:} each 16-bit integer narrows to 9 bits.
+\tabularnewline\cline{1-2}
+13 & \textbf{Narrow Float to Brain Float:} each 8-bit float with 4 exponent bits widens to a brain float.
+\tabularnewline\cline{1-2}
+14 & \textbf{Wide Float to Brain Float:} each 8-bit float with 5 exponent bits widens to a brain float.
+\tabularnewline\cline{1-2}
+15 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The dot product part holds the fields of the dot product engine in bytes 247:136 of a Main image.
+Figure~\ref{fig:ds-dpp} defines the dot product part.
+
+\begin{specbytes}{Main Image – Dot Product Part}[52bp]\label{fig:ds-dpp}
+139:136 & \textbf{Register Indexer Base:} the first index of the register indexer.
+\tabularnewline\cline{1-2}
+143:140 & \textbf{Accumulator Indexer Base:} the first index of the accumulator indexer.
+\tabularnewline\cline{1-2}
+144 & \textbf{Flits per Input:} the count of flits of each input row.
+\tabularnewline\cline{1-2}
+145 & \textbf{Feed Input Transpose:} the transpose of the input feed.
+\tabularnewline\cline{1-2}
+146 & \textbf{Initial Shift Axis:} the axis of the first shift of the feed.
+\tabularnewline\cline{1-2}
+147 & \textbf{Shift Stride:} the stride of each shift of the feed.
+\tabularnewline\cline{1-2}
+148 & \textbf{Advance Axis:} the axis that advances the feed.
+\tabularnewline\cline{1-2}
+149 & \textbf{Shift Axis:} the axis that shifts the feed.
+\tabularnewline\cline{1-2}
+150 & \textbf{Channel Configuration:} the channels of the feed.
+\tabularnewline\cline{1-2}
+151 & \textbf{Feed Encoding:} the element encoding of the feed.
+\tabularnewline\cline{1-2}
+159:152 & Reserved
+\tabularnewline\cline{1-2}
+175:160 & \textbf{Loop Limits:} eight limits of 2 bytes each for the loops of the engine.
+\tabularnewline\cline{1-2}
+207:176 & \textbf{Register Indexer Strides:} eight strides of 4 bytes each, in register indices.
+\tabularnewline\cline{1-2}
+223:208 & \textbf{Accumulator Indexer Strides:} eight strides of 2 bytes each, in accumulator indices.
+\tabularnewline\cline{1-2}
+227:224 & \textbf{Accumulator Information:} the use of the accumulator entries.
+\tabularnewline\cline{1-2}
+234:228 & Reserved
+\tabularnewline\cline{1-2}
+235 & \textbf{Multiply Rows:} the count of rows of the tensor register file in each product.
+\tabularnewline\cline{1-2}
+239:236 & Reserved
+\tabularnewline\cline{1-2}
+240 & \textbf{Register Encoding:} the element encoding of the tensor register file.
+\tabularnewline\cline{1-2}
+241 & \textbf{Read Size:} the logarithm to base 2 of the read size of the register file.
+\tabularnewline\cline{1-2}
+242 & \textbf{Read Mode:} the read mode of the register file.
+\tabularnewline\cline{1-2}
+243 & \textbf{Read Cache Mode:} the cache mode of the register file reads.
+\tabularnewline\cline{1-2}
+247:244 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The strides of the indexers count register indices and accumulator indices.
+The strides of the fetch and of the commit count bytes of slice memory.
+The vector part holds the fields of the vector unit in bytes 1319:352 of a Main image.
+Figure~\ref{fig:ds-vp} defines the vector part.
+
+\begin{specbytes}{Main Image – Vector Part}[52bp]\label{fig:ds-vp}
+354:352 & \textbf{Source Selectors:} four selectors of 4 bits each.
+Figure~\ref{fig:ds-vsv} lists the selector values.
+The selectors feed the input and output path and the group accumulator.
+The reduction path and the arithmetic path take the other two selectors.
+\tabularnewline\cline{1-2}
+355 & \textbf{Lane Generator:} the generator of the active lanes.
+\tabularnewline\cline{1-2}
+356 & \textbf{Route Mask:} the mask of the vector route.
+\tabularnewline\cline{1-2}
+357 & \textbf{Route Group Size:} the size of each route group.
+\tabularnewline\cline{1-2}
+359:358 & \textbf{Index Base:} the first index of the vector route.
+\tabularnewline\cline{1-2}
+375:360 & \textbf{Index Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+391:376 & \textbf{Index Strides:} eight strides of 2 bytes each.
+\tabularnewline\cline{1-2}
+407:392 & \textbf{Lowered Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+423:408 & \textbf{Lowered Strides:} eight strides of 2 bytes each.
+\tabularnewline\cline{1-2}
+431:424 & \textbf{Original Axis:} the axis of the stream before the lowering.
+\tabularnewline\cline{1-2}
+439:432 & \textbf{Element Count:} the count of elements of the original axis.
+\tabularnewline\cline{1-2}
+443:440 & \textbf{Slice Mask:} the mask of the slices that the unit selects.
+\tabularnewline\cline{1-2}
+447:444 & \textbf{Slice Match:} the match value of the selected slices.
+\tabularnewline\cline{1-2}
+449:448 & \textbf{Compaction:} the compaction of the vector route.
+The field holds the mode, the comparison, the identifier, and the mask of the compaction.
+\tabularnewline\cline{1-2}
+451:450 & \textbf{Cast Mode:} the cast of the vector route.
+The field holds the cast mode beside the cast count.
+\tabularnewline\cline{1-2}
+455:452 & Reserved
+\tabularnewline\cline{1-2}
+559:456 & \textbf{Reduction Arithmetic:} the selectors of the reduction units.
+This field also holds the selector of the cluster path.
+The reduction units hold the sum unit and the product unit.
+The upper bound unit and the lower bound unit complete the reduction units.
+\tabularnewline\cline{1-2}
+561:560 & \textbf{Branch Mode:} the mode of the branch unit.
+The field holds the enabling bit, the encoding, and the comparison of the branch unit.
+\tabularnewline\cline{1-2}
+565:562 & Reserved
+\tabularnewline\cline{1-2}
+567:566 & \textbf{Branch Read Limit:} the read limit of the branch unit.
+\tabularnewline\cline{1-2}
+583:568 & \textbf{Scalar Registers:} the scalar registers of the vector unit.
+\tabularnewline\cline{1-2}
+591:584 & \textbf{Scalar Register Store:} the store into the scalar registers.
+\tabularnewline\cline{1-2}
+599:592 & \textbf{Logic Route:} the route of the logic units.
+\tabularnewline\cline{1-2}
+719:600 & \textbf{Logic Units:} five units of 24 bytes each.
+The first three units hold the conjunction, the disjunction, and the exclusive disjunction.
+The fourth unit shifts left, and the fifth unit shifts right.
+\tabularnewline\cline{1-2}
+727:720 & \textbf{Fixed-Point Route:} the route of the fixed-point units.
+\tabularnewline\cline{1-2}
+823:728 & \textbf{Fixed-Point Units:} four units of 24 bytes each.
+The units hold the sum unit, the left shift unit, the product unit, and the right shift unit.
+\tabularnewline\cline{1-2}
+831:824 & \textbf{Floating-Point Route:} the route of the floating-point units.
+Figure~\ref{fig:ds-fpr} defines the route.
+\tabularnewline\cline{1-2}
+863:832 & \textbf{Fused Multiply Add Unit:} the fused multiply add unit.
+\tabularnewline\cline{1-2}
+887:864 & \textbf{Function Unit:} the unit of the elementary functions.
+\tabularnewline\cline{1-2}
+895:888 & \textbf{Exponential Unit:} the unit of the exponential function.
+\tabularnewline\cline{1-2}
+919:896 & \textbf{First Product Unit:} the first floating-point product unit.
+\tabularnewline\cline{1-2}
+943:920 & \textbf{Second Product Unit:} the second floating-point product unit.
+\tabularnewline\cline{1-2}
+951:944 & \textbf{Reduction Mode:} the rows, the depth, and the accumulation of the reduction.
+\tabularnewline\cline{1-2}
+959:952 & \textbf{Reduction Seed:} the seed of the reduction.
+\tabularnewline\cline{1-2}
+975:960 & \textbf{Accumulator Index Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+983:976 & \textbf{Accumulator Index Strides:} the strides of the accumulator indexer.
+\tabularnewline\cline{1-2}
+1007:984 & \textbf{Divider Unit:} the floating-point divider.
+\tabularnewline\cline{1-2}
+1008 & \textbf{Fixed to Float Conversion:} the conversion from fixed point to floating point.
+\tabularnewline\cline{1-2}
+1009 & \textbf{Float to Fixed Conversion:} the conversion from floating point to fixed point.
+\tabularnewline\cline{1-2}
+1010 & \textbf{Split Layer:} the split layer of the vector unit.
+\tabularnewline\cline{1-2}
+1011 & \textbf{Concatenation Layer:} the concatenation layer of the vector unit.
+\tabularnewline\cline{1-2}
+1015:1012 & Reserved
+\tabularnewline\cline{1-2}
+1023:1016 & \textbf{Clip Route:} the route of the clip units.
+\tabularnewline\cline{1-2}
+1095:1024 & \textbf{Clip Units:} three units of 24 bytes each.
+The units hold the sum, the upper clip, and the lower clip.
+\tabularnewline\cline{1-2}
+1103:1096 & \textbf{Register File Modules:} the module of each register file operand.
+\tabularnewline\cline{1-2}
+1111:1104 & \textbf{Register File Operations:} the operation of each register file operand.
+\tabularnewline\cline{1-2}
+1123:1112 & \textbf{Index Bases:} six bases of 2 bytes each.
+\tabularnewline\cline{1-2}
+1127:1124 & Reserved
+\tabularnewline\cline{1-2}
+1319:1128 & \textbf{Indexers:} six indexers of 32 bytes each.
+Readers 0 to 4 take indexers 0 to 4, and the write path takes the last indexer.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each selector of the Source Selectors field names the source of a path of the vector route.
+Figure~\ref{fig:ds-vsv} lists the selector values.
+
+\begin{specvalues}{Vector Source Selector Values}[Description][52bp]\label{fig:ds-vsv}
+0 & \textbf{Idle:} the path takes zero elements.
+\tabularnewline\cline{1-2}
+1 & \textbf{Data Path:} the path takes the fetched stream.
+\tabularnewline\cline{1-2}
+2 & \textbf{Reduce Channel:} the path takes the reduce channel.
+\tabularnewline\cline{1-2}
+3 & \textbf{Distribute Channel:} the path takes the distribute channel.
+\tabularnewline\cline{1-2}
+4 & \textbf{Reduction Unit:} the path takes the output of the reduction unit.
+\tabularnewline\cline{1-2}
+5 & \textbf{Arithmetic Unit:} the path takes the output of the arithmetic unit.
+\tabularnewline\cline{1-2}
+6 to 15 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Floating-Point Route field connects the floating-point units in order.
+Each field of the route names the destination of the output of a unit.
+Figure~\ref{fig:ds-fpr} defines the Floating-Point Route field.
+
+\begin{specbits}{Floating-Point Route}\label{fig:ds-fpr}
+63:24 & Reserved
+\tabularnewline\cline{1-2}
+23:20 & \textbf{Cluster Path Destination:} the destination of the cluster path.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Second Product Destination:} the destination of the second product unit.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{First Product Destination:} the destination of the first product unit.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Exponential Destination:} the destination of the exponential unit.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Function Destination:} the destination of the function unit.
+\tabularnewline\cline{1-2}
+03:00 & \textbf{Fused Multiply Add Destination:} the destination of the fused multiply add unit.
+\begin{specsubvalues}
+0 & \textbf{Idle:} the unit takes zero elements.
+\tabularnewline\cline{1-2}
+1 & \textbf{To Fused Multiply Add:} the fused multiply add unit takes the output.
+\tabularnewline\cline{1-2}
+2 & \textbf{To Function Unit:} the function unit takes the output.
+\tabularnewline\cline{1-2}
+3 & \textbf{To Exponential Unit:} the exponential unit takes the output.
+\tabularnewline\cline{1-2}
+4 & \textbf{To First Product:} the first product unit takes the output.
+\tabularnewline\cline{1-2}
+5 & \textbf{To Second Product:} the second product unit takes the output.
+\tabularnewline\cline{1-2}
+6 & \textbf{To Cluster Path:} the cluster path takes the output.
+\tabularnewline\cline{1-2}
+7 to 15 & Reserved
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Each destination field of the route takes the values of the first destination field.
+
+\subsection{Sub Image}\label{sec:ds-sub-image}
+
+A Sub image holds the fetch of the tensor register file.
+The Sub image spans the 256 registers from the register address 16,711,936 upward.
+A register load Start runs the Sub image.
+The page table of slice memory follows the Sub image in the register space.
+Figure~\ref{fig:ds-si} defines the Sub image.
+
+\begin{specbytes}{Sub Image}[52bp]\label{fig:ds-si}
+03:00 & \textbf{Fetch Base:} the address of the fetch in slice memory.
+\tabularnewline\cline{1-2}
+07:04 & Reserved
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Fetch Size:} the bytes of the fetch.
+\tabularnewline\cline{1-2}
+15:12 & Reserved
+\tabularnewline\cline{1-2}
+31:16 & \textbf{Fetch Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+63:32 & \textbf{Fetch Strides:} eight signed byte strides of 4 bytes each.
+\tabularnewline\cline{1-2}
+67:64 & \textbf{Flit Count:} the count of flits of the fetch.
+\tabularnewline\cline{1-2}
+69:68 & \textbf{Words per Packet:} the count of 8-byte source words of each packet.
+\tabularnewline\cline{1-2}
+71:70 & Reserved
+\tabularnewline\cline{1-2}
+79:72 & \textbf{Network Geometry:} the slices that join the fetch.
+\tabularnewline\cline{1-2}
+111:80 & Reserved
+\tabularnewline\cline{1-2}
+112 & \textbf{Sub Route:} the route of the fetch, 16 for the tensor register file.
+\tabularnewline\cline{1-2}
+119:113 & Reserved
+\tabularnewline\cline{1-2}
+121:120 & \textbf{Write Interleaving:} bits 09:00 hold the count of interleaved flits of each write.
+\tabularnewline\cline{1-2}
+127:122 & Reserved
+\tabularnewline\cline{1-2}
+135:128 & \textbf{Register File Write Geometry:} the geometry of the writes of the register file.
+\begin{specsubbits}[Description][24bp]
+63:52 & \textbf{Active Flits per Group:} the count of active flits of each group.
+\tabularnewline\cline{1-2}
+51:40 & \textbf{Flits per Group:} the count of flits of each group.
+\tabularnewline\cline{1-2}
+39:28 & \textbf{Row Count:} the count of written rows, up to 4,095 rows.
+\tabularnewline\cline{1-2}
+27 & \textbf{Multiply Row Interleaving:} the interleaving of the multiply rows.
+\tabularnewline\cline{1-2}
+26:16 & \textbf{Row Base:} the first written row.
+\tabularnewline\cline{1-2}
+15:06 & \textbf{Leading Flit Count:} the count of flits ahead of the first written flit.
+\tabularnewline\cline{1-2}
+05:02 & \textbf{Multiply Rows:} the count of multiply rows of each write.
+\tabularnewline\cline{1-2}
+01:00 & \textbf{Write Mode:} the mode of the writes.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+145:136 & Reserved
+\tabularnewline\cline{1-2}
+147:146 & \textbf{Vector Register File Rows:} the count of rows of the vector register file.
+\tabularnewline\cline{1-2}
+175:148 & Reserved
+\tabularnewline\cline{1-2}
+191:176 & \textbf{Register File Fetch Limits:} eight limits of 2 bytes each.
+\tabularnewline\cline{1-2}
+255:192 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each limits field of the Sub image opens the matching part of the unit mask.
+A Row Count of 1 or greater opens the part of the unit mask for the rows of the tensor register file.
+A Vector Register File Rows field of 1 or greater opens the part for the vector register file.
+A register load Start runs the Sub fetch together with the rows of the tensor register file.
+
+\subsection{Descriptor Example}\label{sec:ds-descriptor-example}
+
+Figure~\ref{fig:ds-dex} shows an example of a gather of four rows of 256 bytes.
+In the example, the transfer reads rows 2, 0, 6, and 1 of a matrix in card memory.
+The transfer writes the four rows in order into slice memory.
+The descriptor uses the Source Offset mode in the inline form.
+
+\begin{spectable}{Descriptor Example}{|L{110bp}|D{325.68bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:ds-dex}
+Mode & The value 1 names the Source Offset mode.
+\tabularnewline\cline{1-2}
+Index Selector & The value 1 names axis 1 in the inline form.
+\tabularnewline\cline{1-2}
+Access Count & The value 1 names the single access of the inline form.
+\tabularnewline\cline{1-2}
+Source Limits & The limit of axis 1 holds 4, with the value 1 on every other axis.
+\tabularnewline\cline{1-2}
+Source Strides & The stride of axis 0 holds 256, with the value 0 on every other axis.
+\tabularnewline\cline{1-2}
+Destination Limits & The destination limits equal the source limits.
+\tabularnewline\cline{1-2}
+Destination Strides & Axes 0 and 1 take strides of 256, with the value 0 on every other axis.
+\tabularnewline\cline{1-2}
+Index Entries & The first four entries hold 512, 0, 1536, and 256 as byte offsets.
+Every other entry holds zero.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The engine reads row 2 at the source address plus 512 bytes.
+The engine writes that row at the destination address.
+Row 0 follows from the source address to the destination address plus 256 bytes.
+Rows 6 and 1 follow at the offsets 1,536 and 256 of the source.
+The transfer moves 1,024 bytes through a single descriptor and a single tag.
+
+\section{Capability Values}\label{sec:ds-capability}
+
+The capability report and the target description carry the operating parameters of a card.
+Attribute names group and identify those parameters.
+Each attribute holds a single value as text.
+The Placement reads the capability report of each card to choose the Machine of each record.
+The compiler and the Runtime read the target description of each grant.
+Figure~\ref{fig:ds-cap} defines the capability report of the card.
+
+\begin{spectable}{Capability Report of the Card}{|L{150bp}|D{285.68bp}|}{\spechd{Capability} & \spechd{Value}}\label{fig:ds-cap}
+Instruction Set & The 64-bit Arm architecture.
+The core of each processing element runs that architecture.
+\tabularnewline\cline{1-2}
+Ground & Bare: the core runs records with zero operating systems.
+\tabularnewline\cline{1-2}
+Pointer Width & The pointers span 64 bits.
+\tabularnewline\cline{1-2}
+Page Size & Each page spans 4,096 bytes.
+\tabularnewline\cline{1-2}
+Word Size & Each word spans 8 bytes.
+\tabularnewline\cline{1-2}
+Byte Order & The least significant byte comes first.
+\tabularnewline\cline{1-2}
+Memory Ordering & The memory accesses follow relaxed ordering.
+\tabularnewline\cline{1-2}
+Cache Line & Each cache line spans 64 bytes.
+\tabularnewline\cline{1-2}
+First Level Cache & The first level cache spans 65,536 bytes.
+\tabularnewline\cline{1-2}
+Last Level Cache & The last level cache spans 16,777,216 bytes with coherent caches.
+\tabularnewline\cline{1-2}
+Held Registers & The core holds 29 registers across a call.
+\tabularnewline\cline{1-2}
+Floating-Point Registers & The core holds 32 floating-point registers.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The target description joins the attributes of the architecture with the attributes of each granted card.
+Calibration on the card adds the cost of each operation.
+Figure~\ref{fig:ds-tda} defines the attributes of the target description.
+
+\begin{spectable}{Target Description Attributes}{|L{150bp}|D{285.68bp}|}{\spechd{Attribute} & \spechd{Description}}\label{fig:ds-tda}
+Kind & The neural processor kind.
+The card takes that device kind.
+\tabularnewline\cline{1-2}
+Class & The device class of the grant in Polylogy.
+\tabularnewline\cline{1-2}
+Device Bytes & The bytes of card memory that the processing elements address.
+\tabularnewline\cline{1-2}
+Processing Element Count & The count of processing elements of the card.
+\tabularnewline\cline{1-2}
+Cluster Width & The count of processing elements of each cluster.
+\tabularnewline\cline{1-2}
+Counter Rate & The rate of the cycle counter of the cores, in hertz.
+\tabularnewline\cline{1-2}
+Memory & A memory of the card, with the bytes, the level, and the alignment of the memory.
+Level 0 names the memory closest to the units.
+\tabularnewline\cline{1-2}
+Unit & A unit of the card, with the unit kind and the count of units of each processing element.
+The unit kinds hold the matrix kind, the vector kind, the transfer kind, and the scalar kind.
+\tabularnewline\cline{1-2}
+Format & The formats of the operands and of the accumulators of a unit.
+\tabularnewline\cline{1-2}
+Operation & An operation of a unit, with the encoding and the error bound of the operation.
+\tabularnewline\cline{1-2}
+Firmware Cells & The release of the firmware, with the page and the offset of each firmware cell.
+\tabularnewline\cline{1-2}
+Peer Windows & The windows of the peer cards of a group, in ring order.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each attribute value prints numbers in decimal form or in hexadecimal form.
+Figure~\ref{fig:ds-tdv} lists the source of each attribute value after a grant.
+
+\begin{spectable}{Values after a Grant}{|L{110bp}|D{150bp}|D{164.88bp}|}{\spechd{Attribute} & \spechd{Single Card} & \spechd{Group of Cards}}\label{fig:ds-tdv}
+Device Bytes & The card memory beyond the firmware reserve. & The smallest value of the cards of the group.
+\tabularnewline\cline{1-3}
+Processing Element Count & The count of bits of the processing element bitmap of the card. & The smallest count of the cards of the group.
+\tabularnewline\cline{1-3}
+Firmware Cells & The cells that the image loader records on the card. & The cells that every card of the group holds alike.
+\tabularnewline\cline{1-3}
+Peer Windows & The base address register windows of the card. & The windows of the cards in ring order.
+\tabularnewline\cline{1-3}
+Every other attribute & The architecture of the card. & The architecture value of the group.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A group of cards carries a single target description for every card of the group.
+The compiler of each stage reads the target description of the grant before the compilation.
+A compilation with zero granted cards reads the description of the architecture alone.
+
+\section{Identifier Format and Layout}\label{sec:ds-identifiers}
+
+This section gives informative guidance for the identifiers that a card reports.
+Each example names a field together with the bytes of the field.
+The example then gives the value of those bytes in decimal form.
+The configuration space of each card function holds the vendor and the device identifiers.
+The management commands of the card return the serial number and the part number for the card.
+The same commands return the identifier of the card and the release of the firmware.
+Polylogy reads these identifiers to match each card and to name each card in the availability.
+
+Section~\ref{sec:ds-vid} describes the vendor and device identifiers.
+The serial number, the part number, and the card identifier follow in Section~\ref{sec:ds-sn}.
+Section~\ref{sec:ds-address} describes the PCIe address of a card.
+The release of the firmware follows in Section~\ref{sec:ds-release}.
+
+\subsection{Vendor Identifier and Device Identifier}\label{sec:ds-vid}
+
+The Vendor Identifier occupies bytes 01:00 of the configuration space of a card function.
+The Device Identifier occupies bytes 03:02 of the same space.
+The group that publishes the PCIe Base Specification assigns the vendor identifier.
+Each identifier holds a 16-bit number with the least significant byte first.
+
+Example:
+\begin{itemize}
+\item {Vendor Identifier = 7890, the vendor of the card.}
+\item {Device Identifier = 1, the card itself.}
+\end{itemize}
+
+\begin{spectable}{Vendor Identifier and Device Identifier}{|C{60bp}|C{60bp}|D{295.68bp}|}{\spechd{Byte} & \spechd{Value} & \spechd{Field}}\label{fig:ds-vid}
+00 & 210 & The low byte of the vendor identifier.
+\tabularnewline\cline{1-3}
+01 & 30 & The high byte of the vendor identifier.
+\tabularnewline\cline{1-3}
+02 & 1 & The low byte of the device identifier.
+\tabularnewline\cline{1-3}
+03 & 0 & The high byte of the device identifier.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Polylogy matches each card of a node by these two identifiers.
+The driver binds to each card function with these two identifiers.
+
+\subsection{Serial Number, Part Number, and Card Identifier}\label{sec:ds-sn}
+
+The management command with the identifier 116 returns the serial number or the part number for a card.
+The argument 0 selects the serial number, and the argument 1 selects the part number.
+The vendor of the card assigns both numbers.
+Each number holds text, and a zero byte ends the text.
+
+Example:
+\begin{itemize}
+\item {Serial Number = 207, a serial of three digits.}
+\end{itemize}
+
+\begin{spectable}{Serial Number}{|C{60bp}|C{60bp}|D{295.68bp}|}{\spechd{Byte} & \spechd{Value} & \spechd{Field}}\label{fig:ds-sn}
+00 & 50 & The first digit of the text.
+\tabularnewline\cline{1-3}
+01 & 48 & The second digit of the text.
+\tabularnewline\cline{1-3}
+02 & 55 & The third digit of the text.
+\tabularnewline\cline{1-3}
+03 & 0 & The end of the text.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The driver publishes each number as text of the management device of the card.
+The management command with the identifier 112 returns the identifier of the card.
+The first 16 bytes of the response hold that identifier.
+The driver prints the 16 bytes in order as 32 lowercase hexadecimal digits.
+A dash follows the digits of bytes 3, 5, 7, and 9 of the identifier.
+Request for Comments 9562 defines that text form.
+The driver publishes the identifier as text of the management device of the card as well.
+
+\subsection{PCIe Address}\label{sec:ds-address}
+
+The PCIe address of a card function names the domain, the bus, the device, and the function.
+The management device of each card publishes the address as text of 13 bytes.
+The text holds lowercase hexadecimal digits and ends with a line feed.
+
+Example:
+\begin{itemize}
+\item {PCIe Address = 0000:02:00.0, a function on the second bus of the first domain.}
+\end{itemize}
+
+\begin{spectable}{PCIe Address Text}{|L{110bp}|C{60bp}|D{245.68bp}|}{\spechd{Field} & \spechd{Bytes} & \spechd{Characters}}\label{fig:ds-bdf}
+Domain & 03:00 & Four zero digits.
+\tabularnewline\cline{1-3}
+First Separator & 04 & A colon.
+\tabularnewline\cline{1-3}
+Bus & 06:05 & The digits zero and two.
+\tabularnewline\cline{1-3}
+Second Separator & 07 & A colon.
+\tabularnewline\cline{1-3}
+Device & 09:08 & Two zero digits.
+\tabularnewline\cline{1-3}
+Dot & 10 & A dot.
+\tabularnewline\cline{1-3}
+Function & 11 & A zero digit.
+\tabularnewline\cline{1-3}
+Line Feed & 12 & A line feed.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The byte value 48 encodes the digit zero, and the byte value 50 encodes the digit two.
+The byte value 58 encodes a colon, 46 a dot, and 10 a line feed.
+The driver finds the management device of a granted card through this text.
+This Machine holds zero fixed PCIe addresses.
+
+\subsection{Firmware Release}\label{sec:ds-release}
+
+The management command with the identifier 113 returns the release name of the firmware of a card.
+The name holds text, and a zero byte ends the text.
+The Firmware Cells attribute of the target description names the firmware release by this text.
+Each release of the firmware carries the page and the offsets of the firmware cells of that release.
+A core reaches a firmware service through the pointer in the firmware cell of the service.
+The task of each stage leaves the core through the firmware cell of the yield service.
+A stage text thus names each firmware service by the cell of the service.
+The same stage runs on each card of the same firmware release.
+
+The firmware cells form a page of pointers at a fixed address of local memory.
+Each cell holds the address of a service of the firmware.
+The yield cell ends a task and hands the task status to the firmware.
+The peer transfer cell posts an Element Transfer entry to the PE completion queue of the cluster.
+The completion cell takes each event of the event ring of the core.
+Three other cells name the physical card, the virtual card, and the physical processing element.
+The image loader of the firmware writes each cell before the first task of the cluster.
+
+\section{List Data Structures}\label{sec:ds-lists}
+
+This section describes list data structures used in this specification.
+A Processing Element Mask names the processing elements of a command.
+The Block Address List names the memory blocks of a stage task.
+The text of each stage holds a Relocation Group List beside the guard records of the stage.
+Each list holds the entries in ascending order and follows the byte order of Section~\ref{sec:intro-byte-word}.
+
+Section~\ref{sec:ds-pe-mask} defines the Processing Element Mask.
+The Block Address List follows in Section~\ref{sec:ds-block-list}.
+Section~\ref{sec:ds-relocation} defines the Relocation Group List.
+The guard records follow in Section~\ref{sec:ds-guards}.
+
+\subsection{Processing Element Mask}\label{sec:ds-pe-mask}
+
+A Processing Element Mask, defined in Figure~\ref{fig:ds-pem}, names a set of processing elements of a card.
+Each bit of the mask names the processing element of the same number.
+A mask names the group of each start command and each stop command of the management queue.
+
+\begin{specbits}{Processing Element Mask}\label{fig:ds-pem}
+31:08 & Reserved
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Cluster 1 Elements:} the bits of the elements of cluster 1, in order.
+\tabularnewline\cline{1-2}
+03:00 & \textbf{Cluster 0 Elements:} the bits of the elements of cluster 0, in order.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The mask 15 names cluster 0 as a whole.
+The mask 240 names cluster 1 as a whole.
+A fused group takes the four processing elements of a single cluster.
+
+\subsection{Block Address List}\label{sec:ds-block-list}
+
+A Block Address List, defined in Figure~\ref{fig:ds-bal}, holds the argument words of a stage task.
+The task reads that list at entry.
+Each entry of the list holds the address of a memory block of the stage in card memory.
+The Run frame of the stage task carries the list as the argument words of the frame.
+
+\begin{specbytes}{Block Address List Format}[52bp]\label{fig:ds-bal}
+07:00 & \textbf{Constant Block Address:} the address of the constant block of the stage.
+\tabularnewline\cline{1-2}
+15:08 & Reserved
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Stack Block Address 0:} the address of the first stack block, if present.
+\tabularnewline\cline{1-2}
+\dots & \dots
+\tabularnewline\cline{1-2}
+\dots & \textbf{Input and Output Block Addresses:} the input and output blocks, in block order.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+A Run frame carries up to 122 argument words in place.
+A longer list takes the argument area of the local memory of the first processing element.
+For such a list, the first argument word of the frame holds a marker.
+The second argument word holds the count of words.
+Bytes 03:00 of the marker hold the values 82, 71, 86, and 87 in order.
+Bytes 07:04 of the marker hold the values 79, 82, 68, and 83 in order.
+The copy records of the frame then write the words into the argument area before the task enters.
+
+\subsection{Relocation Group List}\label{sec:ds-relocation}
+
+A Relocation Group List, defined in Figure~\ref{fig:ds-rgl}, names the fields of the text for each call.
+Each field holds an address of the call, as the address of a tensor.
+At each call, the core of the first processing element resolves the fields of each group.
+The core adds the base of the group to the addend of each field and writes the sum into the field.
+The list holds a group for each base, and a zero word ends the list.
+
+\begin{specbytes}{Relocation Group Format}[52bp]\label{fig:ds-rgl}
+07:00 & \textbf{Group Header:} the group kind with the invocation word of the group.
+\begin{specsubbits}[Description][24bp]
+63:40 & Reserved
+\tabularnewline\cline{1-2}
+39:08 & \textbf{Invocation Word:} the invocation word of the group.
+This field serves the Word kind together with the Value kind.
+\tabularnewline\cline{1-2}
+07:00 & \textbf{Group Kind:} the base of the group.
+Figure~\ref{fig:ds-gk} lists the group kinds.
+\tabularnewline\cline{1-2}
+\end{specsubbits}
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Field Count:} the count of field entries of the group.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Resolved Base:} the base of the last resolution of the group.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Field Entries:} the field entries of the group, 16 bytes each.
+Each entry holds the offset of the field in the text, then the signed addend of the field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the first resolution, the Resolved Base field holds `1' in the highest bit and in the lowest bit.
+Every other bit of that field holds `0'.
+That value differs from every base, and the first call thus resolves every field.
+A call with the same base as the Resolved Base keeps the fields of the group as written.
+Figure~\ref{fig:ds-gk} lists the group kinds.
+
+\begin{specvalues}{Group Kind Values}[Description][52bp]\label{fig:ds-gk}
+0 & Reserved
+\tabularnewline\cline{1-2}
+1 & \textbf{Linear:} the linear base of the call.
+\tabularnewline\cline{1-2}
+2 & \textbf{Word:} the guest address in the invocation word.
+\tabularnewline\cline{1-2}
+3 & \textbf{Value:} the value in the invocation word.
+\tabularnewline\cline{1-2}
+4 & \textbf{Block:} the address of the data of the text.
+\tabularnewline\cline{1-2}
+5 & \textbf{Global:} the address of the data through the window of the first processing element.
+\tabularnewline\cline{1-2}
+6 & \textbf{Zero:} the value zero.
+\tabularnewline\cline{1-2}
+7 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+An indexed field adds a scaled integer of the call to the base of the field.
+The text holds each indexed field as an indexed field record of seven words.
+Figure~\ref{fig:ds-ifr} defines the indexed field record.
+
+\begin{specbytes}{Indexed Field Record}[52bp]\label{fig:ds-ifr}
+07:00 & \textbf{Field Offset:} the offset of the field in the text.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Field Base:} the group header of the base of the field.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Addend:} the signed addend of the field.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Integer Place:} the group header of the place of the integer.
+The place kind holds 1 for linear memory and 2 for an invocation word.
+\tabularnewline\cline{1-2}
+39:32 & \textbf{Integer Offset:} the offset of the integer from the place.
+\tabularnewline\cline{1-2}
+47:40 & \textbf{Integer Bytes:} the size of the integer in bytes.
+The size holds four bytes or eight bytes.
+\tabularnewline\cline{1-2}
+55:48 & \textbf{Scale:} the signed factor of the integer.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each list of indexed field records ends with 16 zero bytes.
+
+\subsection{Guard Records}\label{sec:ds-guards}
+
+A guard record bounds an integer of a stage.
+The rows of the stage write that integer, and the schedule reads the integer.
+The record of each Gate header holds the guard records of the gate.
+The late field records of the gate follow the guard records.
+Figure~\ref{fig:ds-grf} defines the guard record.
+
+\begin{specbytes}{Guard Record}[52bp]\label{fig:ds-grf}
+07:00 & \textbf{Integer Place:} the group header of the place of the integer.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Integer Offset:} the offset of the integer from the place.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Integer Bytes:} the size of the integer in bytes.
+The size holds four bytes or eight bytes.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Low Bound:} the lowest value of the range of the guard.
+\tabularnewline\cline{1-2}
+39:32 & \textbf{High Bound:} the highest value of the range of the guard.
+\tabularnewline\cline{1-2}
+47:40 & \textbf{Excepted Count:} the count of excepted values.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Excepted Values:} the values within the range that end the task with the Guard Miss status.
+Each excepted value spans 8 bytes.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+An integer within the range of a guard and outside the excepted values passes the guard.
+Every other integer ends the task with the Guard Miss status.
+A word of value 0 ends the guard records of a gate.
+The late field records of the gate follow that word in the format of Figure~\ref{fig:ds-ifr}.
+
+A branch record holds the first five fields of a guard record.
+The landing offset of the branch follows the High Bound field.
+The record then holds the Excepted Count field with the excepted values.
+A Branch header moves the table cursor to the landing for an integer outside the range.
+A Loop header moves the table cursor back to the landing for an integer within the range.
+
+\section{Stage Names}\label{sec:ds-names}
+
+Each stage of a stage set carries a stage name for identification and entry.
+The stage set of a record holds the stage table with the order list of the stage names.
+The stage table holds the stage entry of each name.
+Each stage name holds a Unicode string with the following properties:
+\begin{itemize}
+\item {The encoding follows the 8-bit Unicode Transformation Format.}
+\item {The name holds 1 or more bytes.}
+\item {The name occurs a single time within the stage set.}
+\item {The order list names the stages in compile order.}
+\end{itemize}
+
+The driver, the Runtime, and the compiler process each stage name as a byte string.
+Section~\ref{sec:ds-strings} describes that processing.
+Section~\ref{sec:ds-stage-entry} defines the stage entry.
+The task identifier of each stage follows in Section~\ref{sec:ds-task-id}.
+
+\subsection{Stage Entry}\label{sec:ds-stage-entry}
+
+A stage entry describes a single stage of a stage set.
+The entry names the tasks, the tensors, and the memory blocks of the stage.
+The resident loader of the Runtime reads the entry to place the stage on the card.
+Figure~\ref{fig:ds-sef} defines the fields of a stage entry.
+
+\begin{spectable}{Stage Entry Fields}{|C{35.4bp}|D{400.28bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:ds-sef}
+00 & \textbf{Chip Count:} the count of cards of the stage.
+\tabularnewline\cline{1-2}
+01 & \textbf{Clusters per Chip:} the count of clusters of the stage on each card.
+\tabularnewline\cline{1-2}
+02 & \textbf{Tasks:} the text of the task of each card and each cluster.
+Each task carries the card, the cluster, the length of the text, and the alignment of the text.
+\tabularnewline\cline{1-2}
+03 & \textbf{Inputs:} the input tensors of the stage.
+Each input carries the name, the element encoding, and the axes of the tensor.
+\tabularnewline\cline{1-2}
+04 & \textbf{Outputs:} the output tensors of the stage, in the form of the inputs.
+\tabularnewline\cline{1-2}
+05 & \textbf{Task Inputs:} the block, the offset, and the size of each input tensor of the task.
+\tabularnewline\cline{1-2}
+06 & \textbf{Task Outputs:} the block, the offset, and the size of each output tensor of the task.
+\tabularnewline\cline{1-2}
+07 & \textbf{Input and Output Blocks:} the size, the kind, and the initial bytes of each block.
+\tabularnewline\cline{1-2}
+08 & \textbf{Block Map:} the block range of each tensor of the stage.
+\tabularnewline\cline{1-2}
+09 & \textbf{Constants:} the constant block, with the node layout and the card layout of the constants.
+\tabularnewline\cline{1-2}
+10 & \textbf{Stacks:} the stack blocks of the stage, with the tensor offsets of each block.
+\tabularnewline\cline{1-2}
+11 & \textbf{Slice Stack Bytes:} the bytes of slice memory that the stage holds for each call.
+\tabularnewline\cline{1-2}
+12 & \textbf{Copies:} the copies between node memory and card memory for the tensors of the stage.
+\tabularnewline\cline{1-2}
+13 & \textbf{Mutable Aliases:} the pairs of tensors that share a block.
+Each pair names a tensor that the stage writes in place.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The file store of the Runtime keeps the text of each task with the initial bytes of each block.
+The stage entry names that text by the store object, the offset, and the length.
+The task text of a stage loads at an alignment of 256 bytes, with the entry at the first byte.
+
+\subsection{Task Identifier}\label{sec:ds-task-id}
+
+The task identifier of a stage names the stage within a resident cluster.
+The stage at position N of the order list takes N plus 1 as the task identifier.
+Task identifiers range from 1 to 4,095 within a cluster.
+A stage task frame for the whole cluster holds the value 0 as the task identifier.
+The Load frame of a stage names the text of the stage under the task identifier of the stage.
+Each Run frame of the stage then enters the stage through the same task identifier.
+The Runtime enters each resident stage through the task identifier of the stage.
+The task identifier stays the same for every call of the stage.
+
+The Place frame names the program cache address of each listed task identifier.
+A task with a program cache address of zero streams the text of the task before each run.
+The Run Cached frame names a task identifier with a slot of the frame cache of the cluster.
+The Run Batch frame names a list of such pairs and enters the tasks in list order.
+The reply of a Run Batch frame carries the status of the first task with an error status.
+
+\section{Unicode String Processing}\label{sec:ds-strings}
+
+The driver, the Runtime, and the firmware of the card process the strings of the card as byte strings.
+Each string of the card follows the 8-bit Unicode Transformation Format.
+The parties apply zero text logic specific to the Unicode standard or to a locale.
+Any such text logic, as Unicode normalization, belongs to the entry of each string into the node or the card.
+Figure~\ref{fig:ds-sp} marks that entry as points 1 and 3 of the figure.
+Each string received through the management queue keeps the bytes as written.
+Figure~\ref{fig:ds-sp} marks that receipt as points 2 and 4 of the figure.
+
+Upon entry into the node at point 1, the Runtime processes the string with text logic.
+At point 3, the firmware of the card processes the string with text logic upon entry.
+Upon receipt by the node at point 2 of the string from the card, the driver keeps the bytes as written.
+At point 4, the firmware keeps the bytes as written upon receipt of the string from the node.
+
+\def\rngddsdrawstrings{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 250.6);
+  \draw[line width=0.75bp] (58.30, 8.82) rectangle (138.30, 35.96);
+  \draw[line width=0.75bp] (287.27, 7.09) rectangle (418.53, 34.23);
+  \begin{scope}[nodes={inner sep=0pt, font=\speccalibrifont\fontsize{18.05bp}{21.7bp}\selectfont}]
+    \node[anchor=base] at (98.30, 27.62) {Node};
+    \node[anchor=base] at (352.90, 25.87) {Card};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.78bp}{11.7bp}\selectfont}]
+    \node at (82.54, 57.42) {UTF-8 Entry};
+    \node at (327.85, 57.42) {UTF-8 Entry};
+  \end{scope}
+  \draw[line width=0.75bp] (109.13, 67.79) rectangle (192.22, 131.25);
+  \draw[line width=0.75bp] (248.79, 68.07) rectangle (343.85, 131.54);
+  \draw[line width=0.75bp] (108.27, 145.03) rectangle (189.95, 207.99);
+  \draw[line width=0.75bp] (254.83, 145.68) rectangle (342.71, 208.65);
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{12.6bp}{15.1bp}\selectfont}]
+    \node at (112.96, 78.13) {Text};
+    \node at (112.96, 95.21) {processed};
+    \node at (112.96, 112.29) {upon entry};
+    \node at (112.96, 129.37) {to Node};
+    \node at (252.90, 78.43) {Text processed};
+    \node at (252.90, 95.51) {upon entry to};
+    \node at (252.90, 112.59) {Card};
+    \node at (112.08, 163.90) {Bytes kept};
+    \node at (112.08, 180.98) {as written};
+    \node at (112.08, 198.06) {upon receipt};
+    \node at (258.93, 164.56) {Bytes kept};
+    \node at (258.93, 181.64) {as written};
+    \node at (258.93, 198.72) {upon receipt};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont}]
+    \node at (63.50, 104.89) {1};
+    \node at (383.10, 105.75) {3};
+    \node at (63.50, 181.57) {2};
+    \node at (383.10, 182.45) {4};
+  \end{scope}
+  \draw[line width=0.24bp] (67.37, 100.64) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (386.36, 101.51) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (67.37, 177.10) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.24bp] (386.36, 177.97) ellipse (17.73bp and 17.87bp);
+  \draw[line width=0.75bp, dash pattern=on 5.25bp off 3.75bp] (49.64, 140.22) -- (404.95, 140.22);
+  \draw[draw=specnavy, line width=0.75bp] (96.12, 67.57) -- (96.12, 208.15);
+  \fill[specnavy] (86.32, 205.68) -- (105.93, 205.68) -- (96.12, 225.45) -- cycle;
+  \draw[draw=specnavy, line width=0.75bp] (353.11, 67.24) -- (353.11, 207.83);
+  \fill[specnavy] (343.30, 205.36) -- (362.92, 205.36) -- (353.11, 225.13) -- cycle;
+  \draw[draw=specnavy, line width=0.75bp] (114.03, 225.01) -- (335.65, 225.46);
+  \fill[specnavy] (116.46, 234.90) -- (96.87, 224.98) -- (116.50, 215.13) -- cycle;
+  \fill[specnavy] (333.22, 215.57) -- (352.82, 225.50) -- (333.18, 235.34) -- cycle;
+  \node[speclabel, anchor=center] at (224.84, 225.24) {Management Queue};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode Input Processing\label{fig:ds-sp}}
+\rngddsdrawstrings%
+\end{specdrawing}
+
+Each string holds 1 or more bytes, and each byte holds a value from 1 to 255 inclusive.
+A byte of value 0 ends each string that the management queue carries.
+A comparison of two names compares the bytes of the names in order.

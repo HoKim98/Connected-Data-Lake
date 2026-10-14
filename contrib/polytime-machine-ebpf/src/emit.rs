@@ -9829,6 +9829,108 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 pc: 0,
                 private_slot: None,
             },
+            OpCode::VectorLoadX128O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorLoadX128O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
+            OpCode::VectorStoreX128O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorStoreX128O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
+            OpCode::VectorLoadX256O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorLoadX256O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
+            OpCode::VectorStoreX256O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorStoreX256O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
+            OpCode::VectorLoadX512O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorLoadX512O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
+            OpCode::VectorStoreX512O64(operands) => Selected {
+                operation: u32::from(Opcode::VectorStoreX512O64.tag()),
+                registers: [
+                    operands.value.register.number(),
+                    operands.base.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
             OpCode::XLoad8U32O64(operands) => Selected {
                 operation: u32::from(Opcode::XLoad8U32O64.tag()),
                 registers: [
@@ -22364,6 +22466,78 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         bail!(
             Unsupported,
             "eBPF has no non-integer register file for `VectorShuffle8X512`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorLoadX128O64`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorStoreX128O64`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorLoadX256O64`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorStoreX256O64`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorLoadX512O64`"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "eBPF carries the integer register file alone for `VectorStoreX512O64`"
         )
     }
 

@@ -584,7 +584,7 @@ where
     }
 
     /// Captures and clears a guest extent using its declared pointer ABI.
-    pub fn clearing_with_width(
+    pub(crate) fn clearing_with_width(
         linear: M,
         pages: u32,
         initialized: &[u8],
@@ -621,7 +621,7 @@ where
     }
 
     /// Captures an existing guest extent using its declared pointer ABI.
-    pub fn preserving_with_width(
+    pub(crate) fn preserving_with_width(
         linear: M,
         pages: u32,
         initialized: &[u8],
@@ -771,11 +771,14 @@ where
     }
 
     #[inline]
-    pub fn linear_mut(&mut self) -> &mut M {
+    pub(crate) fn linear_mut(&mut self) -> &mut M {
         &mut self.linear
     }
 
-    pub fn check_linear_identity(&mut self, site: Option<Site>) -> Result<()> {
+    pub(crate) fn check_linear_identity(
+        &mut self,
+        site: Option<Site>,
+    ) -> Result<()> {
         if self.layout.matches(&mut *self.linear) {
             return Ok(());
         }
@@ -787,7 +790,7 @@ where
     /// Only the PolyASM machine calls this, and it executes on the private
     /// stack, so here the instance must both own that stack and still hold the
     /// extent captured for it.
-    pub fn check_identity(&mut self, site: Option<Site>) -> Result<()> {
+    pub(crate) fn check_identity(&mut self, site: Option<Site>) -> Result<()> {
         self.check_linear_identity(site)?;
         if self.stack.as_ptr().addr() != self.stack_address
             || Some(self.stack.len()) != stack_bytes()
@@ -831,7 +834,7 @@ where
     /// A compiled body writes the stack itself and reports the lowest offset
     /// it reached once, on the way out, rather than through this method on
     /// every store.
-    pub fn mark_stack_dirty(&mut self, offset: usize) {
+    pub(crate) fn mark_stack_dirty(&mut self, offset: usize) {
         self.stack_dirty = self.stack_dirty.min(offset.min(self.stack.len()));
     }
 
@@ -862,7 +865,7 @@ where
     /// method in place of a `const fn`, because the answer belongs to the
     /// kernel, outside what a build fixes.
     #[inline]
-    pub fn linear_base(&self) -> u64 {
+    pub(crate) fn linear_base(&self) -> u64 {
         crate::global::linear_memory_base().map_or(0, u64::from_usize)
     }
 

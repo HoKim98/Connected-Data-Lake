@@ -20,7 +20,9 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    Fault, Layout, Outcome, copy_file,
+    Fault, Layout, Outcome,
+    consts::experiment::PORT,
+    copy_file,
     experiment::{
         Staging, capacity, fs_works, gateway, gateway_command, plain,
         read_json, ready_gateway, stage_root, vocabulary,
@@ -64,6 +66,9 @@ pub struct Plan {
     /// Seconds the gateway is given to compile its stages.
     #[arg(long, default_value_t = 2400)]
     pub load_seconds: u64,
+    /// The port the gateway listens on and the warm-up requests reach.
+    #[arg(long, default_value_t = PORT)]
+    pub port: u16,
     /// One word the gateway's command line carries after its own options,
     /// repeatable.
     #[arg(
@@ -180,7 +185,8 @@ fn compile(
         .map_err(|source| Fault::new(format!("{}: {source}", log.display())))?;
     // The gateway watches its watcher directory from its start.
     make_directory(&directory.join("watch"))?;
-    let mut words = gateway_command(&directory, &directory, "127.0.0.1");
+    let mut words =
+        gateway_command(&directory, &directory, "127.0.0.1", arguments.port);
     words.extend(arguments.gateway_arguments.iter().cloned());
     let mut server = Command::new(&words[0])
         .args(&words[1..])
@@ -198,7 +204,7 @@ fn compile(
         "prompt": [], "endpoint": "completions",
         "prompt_lengths": arguments.prompt_length,
         "max_tokens": arguments.max_tokens,
-        "request_seconds": arguments.load_seconds});
+        "request_seconds": arguments.load_seconds, "port": arguments.port});
     let deadline = Instant::now() + Duration::from_secs(arguments.load_seconds);
     let sent = ready_gateway(&mut server, &log, &plan, deadline);
     let _ = server.kill();

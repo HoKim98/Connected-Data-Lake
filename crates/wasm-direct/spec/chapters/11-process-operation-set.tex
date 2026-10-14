@@ -1,1 +1,722 @@
 \chapter{Process Operation Set}\label{ch:process-operation-set}
+A process operation stands as an operation submitted to a submission ring of a guest.
+Figure~\ref{fig:pr-ops} lists the process operations that each eDMA kind serves.
+The following sections provide definitions for each operation.
+Figure~\ref{fig:arch-support} names the operation sets of each eDMA kind.
+
+The program of each process owns the format of the bytes that the program writes.
+The guest reads those bytes in the same format, through the files of the output streams.
+The file operation set opens and reads those files.
+Section~\ref{ch:file-system-operation-set} defines those operations.
+
+A guest submits process operations after the setup of the ring pair of the guest.
+Section~\ref{sec:arch-ring-setup} describes the setup of a ring pair.
+
+Section~\ref{sec:ds-sqe} defines the request entry with the fields common to all operations.
+The return slot, with the fields common to all process operations, follows in Section~\ref{sec:ds-cqe}.
+This section defines the operation specific fields of the request entry and of the return slot.
+The Operation Arguments field holds the arguments, and the Value field holds the answer.
+The figures of this section show the 64-bit port.
+On the 32-bit port, each address argument spans 4 bytes.
+Each argument after an address argument then starts at the next aligned offset.
+
+The eDMA processes each process operation as a separate entity, beside every other request.
+Section~\ref{sec:arch-ordering} describes the ordering rules of the eDMA kinds.
+To order two operations on a single process, a guest awaits the completion of the first operation.
+The guest then submits the second operation.
+
+Figure~\ref{fig:pr-ops} defines all process operations.
+
+\begin{spectable}{Process Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Operations on Programs}\label{fig:pr-ops}}\tabularnewline\cline{1-5}
+
+Process Spawn & Guest to Runtime & Process Handle & A running program with a process handle. &\ref{sec:pr-spawn}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Operations on Process Handles}}\tabularnewline\cline{1-5}
+
+Process Status & Zero Transfers & Process Condition & The condition of the process. &\ref{sec:pr-status}\tabularnewline\cline{1-5}
+
+Process Wait & Zero Transfers & Process Condition & The exit report of the ended process. &\ref{sec:pr-wait}\tabularnewline\cline{1-5}
+
+Process End & Zero Transfers & Status Alone & An ended process with an exit report. &\ref{sec:pr-end}\tabularnewline\cline{1-5}
+
+Process Release & Zero Transfers & Status Alone & A free entry of the process table. &\ref{sec:pr-release}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
+Guest to Runtime: the runtime reads regions of the guest memory.}
+\end{spectable}
+
+A program forms a file of the node that the kernel of the node runs.
+A process runs a program as a child process of the runtime process.
+Each process runs beside the guests of the runtime, outside the linear memory of every guest.
+The program and the guest exchange bytes through files of the node.
+
+The Process Spawn operation returns a process handle for each started process.
+A process handle names an entry of the process table.
+The guest owns each returned handle.
+The guest releases each handle through the Process Release operation after the end of the process.
+Section~\ref{sec:pr-table} describes the process table with the format of a process handle.
+
+Figure~\ref{fig:pr-errors} defines the error kinds of every process operation.
+The section of each operation defines the operation specific error kinds of the operation.
+Figure~\ref{fig:ds-error-kinds} defines every error kind.
+
+\begin{specvalues}{Process Operations – Generic Error Kinds}\label{fig:pr-errors}
+15 & \textbf{Encoding Error:} the holder of the process table ended with a panic.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} the platform of the runtime serves zero process services.
+Each process operation of such a runtime completes with this kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every eDMA kind serves every process operation with the same fields and the same completions.
+Figure~\ref{fig:pr-kinds} shows the route of each operation from each eDMA kind to the node.
+Section~\ref{sec:arch-settings} defines the eDMA kinds.
+
+\begin{spectable}{Service Kinds – Process Operation Routes}{|L{92bp}|L{110.96bp}|L{110.96bp}|L{110.96bp}|}{\spechd{Operation} & \spechd{Ring Kind} & \spechd{Blocking Kind} & \spechd{Task Kind}}\label{fig:pr-kinds}
+
+Process Spawn & The start of the blocking kind, within the submission. & The file creation calls and the start call, within the submission. & The start of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+Process Status & The condition read of the blocking kind, within the submission. & A condition read with zero waits, within the submission. & The condition read of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+Process Wait & The wait of the blocking kind, within the submission. & Condition reads every 20 milliseconds, within the submission. & The wait of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+Process End & The end of the blocking kind, within the submission. & The end signal and a wait for the end, within the submission. & The end of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+Process Release & The release of the blocking kind, within the submission. & A condition read and the removal of the entry, within the submission. & The release of the blocking kind, within the submission.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each eDMA kind submits each process operation with the Force Blocking option.
+Figure~\ref{fig:ds-options} defines that option.
+The runtime serves the operation within the submission.
+The runtime then answers the submission with a zero work identifier.
+The return slot then holds the completion, as Figure~\ref{fig:ds-answer} defines.
+The other works of the thread run after the completion of the operation.
+Section~\ref{sec:arch-arbitration} describes the arbitration of the works of each thread.
+
+Each Machine of the guest writes back the ranges of each process operation.
+That write back comes before the runtime serves the operation.
+Figure~\ref{fig:off-ranges} defines those ranges.
+Section~\ref{sec:off-write-back} defines the Write Back operation.
+
+\section{Process Spawn operation}\label{sec:pr-spawn}
+The Process Spawn operation starts a program as a child process of the runtime process.
+The runtime starts the program file itself, with zero command shells.
+The completion of the operation carries a process handle for the started process.
+The operation completes after the start of the program.
+The program then runs on, beside the guest.
+
+The operation names the program, the arguments, and the working directory of the program.
+The operation also names a file for each output stream of the program.
+Five regions of the guest memory carry those items, as Figure~\ref{fig:pr-spawn-args} defines.
+Before each read of a region, the runtime maps the region into the runtime address space.
+The runtime reads each region within the submission.
+After the completion, the runtime holds zero references to the regions.
+
+The program takes the environment of the runtime process.
+The Directory argument names the working directory of the program.
+The runtime places the Program Path as the first argument of the program.
+The arguments of the Argument Vector follow, in vector sequence.
+
+If the Program Path holds a slash, then the runtime starts the program file at that path.
+A Program Path with zero slashes names a program in the search path of the environment.
+The runtime then starts the first program of that name along the directories of the search path.
+A guest names each program through an absolute path or through a name in the search path.
+
+Each descriptor of the guest carries the kernel flag for closing at the start of a program.
+The program thus inherits zero descriptors of the guest.
+Section~\ref{sec:fs-open} describes that flag.
+
+If a step of the operation completes with an error, then the runtime starts zero processes.
+The runtime then posts the error of that step.
+A guest thus holds zero handles from an operation with such an error.
+An output file that the runtime created before that step stays on the volume.
+
+The Process Spawn operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Process Spawn – Operation Arguments}\label{fig:pr-spawn-args}
+15:08 & \textbf{Program Path Address:} this field names the start of the Program Path.
+The Program Path names the program file.
+\tabularnewline\cline{1-2}
+23:16 & \textbf{Program Path Length:} this field counts the bytes of the Program Path.
+\tabularnewline\cline{1-2}
+31:24 & \textbf{Argument Vector Address:} this field names the start of the Argument Vector.
+Figure~\ref{fig:pr-argv} shows the format of the Argument Vector.
+\tabularnewline\cline{1-2}
+39:32 & \textbf{Argument Vector Length:} this field counts the bytes of the Argument Vector.
+A Length of 0 names zero arguments.
+\tabularnewline\cline{1-2}
+47:40 & \textbf{Directory Address:} this field names the start of the Directory path.
+The Directory path names the working directory of the program.
+\tabularnewline\cline{1-2}
+55:48 & \textbf{Directory Length:} this field counts the bytes of the Directory path.
+\tabularnewline\cline{1-2}
+63:56 & \textbf{Output Path Address:} this field names the start of the Output Path.
+The Output Path names the file for the standard output of the program.
+\tabularnewline\cline{1-2}
+71:64 & \textbf{Output Path Length:} this field counts the bytes of the Output Path.
+A Length of 0 selects the discard device of the kernel.
+\tabularnewline\cline{1-2}
+79:72 & \textbf{Error Path Address:} this field names the start of the Error Path.
+The Error Path names the file for the standard error stream of the program.
+\tabularnewline\cline{1-2}
+87:80 & \textbf{Error Path Length:} this field counts the bytes of the Error Path.
+A Length of 0 selects the discard device of the kernel.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Before the runtime serves the operation, each Machine of the guest writes back the five regions.
+The bytes of the guest thus reach the runtime with every write of each Machine.
+
+Each path region of this operation ends with the last byte of the path.
+The Length argument of each path region counts the bytes of the path.
+Section~\ref{sec:ds-path} defines the path region of the other operation sets.
+That region ends with a final zero byte.
+
+Figure~\ref{fig:pr-limits} lists the limit of each region.
+Each path spans up to 4,096 bytes.
+The Argument Vector spans up to 65,536 bytes.
+The Program Path and the Directory path each span 1 byte or more.
+Each path holds text in the 8-bit Unicode Transformation Format.
+Every byte of each path differs from zero.
+An Argument Vector of 1 byte or more ends with a zero byte.
+The Argument Vector holds up to 128 arguments.
+Each argument spans up to 16,384 bytes of text in the same format.
+If a region departs from these limits, then the operation completes with an error.
+That error carries the Parameter Range Error kind, and the runtime starts zero processes.
+
+\begin{spectable}{Process Spawn – Region Limits}{|L{100bp}|C{70bp}|D{265.68bp}|}{\spechd{Region} & \spechd{Limit} & \spechd{Content}}\label{fig:pr-limits}
+
+Program Path & 4,096 bytes & The path or the name of the program.
+The region spans 1 byte or more.{} \tabularnewline\cline{1-3}
+
+Argument Vector & 65,536 bytes & Up to 128 arguments, each with a final zero byte.
+Each argument spans up to 16,384 bytes.{} \tabularnewline\cline{1-3}
+
+Directory & 4,096 bytes & The path of the working directory.
+The region spans 1 byte or more.{} \tabularnewline\cline{1-3}
+
+Output Path & 4,096 bytes & The path of the file of the standard output.
+A region of zero bytes selects the discard device.{} \tabularnewline\cline{1-3}
+
+Error Path & 4,096 bytes & The path of the file of the standard error stream.
+A region of zero bytes selects the discard device.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:pr-argv} shows the format of the Argument Vector.
+Each argument spans the bytes of the argument, followed by a single zero byte.
+The arguments follow each other with zero gaps, in argument sequence.
+An argument of zero bytes spans the single zero byte alone.
+
+\def\wdprargv{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Argument 1, Zero Byte};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Arguments 2 to \textit{M}, Each With a Zero Byte (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (136.63, 13.89) {(\textit{K}-1)};
+    \node at (166.48, 13.89) {\textit{K}};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Argument Vector of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Argument Vector Format\label{fig:pr-argv}}
+\wdprargv%
+\end{specdrawing}
+
+In Figure~\ref{fig:pr-argv}, the first argument spans \textit{K} bytes with the zero byte.
+The vector of \textit{M} arguments spans \textit{N} bytes in all.
+
+The runtime connects the three standard streams of the program as Figure~\ref{fig:pr-streams} defines.
+The standard input of the program reads from the discard device of the kernel.
+Each read of that stream gives the end of the stream.
+An output path of zero bytes connects the stream to the discard device of the kernel.
+That device takes every byte the program writes and keeps zero bytes.
+
+For an output path of 1 byte or more, the runtime opens the file at the path for writes.
+The runtime creates a file at that path, or the runtime truncates the file at that path.
+A truncated file holds zero bytes at the start of the program.
+The runtime creates each file with read and write permissions for every user class.
+The kernel of the node applies the creation mask of the runtime process to those permissions.
+
+A relative output path starts at the working directory of the runtime process.
+The Directory argument applies to the program alone.
+The runtime opens both files before the start of the program.
+A guest names separate files for the Output Path and the Error Path.
+Two opens of a single file write the file at separate offsets.
+The bytes of the two streams then overwrite each other.
+
+\begin{spectable}{Process Spawn – Standard Streams}{|L{100bp}|L{100bp}|D{235.68bp}|}{\spechd{Stream} & \spechd{Argument} & \spechd{Destination}}\label{fig:pr-streams}
+
+Standard Input & Zero arguments. & The discard device of the kernel.
+Each read gives the end of the stream.{} \tabularnewline\cline{1-3}
+
+Standard Output & The Output Path. & The discard device for an Output Path of zero bytes.
+A created or truncated file for each other Output Path.{} \tabularnewline\cline{1-3}
+
+Standard Error & The Error Path. & The discard device for an Error Path of zero bytes.
+A created or truncated file for each other Error Path.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The program writes each output stream into the file of the stream, up to the end of the program.
+After the end of the program, the guest reads each file through the file operation set.
+
+Upon completion of the Process Spawn operation, the runtime fills the return slot.
+The completion indicates the status for the Process Spawn operation.
+The Value field holds the handle of the started process, as Figure~\ref{fig:pr-spawn-value} defines.
+The value spans 8 bytes and starts at byte 8 of the return slot.
+The return slot of the operation spans 16 bytes.
+
+\begin{specbits}{Process Spawn – Completion Value}\label{fig:pr-spawn-value}
+63:00 & \textbf{Process Handle:} this field holds the handle of the started process.
+Section~\ref{sec:pr-handle} describes the format of a process handle.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pr-spawn-err} defines the error kinds specific to the Process Spawn operation.
+
+\begin{specvalues}{Process Spawn – Operation Specific Error Kinds}\label{fig:pr-spawn-err}
+3 & \textbf{Argument List Too Long:} the arguments exceed the node limit.
+The environment of the runtime process counts toward that limit.
+\tabularnewline\cline{1-2}
+11 & \textbf{Executable File Busy:} a process of the node writes to the program file.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} a region departs from a limit of Figure~\ref{fig:pr-limits}.
+\tabularnewline\cline{1-2}
+18 & \textbf{Directory Named:} an output path names a directory.
+\tabularnewline\cline{1-2}
+21 & \textbf{Directory Required:} a directory component of a path names a file.
+A Directory path that names a file gives the same error kind.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the Program Path names zero entities.
+A Directory path with zero entities gives the same error kind.
+An output path whose directory names zero entities gives the same error kind as well.
+\tabularnewline\cline{1-2}
+25 & \textbf{Other:} the program file holds a format outside the program formats of the node.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} a region reaches the end of the linear memory of the guest.
+A node with zero free memory for the process gives the same error kind.
+\tabularnewline\cline{1-2}
+27 & \textbf{Permission Required:} the runtime process holds zero run permissions on the program.
+Zero search permissions on the Directory path give the same error kind.
+Zero write permissions on an output file give the same error kind as well.
+\tabularnewline\cline{1-2}
+29 & \textbf{Write-Protected Volume:} an output file stands on a volume serving reads alone.
+\tabularnewline\cline{1-2}
+30 & \textbf{Resource Busy:} the process table holds 128 entries.
+Section~\ref{sec:pr-capacity} describes the capacity of the process table.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Process Status operation}\label{sec:pr-status}
+The Process Status operation reads the condition of a process.
+The Process Handle argument names the process.
+The operation reads the condition with zero waits, and the program keeps running.
+If the program runs at the read, then the operation completes with the Running value.
+A guest polls each process through this operation and runs other works after each poll.
+
+If the program ended before the read, then the runtime collects the exit report of the program.
+The kernel of the node hands that report to the runtime.
+The table entry of the process then holds the exit report.
+Each Process Status operation on the handle gives that report, up to the Process Release operation.
+Figure~\ref{fig:pr-cond-values} defines the values of the Process Condition field.
+
+The Process Status operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Process Status – Operation Arguments}\label{fig:pr-status-args}
+15:08 & \textbf{Process Handle:} this field names the process.
+The Process Spawn operation returns the handle of each process.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Process Status operation, the runtime fills the return slot.
+The completion indicates the status for the Process Status operation.
+The Value field holds the condition of the process, as Figure~\ref{fig:pr-cond} defines.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+
+\begin{specbits}{Process Status – Completion Value}\label{fig:pr-cond}
+31:00 & \textbf{Process Condition:} this field holds the condition of the process.
+The field holds a signed 32-bit number.
+Figure~\ref{fig:pr-cond-values} defines the values of this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pr-cond-values} defines each value of the Process Condition field.
+The Process Wait operation returns the same field.
+
+\begin{specvalues}{Process Condition Values}[Description][56.04bp]\label{fig:pr-cond-values}
+Minus 2 & \textbf{Signal End:} a signal ended the program.
+The kernel of the node reports zero exit codes for such an end.
+The Process End operation ends a running program with such a signal.
+\tabularnewline\cline{1-2}
+Minus 1 & \textbf{Running:} the program runs.
+\tabularnewline\cline{1-2}
+0 to 255 & \textbf{Exit Code:} the program ended with this exit code.
+By the convention of the node, the value 0 marks a successful end.
+\tabularnewline\cline{1-2}
+All other values & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Figure~\ref{fig:pr-status-err} defines the error kinds specific to the Process Status operation.
+
+\begin{specvalues}{Process Status – Operation Specific Error Kinds}\label{fig:pr-status-err}
+23 & \textbf{Zero Entities:} the handle names zero entries of the process table.
+A released handle gives the same error kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Process Wait operation}\label{sec:pr-wait}
+The Process Wait operation waits for the end of a process, up to a time limit.
+The Process Handle argument names the process.
+The Time Limit argument names the limit of the wait in milliseconds.
+The operation reads the condition of the process as the Process Status operation does.
+The operation repeats that read every 20 milliseconds.
+The reads end at the end of the program or at the end of the time limit.
+
+If the program ends within the time limit, then the operation completes with the exit report.
+If the program runs at the end of the time limit, then the operation completes with an error.
+That error carries the Timed Out kind.
+The process then runs on, and the table entry stays a running entry.
+The guest then repeats the Process Wait operation, or the guest ends the process.
+The Process End operation ends a running process.
+
+A Time Limit of 0 reads the condition once.
+The Time Limit spans up to 120,000 milliseconds.
+A guest with a longer wait submits a sequence of Process Wait operations.
+
+The thread of the guest holds the operation for the whole wait.
+The other works of the thread run after the completion of the operation.
+A guest with other works on the thread names a short Time Limit for each Process Wait operation.
+After each such operation, the guest sleeps through the sleep operation of the time operation set.
+Section~\ref{ch:time-operation-set} defines that operation.
+
+The guest first starts the program through the Process Spawn operation.
+Next, the guest reads the condition of the process through the Process Status operation.
+The guest then waits for the end of the program through Process Wait operations.
+Figure~\ref{fig:pr-flow} shows a ladder diagram that describes this flow.
+
+\def\wdprflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {PROCESS RUNNING};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Process Spawn};
+    \node at (222.47, 35.85) {Process Handle};
+    \node at (222.47, 64.72) {Process Status};
+    \node at (222.47, 85.10) {Running};
+    \node at (222.47, 145.86) {Process Wait};
+    \node at (222.47, 165.44) {Timed Out};
+    \node at (222.47, 213.66) {Process Wait};
+    \node at (222.47, 233.96) {Exit Code};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Handle and};
+    \node at (40.89, 102.97) {condition returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {Up to the end};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Process Wait Flow\label{fig:pr-flow}}
+\wdprflow%
+\end{specdrawing}
+
+The Process Wait operation uses the Operation Arguments field.
+The operation reserves all other operation specific fields.
+
+\begin{specbytes}{Process Wait – Operation Arguments}\label{fig:pr-wait-args}
+15:08 & \textbf{Process Handle:} this field names the process.
+\tabularnewline\cline{1-2}
+19:16 & \textbf{Time Limit:} this field specifies the limit of the wait in milliseconds.
+The field spans 32 bits and holds up to 120,000 milliseconds.
+\tabularnewline\cline{1-2}
+23:20 & Reserved
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Upon completion of the Process Wait operation, the runtime fills the return slot.
+The completion indicates the status for the Process Wait operation.
+The Value field holds the exit report of the process, as Figure~\ref{fig:pr-cond} defines.
+The value holds the exit code of the program.
+A signal end gives the Signal End value.
+The value spans 4 bytes and starts at byte 4 of the return slot.
+The return slot of the operation spans 8 bytes.
+Figure~\ref{fig:pr-wait-err} defines the error kinds specific to the Process Wait operation.
+
+\begin{specvalues}{Process Wait – Operation Specific Error Kinds}\label{fig:pr-wait-err}
+17 & \textbf{Parameter Range Error:} the Time Limit holds 120,001 or more.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} the handle names zero entries of the process table.
+\tabularnewline\cline{1-2}
+33 & \textbf{Timed Out:} the program runs at the end of the time limit.
+The process runs on, and the handle stays in the process table.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Process End operation}\label{sec:pr-end}
+The Process End operation ends a running process.
+The runtime sends the forced end signal of the kernel to the process.
+The program holds zero handlers for that signal.
+The kernel ends the program at the signal.
+The runtime then waits for the end of the program and collects the exit report.
+The table entry keeps that report for each Process Status operation and each Process Wait operation.
+The report of such an end holds the Signal End value.
+
+A program that ended before the operation keeps the exit code of that end.
+For an ended entry, the operation completes with success and keeps the entry as the entry stands.
+After the operation, the guest releases the handle through the Process Release operation.
+
+The program writes zero bytes after the signal.
+Each output file holds the bytes the program writes before the signal.
+The signal reaches the process of the handle alone.
+The child processes of the program run on after the signal.
+The runtime holds the process table through the whole operation.
+
+The Process End operation uses the Operation Arguments field.
+Figure~\ref{fig:pr-status-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Process End operation, the runtime fills the return slot.
+The completion indicates the status for the Process End operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:pr-end-err} defines the error kinds specific to the Process End operation.
+
+\begin{specvalues}{Process End – Operation Specific Error Kinds}\label{fig:pr-end-err}
+23 & \textbf{Zero Entities:} the handle names zero entries of the process table.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Process Release operation}\label{sec:pr-release}
+The Process Release operation removes the entry of an ended process from the process table.
+The runtime first reads the condition of the process as the Process Status operation does.
+If the program ended, then the runtime removes the entry.
+After the completion, the handle names zero entries.
+If the program runs, then the operation completes with an error.
+That error carries the Resource Busy kind, and the entry stays in the table.
+
+A guest ends a running process through the Process End operation before the release.
+Each removed entry frees a place in the process table for the next Process Spawn operation.
+Section~\ref{sec:pr-capacity} describes the capacity of the process table.
+
+The release keeps the output files of the process on the volume.
+The guest removes those files through the File Remove operation of the file operation set.
+The runtime gives the released handle to zero other processes.
+A Process Status operation on a released handle completes with the Zero Entities kind.
+
+The Process Release operation uses the Operation Arguments field.
+Figure~\ref{fig:pr-status-args} shows the layout of the field.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Process Release operation, the runtime fills the return slot.
+The completion indicates the status for the Process Release operation.
+The operation returns zero bytes, and the return slot spans 2 bytes.
+Figure~\ref{fig:pr-release-err} defines the error kinds specific to the Process Release operation.
+
+\begin{specvalues}{Process Release – Operation Specific Error Kinds}\label{fig:pr-release-err}
+23 & \textbf{Zero Entities:} the handle names zero entries of the process table.
+\tabularnewline\cline{1-2}
+30 & \textbf{Resource Busy:} the program of the process runs.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Process Table}\label{sec:pr-table}
+This section describes the process table of the runtime.
+The runtime keeps a single process table for the runtime process.
+Every guest and every thread of the runtime process share that table.
+Each entry of the table holds a process handle and the condition of the process.
+Figure~\ref{fig:pr-entry-kinds} defines the kinds of an entry.
+
+\begin{spectable}{Process Table Entry Kinds}{|L{100bp}|D{346.48bp}|}{\spechd{Kind} & \spechd{Description}}\label{fig:pr-entry-kinds}
+
+Running Entry & The entry holds a started process, with zero collected exit reports.{} \tabularnewline\cline{1-2}
+
+Ended Entry & The entry holds the exit report of the program.
+The report carries the exit code of the program.
+A signal end gives the Signal End value.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The runtime collects the exit report of a program at the first operation on the handle after the end.
+The Process Status, Process Wait, Process End, and Process Release operations each collect the report.
+Up to that collection, the kernel of the node keeps a record of the ended program.
+
+\subsection{Process Handle}\label{sec:pr-handle}
+A process handle names an entry of the process table.
+Each handle holds a 64-bit number with the least significant byte first.
+The runtime gives the handle 1 to the first process of the runtime process.
+Each next Process Spawn operation takes the handle after the handle of the operation before it.
+The runtime gives each handle to a single process within the runtime process.
+The value 0 names zero processes.
+
+A handle names the entry of the process from the Process Spawn operation to the Process Release operation.
+Every guest of the runtime process reaches each entry through the handle of the entry.
+The handle differs from the process identifier that the kernel gives to the process.
+The kernel identifier of each process stays within the runtime.
+
+Example:
+\begin{itemize}
+\item Process Handle equals 258.
+\end{itemize}
+
+\begin{spectable}{Process Handle}{|C{106.22bp}|C{106.22bp}|C{106.22bp}|C{106.22bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{07 to 02}}\label{fig:pr-handle}
+\textbf{Value} & 2 & 1 & 0
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+Figure~\ref{fig:pr-handle} shows the bytes of that example.
+The bytes 07 to 02 of that example each hold zero.
+
+\subsection{Process Table Capacity}\label{sec:pr-capacity}
+The process table holds up to 128 entries.
+Each entry stays in the table from the Process Spawn operation to the Process Release operation.
+A Process Spawn operation on a full table completes with the Resource Busy kind.
+Each ended entry counts toward that capacity up to the release of the entry.
+A guest releases each handle after the end of the process.
+
+Each operation on the process table holds the table throughout the operation.
+The Process Spawn operation holds the table through the start of the program.
+The Process End operation holds the table through the end of the program.
+The Process Wait operation holds the table for each read and frees the table after each read.
+The process operations of the runtime process thus take the table in sequence.
+
+A guest with a sequence of programs releases the handle of each program after the end of the program.
+The table then holds the running programs of the guest and the ended programs up to each release.
+
+\subsection{Process Table Example}\label{sec:pr-table-example}
+Figure~\ref{fig:pr-table-example} shows an example of the kinds of a table entry for a single process.
+The guest starts a program, waits for the end of the program, and releases the handle.
+This example shows a program that runs beyond the first wait.
+
+\begin{spectable}{Process Table Example}{|C{35.4bp}|C{80bp}|D{320.28bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Entry} & \spechd{Event}}\label{fig:pr-table-example}
+0 & Running & The guest submits a Process Spawn operation.
+\tabularnewline\cline{1-3}
+1 & Running & The guest submits a Process Wait operation with a Time Limit of 500 milliseconds.
+The program runs beyond the limit.
+\tabularnewline\cline{1-3}
+2 & Running & The program ends with exit code 0, and the guest submits zero operations.
+\tabularnewline\cline{1-3}
+3 & Ended & The guest submits a second Process Wait operation, and the runtime collects the exit report.
+\tabularnewline\cline{1-3}
+4 & Zero Entries & The guest submits a Process Release operation, and the runtime removes the entry.
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 0, the runtime adds a running entry with handle 1 to the process table.
+The completion carries that handle.
+
+At step 1, the Process Wait operation reads the condition every 20 milliseconds.
+The program runs at the end of the time limit, and the operation completes with the Timed Out kind.
+
+At step 2, the program ends.
+The kernel of the node keeps the record of the program, and the entry stays a running entry.
+
+At step 3, the first read of the second Process Wait operation collects the exit report.
+The operation completes with the exit code 0 in the Value field.
+
+At the final step, the runtime removes the entry, and the handle names zero entries.
+
+\section{Process Procedures}\label{sec:pr-procedures}
+This section describes the procedures a guest follows for entire runs of a program.
+The procedures assemble an argument vector, run a program to the end, and stop a running program.
+The procedures join operations of this operation set with operations of other operation sets.
+Each guest carries the Argument Vector Assembly procedure.
+A guest reaches that procedure through a single call.
+
+\subsection{Argument Vector Assembly}\label{sec:pr-argv-assembly}
+This section describes the procedure for assembling the Argument Vector and starting a program.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest counts the arguments of the program.
+A count of 129 or more ends the procedure with the Parameter Range Error kind.
+\item For each argument, the guest appends the bytes of the argument to the vector.
+A single zero byte follows the bytes of each argument.
+An argument with a zero byte ends the procedure with the same error kind.
+An argument of 16,385 bytes or more gives the same end.
+\item After the last argument, the guest measures the vector.
+A vector of 65,537 bytes or more ends the procedure with the same error kind.
+\item The guest submits a Process Spawn operation with the address and the length of each region.
+\end{steps}
+
+After these steps, the program runs as a child process of the runtime process.
+The guest holds the process handle of the completion.
+The limits of these steps match the limits of Figure~\ref{fig:pr-limits}.
+A vector outside those limits thus ends the procedure before the submission.
+The guest keeps the five regions in memory up to the completion of the operation.
+Each argument reaches the program as the guest names the argument.
+
+\subsection{Program Run to End}\label{sec:pr-run-to-end}
+This section describes the procedure for running a program to the end and taking the exit code.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest starts the program through the Argument Vector Assembly procedure.
+\item The guest submits a Process Wait operation for the handle with a Time Limit.
+\begin{steps}
+\item If the operation completes with a value, then the guest takes the exit report of the program.
+\item On the Timed Out kind, the guest repeats this step, or the guest stops the program.
+\item To stop the program, the guest follows the Process Stop procedure.
+\end{steps}
+\item The guest submits a Process Release operation for the handle.
+\item The guest reads the output files through the file operation set.
+\end{steps}
+
+After these steps, the process table holds zero entries of the program.
+If the Process Spawn operation completes with an error, then the procedure ends with that error.
+Figure~\ref{fig:pr-flow} shows the operations of this procedure.
+A guest with two programs or more runs the steps of each program as a separate work.
+The works share the thread, and each Process Wait operation holds the thread up to the Time Limit.
+A sleep operation after each short wait keeps the other works running.
+
+\subsection{Process Stop}\label{sec:pr-stop}
+This section describes the procedure for stopping a running program.
+The guest takes these steps:
+
+\begin{steps}
+\item The guest submits a Process End operation for the handle.
+\item The guest submits a Process Status operation for the handle.
+\begin{steps}
+\item A Signal End value marks a program that the signal ended.
+\item An exit code marks a program that ended before the signal.
+\end{steps}
+\item The guest submits a Process Release operation for the handle.
+\end{steps}
+
+After these steps, the program stands ended, and the process table holds zero entries of the program.
+Each output file holds the bytes the program writes before the end.
+The guest reads those bytes through the file operation set.
+If the Process End operation completes with the Zero Entities kind, then the procedure ends with that error.
+The program of a process runs on after the end of the guest.
+The program also runs on after the end of the runtime process.
+A guest thus stops each running program before the end of the guest.

@@ -96,32 +96,6 @@ pub(crate) mod interchange {
         pub(crate) const UNREACHABLE_TRAP_CODE: u8 = 1;
     }
 
-    /// How the reframe carries one 128-bit vector access at a 64-bit base.
-    ///
-    /// Every PolyASM vector access names a 32-bit base, and a `polyasm64`
-    /// guest holds its stack and its upper heap past four gibibytes, so on
-    /// `polyasm64` the access crosses memory as two eight-byte halves through
-    /// the integer rows with an O64 base, each half landing in or leaving its
-    /// lane through the lane rows.
-    pub(crate) mod halves {
-        /// The integer register each half crosses through.
-        ///
-        /// `x7`: the compact interchange bank keeps it out of allocation as
-        /// the temporary of an indirect return call alone, so it holds zero
-        /// live values at a vector access.
-        pub(crate) const LANE_REGISTER: u8 = 7;
-
-        /// The bytes one half spans, which is also how far the upper half
-        /// sits from the lower one.
-        pub(crate) const HALF_BYTES: i32 = 8;
-
-        /// The lane the lower half fills.
-        pub(crate) const LOW_LANE: u8 = 0;
-
-        /// The lane the upper half fills.
-        pub(crate) const HIGH_LANE: u8 = 1;
-    }
-
     /// The extended Pulley payloads the reframe restates as PolyASM vector
     /// rows.
     pub(crate) mod pulley {
@@ -560,12 +534,29 @@ pub(crate) mod target {
     /// Right past the integer registers, which fill the file's head.
     pub(crate) const FLOAT_FILE_OFFSET: i32 = 256;
 
+    /// How many vector registers the file holds.
+    pub(crate) const VECTOR_REGISTERS: u8 = 32;
+
+    /// How many bytes one vector register of the file occupies.
+    pub(crate) const VECTOR_BYTES: i32 = 16;
+
+    /// Where the vector registers begin in the file, in bytes.
+    ///
+    /// Right past the floating registers, on a sixteen-byte boundary.
+    pub(crate) const VECTOR_FILE_OFFSET: i32 = 512;
+
+    /// How many byte lanes one shuffle mask names: the sixteen of its first
+    /// source, then the sixteen of its second.
+    pub(crate) const SHUFFLE_LANES: u8 = 32;
+
     /// How many bytes the whole register file occupies.
-    pub(crate) const FILE_BYTES: u32 = 512;
+    pub(crate) const FILE_BYTES: u32 = 1024;
 
     /// The alignment of the register file and of every argument array, as
     /// a power of two.
-    pub(crate) const FILE_ALIGNMENT_SHIFT: u8 = 3;
+    ///
+    /// Sixteen bytes, the width of one vector register.
+    pub(crate) const FILE_ALIGNMENT_SHIFT: u8 = 4;
 
     /// The widest argument or answer list any registered host call names.
     ///

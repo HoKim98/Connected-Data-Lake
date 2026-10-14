@@ -1,2 +1,671 @@
-\chapter{Work Command Set}
-\label{ch:work-command-set}
+\chapter{Work Command Set}\label{ch:work-command-set}
+Work commands run the File commands of a root for callers outside the guest.
+Every Work command takes the form of a work in the work namespace of the file store image.
+The name of the work distinguishes each Work command, as Figure~\ref{fig:wcs-types} shows.
+A work file store processes each Work command within a single run of a work.
+Section~\ref{sec:fs-to-requests} defines the format of each request of the work subtype.
+The same section defines the format of each answer.
+Figure~\ref{fig:wcs-common-req} shows the common request of a Work command.
+The common answer of a Work command follows in Figure~\ref{fig:wcs-common-ans}.
+
+Section~\ref{ch:filesystem-command-set} defines the File command behind each work.
+That definition covers the locks, the commit point, and the statistics row of the command.
+
+A Work command forms a command written by a caller to the standard input of a work.
+Figure~\ref{fig:wcs-types} lists the Work commands of the image of the file store.
+The following sections define each command, in alphabetical order of the command names.
+A caller submits a Work command once the runtime holds the image of the file store.
+Each caller names the work namespace, the name of the work, and the eDMA kind for the run.
+That namespace takes the name of the file store, as the title of this specification spells it.
+The gateway of the runtime serves the same works over web routes.
+Section~\ref{sec:wcs-common} describes the common request of the Work commands.
+
+\begin{spectable}{Work Command Type}{|L{100bp}|C{70bp}|L{190.88bp}|C{64bp}|}{\spechd{Command} & \spechd{Data Transfer} & \spechd{File Command} & \spechd{Reference}}\label{fig:wcs-types}
+
+Collect & 00b & Runs the Collect command.{} &\ref{sec:wcs-collect}\tabularnewline\cline{1-4}
+
+Columns & 10b & Runs the Columns command.{} &\ref{sec:wcs-columns}\tabularnewline\cline{1-4}
+
+Import & 00b & Runs the Import command.{} &\ref{sec:wcs-import}\tabularnewline\cline{1-4}
+
+List & 10b & Runs the List command.{} &\ref{sec:wcs-list}\tabularnewline\cline{1-4}
+
+Metadata & 10b & Runs the Metadata command.{} &\ref{sec:wcs-metadata}\tabularnewline\cline{1-4}
+
+Put & 01b & Runs the Write command.{} &\ref{sec:wcs-put}\tabularnewline\cline{1-4}
+
+Read & 10b & Runs the Read command.{} &\ref{sec:wcs-read}\tabularnewline\cline{1-4}
+
+Read Range & 10b & Runs the Read Range command.{} &\ref{sec:wcs-read-range}\tabularnewline\cline{1-4}
+
+Remove & 00b & Runs the Delete command.{} &\ref{sec:wcs-remove}\tabularnewline\cline{1-4}
+
+Rename & 00b & Runs the Rename command.{} &\ref{sec:wcs-rename}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item The work namespace reserves each work name outside this figure.
+\item The Data Transfer value 00b marks zero contents in the request and in the answer.
+\item The value 01b marks a transfer of contents from the caller to the file store.
+\item The value 10b marks a transfer of answer data from the file store to the caller.
+\item The File Command column names the File command run by the work.}
+\end{spectable}
+
+\section{Work Command Common Request and Answer}\label{sec:wcs-common}
+This section describes the common request.
+The common answer of the Work commands follows the request.
+Each request forms a single object of the JavaScript Object Notation.
+Request for Comments 8259 defines that notation.
+The object of a request holds a member for each field of the request, in any order.
+Figure~\ref{fig:wcs-common-req} defines the fields common to all Work commands.
+The section of each Work command defines the command specific fields of that command.
+
+\begin{spectable}{Work Command Common Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-common-req}
+
+0 & \textbf{Root:} this field holds the node path of the root directory of the command as text.
+Each request names a root, and the work opens the file store on that root.
+\tabularnewline\cline{1-2}
+
+1 to N & \textbf{Command Specific Fields:} these fields hold the parameters of the command.
+The section of each Work command defines these fields.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The work reads standard input up to the end, in reads of the Request Read Size.
+Section~\ref{sec:arch-properties} defines that property.
+Upon the end of standard input, the work decodes the request.
+The work then opens the file store on the root and runs the command on that file store.
+Each member name of a request holds the name of the field in lowercase letters.
+The member names of an answer follow the same form.
+Figure~\ref{fig:wcs-members} lists the fields with a member name of another form.
+
+An answer forms a single object of the JavaScript Object Notation as well.
+That object holds a single field, as Figure~\ref{fig:wcs-common-ans} defines.
+A completed command answers with the Success field.
+For a command completing with an error, the object holds the Error field.
+The work writes the answer to standard output, followed by a line feed.
+The line feed takes the byte value 10 in decimal form.
+After the answer, the run of the work ends.
+
+\begin{spectable}{Work Command Common Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-common-ans}
+
+0 & \textbf{Success:} this field holds the result of a command completing with success.
+The section of each Work command defines the result.
+A command with zero result fields places the zero value in this field.
+The bytes 110, 117, 108, and 108 form the zero value.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Error:} this field holds an object for a command completing with an error.
+That object holds a single Kind field.
+The Kind field holds the identifier of the error kind in the runtime as text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+After the command, the work runs the Flush command of the root.
+Section~\ref{sec:arch-message-shutdown} defines that publication.
+The Flush command publishes the statistics row of the command before the answer.
+A command completing with an error reaches the same Flush command.
+Upon an error of the Flush command, the answer of a successful command holds that error kind.
+If the request ends in an error before the command, then the work runs zero Flush commands.
+
+Contents travel in a request or in an answer as text or as encoded bytes.
+Figure~\ref{fig:wcs-contents} defines the contents fields.
+A request with a Text field of text carries the bytes of that text as the contents.
+For each other request, the work decodes the Encoded Contents field.
+An answer carries the Text field for contents of the 8-bit Unicode Transformation Format.
+For each other content, the answer carries the Encoded Contents field.
+Every answer with contents carries the Size field beside the contents.
+
+\begin{spectable}{Work Command Contents Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-contents}
+
+0 & \textbf{Text:} this field holds contents of the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Encoded Contents:} this field holds the contents in the base 64 encoding.
+Request for Comments 4648 defines that encoding.
+The field takes the standard alphabet of that document, with padding.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Size:} this field holds the count of bytes of the contents as an integer.
+Answers alone carry this field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:wcs-members} defines the member name of six fields of the Work commands.
+The figure gives the bytes of each member name in decimal form, from the first byte of the name.
+For example, the bytes 111 and 107 form the member name of the Success field.
+
+\begin{spectable}{Work Command Member Names}{|L{120bp}|D{315.68bp}|}{\spechd{Field} & \spechd{Member Name}}\label{fig:wcs-members}
+
+Success & The bytes 111 and 107 form the member name.
+\tabularnewline\cline{1-2}
+
+Encoded Contents & The member name opens with the bytes 98, 97, 115, and 101 in that order.
+Bytes 54 and 52 close the name.
+\tabularnewline\cline{1-2}
+
+Condition Key & The member name opens with the bytes 101, 120, 112, and 101 in that order.
+Bytes 99, 116, 101, and 100 close the name.
+\tabularnewline\cline{1-2}
+
+Patterns & The bytes 115, 107, 105, and 112 form the member name.
+\tabularnewline\cline{1-2}
+
+Outside & The member name opens with the member name of the Patterns field.
+Bytes 112, 101, and 100 close the name.
+\tabularnewline\cline{1-2}
+
+Symbolic Link & The member name opens with the bytes 115, 121, 109, and 108 in that order.
+Bytes 105, 110, and 107 close the name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:wcs-common-kinds} defines the error kinds common to all Work commands.
+The work places each such kind in the Error field of the answer.
+Section~\ref{sec:ds-command-kinds} defines the value of each kind.
+The kernel error kinds of Section~\ref{sec:ds-kernel-kinds} reach the Error field as well.
+
+\begin{specvalues}{Work Command Common Error Kind Values}\label{fig:wcs-common-kinds}
+
+15 & \textbf{Encoding Error:} the request holds bytes outside the grammar of the notation.
+Request for Comments 8259 defines that grammar.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} a field of the request holds a value of another value kind.
+A request holding zero copies of a required field meets this kind as well.
+The Encoded Contents field meets this kind for bytes outside the base 64 encoding.
+\tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the request ends within a value of the request.
+\tabularnewline\cline{1-2}
+
+38 & \textbf{Zero-Byte Write:} standard output takes zero bytes of a write of the answer.
+The run of the work ends with this kind.
+The caller then holds the bytes of the answer up to that write.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Collect Command and Answer}\label{sec:wcs-collect}
+The Collect command runs a collection.
+The work runs the Collect command of the File Command Set on the root of the request.
+That command removes each object outside every row of the table.
+An object outside every row leaves the object area once the object passes the Retention Window.
+Section~\ref{ch:filesystem-command-set} defines the collection and the lock of each shard.
+The fields of the Collect command follow in Figure~\ref{fig:wcs-collect-req}.
+The command uses the Root field alone, and the collection reaches the whole root.
+
+\begin{spectable}{Collect Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-collect-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Collect answer returns the counts of the collection to the caller.
+Figure~\ref{fig:wcs-collect-ans} defines the result fields of the Collect answer.
+
+\begin{spectable}{Collect Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-collect-ans}
+
+0 & \textbf{Objects:} this field holds the count of objects removed by the command.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Bytes:} this field holds the count of bytes freed in the object area.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Referenced:} this field holds the count of distinct object keys named by the table.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A caller reads the capacity of the object area from the answers of the Collect command.
+Section~\ref{sec:arch-capacity-reporting} describes that capacity report.
+The Collect command forms a privileged action, as Section~\ref{sec:arch-privileged} defines.
+In the Length column, the statistics row of the command holds the count of freed bytes.
+For a busy shard lock, the answer holds the Resource Busy kind in the Error field.
+The lock of a shard stays busy across the Lock Request Limit for that kind.
+
+\section{Columns Command and Answer}\label{sec:wcs-columns}
+The Columns command finds the column extents of a file.
+Each column extent locates a column chunk of a stored Parquet file of the table.
+The work runs the Columns command of the File Command Set on the file of the Name field.
+That command reads the footer of the file alone, and the values of every column stay in place.
+Figure~\ref{fig:wcs-columns-req} defines the fields of the Columns command.
+
+\begin{spectable}{Columns Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-columns-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a stored Parquet file of the table as text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Columns answer returns the object key, the size, and the column extents of the file.
+Figure~\ref{fig:wcs-columns-ans} defines the result fields of the Columns answer.
+Each column extent of the answer takes the fields of Figure~\ref{fig:wcs-columns-ext}.
+
+\begin{spectable}{Columns Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-columns-ans}
+
+0 & \textbf{Object:} this field holds the object key of the stored Parquet file as text.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Size:} this field holds the count of bytes of the file.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Columns:} this field holds a list with a column extent for each leaf column.
+The list follows the schema order of the file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Columns Answer – Column Extent}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-columns-ext}
+
+0 & \textbf{Name:} this field holds the name of the leaf column from the schema of the file.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Physical:} this field holds the name of the physical kind for the column as text.
+The text takes capital letters, as the Apache Parquet format spells that name.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scale:} this field holds the decimal scale of the column.
+For a column with zero decimal annotations, this field holds zero.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Rows:} this field holds the count of values of the column chunk.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Offset:} this field holds the offset of the column chunk within the file.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Length:} this field holds the count of bytes of the column chunk.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Section~\ref{sec:ds-extents} defines the column extent and each layout of the command.
+For each other layout, the answer holds the Platform Limit kind in the Error field.
+The Columns answer of a work holds the three fields of the figure for every stored Parquet file.
+Carried contents and object contents give the same three fields.
+A caller reads a column chunk through the Read Range command.
+The offset and the length of the column extent name the span of that command.
+
+\section{Import Command and Answer}\label{sec:wcs-import}
+The Import command copies node files into the table.
+The copy reaches from a single node file up to a directory tree.
+The work runs the Import command of the File Command Set with the fields of the request.
+For a node file, the command copies the file to the name of the Name field.
+A directory tree places each regular file of the tree under the table directory of that name.
+Figure~\ref{fig:wcs-import-req} defines the fields of the Import command.
+
+\begin{spectable}{Import Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-import-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Source:} this field holds the node path of the copied node file or directory tree.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name:} this field holds the name of the file or table directory receiving the copy.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Patterns:} this field holds a list of name patterns as text.
+Each entry of the tree matching a pattern stays outside the table.
+A request with zero Patterns fields names zero patterns.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Remove:} this field holds true or false.
+For true, the command removes each copied node file after the publication of the row.
+A request with zero Remove fields keeps every node file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Section~\ref{ch:filesystem-command-set} defines the three forms of a pattern.
+The work keeps the text entries of the Patterns field and drops each other entry.
+A Patterns field holding the zero value names zero patterns as well.
+Each other value outside a list completes the command with an error.
+The Error field of the answer then holds the Parameter Range Error kind.
+A Remove field holding a value outside true and false keeps every node file as well.
+
+The Import answer returns the counts of the import to the caller.
+Figure~\ref{fig:wcs-import-ans} defines the result fields of the Import answer.
+
+\begin{spectable}{Import Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-import-ans}
+
+0 & \textbf{Files:} this field holds the count of node files copied by the command.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Bytes:} this field holds the count of bytes of the copied node files.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Outside:} this field holds the count of node entries staying outside the table.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An Import command with the Remove value true forms a privileged action.
+Section~\ref{sec:arch-privileged} defines that action.
+A node file reporting a size of zero beyond the Drain Limit meets the File Too Large kind.
+For a busy lock of a table directory, the answer holds the Resource Busy kind.
+
+\section{List Command and Answer}\label{sec:wcs-list}
+The List command answers the entries of a directory.
+Each entry names a file or a child directory of a table directory.
+The work runs the List command of the File Command Set on the directory of the Directory field.
+That command reads the 32 buckets of the directory side by side.
+Figure~\ref{fig:wcs-list-req} defines the fields of the List command.
+
+\begin{spectable}{List Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-list-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Directory:} this field holds the name of a table directory as text.
+A request with zero Directory fields names the top directory of the table.
+A Directory field holding a value outside text names the top directory as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The List answer returns a list of entries to the caller, in the byte order of the names.
+Each entry names a published file or a child directory, and staged files stay outside the list.
+Figure~\ref{fig:wcs-list-ans} defines each entry of the List answer.
+
+\begin{spectable}{List Answer – Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-list-ans}
+
+0 & \textbf{Name:} this field holds the name segment of the entry as text.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Directory:} this field holds true for a child directory.
+For a file, this field holds false.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{File:} this field holds true for a file and false for a child directory.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Symbolic Link:} this field holds false for each entry.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Section~\ref{sec:ds-entry-list} defines the Entry List of the answer.
+If every bucket of the directory stands outside the node, then the command reads the directory.
+A standing table directory with zero buckets answers zero entries.
+For a table directory outside the node, the answer holds the Zero Entities kind.
+An entry name outside the 8-bit Unicode Transformation Format meets the Encoding Error kind.
+
+\section{Metadata Command and Answer}\label{sec:wcs-metadata}
+The Metadata command answers the row of a file.
+The work runs the Metadata command of the File Command Set on the file of the Name field.
+That command opens the row file and reads the row with zero locks.
+The open of the row file forms the commit point of the command.
+Figure~\ref{fig:wcs-metadata-req} defines the fields of the Metadata command.
+
+\begin{spectable}{Metadata Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-metadata-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a file of the table as text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Metadata answer returns the row of the file to the caller.
+Figure~\ref{fig:wcs-metadata-ans} defines the result fields of the Metadata answer.
+
+\begin{spectable}{Metadata Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-metadata-ans}
+
+0 & \textbf{Name:} this field holds the name of the file, as the Name field names the file.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Algorithm:} this field holds the name of the algorithm of the object key as text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Object:} this field holds the object key of the contents of the file as text.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Size:} this field holds the count of bytes of the contents.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Created:} this field holds the First Write Instant of the row.
+The instant counts milliseconds from the start of 1970 in Coordinated Universal Time.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Modified:} this field holds the Last Write Instant of the row.
+The format of this field follows field 4.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The answer carries the six fields for carried contents and for object contents alike.
+Section~\ref{sec:ds-row} defines the columns of the row.
+For a name with zero rows, the answer holds the Zero Entities kind in the Error field.
+A row file holding bytes outside the row format meets the Encoding Error kind.
+
+\section{Put Command and Answer}\label{sec:wcs-put}
+The Put command writes the contents of a file.
+The work runs the Write command of the File Command Set with the contents of the request.
+Contents of up to the Carried Contents Limit land in the row as carried contents.
+Larger contents land in an object of the object area under the object key.
+Figure~\ref{fig:wcs-put-req} defines the fields of the Put command.
+
+\begin{spectable}{Put Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-put-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a file of the table as text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Text:} this field follows Figure~\ref{fig:wcs-contents}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Encoded Contents:} this field holds the contents as encoded bytes.
+The work decodes this field for a request with zero Text fields of text.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Condition Key:} this field holds an object key as text, or the free name condition.
+The zero value of Figure~\ref{fig:wcs-common-ans} marks the free name condition.
+A request with zero Condition Key fields replaces the standing row of the name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A Condition Key field of text makes the Write command conditional on the standing row.
+That command runs once the standing row names the condition key.
+With the free name condition, the command runs once the name holds zero rows.
+Upon a standing row of another object key, the answer holds the Resource Busy kind.
+Each other Condition Key value completes the command with the Parameter Range Error kind.
+Section~\ref{sec:fs-to-conditions} describes how two callers order Put commands on a file.
+
+The Put answer returns the row of the written file to the caller.
+Figure~\ref{fig:wcs-put-ans} defines the result fields of the Put answer.
+
+\begin{spectable}{Put Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-put-ans}
+
+0 to 5 & \textbf{Row Fields:} these fields hold the row of the written file.
+Figure~\ref{fig:wcs-metadata-ans} defines each field of the row.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The row keeps the First Write Instant of the standing row.
+For the Last Write Instant, the row takes the start of the command.
+Section~\ref{sec:ds-common-stats} defines the Command column of the statistics row.
+That definition covers the conditional Write command as well.
+
+\section{Read Command and Answer}\label{sec:wcs-read}
+The Read command reads the whole contents of a file.
+The work runs the Read command of the File Command Set on the file of the Name field.
+For carried contents, the command answers the contents from the row alone.
+Object contents come from the object of the row, up to the size named by the row.
+Figure~\ref{fig:wcs-read-req} defines the fields of the Read command.
+
+\begin{spectable}{Read Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-read-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a file of the table as text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Read answer returns the contents of the file to the caller, with the object key of the row.
+Figure~\ref{fig:wcs-read-ans} defines the result fields of the Read answer.
+
+\begin{spectable}{Read Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-read-ans}
+
+0 & \textbf{Object:} this field holds the object key of the row of the file as text.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Size:} this field holds the count of bytes of the contents.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Text:} this field holds the contents as text, for contents of text.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Encoded Contents:} this field holds encoded bytes, for each other content.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:wcs-contents} defines the two contents forms of the answer.
+The work holds the whole contents in the memory of the work up to the answer.
+For a larger file, a caller reads the contents span by span through the Read Range command.
+A name with zero rows completes the command with the Zero Entities kind.
+An object ending before the size of the row gives the error kind with the value 35.
+
+\section{Read Range Command and Answer}\label{sec:wcs-read-range}
+The Read Range command reads a span of a file.
+The span starts at the Offset field and holds up to the Length field in bytes.
+A span reaching beyond the end of the contents ends at the end of the contents.
+The work runs the Read Range command of the File Command Set on the file of the Name field.
+Figure~\ref{fig:wcs-read-range-req} defines the fields of the Read Range command.
+
+\begin{spectable}{Read Range Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-read-range-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a file of the table as text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Offset:} this field holds the first byte of the span as an integer.
+A request with zero Offset fields starts the span at byte zero.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Length:} this field holds the largest count of bytes of the span as an integer.
+A request with zero Length fields reaches the end of the contents.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Offset field holds an integer from 0 up to the largest 64-bit value.
+For the Length field, the same range applies.
+A field holding the zero value takes the default of a request with zero copies of that field.
+Each other value outside the range completes the command with the Parameter Range Error kind.
+
+The Read Range answer returns the bytes of the span to the caller.
+Figure~\ref{fig:wcs-read-range-ans} defines the result fields of the Read Range answer.
+
+\begin{spectable}{Read Range Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-read-range-ans}
+
+0 & \textbf{Size:} this field holds the count of bytes of the span.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Text:} this field holds the span as text, for a span of text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Encoded Contents:} this field holds the span as encoded bytes, for each other span.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An offset beyond the size of the row answers zero bytes.
+In the Offset column, the statistics row of the command holds the Offset field.
+A caller reads a column chunk of a stored Parquet file through this command.
+The offset and the length of a column extent of the Columns answer name that span.
+
+\section{Remove Command and Answer}\label{sec:wcs-remove}
+The Remove command removes a file or a directory.
+The work runs the Delete command of the File Command Set on the name of the Name field.
+For a file, the command removes the row of the file under the lock of the parent directory.
+The object of the file stays in the object area, and a Collect command removes the object.
+Figure~\ref{fig:wcs-remove-req} defines the fields of the Remove command.
+
+\begin{spectable}{Remove Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-remove-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} this field holds the name of a file or of a table directory as text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Condition Key:} this field holds an object key of the row of the name as text.
+A request with zero Condition Key fields removes the standing row of the name.
+A Condition Key field holding a value outside text names zero condition keys.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A Remove command with a Condition Key field of text runs the conditional Delete command.
+If the row holds another object key, then the answer holds the Resource Busy kind.
+A conditional Remove command removes a file alone, and a directory of the name stays in place.
+For a directory, the command first moves the directory away from the table with a rename.
+
+The Remove answer returns the outcome of the command alone.
+Figure~\ref{fig:wcs-remove-ans} defines the result field of the Remove answer.
+
+\begin{spectable}{Remove Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-remove-ans}
+
+0 & \textbf{Success:} this field holds the zero value of Figure~\ref{fig:wcs-common-ans}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+If the name holds zero rows and zero directories, then the answer holds the Zero Entities kind.
+
+\section{Rename Command and Answer}\label{sec:wcs-rename}
+The Rename command moves a file or a directory.
+The destination takes a different name of the table.
+The work runs the Rename command of the File Command Set on the two names of the request.
+That command takes the locks of the two parent table directories in path order.
+For a file, a single rename moves the row file into the bucket directory of the destination.
+Figure~\ref{fig:wcs-rename-req} defines the fields of the Rename command.
+
+\begin{spectable}{Rename Command – Request}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-rename-req}
+
+0 & \textbf{Root:} this field follows Figure~\ref{fig:wcs-common-req}.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{From:} this field holds the name of the file or of the table directory to move.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{To:} this field holds the name received by the file or by the directory.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A request holding zero From fields completes with the Parameter Range Error kind.
+The To field meets the same kind with zero copies in the request.
+For a directory, a single rename moves the whole table directory to the destination.
+The objects of the rows stay in place, as each row names each object by the object key.
+
+The Rename answer returns the outcome of the command alone.
+Figure~\ref{fig:wcs-rename-ans} defines the result field of the Rename answer.
+
+\begin{spectable}{Rename Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wcs-rename-ans}
+
+0 & \textbf{Success:} this field holds the zero value of Figure~\ref{fig:wcs-common-ans}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A rename across two storage devices completes the command with the Crosses Devices kind.
+For a destination directory holding entries, the answer holds the Directory Holds Entries kind.

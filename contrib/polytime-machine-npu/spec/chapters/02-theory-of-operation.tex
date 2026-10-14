@@ -1,2 +1,1190 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+This Machine addresses the needs of records that a Placement assigns to a card.
+The interface provides optimized command submission and completion paths.
+It includes support for parallel operation through two clusters of four processing elements.
+Each processing element holds a command ring with 64 command cells and 64 operand cells.
+The interface also carries resident stages and cards within virtual machines.
+
+The interface has the following key attributes:
+\begin{itemize}
+\item {Requires zero compute programs on the core of a processing element in the command path.}
+\item {A single store to the tail of the ring publishes each batch of commands.}
+\item {Support for eight processing elements on each card, with 64 commands in each command ring.}
+\item {A static schedule for each stage, with a defined order for every command of that schedule.}
+\item {All information to run a row comes from the images and the descriptors of the schedule itself.}
+\item {Efficient command sets for the units of the card.}
+\item {Support for completion events and interrupts of the Tensor Unit Controller.}
+\item {Support for two or more resident stages on each card.}
+\item {Efficient support for a card that a virtual machine holds through device assignment.}
+\item {Error reporting and management capabilities for each card.}
+\item {Support for stages that span both clusters of a card.}
+\end{itemize}
+
+This specification defines a set of properties to configure the attributes of a card.
+These properties also report the status of the card.
+Each part of the card defines the mechanism for access to these properties.
+For example, the management queue uses the doorbell registers of the card.
+The Tensor Unit Controller uses the configuration registers of each unit.
+The following list gives examples of capabilities that these properties define:
+\begin{itemize}
+\item {Report of card capabilities to a Placement.}
+\item {Status of the card, with the status of each command in a completion entry.}
+\item {Configuration of the management queue, with PE queues set up through management commands.}
+\item {Doorbell registers for the management queue and for each PE queue.}
+\end{itemize}
+
+This Machine defines two models for the communication of commands to the card.
+The two models consist of the queue model plus the ring model.
+Every card requires a command path that delivers each command and each byte of data in order.
+A command path forms an abstract layer over the links and the memories of the card.
+Figure~\ref{fig:to-models} shows a taxonomy of command paths, along with examples.
+The queue model has two subtypes: the entry subtype plus the channel subtype.
+
+In the queue model, the node and the card exchange commands and completions through memory.
+The driver of Polytime places those commands into queues that the card reads.
+In the ring model, the core of a processing element places commands into a command ring.
+The Tensor Unit Controller of that processing element reads each command of the ring.
+The two subtypes of the queue model differ in how data moves from the node to the card and back.
+In the entry subtype, the queue entries themselves carry every byte of data.
+In the channel subtype, queue entries carry the commands.
+Channels carry the data of that subtype.
+This specification names both subtypes the queue model where a description applies to both subtypes.
+
+A card holds a management processor and eight processing elements.
+A memory of high bandwidth on the card serves every processing element.
+The clusters of the card expose the units of the card to the node through stages.
+This Machine uses zero drivers and zero compilers of the card vendor.
+Polylogy grants each card from the availability of the node.
+Section~\ref{sec:to-availability} describes that availability.
+
+\begin{specdrawing}{Taxonomy of Card Command Models\label{fig:to-models}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,179.47);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (m1) at (220.41,11.84) {Card Command Models};
+
+\draw[spectree] (220.41,21.44) -- (220.41,55.29);
+
+\draw[spectree] (206.91,22.59) -- (62.54,57.41);
+
+\draw[spectree] (233.90,22.59) -- (383.05,52.91);
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (m2) at (59.31,70.06) {Queue Entry};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (m3) at (59.31,81.36) {Commands/Completions \& Data};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (m4) at (59.31,92.23) {use Queue Entries};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (m5) at (220.41,67.96) {Queue / Channel};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (m6) at (220.41,79.26) {Commands use Queue Entries};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (m7) at (220.41,90.11) {Data uses Channels};
+
+\node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] (m8) at (384.17,67.96) {Ring};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (m9) at (384.17,79.26) {Commands use the Ring};
+
+\node[anchor=base, font=\fontsize{9.1bp}{11bp}\selectfont] (m10) at (384.17,90.11) {Data uses};
+
+\node[anchor=base, font=\fontsize{9.08bp}{11bp}\selectfont] (m11) at (384.17,100.98) {Transfer Descriptors};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (m12) at (59.31,149.40) {Example Queue};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.1bp}{11bp}\selectfont] (m13) at (59.31,162.06) {Management Queue};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (m14) at (220.41,149.40) {Example Queues};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (m15) at (220.41,160.70) {PE Queues};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (m16) at (220.41,172.93) {Channels of the Driver};
+
+\node[anchor=base, font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] (m17) at (384.17,149.40) {Example Ring};
+
+\node[anchor=base, text=specsteel, font=\fontsize{9.08bp}{11bp}\selectfont] (m18) at (384.17,160.70) {Command Ring};
+
+\node[anchor=base, text=specsteel, font=\fontsize{10.44bp}{12.5bp}\selectfont] (m19) at (384.17,172.93) {(Tensor Unit Controller)};
+
+\draw[spectree] (59.31,98.17) -- (59.31,136.55);
+
+\draw[spectree] (220.41,98.17) -- (220.41,136.55);
+
+\draw[spectree] (384.17,104.97) -- (384.17,136.55);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The capability report and the target description of each card hold the capabilities of that card.
+Section~\ref{ch:data-structures} defines the capability report and the target description.
+
+A stage forms a set of commands and data that a record enters on the card.
+Each stage has an associated key for the Runtime to enter that stage.
+The data of a stage holds the images and the descriptors of the schedule.
+Constants and the schedule text complete the data of each stage.
+
+Each row of a stage has an associated unit program that runs that row on the card.
+A card holds two or more stages.
+The warm-up creates the stages of each record.
+At the end of a grant, the driver removes those stages from the card.
+The stage set of each record holds the capabilities and settings of each stage of that record.
+Section~\ref{ch:stage-operation-set} defines the stage set.
+
+The card interface rests on a paired submission and completion mechanism.
+Software places commands into a submission queue or into a command ring.
+The card places completions into the associated completion queue or advances the head of the ring.
+
+This specification defines four command sets for the card.
+Figure~\ref{fig:to-sets} shows these command sets.
+
+\begin{specdrawing}{Types of Card Command Sets\label{fig:to-sets}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,121.22);
+
+\filldraw[specset, fill=specdeepnavy] (58.24,1.69) rectangle (413.72,37.35);
+
+\filldraw[specset, fill=specmidblue] (57.55,38.47) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specmidblue] (156.75,38.47) rectangle (313.82,74.13);
+
+\filldraw[specset, fill=specmidblue] (314.51,38.47) rectangle (413.72,74.13);
+
+\filldraw[specset, fill=specpaleblue] (233.60,127.63) rectangle (156.75,74.13);
+
+\filldraw[specset, fill=specpaleblue] (236.97,74.13) rectangle (313.82,127.63);
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s1) at (235.98,22.92) {Card Command Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s2) at (107.15,52.71) {Management};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s3) at (107.15,67.03) {Command Set};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s4) at (235.29,52.71) {Element};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s5) at (235.29,67.03) {Command Sets};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s6) at (364.12,52.71) {Channel};
+
+\node[anchor=base, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont] (s7) at (364.12,67.03) {Command Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s8) at (195.17,93.01) {PE Queue};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s9) at (195.17,103.76) {Command};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s10) at (195.17,114.51) {Set};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s11) at (275.40,87.64) {Tensor Unit};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s12) at (275.40,98.39) {Controller};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s13) at (275.40,109.14) {Command};
+
+\node[anchor=base, font=\fontsize{8.64bp}{10.4bp}\selectfont] (s14) at (275.40,119.88) {Set};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The management queue exists for the management and control of the card.
+Examples include the start of a group of processing elements.
+The registration of a completion queue forms another example.
+The identity and the firmware name of the card also come through that queue.
+The management queue takes the commands of the management command set alone.
+Section~\ref{ch:management-command-set} defines the management commands.
+
+The element command sets serve the clusters of the card.
+The PE queue command set carries stage tasks from the node to the first core of a cluster.
+Through the Tensor Unit Controller command set, that core drives the units of the cluster.
+Section~\ref{ch:pe-queue-command-set} defines the PE queue commands.
+The commands of the Tensor Unit Controller follow in Section~\ref{ch:tuc-command-set}.
+
+The channel command set moves data from node memory to card memory and back.
+Channel commands carry the images and the constants of each stage, plus the tensors of each call.
+The driver runs channel commands on a card with the clusters of that card running or stopped.
+Section~\ref{ch:channel-command-set} defines the channel commands.
+
+\section{Queue Model}\label{sec:to-queue-model}
+In the queue model, every submission queue and every completion queue sits in memory.
+The driver creates a PE queue for each cluster that the Runtime opens on the card.
+The count of PE queues follows the clusters that the stages of a record fill.
+For example, a card with two open clusters holds a PE queue pair for each cluster.
+Each cluster then takes the tasks of that cluster with zero locks across clusters.
+Figure~\ref{fig:to-pairs} provides a graphical representation of the queue pair mechanism.
+That figure shows a 1:1 mapping from submission queues to completion queues.
+The management queue pair keeps the same 1:1 mapping.
+
+\begin{specdrawing}{Queue Pair Example, 1:1 Mapping\label{fig:to-pairs}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,176.61);
+
+\filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81,0.97) rectangle (467.15,116.09);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (q1) at (233.98,16.34) {Node};
+
+\fill[specpanelA] (8.61,25.33) rectangle (117.26,113.15);
+
+\fill[specpanelB] (122.64,25.33) rectangle (231.29,113.15);
+
+\fill[specpanelC] (236.67,25.33) rectangle (344.78,113.15);
+
+\fill[specpanelD] (350.16,25.33) rectangle (458.81,113.15);
+
+\node[specpanel, anchor=base, text=black] (q2) at (62.94,36.22) {Card Mgmt};
+
+\node[specpanel, anchor=base] (q3) at (176.97,36.22) {Cluster 0};
+
+\node[specpanel, anchor=base] (q4) at (290.73,36.22) {Cluster 1};
+
+\node[specpanel, anchor=base] (q5) at (404.49,36.22) {Cluster \textit{N}-1};
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (36.58,77.28) rectangle (45.72,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (83.91,77.28) rectangle (92.52,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (151.15,77.28) rectangle (159.75,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (196.87,77.28) rectangle (206.01,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (264.64,77.28) rectangle (273.24,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (310.36,77.28) rectangle (318.96,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (377.59,77.28) rectangle (386.74,101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (424.39,77.28) rectangle (433.53,101.91);
+
+\draw[line width=1.07bp] (36.58,91.73) -- (45.72,91.73);
+
+\draw[line width=1.07bp] (151.15,91.73) -- (159.75,91.73);
+
+\draw[line width=1.07bp] (264.64,91.73) -- (273.24,91.73);
+
+\draw[line width=1.07bp] (377.59,91.73) -- (386.74,91.73);
+
+\draw[line width=1.07bp] (36.58,94.95) -- (45.72,94.95);
+
+\draw[line width=1.07bp] (151.15,94.95) -- (159.75,94.95);
+
+\draw[line width=1.07bp] (264.64,94.95) -- (273.24,94.95);
+
+\draw[line width=1.07bp] (377.59,94.95) -- (386.74,94.95);
+
+\draw[line width=1.07bp] (36.58,98.69) -- (45.72,98.69);
+
+\draw[line width=1.07bp] (151.15,98.69) -- (159.75,98.69);
+
+\draw[line width=1.07bp] (264.64,98.69) -- (273.24,98.69);
+
+\draw[line width=1.07bp] (377.59,98.69) -- (386.74,98.69);
+
+\draw[line width=1.07bp] (83.91,81.02) -- (92.52,81.02);
+
+\draw[line width=1.07bp] (196.87,81.02) -- (206.01,81.02);
+
+\draw[line width=1.07bp] (310.36,81.02) -- (318.96,81.02);
+
+\draw[line width=1.07bp] (424.39,81.02) -- (433.53,81.02);
+
+\draw[line width=1.07bp] (83.91,84.24) -- (92.52,84.24);
+
+\draw[line width=1.07bp] (196.87,84.24) -- (206.01,84.24);
+
+\draw[line width=1.07bp] (310.36,84.24) -- (318.96,84.24);
+
+\draw[line width=1.07bp] (424.39,84.24) -- (433.53,84.24);
+
+\draw[line width=1.07bp] (83.91,87.99) -- (92.52,87.99);
+
+\draw[line width=1.07bp] (196.87,87.99) -- (206.01,87.99);
+
+\draw[line width=1.07bp] (310.36,87.99) -- (318.96,87.99);
+
+\draw[line width=1.07bp] (424.39,87.99) -- (433.53,87.99);
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q6) at (41.15,55.41) {Mgmt};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q7) at (41.15,64.55) {Submission};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q8) at (41.15,74.21) {Queue};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q9) at (88.22,55.41) {Mgmt};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q10) at (88.22,64.55) {Completion};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q11) at (88.22,74.21) {Queue};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q12) at (155.45,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q13) at (155.45,64.55) {Submission};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q14) at (155.45,74.21) {Queue 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q15) at (201.44,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q16) at (201.44,64.55) {Completion};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q17) at (201.44,74.21) {Queue 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q18) at (268.94,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q19) at (268.94,64.55) {Submission};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q20) at (268.94,74.21) {Queue 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q21) at (314.66,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q22) at (314.66,64.55) {Completion};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q23) at (314.66,74.21) {Queue 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q24) at (382.17,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q25) at (382.17,64.55) {Submission};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q26) at (382.17,74.21) {Queue \textit{N}};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q27) at (428.96,55.41) {PE};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q28) at (428.96,64.55) {Completion};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (q29) at (428.96,74.21) {Queue \textit{N}};
+
+\filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81,140.73) rectangle (467.15,176.60);
+
+\node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (q30) at (233.98,170.75) {Card};
+
+\draw[specsignal] (41.69,104.85) -- (41.69,140.73);
+
+\draw[specsignal] (155.18,104.85) -- (155.18,140.73);
+
+\draw[specsignal] (269.21,104.85) -- (269.21,140.73);
+
+\draw[specsignal] (383.24,104.85) -- (383.24,140.73);
+
+\draw[specsignal] (87.41,140.73) -- (87.41,104.85);
+
+\draw[specsignal] (201.44,140.73) -- (201.44,104.85);
+
+\draw[specsignal] (315.47,140.73) -- (315.47,104.85);
+
+\draw[specsignal] (428.96,140.73) -- (428.96,104.85);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A submission queue forms a circular buffer with a fixed slot size.
+The driver uses each submission queue to submit commands for the card to run.
+The driver writes the tail register of a queue once it places 1 to n commands in that queue.
+Each write of the tail register replaces the tail value that the card holds.
+The card fetches the entries of each submission queue in order.
+
+Each submission queue entry holds a command.
+A management command takes a command word and a payload count, then up to 29 payload words.
+Each PE queue entry takes eight bytes and names the request identifier and the opcode.
+The words of the request follow that entry in the same queue.
+A channel command names the node memory and the card memory of a transfer through a descriptor.
+Each such descriptor takes 24 bytes.
+The descriptor names a source address plus a destination address.
+A length in the same descriptor sizes the transfer.
+
+A completion queue forms a circular buffer with a fixed slot size.
+The card posts the status of each completed command to a completion queue.
+The request identifier from the driver names each completed command.
+Each PE queue has a completion queue in node memory.
+That completion queue holds 255 entries of eight bytes after a head word and a tail word.
+The driver advances the head of a completion queue once it reads the entries of that queue.
+For the management queue, the completion queue sits in the doorbell memory of the card.
+Each management completion carries the command identifier.
+A signed status from the firmware completes that entry.
+
+The Runtime loads the driver at the grant of a card and unloads the driver at the end of that grant.
+The Runtime reaches the queues of the card from user space and polls for each completion.
+Every part of the driver comes from Polytime, with zero vendor software.
+
+\section{Ring Model}\label{sec:to-ring-model}
+The ring model of each processing element has the following differences from the queue model:
+\begin{itemize}
+\item {The core of the processing element writes the commands of the ring.}
+\item {Each ring holds 64 command cells of 32 bits and 64 operand cells of 64 bits.}
+\item {The head of the ring marks each completed command, with zero completion entries in the ring.}
+\item {A wait command at the end of a batch binds the completion of that batch to the ring head.}
+\item {An event ring of 16 entries carries the event of each interrupt command for the core.}
+\item {Transfer descriptors in local memory carry the shape of every tensor transfer.}
+\item {The schedule of a stage fixes every command of the ring ahead of the first call of the stage.}
+\end{itemize}
+
+\subsection{Rings and Units}\label{sec:to-rings-and-units}
+Each stage reaches the units of the card through the layering in Figure~\ref{fig:to-layering}.
+This specification defines core aspects of the Machine that apply to every unit.
+The stage operation set describes the specialization of each stage for the units.
+That set also describes how the services of this Machine map onto the units.
+The unit layer and the card physical layer of Figure~\ref{fig:to-layering} belong to the card.
+
+\begin{specdrawing}{Card Command Layering\label{fig:to-layering}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,381.43);
+
+\filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y1) at (289.81,32.64) {Polytime Machine, Records of PolyASM IR};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y2) at (289.81,45.40) {Row \& Stage Operation Sets,};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y3) at (289.81,58.17) {Machine Properties};
+
+\filldraw[specstack, fill=speclayerB] (412.74,124.37) rectangle (166.87,69.74);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y4) at (289.81,93.74) {Static Schedule of Each Stage,};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y5) at (289.81,106.51) {Images, Descriptors \& Batches};
+
+\filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\fontsize{10.83bp}{13bp}\selectfont] (y6) at (289.81,154.85) {Tensor Unit Controller Commands};
+
+\filldraw[specstack, fill=speclayerD] (412.74,233.65) rectangle (166.87,179.01);
+
+\node[anchor=base, inner sep=0pt, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (y7) at (289.81,209.56) {Command Ring};
+
+\filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+
+\node[anchor=base, inner sep=0pt, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (y8) at (288.67,258.71) {Units};
+
+\node[anchor=base, inner sep=0pt, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (y9) at (288.67,271.48) {(engines, vector units, transfer engines)};
+
+\filldraw[specstack, fill=speclayerF] (411.60,370.60) rectangle (165.73,315.97);
+
+\node[anchor=base, inner sep=0pt, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (y10) at (288.67,340.32) {Card Physical};
+
+\node[anchor=base, inner sep=0pt, text=specdark, font=\fontsize{10.83bp}{13bp}\selectfont] (y11) at (288.67,353.09) {(slice memory, card memory, links)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,15.10) -- (150.66,15.10);
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y12) at (109.68,32.64) {Polytime Machine};
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y13) at (109.68,45.40) {(Ring-based};
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y14) at (109.68,58.17) {Model)};
+
+\draw[draw=speclayerrule, line width=0.57bp] (150.66,69.74) -- (68.70,69.74);
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y15) at (109.68,121.10) {Stage Operation};
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y16) at (109.68,133.87) {Set};
+
+\draw[draw=speclayerrule, line width=0.57bp] (68.70,179.01) -- (150.66,179.01);
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y17) at (109.68,209.56) {Command Ring};
+
+\draw[draw=speclayerrule, line width=0.57bp] (150.66,233.65) -- (68.70,233.65);
+
+\node[anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont] (y18) at (109.68,305.67) {Card};
+
+\draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+
+\fill (279.54,303.76) circle[radius=1.8bp];
+
+\fill (288.66,303.76) circle[radius=1.8bp];
+
+\fill (297.78,303.76) circle[radius=1.8bp];
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The Tensor Unit Controller drives the following units of each processing element:
+\begin{itemize}
+\item {The dot product engines of the slices, for the products of matrices.}
+\item {Vector units of the slices, for functions over the elements of tensors.}
+\item {Transfer engines, for the movement of tensors across the memories of the card.}
+\end{itemize}
+
+The vector units also run reductions and conversions of numeric formats.
+The dot product engines and the vector units together make up the tensor unit of the element.
+A start command names the units that run, through a unit mask of 16 bits.
+The same command names a Main image and a context of the units.
+An image load command copies a Main image from local memory into the configuration registers.
+The same command also copies Sub images.
+A register set command writes a single value into a configuration register.
+Each transfer command names a transfer descriptor for each processing element of the cluster.
+A wait command holds the ring until a named start command completes.
+The same wait also covers the transfer of a named tag.
+
+\subsection{Processing Elements for Rings}\label{sec:to-elements}
+A card presents a collection of eight processing elements to run the stages of records.
+The processing elements join the node through two clusters of four.
+A cluster forms the protocol interface of the card toward the node.
+Four processing elements of a cluster act together as a single tensor unit.
+
+The core of the first processing element of a cluster runs the task of the cluster.
+The cores of the other three processing elements wait for events of that core.
+Start commands from the first core drive the units of all four processing elements.
+Each transfer command carries an operand slot for each processing element of the cluster.
+The transfer engine of each processing element runs the descriptor in the slot of that element.
+
+A card contains two clusters.
+Each cluster has a virtual identifier that names the PE queue of that cluster.
+A cluster serves a single Runtime at a time.
+The Runtime opens the clusters of a card that the stages of a record fill.
+
+\subsection{Availability Service}\label{sec:to-availability}
+This Machine relies on an availability mechanism to find the cards that the Runtime reaches.
+Polylogy provides the Runtime with the following capabilities:
+\begin{itemize}
+\item {Discovery of every card of a node from the topology graph of that node.}
+\item {A grant of each card through a lease for each holder.}
+\item {Binding of a card to the driver or to device assignment for a virtual machine.}
+\item {Reuse of a granted card with a loaded driver and a free cluster.}
+\item {Return of each card at the end of a grant.}
+\end{itemize}
+
+Polylogy holds zero fixed card addresses and zero fixed card positions.
+Every card of a node serves the Runtime.
+The caller hands the availability and the settings to the Runtime alone.
+A card with a loaded driver and a free cluster takes the next record ahead of every other card.
+With zero such cards, the Runtime resets a free card and loads the driver on that card.
+The driver then starts the clusters of that card.
+This sequence runs within the warm-up, outside the path of each call.
+
+\subsection{Batches and Data Transfer}\label{sec:to-batches}
+A batch forms the unit of command exchange from the core to the Tensor Unit Controller.
+The commands of a batch occupy command cells.
+The operands of the batch occupy operand cells.
+A batch holds up to 63 commands and up to 64 operand cells.
+A stage schedule fills each batch with up to 31 commands and up to 32 operand cells.
+Two such batches fit in the ring together.
+Data covers every tensor that the units read or write.
+Weights and cached keys belong to that data.
+A batch stays separate from the layout of each tensor that the batch moves.
+
+The core first fills the command cells of a batch.
+The operand cells of that batch follow.
+A memory barrier and a single store to the tail of the ring then publish the batch.
+The core polls the head of the ring until the head reaches the tail.
+The wait command at the end of each batch ties every start command and transfer to that head.
+
+Each command takes a command cell of 32 bits.
+Bits 31:25 of a command word hold the opcode of the command.
+The other bits hold operand indices or the immediate fields of the command.
+Figure~\ref{fig:to-command} shows the format of a command word.
+
+\begin{specdrawing}{Command Word Format\label{fig:to-command}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c1) at (97.68,44.73) {Opcode};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (c2) at (302.10,44.73) {Operand Indices or Immediate Fields};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c3) at (21.90,14.87) {Bit 31};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c4) at (148.63,13.89) {25};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c5) at (166.48,13.89) {24};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c6) at (433.59,14.16) {0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (c7) at (168.29,89.12) {Command Word of Size 32 Bits};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Transfer descriptors move from local memory to the transfer engines.
+Each transfer descriptor takes 256 bytes at a boundary of 256 bytes in local memory.
+Figure~\ref{fig:to-descriptor} shows the format of a transfer descriptor.
+
+\begin{specdrawing}{Transfer Descriptor Format\label{fig:to-descriptor}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,85.61);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (237.00,62.99);
+
+\filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (238.11,18.65) rectangle (440.79,62.99);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (d1) at (135.03,44.73) {Transfer Header and Shapes};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont] (d2) at (339.45,44.73) {Index Entries};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (d3) at (21.90,14.87) {Byte 0};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (d4) at (220.48,13.89) {127};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (d5) at (240.48,13.89) {128};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (d6) at (427.59,14.16) {255};
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont] (d7) at (168.29,89.12) {Transfer Descriptor of Size 256 Bytes};
+
+\draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+
+\draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+
+\draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A transfer descriptor names the source address of a tensor transfer.
+The same descriptor names the shape and the destination address of that transfer.
+Each shape holds eight limits and eight byte strides.
+In a direct transfer, the limits and the strides alone place every fragment of the tensor.
+For an indexed transfer, the index entries hold list addresses or byte deltas.
+A tag in each operand of a transfer command names the transfer for a wait command.
+
+\subsection{Grant}\label{sec:to-grant}
+This Machine reaches a card through a grant of Polylogy alone.
+A card requires a grant before the driver binds to the functions of that card.
+The driver accepts management commands for a card once Polylogy grants that card.
+A card holds a single grant at a time.
+That grant names the holder of the card.
+Following a management start command, the PE queue of a cluster accepts stage tasks.
+Section~\ref{ch:management-command-set} defines the start of a group of processing elements.
+
+The end of a grant stops every cluster of the card and unloads the driver.
+Polylogy then returns the functions of the card to the binding ahead of the grant.
+A virtual machine with a granted card holds that grant until the virtual machine stops.
+Each grant covers whole cards, and the guest names zero cards.
+The guest keeps a single form for every set of cards on the node.
+
+\section{Card Compute Model}\label{sec:to-compute-model}
+This section describes the entities of a card and the relations of those entities.
+
+\subsection{Compute Entities}\label{sec:to-entities}
+The card compute model includes the following entities:
+\begin{itemize}
+\item {Cards.}
+\item {Clusters.}
+\item {Processing elements.}
+\item {Slices.}
+\item {Stage sets.}
+\item {Stages.}
+\item {Rows.}
+\end{itemize}
+
+The following relations hold for these entities:
+\begin{itemize}
+\item {Each cluster belongs to a single card.}
+\item {A processing element belongs to a single cluster.}
+\item {Every slice belongs to a single processing element.}
+\item {Each stage set holds the stages of a single record.}
+\item {A stage runs on the clusters of a single card.}
+\item {Every row belongs to a single stage.}
+\end{itemize}
+
+Each slice holds a vector unit beside a dot product engine.
+A slice memory sits beside those units in each slice.
+A processing element holds 64 slices and a core.
+The same element holds a Tensor Unit Controller and a local memory.
+The examples of this section show the units of a slice as a single box.
+
+Figure~\ref{fig:to-hierarchy} shows the hierarchy of these entities within a basic card.
+That card has the following parts:
+\begin{itemize}
+\item {A single cluster.}
+\item {Processing element 0 within that cluster.}
+\item {Slice 0 within that processing element.}
+\item {The units of that slice.}
+\end{itemize}
+
+\begin{specdrawing}{Basic Card Hierarchy\label{fig:to-hierarchy}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,247.20);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,246.58);
+
+\filldraw[specnest, fill=specdomain] (161.56,14.40) rectangle (309.76,223.59);
+
+\filldraw[specnest, fill=specgroup] (180.15,34.05) rectangle (291.30,200.60);
+
+\filldraw[specnest, fill=specset] (190.68,44.15) rectangle (280.77,182.21);
+
+\filldraw[specnest, fill=white] (198.74,62.25) rectangle (272.71,163.82);
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h1) at (235.72,115.61) {Units};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (h2) at (235.72,175.59) {Slice 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h3) at (235.72,194.01) {Processing Element 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (h4) at (235.72,217.02) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (h5) at (235.72,239.12) {Card};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-fused} shows the hierarchy in a card with a cluster of four.
+That card has the following parts:
+\begin{itemize}
+\item {A single node.}
+\item {A card on that node.}
+\item {Cluster 0 of that card, with four processing elements.}
+\item {Stage 0 across those four processing elements.}
+\end{itemize}
+
+The core of processing element 0 submits the commands of that stage for the whole cluster.
+Section~\ref{ch:stage-operation-set} defines that submission.
+
+\begin{specdrawing}{Card Hierarchy with Four Processing Elements\label{fig:to-fused}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,255.50);
+
+\filldraw[specnest, fill=specouter] (27.00,4.56) rectangle (422.10,254.76);
+
+\filldraw[specnest, fill=specdomain] (51.30,30.66) rectangle (403.20,228.66);
+
+\filldraw[specnest, fill=specgroup] (75.60,60.36) rectangle (391.50,211.56);
+
+\filldraw[specnest, fill=specset] (90.00,69.36) rectangle (145.80,192.66);
+
+\filldraw[specnest, fill=specset] (166.50,69.36) rectangle (223.20,192.66);
+
+\filldraw[specnest, fill=specset] (243.90,69.36) rectangle (300.60,192.66);
+
+\filldraw[specnest, fill=specset] (321.30,69.36) rectangle (378.00,192.66);
+
+\filldraw[specnest, fill=white] (104.40,104.46) rectangle (350.10,141.36);
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f1) at (226.80,126.31) {Stage 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f2) at (117.90,175.86) {Element};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f3) at (117.90,186.66) {0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f4) at (194.85,175.86) {Element};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f5) at (194.85,186.66) {1};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f6) at (272.25,175.86) {Element};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f7) at (272.25,186.66) {2};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f8) at (349.65,175.86) {Element};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f9) at (349.65,186.66) {3};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f10) at (233.55,204.06) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.3bp}{10bp}\selectfont] (f11) at (227.25,222.66) {Card};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{11.1bp}{13.3bp}\selectfont] (f12) at (224.55,249.06) {Node};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\subsection{Row Operation Sets}\label{sec:to-row-sets}
+Each row carries an operation on tensors and takes a single unit program.
+For example, a matrix product row runs on the dot product engines of the slices.
+A row of element functions runs on the vector units.
+A copy row runs on the transfer engines.
+The compilation of a stage fixes the unit program of each row for the lifetime of that stage.
+
+A stage holds rows of two or more unit programs.
+The Runtime enters a stage as a whole.
+The unit program of each row decides the commands of that row.
+Every row of a stage becomes commands of the Tensor Unit Controller.
+The commands of a stage make up a single static schedule.
+The core of the first processing element submits the batches of that schedule and waits.
+That core resolves the fields that each call names, such as the addresses of the tensors.
+The core runs zero compute programs and zero loops over data.
+
+The official model binary of the card vendor carries an official task for each operation.
+The commands of each row equal the commands of the official task for the same operation.
+That equality covers the units and the opcodes of the commands.
+Start words and image field values match as well.
+Each row also keeps the routes of the official task.
+The tensor program of each row follows that task too.
+The structure of each transfer descriptor follows the same task.
+Command order within each row matches the official order.
+The official task serves as the reference of that equality alone.
+Each function with a matching unit on the card runs through commands of the card.
+
+The lowering of each row follows the operation and the shape of that row.
+Numeric formats steer the same lowering.
+That lowering holds zero model names and zero branches for a single model.
+Any model, a synthetic model included, reaches the card through the same rows.
+Work beyond machine learning, such as a game, reaches the card through the same rows as well.
+
+The warm-up configures the stages of each card.
+Each stage compiles a single time and loads a single time, both within the warm-up.
+After the warm-up, every stage stays resident on the card for each call that follows.
+The run of a resident stage matches the run of the same stage through the driver, part by part.
+
+\subsection{Card Examples}\label{sec:to-examples}
+Figure~\ref{fig:to-single} illustrates a basic card that has a single instance of each entity.
+
+\begin{specdrawing}{Single-Stage Card\label{fig:to-single}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+
+\filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specgroup] (291.30,248.90) rectangle (180.15,96.25);
+
+\filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+
+\filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+
+\draw[specnest] (235.73,74.18) -- (235.73,121.26);
+
+\filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (e1) at (235.72,17.50) {Queue};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (e2) at (235.72,63.53) {First Core};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (e3) at (235.72,169.61) {Stage 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (e4) at (235.72,223.89) {Stage Set};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (e5) at (235.72,242.31) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (e6) at (235.72,265.32) {Card};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (e7) at (235.72,287.42) {Node};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+\begin{itemize}
+\item {The node reaches the card through a single PE queue.}
+\item {A card holds the first core and a single cluster.}
+\item {That first core runs every stage of the cluster.}
+\item {Stages of that cluster form a single stage set.}
+\item {The stage set holds a single stage.}
+\end{itemize}
+
+Figure~\ref{fig:to-two} shows a card with two stages.
+
+\begin{specdrawing}{Two-Stage Card\label{fig:to-two}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,288.05);
+
+\filldraw[specnest, fill=specouter] (102.60,0.62) rectangle (368.85,294.88);
+
+\filldraw[specnest, fill=specdomain] (121.06,37.40) rectangle (350.26,271.89);
+
+\draw[specnest] (235.70,28.21) -- (235.70,54.87);
+
+\filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+
+\filldraw[specnest, fill=specgroup] (139.65,96.25) rectangle (331.80,248.90);
+
+\filldraw[specnest, fill=specset] (150.18,103.15) rectangle (321.27,230.51);
+
+\filldraw[specnest, fill=white] (158.24,121.25) rectangle (232.21,212.12);
+
+\filldraw[specnest, fill=white] (239.24,121.25) rectangle (313.21,212.12);
+
+\draw[specnest] (235.73,74.18) -- (235.73,96.25);
+
+\draw[specnest] (195.23,96.25) -- (195.23,121.26);
+
+\draw[specnest] (276.23,96.25) -- (276.23,121.26);
+
+\filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+
+\draw[specnest] (195.23,96.25) -- (276.23,96.25);
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (t1) at (235.72,17.50) {Queue};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] (t2) at (235.72,63.53) {First Core};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t3) at (195.23,169.61) {Stage 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t4) at (276.23,169.61) {Stage 1};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] (t5) at (235.72,223.89) {Stage Set};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (t6) at (235.72,242.31) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] (t7) at (235.72,265.32) {Card};
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] (t8) at (235.72,287.42) {Node};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+A card holds two clusters and two or more stage sets.
+Each stage set of a different record carries different rows.
+Stages of a different bucket run a different schedule.
+For example, a game and a language model share a card through two stage sets.
+Every other combination of records and clusters composes a working card.
+
+\section{Extended Capabilities Theory}\label{sec:to-extended}
+This section describes the capabilities of a card with two clusters and of a node with two cards.
+
+\subsection{Multi-Cluster Stages and Stage Sharing}\label{sec:to-multi-cluster}
+This section summarizes multi-cluster stages and stage sharing.
+A multi-cluster stage runs a single stage on both clusters of a card.
+Stage sharing places the stages of a single stage set on two or more cards.
+A multi-cluster stage requires a card with two open clusters.
+Stage sharing requires a node with two or more granted cards.
+Concurrent access to a shared tensor by two clusters requires coordination of the clusters.
+The barriers of the stage coordinate the clusters.
+Section~\ref{ch:stage-operation-set} defines those barriers.
+
+Figure~\ref{fig:to-cluster-stages} shows a card with a single cluster.
+Cluster 0 holds processing elements 0 to 3.
+A cluster supports two or more stages.
+The cluster in that figure holds two stages of separate buckets.
+Key 1 names Stage X in the figure.
+Key 2 names Stage Y in the figure.
+The Runtime names a specific stage through that key.
+Each key stays distinct from the stage itself.
+The Runtime and the cluster name a stage in a task through that key.
+Both stages stay private to the cluster in this example.
+
+\begin{specdrawing}{Cluster with Two Stages\label{fig:to-cluster-stages}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,152.00);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70,36.25) rectangle (285.30,151.26);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k1) at (233.63,9.55) {PE Queue};
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (188.79,49.70) rectangle (278.47,94.54);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (233.63,110.24) rectangle (188.79,94.54);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (278.47,110.24) rectangle (233.63,94.54);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (188.79,110.24) rectangle (233.63,141.63);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,110.24) rectangle (278.47,141.63);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (k2) at (233.63,69.70) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (k3) at (233.63,80.51) {Elements 0 to 3};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k4) at (211.21,105.18) {Key 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k5) at (256.05,105.18) {Key 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k6) at (211.21,124.03) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k7) at (211.21,133.60) {X};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k8) at (256.05,124.03) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (k9) at (256.05,133.60) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Figure~\ref{fig:to-two-clusters} shows a card with two open clusters.
+Cluster 0 holds the processing elements from 0 to 3 of the card.
+Cluster 1 holds the processing elements from 4 to 7 of the card.
+Besides a private stage, each cluster holds a part of Stage Y, the shared stage.
+The key of a shared stage stays the same in every cluster of that stage.
+In this example, both clusters use Key 2 to reach the shared stage.
+
+\begin{specdrawing}{Card with Two Clusters and One Port\label{fig:to-two-clusters}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63,13.83) -- (233.63,49.70);
+
+\node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r1) at (219.78,9.55) {PCIe Port};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=2bp] (327.79,58.67) -- (327.79,49.70) -- (137.22,49.70) -- (137.22,58.67) [sharp corners] -- cycle;
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,119.21) rectangle (137.22,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (226.90,119.21) rectangle (182.06,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (r2) at (182.06,78.67) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (r3) at (182.06,89.48) {Elements 0 to 3};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (r4) at (282.95,78.67) {Cluster 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (r5) at (282.95,89.48) {Elements 4 to 7};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r6) at (159.64,114.15) {Key 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r7) at (204.48,114.15) {Key 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r8) at (260.53,114.15) {Key 3};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r9) at (305.37,114.15) {Key 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r10) at (159.64,133.00) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r11) at (159.64,142.57) {X};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r12) at (260.53,133.00) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r13) at (260.53,142.57) {Z};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r14) at (256.05,184.72) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (r15) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+Each cluster runs the part of the shared stage that the stage deals to that cluster.
+Each part of a row compiles as the whole row compiles.
+A barrier stands before each row that reads bytes another cluster writes after the last barrier.
+At a barrier, each core adds 1 to the meeting word of the cluster of that core.
+That core then waits for the meeting words of the other clusters to reach the same value.
+Every store of a shared stage runs on cluster 0.
+
+Figure~\ref{fig:to-two-cards} illustrates a node with two cards on two PCIe ports.
+Each card in this example stands apart.
+Each card holds a separate grant and a separate reset.
+A reset of a card stops the clusters of that card alone, together with the stages on that card.
+The other card keeps the shared stage set, along with the stages on that card.
+Each card loads the stages of the shared stage set from the file store of the Runtime.
+In every other respect, this example behaves as Figure~\ref{fig:to-two-clusters} shows.
+
+\begin{specdrawing}{Two Cards on Two Ports\label{fig:to-two-cards}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0,0) rectangle (468,210.67);
+
+\draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49,36.25) rectangle (336.76,211.13);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (182.06,13.83) -- (182.06,58.67);
+
+\draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (282.95,13.83) -- (282.95,58.67);
+
+\node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w1) at (182.06,9.55) {PCIe Port \textit{x}};
+
+\node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w2) at (282.95,9.55) {PCIe Port \textit{y}};
+
+\draw[speclink] (204.48,116.96) -- (204.48,161.81);
+
+\draw[speclink] (305.37,116.96) -- (305.37,161.81);
+
+\draw[speclink] (193.27,161.81) -- (318.82,161.81);
+
+\draw[speclink] (256.05,161.81) -- (256.05,175.26);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (137.22,58.67) rectangle (226.90,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,58.67) rectangle (327.79,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (182.06,119.21) rectangle (137.22,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (226.90,119.21) rectangle (182.06,103.51);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (238.11,103.51) rectangle (282.95,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specnavy, rounded corners=1bp] (282.95,103.51) rectangle (327.79,119.21);
+
+\filldraw[draw=white, line width=1bp, fill=specteal, rounded corners=1bp] (137.22,119.21) rectangle (182.06,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specsteel, rounded corners=1bp] (238.11,119.21) rectangle (282.95,150.60);
+
+\filldraw[draw=white, line width=1bp, fill=specorange, rounded corners=1bp] (233.63,170.77) rectangle (278.47,202.16);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w3) at (182.06,78.67) {Card \textit{x}};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w4) at (182.06,89.48) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] (w5) at (282.95,78.67) {Card \textit{y}};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] (w6) at (282.95,89.48) {Cluster 0};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w7) at (159.64,114.15) {Key 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w8) at (204.48,114.15) {Key 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w9) at (260.53,114.15) {Key 3};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w10) at (305.37,114.15) {Key 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w11) at (159.64,133.00) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w12) at (159.64,142.57) {X};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w13) at (260.53,133.00) {Stage};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w14) at (260.53,142.57) {Z};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w15) at (256.05,184.72) {Set};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] (w16) at (256.05,194.32) {Y};
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The two ports in that figure sit under a single root complex or under two root complexes.
+A virtual machine on the node holds a card through device assignment.
+The driver then runs within that virtual machine.
+The cards in that setup behave as the cards of the other examples in this section.
+
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a node holds four cards.
+Each of those cards runs stages on both clusters.
+
+\subsection{Skewed Card Behavior}\label{sec:to-skewed}
+In a node with skewed card behavior, the cost of a stage varies by the following:
+\begin{itemize}
+\item {The clock rate of each card.}
+\item {The power limit of each card.}
+\item {The link from each card to the node, such as a card behind a switch.}
+\end{itemize}
+
+A Placement on a node with skewed card behavior orders the cards by cost.
+Section~\ref{ch:machine-operation-set} describes the capabilities that carry that cost.
+Each card reports the clock rate of that card in the capability report.
+The same report carries the power limit of the card.
+The link of a card to the node sets the cost of each channel transfer for that card.
+The Placement weighs those costs for each record ahead of the warm-up.
+With equal costs, the Placement takes the card with a loaded driver and a free cluster.
+Every card of the node serves records at every clock and over every link.
+The guest names zero cards and keeps a single form for every card of the node.

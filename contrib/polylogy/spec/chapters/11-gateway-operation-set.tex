@@ -1,2 +1,1344 @@
-\chapter{Gateway Operation Set}
-\label{ch:gateway-operation-set}
+\chapter{Gateway Operation Set}\label{ch:gateway-operation-set}
+This operation set defines the routes a holder submits to the gateway of a node.
+Section~\ref{sec:gws-model} describes the route model common to all gateway routes.
+The gateway routes that read the node follow in Section~\ref{sec:gws-report}.
+Section~\ref{sec:gws-lease} describes the gateway routes specific to the leases of a node.
+The gateway routes that change the node follow in Section~\ref{sec:gws-control}.
+Section~\ref{sec:gws-peer} describes the requests a gateway sends to a peer gateway.
+
+The route request of Section~\ref{sec:gws-request} carries the fields common to all routes.
+The route answer of Section~\ref{sec:gws-answer} carries the parts common to all answers.
+This section defines the path, the parameters, and the answer of each gateway route.
+
+Each report route proceeds with zero waits on the ledger lock.
+For example, a grant that holds the ledger lock delays zero Lease List routes.
+
+\newenvironment{gwsitems}{\itemize}{\enditemize}%
+\newenvironment{gwsletters}{\enumerate}{\endenumerate}%
+\newenvironment{gwssteps}{\steps}{\endsteps}%
+\newcommand{\gwsnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:gws-routes} defines all gateway routes.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Gateway Routes}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Method}\gwsnote{1} & \spechd{Data Transfer}\gwsnote{2} & \spechd{Inputs}\gwsnote{3} & \spechd{Answer} & \spechd{Route} & \spechd{Reference}\gwsnote{4}}
+\multicolumn{6}{|c|}{\textbf{Report Routes}\label{fig:gws-routes}}\tabularnewline\cline{1-6}
+
+Get & 10b & 0 & Identity Record & Node Identity: the machine, the peers, and the classes of the node. &\ref{sec:gws-identity}\tabularnewline\cline{1-6}
+
+Get & 10b & 3 & Vertex and Edge Lists & Graph: the graph of the node, joined with each peer graph. &\ref{sec:gws-graph}\tabularnewline\cline{1-6}
+
+Get & 10b & 2 & Joined Graph & Cluster Graph: the graph with the peer gateway of each machine. &\ref{sec:gws-cluster}\tabularnewline\cline{1-6}
+
+Get & 10b & 2 & Availability List & Devices: the availability of this machine and of each peer machine. &\ref{sec:gws-devices}\tabularnewline\cline{1-6}
+
+Post & 11b & 5 & Placement Answer & Place: the placement of a demand over the graph of the node. &\ref{sec:gws-place}\tabularnewline\cline{1-6}
+
+Get & 10b & 0 & Class Records & Classes: every device class record on file. &\ref{sec:gws-classes}\tabularnewline\cline{1-6}
+
+Get & 10b & 0 & Calibration Record & Calibration: the calibration on file in the ledger directory. &\ref{sec:gws-calibration}\tabularnewline\cline{1-6}
+
+Get & 10b & 0 & Record List & Lease List: every lease on file in the ledger. &\ref{sec:gws-lease-list}\tabularnewline\cline{1-6}
+
+Get & 10b & 1 & Single Record & Lease Record: the lease record of a lease identifier. &\ref{sec:gws-lease-record}\tabularnewline\cline{1-6}
+
+Get & 10b & 0 & Launch Records & Launch List: every launch on file, with the processes of each launch. &\ref{sec:gws-launch-list}\tabularnewline\cline{1-6}
+
+Get & 10b & 1 & Drawing & Render: the drawing of the namespace in a single format. &\ref{sec:gws-render}\tabularnewline\cline{1-6}
+
+Get & 10b & 2 & Hop List & Path: the way from a selected vertex to another vertex. &\ref{sec:gws-path}\tabularnewline\cline{1-6}
+
+Get & 10b & 1 & Object List & Node Daemon View: the objects that a node daemon acts on. &\ref{sec:gws-view}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Lease Routes}}\tabularnewline\cline{1-6}
+
+Post & 11b & 3 & Lease Report & Lease: a lease on the placed devices, on the machine of the placement. &\ref{sec:gws-lease-route}\tabularnewline\cline{1-6}
+
+Post & 11b & 2 & Lease Record & Renewal: restarts the lifetime of a lease. &\ref{sec:gws-renew}\tabularnewline\cline{1-6}
+
+Post and Delete & 10b & 1 & Release Report & Release: returns the devices of a lease. &\ref{sec:gws-release}\tabularnewline\cline{1-6}
+
+Post & 11b & 2 & Devices and Lease & Grant: grants a demand over the namespace and hands the lease over. &\ref{sec:gws-grant}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Control Routes}}\tabularnewline\cline{1-6}
+
+Post & 11b & 1 & Outcome List & Control Action: control actions in order, with the reading of each. &\ref{sec:gws-act}\tabularnewline\cline{1-6}
+
+Post & 11b & 2 & Running Machine & Virtual Machine Start: the start of the virtual machine of a lease. &\ref{sec:gws-vm-start}\tabularnewline\cline{1-6}
+
+Post and Delete & 10b & 1 & Lease Record & Virtual Machine Stop: the stop of the virtual machine of a lease. &\ref{sec:gws-vm-stop}\tabularnewline\cline{1-6}
+
+Post & 11b & 6 & Launch Answer & Launch: a program in a control group of this machine or of a peer machine. &\ref{sec:gws-launch}\tabularnewline\cline{1-6}
+
+Post and Delete & 10b & 1 & Stop Record & Stop: the stop of every process of a launch. &\ref{sec:gws-stop}\tabularnewline\cline{1-6}
+
+Post & 11b & 8 & Calibration Report & Calibrate: samples and edge rates folded into the calibration. &\ref{sec:gws-calibrate}\tabularnewline\cline{1-6}
+
+Post & 11b & 9 & Store Answer & Node Daemon Report: the report of a node daemon to the store of the shim. &\ref{sec:gws-sync}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Routes of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Get and Post & 11b & 2 & Shim Object & Shim Routes: the cluster interface of the shim over the store of the shim. &\ref{ch:kubernetes-shim-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Method: the request method of the route.
+Request for Comments 9110 defines each method name.
+Every pair of a method and a path outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the gateway.
+10b names a transfer from the gateway to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each route.
+\item Section~\ref{sec:gws-report} holds the report routes.
+Section~\ref{sec:gws-lease} holds the lease routes, with the control routes in Section~\ref{sec:gws-control}.
+The section of each other operation set holds the routes of that set.}
+\end{spectable}}
+
+A holder reaches each route of a peer machine through the gateway of that peer machine.
+If a route names the machine of a peer, then the gateway forwards the request to that peer.
+The answer of the peer gateway then forms the answer of the route.
+Section~\ref{sec:gws-peer} describes the forwarded requests.
+
+Figure~\ref{fig:gws-groups} shows the three groups of gateway routes.
+Report routes read the graph, the availability, the ledger, the launches, and the store of the shim.
+Lease routes write and remove the lease records of the ledger.
+Control routes change the hardware, the launches, the calibration, and the store of the shim.
+
+\def\gwsdrawgroups{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Gateway Route};
+    \node at (81.90,86.05) {Report Routes};
+    \node at (221.80,86.05) {Lease Routes};
+    \node at (371.20,86.05) {Control Routes};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Gateway Route Groups\label{fig:gws-groups}}
+\gwsdrawgroups%
+\end{specdrawing}
+
+A report route writes zero lease records, zero class records, and zero hardware settings.
+A lease route writes a lease record into the ledger, or removes a lease record from the ledger.
+A control route runs each hardware change as a control action through the control path.
+
+\section{Gateway Route Model}\label{sec:gws-model}
+This section describes the route model common to all gateway routes.
+
+A route request moves a unit of information from a holder to a gateway.
+A route request carries a method, a path, the query fields, and a body.
+A route answer carries a status code and a single object.
+The body of each request and the object of each answer take the JavaScript Object Notation.
+Requests and answers travel over the web transfer protocol.
+Request for Comments 9110 defines that protocol.
+
+The gateway serves the routes of a single machine on a single port of that machine.
+The Peer Gateways setting of each other node names that address and that port.
+Section~\ref{sec:pl-machines} describes the gateways of a namespace.
+Section~\ref{sec:pa-route-reqs} defines the requirements for every gateway route.
+
+\subsection{Gateway Route Trees}\label{sec:gws-trees}
+The gateway serves two route trees on a single port.
+The node tree carries the routes of this operation set under the route prefix.
+The shim tree carries the cluster interface of the shim.
+That tree also carries the health routes and the interface description of the shim.
+The image of Polylogy publishes a single gateway route for both trees.
+That route takes a path pattern that matches every path of the two trees.
+The gateway runs that route over the web transfer protocol.
+
+The gateway hands each request of the shim tree to the shim, with the settings of the node.
+The node tree takes each request under the route prefix.
+A request outside both trees takes the status code 404 in the answer.
+The error object of that answer names the path of the request.
+The routes of the shim tree follow in Section~\ref{ch:kubernetes-shim-operation-set}.
+
+Figure~\ref{fig:gws-path} shows the format of a route path of the node tree.
+
+\def\gwsdrawpath{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Route Prefix};
+    \node[anchor=base, text=white] at (302.10,44.73) {Route Segments (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Segment 0};
+    \node at (154.63,13.89) {1};
+    \node at (166.48,13.89) {2};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Route Path of \textit{N} Segments};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Route Path Format\label{fig:gws-path}}
+\gwsdrawpath%
+\end{specdrawing}
+
+The route prefix holds the first two segments of each path of the node tree.
+After the route prefix, the path segments name the route.
+A path with zero segments after the prefix names the Node Identity route.
+A segment name in italic letters in a figure of this section stands for a value of the request.
+For example, the Lease Identifier segment of the Renewal route holds a lease identifier.
+
+\subsection{Route Request}\label{sec:gws-request}
+A route request goes from a holder to a gateway.
+Figure~\ref{fig:gws-request} defines the fields of a route request.
+The gateway reads the body of a request of the Post method and of the Delete method.
+The Put method and the Patch method carry a body as well.
+A request of the Get method carries a body of zero bytes.
+
+\begin{spectable}{Route Request \textendash{} Common Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gws-request}
+
+1 & \textbf{Method:} this field specifies the request method of the route.
+Figure~\ref{fig:gws-routes} names the method of each route.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Path:} this field specifies the route prefix with the segments of the route.
+Figure~\ref{fig:gws-path} defines the format of the path.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Query:} this field carries the query fields of the route, each as a name with a value.
+The gateway decodes each escape sequence of each name and of each value.
+A flag of the query reads set for the values true and 1 alone.
+Every other value of a flag reads cleared.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Body:} this field carries the body fields of the route in the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each route reads the fields that the figure of that route defines.
+Every other field of the query and of the body stays reserved.
+A body of zero bytes takes the default value of each field of the body.
+A body of spacing characters alone takes the same values.
+The Control Action route reads a body with fields alone.
+The Launch route and the Node Daemon Report route read such a body as well.
+For those routes, a body of zero bytes ends the route with the Request Format Error status.
+
+\subsection{Route Answer}\label{sec:gws-answer}
+A route answer goes from a gateway to a holder.
+The route answer answers a single route request.
+Figure~\ref{fig:gws-answer} defines the parts of a route answer.
+
+\begin{spectable}{Route Answer \textendash{} Format}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-answer}
+
+1 & \textbf{Status Code:} this part holds the status code of the answer.
+Figure~\ref{fig:gws-status} defines each status code.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Answer Value:} this part holds the answer value of the route upon the status code 200.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Error:} this part holds the error object of the route upon every other status code.
+The error object carries a kind and a message.
+The kind names the class of the error.
+The message names the cause of the error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+An answer with the status code 200 carries the Answer Value part alone.
+An answer with every other status code carries the Error part alone.
+The error object takes the format of the error object of a work.
+Figure~\ref{fig:nos-work-answer} defines that format.
+
+Each answer names the JavaScript Object Notation as the media of the body, in a header field.
+Each answer also carries a cache control header field.
+That field marks the answer as private.
+Each reuse of the answer takes another request to the gateway.
+
+Figure~\ref{fig:gws-status} maps each error kind to the status code of the answer.
+
+\begin{specvalues}{Route Answer \textendash{} Status Codes}[Description][52bp]\label{fig:gws-status}
+200 & \textbf{Successful Completion:} The answer holds the answer value.
+\tabularnewline\cline{1-2}
+400 & \textbf{Request Format Error:} A field of the request stands outside the route format.
+A value outside the encoding of a field takes this code as well.
+\tabularnewline\cline{1-2}
+403 & \textbf{Permission Error:} The machine grants the action to other parties alone.
+\tabularnewline\cline{1-2}
+404 & \textbf{Object Outside the Node:} The request names a record outside the node.
+A lease, a launch, a class, a machine, and a file each form such a record.
+A path outside both route trees takes this code as well.
+\tabularnewline\cline{1-2}
+405 & \textbf{Route Outside the Tree:} The request pairs a method with a path outside the tree.
+An action outside the support of the node takes this code as well.
+\tabularnewline\cline{1-2}
+409 & \textbf{Resource Held:} Another holder holds a device, a lock, or a record of the request.
+A record of the same name on file takes this code as well.
+\tabularnewline\cline{1-2}
+500 & \textbf{Node Error:} The route ends with an error of any other kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Every other status code stays reserved.
+Each operation adds the status values of that operation.
+For example, the Lease Outside the Ledger status of the Renewal route takes the code 404 in the answer.
+The External Lock Held status of the Lease route takes the code 409 in the answer.
+
+\subsection{Route Processing}\label{sec:gws-processing}
+This section describes the procedure for serving a route request.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item The gateway reads the path of the request.
+\item If the shim tree holds the path, then the gateway reads the settings of the node.
+The gateway then hands the request to the shim, and the shim answers the request.
+\item The gateway reads the method, the query fields, and the body of the request.
+\item The gateway reads the configuration file of the node.
+\item Next, the gateway finds the route for the method and the path.
+A request with zero matching routes takes the status code 405 in the answer.
+\item The gateway runs the operation of the route over the node.
+\item Last, the gateway writes the answer with the status code and both header fields.
+\end{gwssteps}
+
+At the end of this procedure, the holder holds the answer of the route.
+Each request reads the configuration file of the node for the settings of that request.
+A change of the settings thus reaches the next request with zero restarts of the gateway.
+The ledger, the launch records, and the calibration file hold every lasting record.
+
+\subsection{Routes and Works}\label{sec:gws-works}
+Each gateway route runs the operation of a work of the image, or of the namespace.
+Figure~\ref{fig:gws-route-works} names the operation of each route, with the work of that operation.
+A work and a route with a single operation take the same fields and answer the same value.
+Section~\ref{sec:nos-works} describes the request and the answer of a work.
+
+\begin{spectable}{Gateway Routes and Works}{|L{100bp}|L{100bp}|L{180.88bp}|C{44bp}|}{\spechd{Work} & \spechd{Route} & \spechd{Operation} & \spechd{Reference}}\label{fig:gws-route-works}
+
+Graph Work & Graph route & Joins the graph of this machine with each peer graph. &\ref{ch:graph-operation-set}\tabularnewline\cline{1-4}
+
+Availability Work & Devices route & Reads the availability of each machine. &\ref{sec:dos-avail}\tabularnewline\cline{1-4}
+
+Place Work & Place route & Places a demand over the graph. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Lease Work & Lease route & Takes a lease on the machine of the placement. &\ref{sec:los-lease}\tabularnewline\cline{1-4}
+
+Lease List Work & Lease List route & Lists every lease on file. &\ref{sec:los-list}\tabularnewline\cline{1-4}
+
+Renew Work & Renewal route & Restarts the lifetime of a lease. &\ref{sec:los-renew}\tabularnewline\cline{1-4}
+
+Release Work & Release route & Returns the devices of a lease. &\ref{sec:los-release}\tabularnewline\cline{1-4}
+
+Control Work & Classes route & Reads every class record on file. &\ref{sec:los-classes}\tabularnewline\cline{1-4}
+
+Control Action Work & Control Action route & Runs control actions in order. &\ref{sec:cos-act}\tabularnewline\cline{1-4}
+
+Virtual Machine Work & Virtual Machine Start route & Starts the virtual machine of a lease. &\ref{sec:cos-vm-start}\tabularnewline\cline{1-4}
+
+Virtual Machine Work & Virtual Machine Stop route & Stops the virtual machine of a lease. &\ref{sec:cos-vm-stop}\tabularnewline\cline{1-4}
+
+Launch Work & Launch route & Starts a launch on this machine or on a peer machine. &\ref{sec:cos-launch-op}\tabularnewline\cline{1-4}
+
+Launch List Work & Launch List route & Lists every launch on file. &\ref{sec:cos-launch-list}\tabularnewline\cline{1-4}
+
+Stop Work & Stop route & Stops the control group of a launch. &\ref{sec:cos-stop}\tabularnewline\cline{1-4}
+
+Calibrate Work & Calibrate route & Folds samples into the calibration. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Render Work & Render route & Draws the namespace in a single format. &\ref{sec:nos-render-work}\tabularnewline\cline{1-4}
+
+Path Work & Path route & Answers the path from a vertex to another vertex. &\ref{sec:nos-path-work}\tabularnewline\cline{1-4}
+
+Grant Work & Grant route & Grants a demand, and the route hands the lease over. &\ref{sec:nos-grant-op}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item The Node Identity, Cluster Graph, Lease Record, and Calibration routes read the node with zero works.
+The two node daemon routes carry the store of the shim, as Section~\ref{ch:node-agent-operation-set} describes.}
+\end{spectable}
+
+\section{Report Routes}\label{sec:gws-report}
+This section describes the gateway routes that read the node.
+Each route of this section writes zero lease records, zero class records, and zero hardware settings.
+Figure~\ref{fig:gws-report-paths} defines the path of each report route, with the query fields.
+
+\begin{spectable}{Report Routes \textendash{} Paths}{|L{96bp}|C{48bp}|L{150bp}|L{130.88bp}|}{\spechd{Route} & \spechd{Method} & \spechd{Route Segments} & \spechd{Query Fields}}\label{fig:gws-report-paths}
+
+Node Identity & Get & Zero segments. & Zero fields.\tabularnewline\cline{1-4}
+
+Graph & Get & Graph. & Scope, Network Walk, and Open Group Reading.\tabularnewline\cline{1-4}
+
+Cluster Graph & Get & Cluster. & Network Walk and Open Group Reading.\tabularnewline\cline{1-4}
+
+Devices & Get & Devices. & Scope and Open Group Reading.\tabularnewline\cline{1-4}
+
+Place & Post & Place. & Zero fields.\tabularnewline\cline{1-4}
+
+Classes & Get & Classes. & Zero fields.\tabularnewline\cline{1-4}
+
+Calibration & Get & Calibration. & Zero fields.\tabularnewline\cline{1-4}
+
+Lease List & Get & Leases. & Zero fields.\tabularnewline\cline{1-4}
+
+Lease Record & Get & Leases, \textit{Lease Identifier}. & Zero fields.\tabularnewline\cline{1-4}
+
+Launch List & Get & Works. & Zero fields.\tabularnewline\cline{1-4}
+
+Render & Get & Namespace. & Format.\tabularnewline\cline{1-4}
+
+Path & Get & Path. & The two selectors of the path.\tabularnewline\cline{1-4}
+
+Node Daemon View & Get & Node Daemon, View. & Node.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The Graph route and the Devices route read each peer gateway for the Cluster scope.
+The Cluster Graph route reads each peer gateway on every request.
+Every other route of this section reads this machine alone.
+
+\subsection{Node Identity route}\label{sec:gws-identity}
+The Node Identity route answers the identity of the node.
+A holder reads this route to learn the machine and the classes of a gateway ahead of a demand.
+The Node Identity route takes zero parameters.
+
+Upon completion of the Node Identity route, the gateway posts an answer to the holder.
+The answer holds the identity record of Figure~\ref{fig:gws-identity}.
+
+\begin{spectable}{Node Identity Route \textendash{} Identity Record}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gws-identity}
+
+1 & \textbf{Machine:} this field holds the vertex identifier of the machine of the node.
+Section~\ref{sec:pds-vertex-id} defines the vertex identifier.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Computer Name:} this field holds the computer name of the machine.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Ledger Directory:} this field holds the ledger directory of the node.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Peer Gateways:} this field lists the Peer Gateways setting of the node, in order.
+Figure~\ref{fig:pa-set-namespace} defines that setting.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Classes:} this field lists the class name of each device class on file at the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Node Identity route carries zero operation specific status values.
+
+\subsection{Graph route}\label{sec:gws-graph}
+The Graph route answers the graph of the node.
+For the Cluster scope, the gateway joins the graph of this machine with each peer graph.
+Section~\ref{ch:graph-operation-set} defines the graph.
+
+The Graph route uses three parameters: the Scope, the Network Walk, and the Open Group Reading.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-graph-par} defines the parameters.
+
+\begin{spectable}{Graph \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-graph-par}
+
+1 & \textbf{Scope:} this query field specifies the reach of the graph.
+\begin{specsubvalues}[Definition][70bp]
+Local & The graph holds this machine alone.
+\tabularnewline\cline{1-2}
+Cluster & The graph joins this machine with each peer gateway.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with any other text for this parameter takes the Cluster value.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Network Walk:} if this flag reads set, then the graph adds the fragment of the network walk.
+Section~\ref{sec:dos-netwalk} defines the network walk.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Open Group Reading:} if this flag reads set, then the walk opens each translation group.
+The walk reads each group through an open of the devices of that group.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Graph Join requirements}\label{sec:gws-graph-join}
+This section describes the procedure for building the graph of the Graph route.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item The gateway walks the machine and reads the availability of each function of the machine.
+\item If the Network Walk parameter reads set, then the gateway merges the network walk.
+\item The gateway places each walked guest machine under the virtual machine of that guest.
+\item For the Local scope, the gateway proceeds to the answer.
+\item Next, the gateway reads the Graph route of each peer gateway with the Local scope.
+That request carries the Network Walk parameter and the Open Group Reading parameter.
+\item The gateway merges the graph of each peer gateway with an answer by vertex identifier.
+\item Last, the gateway joins each router vertex to the machine with the address of that router.
+\end{gwssteps}
+
+At the end of this procedure, the graph holds this machine and each peer machine with an answer.
+A peer gateway with an error adds zero vertices to the graph.
+The gateway reads the peer gateways in turn, from the first entry of the Peer Gateways setting.
+
+\subsubsection{Route Completion}\label{sec:gws-graph-completion}
+Upon completion of the Graph route, the gateway posts an answer to the holder.
+The answer holds the graph, with the vertex list and the edge list of the graph.
+Section~\ref{sec:pds-list} defines the vertex list and the edge list.
+Each vertex carries the availability of the vertex, and each edge carries the line of the edge.
+Each vertex of a peer machine carries the availability that the peer gateway reads.
+The graph names each machine vertex once, by the vertex identifier of that machine.
+A holder reads the gateway of each machine through the Cluster Graph route.
+
+A peer gateway with an error leaves the status of the Graph route successful.
+The graph then holds this machine and the machines of every other peer gateway.
+The Cluster Graph route names each peer gateway with an error, with the error object of that peer.
+For the Local scope, the graph holds this machine alone, with zero reads of peer gateways.
+
+The Graph route carries zero operation specific status values.
+A walk with an error ends the route with the status of that walk.
+Section~\ref{ch:discovery-operation-set} defines the status values of the walk.
+
+\subsection{Cluster Graph route}\label{sec:gws-cluster}
+The Cluster Graph route answers the graph of the Cluster scope.
+The answer names the peer gateway of each machine of that graph.
+A node of the namespace reads this route to learn the gateway of each machine.
+
+The Cluster Graph route uses two parameters: the Network Walk and the Open Group Reading.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-graph-par} defines both parameters.
+The gateway builds the graph as Section~\ref{sec:gws-graph-join} describes, with the Cluster scope.
+
+Upon completion of the Cluster Graph route, the gateway posts an answer to the holder.
+The answer holds the cluster graph of Figure~\ref{fig:gws-cluster}.
+
+\begin{spectable}{Cluster Graph Route \textendash{} Cluster Graph}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-cluster}
+
+1 & \textbf{Graph:} this part holds the graph of the Cluster scope.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Summary:} this part holds the count of vertices and edges of the graph, by kind.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Machine Gateways:} this part maps each machine vertex to the peer gateway serving that machine.
+This machine maps to a gateway name of zero bytes.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Peer Answers:} this part holds an entry for each peer gateway of the Peer Gateways setting.
+Each entry names a peer gateway, with the machines of that peer gateway.
+A peer gateway with an error carries the error object of that error in the entry.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The first peer gateway that names a machine serves that machine.
+A second peer gateway naming the same machine keeps the entry of the first peer gateway.
+The Cluster Graph route carries zero operation specific status values.
+
+\subsection{Devices route}\label{sec:gws-devices}
+The Devices route answers the availability of this machine and of each peer machine.
+Section~\ref{sec:dos-avail} defines the Availability operation.
+
+The Devices route uses two parameters: the Scope and the Open Group Reading.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-graph-par} defines both parameters.
+For the Cluster scope, the gateway reads the Devices route of each peer gateway.
+Each such request carries the Local scope.
+
+Upon completion of the Devices route, the gateway posts an answer to the holder.
+The answer holds the availability list of Figure~\ref{fig:gws-devices}.
+
+\begin{spectable}{Devices Route \textendash{} Availability List}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:gws-devices}
+
+0 & \textbf{This Machine:} the Peer field holds a gateway name of zero bytes.
+The Status field holds the availability report of this machine.
+Figure~\ref{fig:dos-avail-report} defines the availability report.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Peer 1:} the Peer field names the first peer gateway of the Peer Gateways setting.
+The Status field holds the first availability report of the answer of that peer gateway.
+\tabularnewline\cline{1-2}
+
+\dots & \dots
+\tabularnewline\cline{1-2}
+
+\textit{N} & \textbf{Peer \textit{N}:} the Peer field names the last peer gateway of the Peer Gateways setting.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The entry of a peer gateway with an error holds the Error field alone.
+The Error field holds the error object of that error.
+For the Local scope, the list holds Entry 0 alone.
+The Devices route carries zero operation specific status values.
+
+\subsection{Place route}\label{sec:gws-place}
+The Place route answers the placement of a demand over the graph of the node.
+The route takes zero leases and changes zero hardware settings.
+Section~\ref{ch:placement-operation-set} defines the Place operation.
+
+The Place route uses five parameters, each as a body field of the request.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-place-par} defines the parameters.
+
+\begin{spectable}{Place \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-place-par}
+
+1 & \textbf{Demand:} this parameter specifies the demand record of the placement.
+Figure~\ref{fig:pds-cdf} defines the demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Scope:} this parameter specifies the reach of the placement.
+Figure~\ref{fig:gws-graph-par} defines the values of this parameter.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Calibration:} this parameter specifies the calibration of the placement, if present.
+A request with zero text for this parameter takes the calibration on file.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Open Group Reading:} if this flag holds true, then the walk opens each translation group.
+A request with zero text for this parameter takes the value true.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Graph:} this parameter specifies the graph of the placement, if present.
+The placement then reads that graph alone, with zero walks of the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Place route, the gateway posts an answer to the holder.
+The answer holds the placement answer of Figure~\ref{fig:gws-place}.
+
+\begin{spectable}{Place Route \textendash{} Placement Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-place}
+
+1 & \textbf{Count Range:} this part holds the smallest count and the largest count of the demand.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Free Devices:} this part lists the vertex identifier of each free device of the class.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Held Devices:} this part lists the vertex identifier of each held device of the class.
+A device that the Outside Vertices field of the demand names joins this list.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Placement:} this part holds the placement record of the demand.
+Figure~\ref{fig:pds-placement} defines the placement record.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Peer:} this part names the peer gateway serving the placed machine.
+A placement on this machine names a gateway of zero bytes.
+A placement over the graph of the request names a gateway of zero bytes as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A class name outside the class directory ends the route with the Class Outside the Ledger status.
+Figure~\ref{fig:los-lease-status} defines that status.
+A demand with zero placements ends the route with the status of the Place operation.
+The message of that status names the class, the free devices, the held devices, and the count range.
+
+\subsection{Classes route}\label{sec:gws-classes}
+The Classes route answers every device class record on file at the node.
+The route takes zero parameters.
+The route reads the class records as Section~\ref{sec:los-classes} describes.
+
+Upon completion of the Classes route, the gateway posts an answer to the holder.
+The answer lists each device class record on file, in directory order.
+Figure~\ref{fig:pds-dcr} defines the device class record.
+A node of the namespace reads this route to learn the classes on file at each peer node.
+
+\subsection{Calibration route}\label{sec:gws-calibration}
+The Calibration route answers the calibration on file in the ledger directory of the node.
+The route takes zero parameters.
+Section~\ref{ch:placement-operation-set} defines the calibration.
+
+Upon completion of the Calibration route, the gateway posts an answer to the holder.
+The answer holds the calibration of the node.
+A ledger directory with zero calibration files answers a calibration with zero samples.
+A calibration file outside the calibration format ends the route with the Request Format Error status.
+
+\subsection{Lease List route}\label{sec:gws-lease-list}
+The Lease List route answers every lease on file in the ledger of the node.
+The route takes zero parameters.
+The route runs the Lease List operation of Section~\ref{sec:los-list}.
+
+Upon completion of the Lease List route, the gateway posts an answer to the holder.
+The answer holds the record list of Figure~\ref{fig:los-list}.
+The list holds the leases of this machine alone.
+The leases of a peer machine come from the Lease List route of the gateway of that peer.
+
+\subsection{Lease Record route}\label{sec:gws-lease-record}
+The Lease Record route answers the lease record of a single lease of the ledger.
+The Lease Identifier segment of the path names the lease.
+Section~\ref{sec:pds-lease-id} defines the lease identifier.
+
+Upon completion of the Lease Record route, the gateway posts an answer to the holder.
+The answer holds the lease record of the lease identifier.
+Figure~\ref{fig:pds-clf} defines the lease record.
+A lease identifier outside the ledger ends the route with the Lease Outside the Ledger status.
+Figure~\ref{fig:los-renew-status} defines that status.
+
+\subsection{Launch List route}\label{sec:gws-launch-list}
+The Launch List route answers every launch on file, with the processes of each launch.
+The route takes zero parameters.
+The route runs the Launch List operation of Section~\ref{sec:cos-launch-list}.
+
+Upon completion of the Launch List route, the gateway posts an answer to the holder.
+The answer lists an entry for each launch record on file.
+Each entry holds the launch record, with the process identifiers of the control group of the launch.
+A node with zero launch records answers a list of zero entries.
+
+\subsection{Render route}\label{sec:gws-render}
+The Render route opens the namespace over the node and answers the drawing of the namespace.
+Section~\ref{sec:nos-open} defines the opening of the namespace.
+
+The Render route uses the Format parameter.
+Every other parameter stays reserved.
+The Format query field takes the values of the Format field of Figure~\ref{fig:nos-render-work-request}.
+A request with any other text for this field takes the Dot value.
+
+Upon completion of the Render route, the gateway posts an answer to the holder.
+The answer holds two parts.
+The Format part names the format of the drawing.
+The Text part holds the drawing of the namespace in that format.
+The Render route adds the status values of the Open operation.
+Figure~\ref{fig:nos-open-status} defines those status values.
+
+\subsection{Path route}\label{sec:gws-path}
+The Path route opens the namespace and answers the path from a vertex to another.
+The route runs the Path Work of Section~\ref{sec:nos-path-work} over the namespace of the node.
+
+The Path route uses two parameters: the selector of the first vertex and the selector of the last vertex.
+Every other parameter stays reserved.
+The two query fields carry the two selectors of Figure~\ref{fig:nos-path-work-request}, in order.
+
+Upon completion of the Path route, the gateway posts an answer to the holder.
+The answer holds the path answer of Figure~\ref{fig:gws-path-answer}.
+
+\begin{spectable}{Path Route \textendash{} Path Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-path-answer}
+
+1 & \textbf{Solid:} this flag holds true where every hop of the path takes the solid line.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Dotted Hops:} this part holds the count of hops of the path with the dotted line.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Text:} this part holds the path in text form, a hop for each step.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Path:} this part lists each hop of the path, in order from the first vertex.
+Each hop carries the two vertices, the edge kind, the realm, and the line of the hop.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:nos-path-status} defines the operation specific status values of the Path route.
+
+\subsection{Node Daemon View route}\label{sec:gws-view}
+The Node Daemon View route answers the objects that a node daemon acts on.
+The node daemon of a machine reads this route from the gateway of the control plane.
+The gateway reads those objects from the store of the shim on the machine of that gateway.
+Section~\ref{ch:node-agent-operation-set} defines the node daemon.
+
+The Node Daemon View route uses the Node parameter.
+Every other parameter stays reserved.
+The Node query field names the cluster node name of the node daemon.
+
+Upon completion of the Node Daemon View route, the gateway posts an answer to the holder.
+The answer holds the object view of Figure~\ref{fig:gws-view}.
+
+\begin{spectable}{Node Daemon View Route \textendash{} Object View}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-view}
+
+1 & \textbf{Store Sequence:} this part holds the sequence number of the store at the read.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Node:} this part holds the node object of the cluster node name, if present.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Pods:} this part lists each pod bound to the cluster node.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Device Leases:} this part lists each device lease object of the cluster node.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Claims:} this part lists each volume claim of a pod of the list.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Volumes:} this part lists each volume bound to a claim of the Claims part.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Secrets:} this part lists each secret of a pod of the list.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Configuration Maps:} this part lists each configuration map of a pod of the list.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The view reads the store with zero writes.
+A cluster node name outside the store answers a view with zero objects.
+The view holds the objects of the named cluster node alone.
+
+\section{Lease Routes}\label{sec:gws-lease}
+This section describes the gateway routes that write and remove the lease records of a ledger.
+Each route of this section runs a lease operation under the ledger lock of the placed machine.
+Section~\ref{ch:lease-operation-set} defines each lease operation.
+Figure~\ref{fig:gws-lease-paths} defines the path of each lease route.
+
+\begin{spectable}{Lease Routes \textendash{} Paths}{|L{96bp}|C{48bp}|L{150bp}|L{130.88bp}|}{\spechd{Route} & \spechd{Method} & \spechd{Route Segments} & \spechd{Body Fields}}\label{fig:gws-lease-paths}
+
+Lease & Post & Leases. & The lease request record, the Scope, and the Calibration.\tabularnewline\cline{1-4}
+
+Renewal & Post & Leases, \textit{Lease Identifier}, Renew. & Lifetime Milliseconds.\tabularnewline\cline{1-4}
+
+Release & Post & Leases, \textit{Lease Identifier}, Release. & Zero fields.\tabularnewline\cline{1-4}
+
+Release & Delete & Leases, \textit{Lease Identifier}. & Zero fields.\tabularnewline\cline{1-4}
+
+Grant & Post & Claims. & Demand and Holder.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The two paths of the Release route run the same Release operation.
+A lease of a peer machine takes the routes of the gateway of that peer.
+The ledger of the placed machine keeps each lease that a route of this section grants.
+
+\subsection{Lease route}\label{sec:gws-lease-route}
+The Lease route takes a lease on the placed devices, on the machine of the placement.
+The Lease route uses three parameters: the Lease Request, the Scope, and the Calibration.
+Every other parameter stays reserved.
+Figure~\ref{fig:los-lease-par} defines the parameters.
+The Lease Request parameter takes the fields of the lease request record, each as a body field.
+Figure~\ref{fig:pds-req} defines those fields.
+
+\subsubsection{Lease Forwarding requirements}\label{sec:gws-lease-forward}
+This section describes the procedure for taking a lease through the Lease route.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item If the request carries a placement, then the gateway proceeds to the seventh step.
+\item The gateway places the demand with the scope and the calibration of the request.
+The placement opens each translation group to read that group.
+\item If the placement names this machine, then the gateway records the placement in the request.
+The gateway then proceeds to the seventh step.
+\item The gateway sets the Scope field of the request to the Local value.
+\item Next, the gateway records the placement in the request.
+\item The gateway forwards the request to the Lease route of the peer gateway of the placement.
+The answer of that peer gateway forms the answer of the Lease route, and the procedure ends.
+\item Last, the ledger of this machine takes the lease, as Section~\ref{sec:los-lease-reqs} describes.
+\end{gwssteps}
+
+At the end of this procedure, the ledger of the placed machine holds the lease.
+The ledger orders the placed devices first, in ring order.
+A request with a placement takes that placement with zero Place operations.
+Section~\ref{sec:los-peer} describes the lease on a peer machine.
+
+\subsubsection{Route Completion}\label{sec:gws-lease-completion}
+Upon completion of the Lease route, the gateway posts an answer to the holder.
+The answer holds the lease report of Figure~\ref{fig:los-lease-answer}.
+For a lease on a peer machine, the answer holds the answer of the peer gateway.
+That answer carries the lease report of the ledger of the peer machine.
+
+The Lease Record part names the lease identifier, the devices in ring order, and the form.
+The Outcomes part lists each control action of the grant, with the readings of that action.
+The holder renews the lease through the Renewal route of the gateway of the placed machine.
+The holder returns the devices through the Release route of that gateway.
+
+Figure~\ref{fig:los-lease-status} defines the operation specific status values of the Lease route.
+The Lease route adds the status values of the Place route as well.
+An error of a peer gateway reaches the holder as Section~\ref{sec:gws-peer-processing} describes.
+With any status value, the ledger of the placed machine holds zero lease records of the request.
+Each reclaim of the ledger ahead of the error stays in place.
+
+\subsection{Renewal route}\label{sec:gws-renew}
+The Renewal route restarts the lifetime of a lease of the ledger.
+The Lease Identifier segment of the path names the lease.
+The route runs the operation of Section~\ref{sec:los-renew}.
+
+The Renewal route uses two parameters: the Lease Identifier and the Lifetime Milliseconds.
+Every other parameter stays reserved.
+The Lifetime Milliseconds body field takes the Lifetime parameter of Figure~\ref{fig:los-renew-par}.
+A request with zero text for that field keeps the lifetime of the lease.
+
+Upon completion of the Renewal route, the gateway posts an answer to the holder.
+The answer holds the lease record after the renewal.
+Figure~\ref{fig:los-renew-status} defines the operation specific status values of the Renewal route.
+A holder of a reclaimed lease reads the Lease Outside the Ledger status on the next renewal.
+
+\subsection{Release route}\label{sec:gws-release}
+The Release route returns the devices of a lease of the ledger.
+The Lease Identifier segment of the path names the lease.
+The route runs the Release operation of Section~\ref{sec:los-release}.
+The Release route uses the Lease Identifier parameter alone, and every other parameter stays reserved.
+
+Upon completion of the Release route, the gateway posts an answer to the holder.
+The answer holds the release report of Figure~\ref{fig:los-release-answer}.
+Each device of the lease then reads free for the next demand of every holder.
+The Release route adds the status values of the Release operation.
+A Release route on a released lease ends with the Lease Outside the Ledger status.
+
+\subsection{Grant route}\label{sec:gws-grant}
+The Grant route grants a demand over the namespace of the node and hands the lease over.
+The gateway keeps zero grants after the answer.
+The holder of the answer holds the lease through the lease identifier alone.
+
+The Grant route uses two parameters: the Demand and the Holder.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-grant-par} defines the parameters.
+
+\begin{spectable}{Grant \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-grant-par}
+
+1 & \textbf{Demand:} this parameter specifies the demand record of the grant.
+Figure~\ref{fig:pds-cdf} defines the demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Holder:} this parameter specifies the holder name of the grant.
+A request with zero text for this parameter takes a holder name that the gateway picks.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Grant Route requirements}\label{sec:gws-grant-reqs}
+This section describes the procedure for a grant through the Grant route.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item The gateway opens the namespace over the node, as Section~\ref{sec:nos-open} describes.
+\item The gateway grants the demand for the holder through the Grant operation.
+The grant names zero process identifiers.
+\item Next, the gateway reads the devices of the grant in ring order.
+\item Last, the gateway hands the lease of the grant over through the Handover operation.
+\end{gwssteps}
+
+At the end of this procedure, the ledger of the placed machine keeps the lease for the lifetime.
+The holder renews the lease through the Renewal route of the gateway of the placed machine.
+The holder returns the devices through the Release route of the same gateway.
+Section~\ref{sec:nos-handover} defines the Handover operation.
+
+\subsubsection{Route Completion}\label{sec:gws-grant-completion}
+Upon completion of the Grant route, the gateway posts an answer to the holder.
+The answer holds the handed grant of Figure~\ref{fig:gws-grant}.
+
+\begin{spectable}{Grant Route \textendash{} Handed Grant}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-grant}
+
+1 & \textbf{Devices:} this part lists each device of the grant in ring order.
+Figure~\ref{fig:nos-grant-device} defines each device entry.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Lease:} this part holds the lease record of the grant.
+Figure~\ref{fig:pds-clf} defines the lease record.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each device entry names the vertex identifier, the machine, and the ordinal of the device.
+A device of a cluster node also names the cluster, the cluster node, and the unit of the device.
+Both the Renewal route and the Release route take the lease identifier of the Lease part.
+The ledger keeps the lease for the lifetime of the lease, from renewal to renewal.
+At the end of the lifetime with zero renewals, the ledger reclaims the lease.
+
+Figure~\ref{fig:nos-grant-status} defines the operation specific status values of the Grant route.
+The Grant route adds the status values of the Open operation as well.
+With any status value, the ledgers of the namespace hold zero lease records of the request.
+
+\section{Control Routes}\label{sec:gws-control}
+This section describes the gateway routes that change the node.
+Each hardware change of a route of this section runs as a control action through the control path.
+Section~\ref{ch:control-operation-set} defines the control path.
+Figure~\ref{fig:gws-control-paths} defines the path of each control route.
+
+\begin{spectable}{Control Routes \textendash{} Paths}{|L{96bp}|C{48bp}|L{150bp}|L{130.88bp}|}{\spechd{Route} & \spechd{Method} & \spechd{Route Segments} & \spechd{Body Fields}}\label{fig:gws-control-paths}
+
+Control Action & Post & Actions. & The action list.\tabularnewline\cline{1-4}
+
+Virtual Machine Start & Post & Leases, \textit{Lease Identifier}, Virtual Machine. & The machine description.\tabularnewline\cline{1-4}
+
+Virtual Machine Stop & Post & Leases, \textit{Lease Identifier}, Virtual Machine, Stop. & Zero fields.\tabularnewline\cline{1-4}
+
+Virtual Machine Stop & Delete & Leases, \textit{Lease Identifier}, Virtual Machine. & Zero fields.\tabularnewline\cline{1-4}
+
+Launch & Post & Works. & The launch parameters and the Machine.\tabularnewline\cline{1-4}
+
+Stop & Post & Works, \textit{Launch Name}, Stop. & Zero fields.\tabularnewline\cline{1-4}
+
+Stop & Delete & Works, \textit{Launch Name}. & Zero fields.\tabularnewline\cline{1-4}
+
+Calibrate & Post & Calibration. & The calibration request.\tabularnewline\cline{1-4}
+
+Node Daemon Report & Post & Node Daemon, Sync. & The report of the node daemon.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The two paths of a route with two rows run the same operation.
+A control route on this machine changes the hardware of this machine alone.
+The Launch route reaches the machine of a peer through the gateway of that peer.
+
+\subsection{Control Action route}\label{sec:gws-act}
+The Control Action route runs control actions on the machine of the node, in order.
+The route runs the Control Action operation of Section~\ref{sec:cos-act}.
+
+The Control Action route uses the Action List parameter of Figure~\ref{fig:cos-act-par}.
+Every other parameter stays reserved.
+The body carries the action list in either of the following forms:
+
+\begin{gwsletters}
+\item An object with the Actions field, and the action list in that field.
+\item The action list as the whole body.
+\end{gwsletters}
+
+An object with zero text for the Actions field carries an action list of zero actions.
+
+Upon completion of the Control Action route, the gateway posts an answer to the holder.
+The answer lists the outcome entry of each control action, in order.
+Figure~\ref{fig:cos-act-outcome} defines the outcome entry.
+At the first control action with an error, the list ends with an entry for that action.
+That entry names the action and holds the error object of the action alone.
+The gateway runs zero control actions after that action.
+
+\subsection{Virtual Machine Start route}\label{sec:gws-vm-start}
+The Virtual Machine Start route starts the virtual machine of a lease in the virtual form.
+The Lease Identifier segment of the path names the lease.
+The route runs the Virtual Machine Start operation of Section~\ref{sec:cos-vm-start}.
+
+The route uses two parameters: the Lease Identifier and the Machine Description.
+Every other parameter stays reserved.
+The body carries the machine description of Figure~\ref{fig:cos-vm-description}.
+A body of zero bytes takes the default value of each field of the machine description.
+
+Upon completion of the Virtual Machine Start route, the gateway posts an answer to the holder.
+The answer holds the answer of Figure~\ref{fig:cos-vm-start-answer}.
+Figure~\ref{fig:cos-vm-status} defines the operation specific status values of this route.
+
+\subsection{Virtual Machine Stop route}\label{sec:gws-vm-stop}
+The Virtual Machine Stop route stops the virtual machine of a lease.
+The Lease Identifier segment of the path names the lease.
+The route runs the Virtual Machine Stop operation of Section~\ref{sec:cos-vm-stop}.
+The route uses the Lease Identifier parameter alone, and every other parameter stays reserved.
+
+Upon completion of the Virtual Machine Stop route, the gateway posts an answer to the holder.
+The answer holds the lease record after the stop.
+Figure~\ref{fig:cos-vm-status} defines the operation specific status values of this route.
+
+\subsection{Launch route}\label{sec:gws-launch}
+The Launch route starts a launch on this machine or on the machine of a peer gateway.
+The route takes the five parameters of Figure~\ref{fig:cos-launch-par}, each as a body field.
+The Machine body field forms the sixth parameter.
+The Machine field names the machine of the launch by vertex identifier or by machine identifier.
+
+\subsubsection{Launch Forwarding requirements}\label{sec:gws-launch-forward}
+This section describes the procedure for a launch through the Launch route.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item If the Machine field holds zero text, then the gateway proceeds to the sixth step.
+\item If the Machine field names this machine, then the gateway proceeds to the sixth step.
+\item The gateway reads the graph of the namespace with the Cluster scope.
+\item Next, the gateway reads the peer gateway of the named machine in that graph.
+A named machine outside the graph ends the route with the Machine Outside the Graph status.
+\item The gateway forwards the request to the Launch route of that peer gateway.
+The forwarded request carries zero text for the Machine field.
+The answer of that peer gateway fills the Launch part of the answer, and the procedure ends.
+\item Last, the gateway runs the Launch operation and writes the launch record to the launch directory.
+\end{gwssteps}
+
+At the end of this procedure, the program of the launch runs in a control group of the named machine.
+The launch name names the record file of the launch.
+A launch record replaces the record on file with the same launch name.
+
+\subsubsection{Route Completion}\label{sec:gws-launch-completion}
+Upon completion of the Launch route, the gateway posts an answer to the holder.
+The answer holds the answer of Figure~\ref{fig:cos-launch-work-answer}.
+The Peer part names the peer gateway of the launch.
+A launch on this machine names a gateway of zero bytes.
+
+For a launch on a peer machine, the Launch part holds the answer of the peer gateway.
+That answer names a gateway of zero bytes, because the peer runs the launch on the machine of the peer.
+For a launch on this machine, the Launch part holds the launch record of Figure~\ref{fig:cos-launch-record}.
+The launch record names the control group, the command line, and the started process.
+The holder reads the processes of the launch through the Launch List route of the same gateway.
+The holder stops the launch through the Stop route of the gateway that runs the launch.
+
+Figure~\ref{fig:cos-launch-status} defines the operation specific status values of the Launch route.
+Figure~\ref{fig:cos-work-status} defines the Machine Outside the Graph status.
+An error of a peer gateway reaches the holder as Section~\ref{sec:gws-peer-processing} describes.
+
+\subsection{Stop route}\label{sec:gws-stop}
+The Stop route stops a launch by the launch name.
+The Launch Name segment of the path names the launch.
+The route runs the steps of the Stop Work of Section~\ref{sec:cos-stop-work}.
+The Stop route uses the Launch Name parameter alone, and every other parameter stays reserved.
+
+Upon completion of the Stop route, the gateway posts an answer to the holder.
+The answer names the launch, with the control group of the stop.
+The launch record of that name then leaves the launch directory.
+Figure~\ref{fig:cos-launch-status} defines the operation specific status values of the Stop route.
+
+\subsection{Calibrate route}\label{sec:gws-calibrate}
+The Calibrate route folds samples and edge rates into the calibration on file.
+The output of each sampling tool of the request joins the samples as well.
+Section~\ref{ch:placement-operation-set} defines the calibration.
+
+The Calibrate route uses eight parameters, each as a body field of the request.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-calibrate-par} defines the parameters.
+
+\begin{spectable}{Calibrate \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-calibrate-par}
+
+1 & \textbf{Reset:} if this flag holds true, then the route starts from a calibration with zero samples.
+If this flag holds false, then the route starts from the calibration on file.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Samples:} this parameter lists the samples of the request.
+Each sample names a route class, a count of bytes, a count of seconds, and the latency in microseconds.
+The latency stays optional.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Edge Rates:} this parameter maps each named edge to the rate of that edge in gigabits per second.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Packet Overhead Bytes:} this parameter specifies the bytes of each packet beside the payload, if present.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Fabric Rate:} this parameter specifies the rate of the network fabric in gigabits per second, if present.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Socket Rate:} this parameter specifies the rate from a processor socket to another, if present.
+The rate counts gigabits per second.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Hop Latency:} this parameter specifies the latency of a single network hop in microseconds, if present.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Sampling Tools:} this parameter lists the sampling tools of the request.
+Each entry names a tool of the machine and the arguments of that tool.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Calibrate requirements}\label{sec:gws-calibrate-reqs}
+This section describes the procedure for folding a request into the calibration.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item The gateway takes the calibration of the Reset parameter as the starting calibration.
+\item For each sampling tool, the gateway runs the tool through the Run operation of Section~\ref{sec:cos-run}.
+\begin{gwssteps}
+\item A tool run with an error ends the route with the status of that error.
+\item Each line of the standard output that opens with a brace and holds a sample joins the samples.
+\end{gwssteps}
+\item The gateway folds each sample into the calibration of the route class of that sample.
+\item Next, the gateway writes each edge rate into the calibration, over the value on file.
+\item The gateway writes each global term of the request into the calibration.
+A global term with zero text keeps the value on file.
+\item Last, the gateway writes a staging file and renames that file over the calibration file.
+\end{gwssteps}
+
+At the end of this procedure, the calibration file holds every sample of the request.
+The next placement of the node reads that calibration.
+
+\subsubsection{Route Completion}\label{sec:gws-calibrate-completion}
+Upon completion of the Calibrate route, the gateway posts an answer to the holder.
+The answer holds the calibration report of Figure~\ref{fig:gws-calibrate}.
+
+\begin{spectable}{Calibrate Route \textendash{} Calibration Report}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:gws-calibrate}
+
+1 & \textbf{Calibration:} this part holds the calibration after the request.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Sample Count:} this part holds the count of samples that the route folds into the calibration.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Runs:} this part lists an entry for each sampling tool.
+Each entry names the tool and the arguments of the run.
+The entry also holds the count of samples of the run, with the run time in milliseconds.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Calibration part holds the rate of each route class, with the latency of that class.
+That part also holds each edge rate and each global term.
+The Sample Count part adds the samples of the request to the samples of every tool run.
+Each line outside the sample format stays outside the calibration.
+The next Place route of the node reads the calibration of this answer.
+The Calibration route answers that calibration up to the next Calibrate route.
+
+Figure~\ref{fig:cos-act-status} defines the Tool Outside the Tool Directories status of this route.
+After a tool run with an error, the calibration file keeps the calibration ahead of the request.
+
+\subsection{Node Daemon Report route}\label{sec:gws-sync}
+The Node Daemon Report route writes the report of a node daemon into the store of the shim.
+The node daemon of a machine sends this route to the gateway of the control plane.
+Section~\ref{ch:node-agent-operation-set} defines the node daemon.
+
+The route uses nine parameters, each as a body field of the request.
+Every other parameter stays reserved.
+Figure~\ref{fig:gws-sync-par} defines the parameters.
+
+\begin{spectable}{Node Daemon Report \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gws-sync-par}
+
+1 & \textbf{Node Name:} this parameter specifies the cluster node name of the node daemon.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Node:} this parameter holds the node object of the cluster node, if present.
+The labels of this object merge with the stored labels.
+The status of this object replaces the stored status.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Heartbeat:} if this flag holds true, then the store renews the heartbeat lease of the node.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Lease Seconds:} this parameter specifies the span of the heartbeat lease in seconds.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Topology:} this parameter holds the topology object of the node, if present.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Classes:} this parameter lists the device class records that the node serves.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Pod Status:} this parameter lists a status for each pod of the node.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Device Lease Status:} this parameter lists a status for each device lease object of the node.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Ended Pods:} this parameter names each ending pod with zero containers and zero devices.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The store applies the report under the store lock.
+After the writes, the store runs a single reconcile pass and then commits the writes.
+
+Upon completion of the Node Daemon Report route, the gateway posts an answer to the holder.
+The answer names the store sequence ahead of the report and after the report.
+The answer also lists each write of the report, with each remaining item of the reconcile pass.
+A body of zero bytes ends the route with the Request Format Error status.
+
+\section{Peer Gateway Requests}\label{sec:gws-peer}
+This section describes the requests that a gateway sends to a peer gateway.
+A gateway reaches each peer node through the Peer Gateways setting and through the graph.
+Each entry of the Peer Gateways setting names the address and the port of a peer gateway.
+Section~\ref{sec:pa-kind-peer} describes the peer nodes.
+
+An entry outside the form of an address and a port ends the route with the Request Format Error status.
+The message of that status names the entry.
+Figure~\ref{fig:gws-peer-requests} lists the requests that a gateway sends to a peer gateway.
+
+\begin{spectable}{Peer Gateway Requests}{|L{80bp}|L{150bp}|L{150.88bp}|C{44bp}|}{\spechd{Request} & \spechd{Route of the Peer} & \spechd{Sending Route or Operation} & \spechd{Reference}}\label{fig:gws-peer-requests}
+
+Graph Read & The Graph route, with the Local scope. & The Graph route, the Cluster Graph route, and the Open operation. &\ref{sec:gws-graph}\tabularnewline\cline{1-4}
+
+Availability Read & The Devices route, with the Local scope. & The Devices route. &\ref{sec:gws-devices}\tabularnewline\cline{1-4}
+
+Class Read & The Classes route. & The Open operation. &\ref{sec:gws-classes}\tabularnewline\cline{1-4}
+
+Forwarded Lease & The Lease route with the Local scope and the placement. & The Lease route and the Grant operation. &\ref{sec:gws-lease-route}\tabularnewline\cline{1-4}
+
+Peer Renewal & The Renewal route of the lease identifier. & The Renewal operation of a grant. &\ref{sec:gws-renew}\tabularnewline\cline{1-4}
+
+Peer Release & The Release route of the lease identifier. & The Release operation and the Drop operation of a grant. &\ref{sec:gws-release}\tabularnewline\cline{1-4}
+
+Forwarded Launch & The Launch route, with zero text for the Machine field. & The Launch route. &\ref{sec:gws-launch}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Peer Request Processing}\label{sec:gws-peer-processing}
+This section describes the procedure for a single request to a peer gateway.
+The gateway takes the following steps:
+
+\begin{gwssteps}
+\item The gateway opens a connection to the address and the port of the peer gateway.
+\item For a request with fields, the gateway sends the Post method with the fields as the body.
+A header field of the request names the JavaScript Object Notation as the media of the body.
+\item For a request with zero fields, the gateway sends the Get method.
+\item Next, the gateway reads the status code and the body of the answer.
+\item The gateway closes the connection.
+\item For a status code from 200 to 299, the gateway reads the answer value from the body.
+\item Last, for every other status code, the gateway forms an error.
+Figure~\ref{fig:gws-peer-kinds} maps each status code to an error kind.
+\end{gwssteps}
+
+At the end of this procedure, the connection to the peer gateway stands closed.
+Each request to a peer gateway takes a connection of that request alone.
+The message of an error names the peer gateway, the path, the status code, and the peer message.
+The peer message comes from the error object of the answer, or from the body text of the answer.
+
+\begin{specvalues}{Peer Gateway \textendash{} Error Kinds}[Description][52bp]\label{fig:gws-peer-kinds}
+400 & \textbf{Request Format Error:} The request stands outside the format.
+\tabularnewline\cline{1-2}
+403 & \textbf{Permission Error:} The error names a permission rule of the peer machine.
+\tabularnewline\cline{1-2}
+404 & \textbf{Object Outside the Node:} The error names a record outside the peer node.
+\tabularnewline\cline{1-2}
+409 & \textbf{Resource Held:} The error names a held resource of the peer machine.
+\tabularnewline\cline{1-2}
+422 & \textbf{Request Format Error:} The request stands outside the format.
+\tabularnewline\cline{1-2}
+All Others & \textbf{Node Error:} The error names an error of any other class.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A route that forwards a request answers the holder with the status code of the error kind.
+Figure~\ref{fig:gws-status} gives the status code of each error kind.
+The status code 404 of a peer gateway thus reaches the holder as the same status code.
+
+\subsection{Forwarded Requests}\label{sec:gws-forwarded}
+A forwarded request carries a demand, a lease, or a launch to the gateway of a peer node.
+The Lease route forwards a lease request with the Local scope and the placement of the demand.
+The ledger of the peer then takes the lease with that placement, with zero Place operations.
+
+The Grant operation of the namespace forwards a lease request for each placement on a peer machine.
+That request carries zero process identifiers, because the holder process runs on this machine.
+The ledger of the peer keeps that lease for the lifetime from renewal to renewal.
+For a class on file at the peer alone, the forwarded request carries zero class records.
+A class from this machine travels with the forwarded request.
+Section~\ref{sec:nos-grant-path} describes the grant path of each placed device.
+
+Figure~\ref{fig:gws-flow} shows a forwarded lease as a ladder diagram.
+The node reads the graph of the peer with the Local scope.
+Next, the node forwards the lease request to the peer gateway.
+The band of the figure marks the hold of the devices on the peer machine.
+The brace on the right covers the renewals of the lease ahead of the release.
+
+\def\gwsdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {DEVICES HELD ON THE PEER MACHINE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Graph Request};
+    \node at (222.47,35.85) {Peer Graph};
+    \node at (222.47,64.72) {Lease Request};
+    \node at (222.47,85.10) {Lease Report};
+    \node at (222.47,145.86) {Renewal Request};
+    \node at (222.47,165.44) {Lease Record};
+    \node at (222.47,213.66) {Release Request};
+    \node at (222.47,233.96) {Release Report};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base east, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (124.13,90.96) {Placement on the};
+    \node at (124.13,102.97) {peer machine};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (124.13,270.61) {NODE};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {PEER GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Within Each Lifetime};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Forwarded Lease Flow\label{fig:gws-flow}}
+\gwsdrawflow%
+\end{specdrawing}
+
+The dots of the figure stand for every other renewal of the lease.
+The node renews the lease within each lifetime through the Renewal route of the peer gateway.
+The last messages of the figure release the lease ahead of the end of the lifetime.
+
+The Launch route forwards a launch with zero text for the Machine field.
+The peer gateway then runs the launch on the machine of that peer.
+A peer gateway with zero answers ends the forwarded request with the Node Error status.
+The holder of a forwarded lease then places another demand over the machines within reach.
+Section~\ref{sec:pa-division-leases} describes the leases across a division of the namespace.

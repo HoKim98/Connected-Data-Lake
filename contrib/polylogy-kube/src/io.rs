@@ -99,6 +99,13 @@ async fn write_at(file: &File, mut offset: u64, bytes: &[u8]) -> Result<u64> {
     Ok(offset)
 }
 
+/// Reads standard input to its end.
+pub async fn read_stdin() -> Result<Vec<u8>> {
+    let mut input = Vec::new();
+    while builtins::pipe::read(0, &mut input, CHUNK, false).await? > 0 {}
+    Ok(input)
+}
+
 /// Writes every byte to standard output.
 pub async fn write_stdout(bytes: &[u8]) -> Result<()> {
     let mut rest = bytes;

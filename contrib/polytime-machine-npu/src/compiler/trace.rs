@@ -910,9 +910,23 @@ pub(crate) struct CallTrace {
     /// Words the call uses as values: the bucket key.
     pub(crate) values: Mask,
     /// Value words used by operator extents, strides or rank.
+    #[cfg_attr(
+        not(all(feature = "linux", target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "the resident runtime reads it, and a build without it leaves it unread"
+        )
+    )]
     pub(crate) geometry: Mask,
     /// Pointer fields retained as values because the call keeps their
     /// address without accessing its buffer.
+    #[cfg_attr(
+        not(all(feature = "linux", target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "the resident runtime reads it, and a build without it leaves it unread"
+        )
+    )]
     pub(crate) address_values: Mask,
     /// Words the call addresses argument structures through: their fields
     /// are words of their own.
@@ -8872,8 +8886,8 @@ impl<'t> Walker<'t> {
                 continue;
             };
             let source_end = source.at.offset + i64::from(source.bytes);
-            // One integer load can carry adjacent fields. Keep every
-            // final value field wholly contained in its geometry source.
+            // One integer load carries one or several adjacent fields. Keep
+            // every final value field wholly contained in its geometry source.
             for (index, path) in self.paths.iter().enumerate() {
                 if let Path::Field {
                     parent,
@@ -10702,10 +10716,10 @@ impl StagePlan {
             .collect::<Vec<_>>();
         let followed = replay_laws(word, &replayed)
             .map(|(template, laws)| (replayed[template], laws));
-        // A varying tensor dimension can change which file tensor a call
-        // reads; it cannot grow the file-backed bytes beyond the largest
-        // observed backing. The replay bound below narrows a capacity class
-        // against these real spans before allocating its replica.
+        // A varying tensor dimension changes which file tensor a call reads;
+        // the file-backed bytes stay within the largest observed backing. The
+        // replay bound below narrows a capacity class against these real
+        // spans before allocating its replica.
         let file_capacities = inputs
             .iter()
             .chain(&outputs)

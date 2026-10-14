@@ -7,7 +7,7 @@ An operator row (`Gemm` through `Attend`, tags 5184..5202) names its operation b
 | `Convert` within one encoding (copies, strided copies, transposes), `Gather`, `Scatter`, `Fill` | tensor DMA descriptor schedules (`lower::rngd::dma`)                 |
 | `MapUnary`, `MapBinary`, `Select`, `Gated`, `Convert` across encodings                          | vector-unit Main images over slice SRAM runs (`lower::rngd::vector`) |
 | `Softmax`, `Normalize`, `Reduce`, `Rotate`                                                      | vector-unit row reductions (`lower::rngd::reduce`)                   |
-| `Gemm`                                                                                          | DPE walks (`lower::rngd::dpe`)                                       |
+| `Gemm`, `Attend`, element-transposing `Convert` from BF16 (128 elements or more a product)      | DPE walks (`lower::rngd::dpe`)                                       |
 
 A program's interface (`rows::{Form, View, Address, Base, Index, Cell, Dma, Unit, Program}`): the row's form in, commands with their operand cells, data blocks (Main and Sub images, DMA descriptors, page tables), linear-memory scratch and constants out. The engine assigns ring slots and operand cells, places the blocks in the stage text and resolves the symbolic addresses at entry.
 

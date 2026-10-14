@@ -8,10 +8,15 @@
 //!   `kube.reconcileMs` milliseconds, for the transitions time drives.
 //! - `polylogy-kube/summary`: the object count of every resource and the phase
 //!   of every pod, node, claim and DeviceLease.
+//!
+//! `reconcile` and `summary` take one optional JSON request on standard input,
+//! whose `config` field names the configuration file in place of
+//! `/etc/polylogy/config.json`.
 
 use alloc::{collections::BTreeMap, format, string::String};
 use core::{fmt::Write, time::Duration};
 
+use serde_json::Value;
 use wasm_direct_core::{builtins, export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
@@ -19,7 +24,7 @@ use crate::{
     api::{self, Ctx},
     clock::Instant,
     control, io, json,
-    settings::Settings,
+    settings::{CONFIG_PATH, Settings},
 };
 
 #[offload(
@@ -29,6 +34,24 @@ use crate::{
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     let settings = Settings::load().await?;
     crate::serve::serve(handle, &settings).await
+}
+
+/// The settings of the configuration file the request on standard input
+/// names; blank input is an empty object.
+async fn requested() -> Result<Settings> {
+    let bytes = io::read_stdin().await?;
+    let value = if bytes.iter().all(u8::is_ascii_whitespace) {
+        Value::Object(::serde_json::Map::new())
+    } else {
+        ::serde_json::from_slice(&bytes)?
+    };
+    Settings::load_from(
+        value
+            .get("config")
+            .and_then(Value::as_str)
+            .unwrap_or(CONFIG_PATH),
+    )
+    .await
 }
 
 /// One reconcile pass; answers the store sequence before and after.
@@ -54,7 +77,7 @@ async fn pass(settings: &Settings) -> Result<(u64, u64)> {
 
 #[export(namespace = "polylogy-kube", name = "reconcile")]
 pub async fn reconcile() -> Result<()> {
-    let settings = Settings::load().await?;
+    let settings = requested().await?;
     let (before, after) = pass(&settings).await?;
     let line = format!(
         "polylogy-kube reconcile: store {} sequence {before} -> {after}\n",
@@ -92,7 +115,7 @@ pub async fn control_plane() -> Result<()> {
 
 #[export(namespace = "polylogy-kube", name = "summary")]
 pub async fn summary() -> Result<()> {
-    let settings = Settings::load().await?;
+    let settings = requested().await?;
     let now = Instant::now().await?;
     let ctx = Ctx {
         settings: &settings,

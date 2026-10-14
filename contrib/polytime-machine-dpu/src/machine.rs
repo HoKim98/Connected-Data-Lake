@@ -15217,6 +15217,168 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorLoadX128O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorStoreX128O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorLoadX256O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorStoreX256O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorLoadX512O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let selected = Selected {
+            private_slot: None,
+            operation: u32::from(Opcode::VectorStoreX512O64.tag()),
+            registers: [
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
+            immediate: i64::from(operands.displacement),
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        };
+        self.write(|sink, options| {
+            select::lower(sink, options, Self::held_registers(), &selected)
+        })
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,

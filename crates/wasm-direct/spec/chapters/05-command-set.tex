@@ -1,1 +1,912 @@
 \chapter{Command Set}\label{ch:command-set}
+\newcommand{\csnote}[1]{\textsuperscript{#1}}%
+\newenvironment{csletters}{\enumerate}{\endenumerate}%
+The Command Set defines the commands a caller submits to the runtime on the command line.
+Section~\ref{sec:cs-package} describes commands that take a guest package or the paths of modules.
+Section~\ref{sec:cs-service} describes commands that start a service of the runtime.
+
+Figure~\ref{fig:cs-common} defines the command line structure common to all commands.
+Figure~\ref{fig:cs-exit} defines the exit codes common to all commands.
+This section defines the command specific parameters and status values of each command.
+
+The settings of a command stay fixed from the parse of the command line to the end of the command.
+Each guest of the command takes the settings as the caller named them.
+
+Figure~\ref{fig:cs-commands} defines all commands.
+Figure~\ref{fig:arch-support} defines the engine kinds each command supports.
+
+\begin{spectable}{Commands}{|L{180bp}|C{80bp}|C{60bp}|C{50bp}|C{44.08bp}|}{\spechd{Command} & \spechd{Input}\csnote{1} & \spechd{Model}\csnote{2} & \spechd{Engines}\csnote{3} & \spechd{Reference}}
+Build: compiles a guest package. & Package or Paths & Note 5 & Every kind &\ref{sec:cs-build}\label{fig:cs-commands}\tabularnewline\cline{1-5}
+Measure: measures each selected work. & Package or Paths & Static & Every kind &\ref{sec:cs-measure}\tabularnewline\cline{1-5}
+Run: enters each selected work. & Package or Paths & Static & Every kind &\ref{sec:cs-run}\tabularnewline\cline{1-5}
+Gateway: serves the works of guests. & Watched Directory & Dynamic & Every kind &\ref{sec:cs-gateway}\tabularnewline\cline{1-5}
+Pipe: runs an element graph. & Graph Text & Static & Zero kinds &\ref{sec:cs-pipe}\tabularnewline\cline{1-5}
+\multicolumn{5}{|c|}{\textbf{Build Specific}}\tabularnewline\cline{1-5}
+Every other word: build specific. & Note 4 & & & \tabularnewline\cline{1-5}
+\specnotes{5}{\item Input names the guest input of the command.
+Package or Paths: the command compiles a guest package or takes the paths of modules.
+Watched Directory: the command opens each module of a watched directory and of each deployment.
+Graph Text: the command reads the text of an element graph.
+\item Model names the runtime model of the command.
+Static: the runtime settings persist across every thread and every work of the command.
+Dynamic: the command opens each image upon demand, as Section~\ref{sec:arch-dynamic} describes.
+\item Engines names the engine kinds of the command.
+Every kind: the command reaches every engine kind in Section~\ref{sec:arch-engine-kinds}.
+Zero kinds: the command opens zero modules through an engine.
+\item Each command word outside this figure belongs to the build of an instance.
+\item The Build command takes the tracing destination alone from the runtime settings.}
+\end{spectable}
+
+Section~\ref{sec:cs-package} holds the guest package commands of Figure~\ref{fig:cs-commands}.
+Section~\ref{sec:cs-service} holds the service commands of that figure.
+
+Each command line names the runtime settings, the store settings, a command word, and the parameters.
+A single structure of the runtime reads the command line and the environment.
+Section~\ref{sec:arch-settings} describes that structure.
+Every component takes the settings as parameters, and every guest takes the settings as arguments.
+Figure~\ref{fig:cs-common} defines the parts of a command line.
+
+\begin{spectable}{Common Command Format}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-common}
+1 & \textbf{Runtime Settings:} This part holds the core settings.
+Figure~\ref{fig:arch-settings} defines each setting of the core layer.
+The caller names each setting on the command line or in the environment.
+On the command line, a setting stands before or after the command word.
+\tabularnewline\cline{1-2}
+2 & \textbf{Store Settings:} This part specifies the root directory of the store of the process.
+The root stands in the cache directory of the caller.
+With zero cache directories named, the root stands in the cache directory of the home directory.
+The first root a process names stays the root of that process.
+\tabularnewline\cline{1-2}
+3 & \textbf{Command Word:} This part specifies the command, as Figure~\ref{fig:cs-commands} defines.
+\tabularnewline\cline{1-2}
+4 & \textbf{Command Parameters:} This part specifies the parameters of the command.
+The section of each command defines the parameters of that command.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The runtime builds the store from the store settings before the command starts.
+Section~\ref{sec:arch-local-initialization} describes the steps on each thread of the command.
+
+Each command completes with a result or with an error.
+Upon completion of a command, the runtime ends the process with an exit code.
+That exit code indicates the status for the command.
+If the command completes with an error, then the runtime records the error through tracing first.
+That record carries the name of the error kind together with the message of the error.
+Figure~\ref{fig:cs-exit} defines the exit code values.
+
+\begin{specvalues}{Common Exit Code Values}\label{fig:cs-exit}
+0 & \textbf{Successful Completion:} The command completed with a result.
+\tabularnewline\cline{1-2}
+101 & \textbf{Command Error:} The command completed with an error, and tracing recorded the error.
+A panic within a guest work also ends the process with this code.
+Section~\ref{sec:arch-command-shutdown} describes the panic handler.
+\tabularnewline\cline{1-2}
+Other & \textbf{Package Compiler Status:} The package compiler of a guest package completed with an error.
+The process ends with the exit code of the package compiler.
+Figure~\ref{fig:cs-paths} defines the compilation of a guest package.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The error kind for each command error indicates detailed status information for the command.
+Figure~\ref{fig:ds-error-kinds} defines the error kinds.
+The section of each command defines the command specific status values of that command.
+Each command specific status value names an error kind in that figure.
+If a command meets two error conditions or more, then the runtime selects the error kind.
+
+\section{Guest Package Commands}\label{sec:cs-package}
+This section describes commands that take a guest package or the paths of modules.
+
+Each command of this section compiles a guest package or takes the paths of modules.
+These commands use the Guest Package Parameters of Figure~\ref{fig:cs-package-par}.
+The package compiler of the Rust language compiles each guest package.
+The three commands share a single definition of the compilation.
+Thus, a guest package compiles into the same guest under every command of this section.
+
+\begin{spectable}{Guest Package Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-package-par}
+1 & \textbf{Path List:} This parameter lists module paths.
+The caller names zero paths or more.
+Figure~\ref{fig:cs-paths} defines the action of this parameter.
+\tabularnewline\cline{1-2}
+2 & \textbf{Package:} This parameter specifies a guest package to compile.
+The caller names zero packages or more.
+\tabularnewline\cline{1-2}
+3 & \textbf{Features:} This parameter specifies the features of the named packages, as a single list.
+\tabularnewline\cline{1-2}
+4 & \textbf{Profile:} This parameter specifies the compilation profile of the named packages.
+The Measure command takes the production profile by default.
+The Build and Run commands take the development profile by default.
+\tabularnewline\cline{1-2}
+5 & \textbf{Target:} This parameter specifies a target triple of the compilation.
+The caller names zero target triples or more.
+\tabularnewline\cline{1-2}
+6 & \textbf{Compiler Release:} This parameter specifies the compiler release carrying the target triples.
+With zero releases named, the package compiler takes the default release of the node.
+\tabularnewline\cline{1-2}
+7 & \textbf{Artifact Directory:} This parameter specifies the directory keeping the artifacts.
+The Build and Run commands take this parameter.
+With zero directories named, the command compiles into a scratch directory.
+The command removes the scratch directory at the end of the command.
+The Measure command compiles into a scratch directory for every request.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Path List parameter steers the compilation of the named packages.
+Figure~\ref{fig:cs-paths} defines the action for each count of paths.
+
+\begin{specvalues}{Path List Action}[Description][70bp]\label{fig:cs-paths}
+Zero paths & Specifies that the command compiles every named package.
+The package compiler places each artifact in the artifact directory.
+The command then takes each artifact with the extension of a module kind in Figure~\ref{fig:cs-module-kinds}.
+If the package compiler completes with an error, then the process ends with the code of that compiler.
+\tabularnewline\cline{1-2}
+1 path or more & Specifies that the command compiles zero packages.
+The command takes the named paths in command line order.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The extension of each path names the module kind for the path.
+Figure~\ref{fig:cs-module-kinds} defines the module kinds.
+A path with any other extension completes the command with the Encoding Error kind.
+
+\begin{spectable}{Module Kind Values}{|L{120bp}|D{326.48bp}|}{\spechd{Module Kind} & \spechd{Description}}\label{fig:cs-module-kinds}
+PolyASM Image & A file with the poly extension.
+The Polytime engine opens the module, as Section~\ref{sec:arch-polytime-engine} describes.
+\tabularnewline\cline{1-2}
+Native Shared Object & A file with the shared object extension of the node.
+The native engine opens the module, as Section~\ref{sec:arch-native-engine} describes.
+\tabularnewline\cline{1-2}
+WebAssembly Module & A file with the WebAssembly extension.
+A WebAssembly engine opens and compiles the module.
+Section~\ref{sec:arch-webassembly-engine} describes the WebAssembly engines.
+\tabularnewline\cline{1-2}
+Compiled WebAssembly Module & A file with the extension of the compiled form of the WebAssembly engine.
+That engine opens the compiled form with zero compilations.
+The Build command places this kind for the WebAssembly engine of the same build.
+The Measure and Run commands open this kind.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+These commands also use the Machine Selection Parameters of Figure~\ref{fig:cs-machine-par}.
+If the caller names a Machine, then the command carries each input to that Machine.
+The command hands that single Machine to the Runtime of Polytime.
+The Placement of Polytime then chooses that Machine for every record of the input.
+The section of each command describes the command with a Machine named.
+
+\begin{spectable}{Machine Selection Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-machine-par}
+1 & \textbf{Machine:} This parameter names a Machine.
+That Machine stands as the target for each input.
+\begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Value} & \spechd{Definition}}
+eBPF & The eBPF Machine, for the program form of the kernel.
+\tabularnewline\cline{1-2}
+eBPF Packet Path & The eBPF Machine, for the packet path of the kernel.
+\tabularnewline\cline{1-2}
+uBPF & The uBPF Machine.
+\tabularnewline\cline{1-2}
+Verilog & The Verilog Machine, for a programmable logic board.
+\tabularnewline\cline{1-2}
+Graphics Text & The Machine of a graphics processor, for the text form of the program.
+\tabularnewline\cline{1-2}
+Graphics Binary & The Machine of a graphics processor, for the binary form of the program.
+\tabularnewline\cline{1-2}
+Data Processor & The Machine of a data processor.
+\tabularnewline\cline{1-2}
+Switch & The switch program of a network device.
+\tabularnewline\cline{1-2}
+Shader & The Shader Machine.
+\tabularnewline\cline{1-2}
+Central Processor & The Machine of the central processors, for each processor architecture.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+2 & \textbf{Board:} This parameter specifies the board of the Verilog Machine.
+The caller names this parameter together with the Verilog Machine.
+\tabularnewline\cline{1-2}
+3 & \textbf{Entry Record:} This parameter specifies the record the command enters.
+With zero records named, the command enters the entry the image declares.
+\tabularnewline\cline{1-2}
+4 & \textbf{Initial Registers:} This parameter specifies an integer register and the value of that register.
+The register holds that value upon entry.
+The caller names zero registers or more.
+This parameter applies to the uBPF Machine and to the Verilog Machine.
+This parameter also applies to the Shader Machine and to the Machine of the central processors.
+\tabularnewline\cline{1-2}
+5 & \textbf{Final Registers:} This parameter specifies an integer register and the value of that register.
+The register holds that value at the end of the run.
+The caller names zero registers or more.
+If the register holds another value, then the command completes with an error.
+The Measure and Run commands take this parameter.
+\tabularnewline\cline{1-2}
+6 & \textbf{Initial Memory:} This parameter specifies a file with bytes to overlay the linear memory.
+The overlay starts at byte zero of the linear memory.
+\tabularnewline\cline{1-2}
+7 & \textbf{Final Memory:} This parameter specifies the file receiving the linear memory at the end of a run.
+The file receives the linear memory of a run with a result.
+The Measure and Run commands take this parameter.
+\tabularnewline\cline{1-2}
+8 & \textbf{Artifact Output:} This parameter specifies the path of the artifact for a single input.
+The Build command takes this parameter.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each Machine adds the settings of that Machine to these parameters.
+The Polytime Base Specification defines the settings of each Machine.
+The Machine Selection Parameters follow these rules:
+
+\begin{csletters}
+\item The Machine parameter names a single Machine, and the command takes 1 input or more.
+\item The Board parameter names the board of the Verilog Machine alone.
+\item An Artifact Output names a single input.
+\item A Final Memory names a single input as well.
+\item The Board, the registers, and the memories each take a named Machine.
+\end{csletters}
+
+A command line departing from these rules completes the command with the Parameter Range Error kind.
+
+The Polytime engine opens each PolyASM image of the Measure command.
+The same engine opens each PolyASM image of the Run command and of the Gateway command.
+These commands use the Polytime Engine Parameters of Figure~\ref{fig:cs-polytime-par}.
+The Build command takes the Engine Settings part of these parameters alone.
+
+\begin{spectable}{Polytime Engine Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-polytime-par}
+1 & \textbf{Backend Form:} This parameter names a form.
+That form serves the target of each PolyASM image.
+The caller names this parameter on the command line or in the environment.
+\begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Form} & \spechd{Definition}}
+Ahead-of-Time & The Ahead-of-Time Backend defines this form.
+The Frontend carries the image to the target of the central processor as a shared object.
+That shared object stands in a scratch directory, and the engine enters that shared object.
+This form serves by default.
+\tabularnewline\cline{1-2}
+Upon Entry & The Backend of this form compiles the image upon the open of the image.
+The Frontend carries the code of the image into the memory of the process.
+The engine writes zero files.
+\tabularnewline\cline{1-2}
+Stepping & The Interpret Backend defines this form.
+The engine steps through the image within the process.
+Each work carries a guest memory of that work.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+2 & \textbf{Resident Hold:} This parameter specifies the hold of a resident deployment.
+The resident deployment stands on a neural processor.
+If the caller names this parameter, then that deployment holds each work boundary until it serves.
+\tabularnewline\cline{1-2}
+3 & \textbf{Warm-Up Record Directory:} This parameter specifies the directory for the warm-up record.
+A stepped run writes that warm-up record.
+The warm-up record holds the steps of each program step and the calls of each record.
+\tabularnewline\cline{1-2}
+4 & \textbf{Engine Settings:} This part specifies the settings of the Polytime engine.
+The Polytime Base Specification defines these settings for each Backend form.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The engine builds the form of the Backend Form parameter before the first image opens.
+With zero Backends for that form in the build, the command completes with the Platform Limit kind.
+
+\subsection{Build command}\label{sec:cs-build}
+The Build command compiles each named guest package and places an artifact for each engine.
+The Build command compiles the named packages or takes the named paths, as Figure~\ref{fig:cs-paths} defines.
+For each PolyASM image and each WebAssembly module, the Build command emits the requested artifacts.
+The Build command enters zero works of a guest.
+The Build command installs the tracing destination of the process before the compilation.
+The tracing records of the Build command name each artifact the Build command writes.
+If the caller names a Machine, then the Build command emits an artifact for each input on that Machine.
+Section~\ref{sec:cs-build-machine} describes the artifact of a Machine.
+
+The Build command uses the Guest Package Parameters and the Machine Selection Parameters.
+The Build command also uses the Engine Settings of Figure~\ref{fig:cs-polytime-par}.
+The parameters of Figure~\ref{fig:cs-build-par} complete the parameters of the Build command.
+All other command specific parameters stay reserved.
+
+\begin{spectable}{Build – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-build-par}
+1 & \textbf{Artifact Kinds:} This parameter lists kinds.
+Those kinds name the artifacts to emit.
+The caller names zero kinds or more, as separate parameters or as a list with commas.
+\begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Value} & \spechd{Definition}}
+All & Every artifact kind the input supports.
+\tabularnewline\cline{1-2}
+Compiled WebAssembly & A WebAssembly module in the compiled form of the WebAssembly engine of this build.
+\tabularnewline\cline{1-2}
+Shared Object & A native shared object of a PolyASM image.
+\tabularnewline\cline{1-2}
+WebAssembly & A WebAssembly module of a PolyASM image, for every WebAssembly engine.
+\tabularnewline\cline{1-2}
+\end{specsubtable}
+\tabularnewline\cline{1-2}
+2 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+That engine compiles each compiled WebAssembly module.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Artifact Processing requirements}\label{sec:cs-build-processing}
+The Build command creates the named artifact directory.
+The Build command processes the inputs in input order.
+Figure~\ref{fig:cs-build-work} defines the artifacts each input produces.
+
+\begin{spectable}{Build – Artifacts}{|L{80bp}|L{110bp}|D{245.68bp}|}{\spechd{Input} & \spechd{Named Kinds} & \spechd{Output}}\label{fig:cs-build-work}
+PolyASM Image & Zero kinds & A native shared object.
+\tabularnewline\cline{1-3}
+PolyASM Image & Shared Object or All & A native shared object.
+\tabularnewline\cline{1-3}
+PolyASM Image & WebAssembly or All & A WebAssembly module.
+\tabularnewline\cline{1-3}
+PolyASM Image & Compiled WebAssembly or All & A compiled WebAssembly module.
+The Build command emits the WebAssembly module of the image into a scratch directory first.
+The WebAssembly engine then compiles that module.
+\tabularnewline\cline{1-3}
+WebAssembly Module & Zero kinds, Compiled WebAssembly, or All & A compiled WebAssembly module.
+\tabularnewline\cline{1-3}
+Native Shared Object & Every value & Zero artifacts.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Each artifact takes the file name of the input with the extension of the artifact kind.
+The artifact stands beside the input, or in the artifact directory if the caller names a directory.
+The Polytime engine emits each native shared object and each WebAssembly module of a PolyASM image.
+The WebAssembly engine of the build compiles each compiled WebAssembly module.
+If the named artifact kinds produce zero artifacts, then the Build command completes with an error.
+That error carries the Parameter Range Error kind.
+
+\subsubsection{Machine Artifact requirements}\label{sec:cs-build-machine}
+If the caller names a Machine, then the Build command emits a single artifact for each input.
+The Machine selects the artifact kind, and the Artifact Kinds parameter stays reserved.
+The Final Registers parameter and the Final Memory parameter stay reserved as well.
+The Build command creates the named artifact directory.
+The artifact of each input takes the path of the Artifact Output parameter.
+With zero artifact outputs named, the artifact takes the file name of the input.
+That file name carries the extension of the Machine.
+The artifact stands beside the input, or in the artifact directory if the caller names a directory.
+The Build command records each emitted Machine artifact through tracing.
+That record names the Machine and the path of the artifact.
+
+\subsubsection{Command Completion}\label{sec:cs-build-completion}
+Upon completion of the Build command, the runtime ends the process with an exit code.
+That exit code indicates the status for the Build command, as Figure~\ref{fig:cs-exit} defines.
+A Build command with a result holds every requested artifact at the path of that artifact.
+An artifact written before an error stays at the path of that artifact.
+The command removes the scratch directory of the compilation at the end of the command.
+The command also removes the scratch directory holding the intermediate WebAssembly modules.
+The Build command writes zero lines of answers, and tracing carries every record of the command.
+The package compiler writes the compiler output to zero destinations.
+The error output of the package compiler reaches the error output of the process.
+The Run command and the Measure command open each artifact of the Build command.
+A request naming a PolyASM image beside the emitted image of that PolyASM image enters the guest once.
+Section~\ref{sec:cs-run-processing} describes that rule for the Run command.
+The Measure command follows the same rule, as Section~\ref{sec:cs-measure-emitted} describes.
+Figure~\ref{fig:cs-build-status} defines the command specific status values of the Build command.
+
+\begin{specvalues}{Build – Command Specific Status Values}\label{fig:cs-build-status}
+17 & \textbf{Parameter Range Error:} The inputs produce zero artifacts.
+The named artifact kinds match zero inputs of the request.
+A Machine stands named together with Artifact Kinds, Final Registers, or Final Memory.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} The build of the instance carries zero emitters for a requested artifact kind.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Measure command}\label{sec:cs-measure}
+The Measure command measures each selected work of a guest on each engine.
+The Measure command reports the measure of each work.
+The Measure command compiles the named packages or takes the named paths, as Figure~\ref{fig:cs-paths} defines.
+With zero paths and zero packages named, the Measure command compiles the default measure guest.
+That guest compiles into a native shared object with the unwinding feature.
+The Measure command opens each module through the engine for the module kind.
+The Measure command then measures each selected work of the module.
+If the caller names a Machine, then the Measure command measures each input on that Machine.
+Section~\ref{sec:cs-measure-machine} describes the measure on a Machine.
+
+The Measure command uses the Guest Package Parameters and the Machine Selection Parameters.
+The Measure command also uses the Polytime Engine Parameters of Figure~\ref{fig:cs-polytime-par}.
+The parameters of Figure~\ref{fig:cs-measure-par} complete the parameters of the Measure command.
+All other command specific parameters stay reserved.
+
+\begin{spectable}{Measure – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-measure-par}
+1 & \textbf{Name Pattern:} This parameter names a pattern.
+The Measure command measures each work with a name matching the pattern.
+\tabularnewline\cline{1-2}
+2 & \textbf{Scope Pattern:} This parameter specifies a pattern of work scopes.
+The Measure command measures each work with a scope matching the pattern.
+\tabularnewline\cline{1-2}
+3 & \textbf{Confidence Level:} This parameter specifies the confidence level of each measure.
+This parameter takes 0.95 by default.
+\tabularnewline\cline{1-2}
+4 & \textbf{Significance Level:} This parameter specifies the significance level of each measure.
+This parameter takes 0.05 by default.
+\tabularnewline\cline{1-2}
+5 & \textbf{Noise Threshold:} This parameter specifies the noise threshold of each measure.
+A change under this threshold stays within the noise.
+This parameter takes 0.01 by default.
+\tabularnewline\cline{1-2}
+6 & \textbf{Sample Size:} This parameter specifies the count of samples of each measure.
+This parameter takes 100 samples by default.
+\tabularnewline\cline{1-2}
+7 & \textbf{Resample Count:} This parameter specifies the count of resamples of each measure.
+This parameter takes 100,000 resamples by default.
+\tabularnewline\cline{1-2}
+8 & \textbf{Warm-Up Time:} This parameter specifies the time each work runs before the samples of a measure.
+This parameter takes 3 seconds by default.
+\tabularnewline\cline{1-2}
+9 & \textbf{Sampling Time:} This parameter specifies the time each work runs for the samples of a measure.
+This parameter takes 5 seconds by default.
+\tabularnewline\cline{1-2}
+10 & \textbf{Stack Sample Frequency:} This parameter specifies the count of stack samples each second.
+The Measure command writes a flame graph of the stack samples of each measure.
+This parameter takes 99 samples each second by default.
+\tabularnewline\cline{1-2}
+11 & \textbf{Record Directory:} This parameter specifies the directory receiving the records of each measure.
+\tabularnewline\cline{1-2}
+12 & \textbf{Plots:} If the caller names this parameter, then the Measure command draws the plots of each measure.
+\tabularnewline\cline{1-2}
+13 & \textbf{Single Run:} If the caller names this parameter, then the Measure command runs each work once.
+That run takes zero samples.
+\tabularnewline\cline{1-2}
+14 & \textbf{Machine Report File:} This parameter specifies the file receiving the rows of a Machine.
+The file receives a row for each input the Measure command measures on a Machine.
+The default file holds values separated by commas, in the working directory.
+\tabularnewline\cline{1-2}
+15 & \textbf{WebAssembly Engine:} This parameter specifies the WebAssembly engine claiming a WebAssembly module.
+The caller names an engine from the WebAssembly engines of the build.
+\tabularnewline\cline{1-2}
+16 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Sampling Time parameter and the Warm-Up Time parameter each hold a time above zero.
+A time at zero or below completes the Measure command with the Parameter Range Error kind.
+
+\subsubsection{Work Processing requirements}\label{sec:cs-measure-processing}
+The Measure command processes the works of each module in work table order.
+If the caller names the Name Pattern, then the name of each selected work matches that pattern.
+If the caller names the Scope Pattern, then the scope of each selected work matches that pattern.
+With zero patterns named, every work of the module stays selected.
+Before each selected work, the Measure command drops the page cache of the kernel.
+The same drop also covers the directory entry cache of the kernel.
+The index node cache of the kernel follows the same drop.
+The Measure command writes the drop request into the cache control file of the kernel.
+If the process holds zero privileges for that file, then the command writes through a privilege program.
+Figure~\ref{fig:cs-measure-work} defines the processing of each selected work.
+
+\begin{spectable}{Measure – Work Processing}{|C{70bp}|C{70bp}|D{295.68bp}|}{\spechd{Drop} & \spechd{Single Run} & \spechd{Action}}\label{fig:cs-measure-work}
+Error & Either value & Tracing records the error.
+The work stays outside the measures, and the Measure command proceeds to the next work.
+\tabularnewline\cline{1-3}
+Result & Set & The runtime runs the work once.
+If the run completes with an error, then the runtime records the error through tracing.
+The Measure command then proceeds to the next work.
+\tabularnewline\cline{1-3}
+Result & Cleared & The runtime runs the work once as a query.
+If the query completes with an error, then the runtime records the error through tracing.
+That work stays outside the measures, and the Measure command proceeds to the next work.
+If the query completes with a result, then the command registers the work under a row name.
+Figure~\ref{fig:cs-measure-row} defines the row name.
+The Measure command then measures the work through the samples of the measure.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+A work with an error in the query stays outside the measures.
+The other works of the module keep the measures of those works.
+A work with an error within the samples of a measure ends the process as a panic.
+That panic ends the process with the exit code of a command error.
+Each measure starts from a guest the engine compiled, loaded, and instantiated before the first sample.
+For a PolyASM image, the engine emits the image within the same process as the measure.
+The measure thus covers a guest compiled under the settings of the Measure command.
+
+\subsubsection{Emitted Image requirements}\label{sec:cs-measure-emitted}
+A native shared object emitted from a PolyASM image by the Polytime engine stands as an emitted image.
+A request naming an emitted image beside the PolyASM image of the same name holds a pair.
+For such a pair, the Measure command proceeds to the next path at the emitted image.
+The PolyASM image of the pair stands as the guest of the measure.
+The Polytime engine emits the image of that guest within the Measure command.
+Each measure of the pair thus reports the image emitted under the settings of the Measure command.
+
+\subsubsection{Machine Report requirements}\label{sec:cs-measure-machine}
+If the caller names a Machine, then the Measure command measures each input on that Machine.
+The sample count equals the Sample Size parameter.
+With the Single Run parameter named, the Measure command takes a single sample.
+Each sample enters the record from a copy of the starting memory.
+The registers of each sample hold the starting values.
+The Measure command appends a row for each input to the Machine Report File.
+The first row of a created file names the columns of the file.
+Each row names the guest, the Backend form, the compiler release, and the work of the input.
+The row holds the lower bound, the central value, and the upper bound of the entry time.
+Each of those three values counts nanoseconds.
+The sample count and the outcome of the input close the row.
+With a Machine named, the Name Pattern, Scope Pattern, and WebAssembly Engine parameters stay reserved.
+A caller naming such a parameter completes the Measure command with the Parameter Range Error kind.
+
+\subsubsection{Command Completion}\label{sec:cs-measure-completion}
+Upon completion of the Measure command, the runtime ends the process with an exit code.
+That exit code indicates the status for the Measure command, as Figure~\ref{fig:cs-exit} defines.
+The Measure command reports each measure under the row name of Figure~\ref{fig:cs-measure-row}.
+Two colons join each part of the row name to the next part.
+The report of each measure holds the time of an entry for the samples of the measure.
+The report also names the change of the measure against the records of the Record Directory.
+The flame graph of each measure stands in the record directory of the measure.
+With the Plots parameter named, the record directory also holds the plots of each measure.
+A work outside the measures holds zero rows, and the tracing record of that work names the error.
+With the Single Run parameter named, the Measure command reports zero measures.
+The tracing records of that command carry each error of a run.
+The Measure command removes the scratch directory of the compilation at the end of the command.
+Figure~\ref{fig:cs-measure-status} defines the command specific status values of the Measure command.
+
+\begin{spectable}{Measure – Row Name}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-measure-row}
+1 & \textbf{File Name:} This part names the file of the module.
+For a PolyASM image, this part names the image file of the request.
+\tabularnewline\cline{1-2}
+2 & \textbf{Scope:} This part names the scope of the work.
+\tabularnewline\cline{1-2}
+3 & \textbf{Name:} This part names the work.
+\tabularnewline\cline{1-2}
+4 & \textbf{Profile:} This part names the build profile of the runtime.
+If the guest profile differs, then an underscore joins the runtime profile and the guest profile.
+\tabularnewline\cline{1-2}
+5 & \textbf{Backend Form:} This part names the Backend form running the work of a PolyASM image.
+For each other module kind, the row name ends at the Profile part.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specvalues}{Measure – Command Specific Status Values}\label{fig:cs-measure-status}
+15 & \textbf{Encoding Error:} A path carries another extension.
+That extension stands outside the module kinds of Figure~\ref{fig:cs-module-kinds}.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} A time parameter holds a time at zero or below.
+A Machine stands named together with a pattern or a WebAssembly Engine.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} The build of the instance carries zero engines for a named module.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Run command}\label{sec:cs-run}
+The Run command opens a module and enters each selected work of the module once.
+The Run command compiles the named packages or takes the named paths, as Figure~\ref{fig:cs-paths} defines.
+The Run command opens each module once per process.
+The Run command drives every selected work on each thread of the command.
+For each work with an answer of 1 byte or more, the Run command reports the answer of the work.
+If the caller names a Machine, then the Run command runs each input once on that Machine.
+With an artifact directory named, the Run command writes there a compiled form of each WebAssembly module.
+
+The Run command uses the Guest Package Parameters and the Machine Selection Parameters.
+The Run command also uses the Polytime Engine Parameters of Figure~\ref{fig:cs-polytime-par}.
+The parameters of Figure~\ref{fig:cs-run-par} complete the parameters of the Run command.
+All other command specific parameters stay reserved.
+
+\begin{spectable}{Run – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-run-par}
+1 & \textbf{Name:} This parameter names the work to enter.
+The Run command enters each work with a name equal to this parameter.
+\tabularnewline\cline{1-2}
+2 & \textbf{Scope:} This parameter specifies the scope of the work to enter.
+The Run command enters each work with a scope equal to this parameter.
+\tabularnewline\cline{1-2}
+3 & \textbf{Thread Count:} This parameter specifies the count of threads driving each selected work.
+The threads drive each selected work concurrently, and the count holds 1 or more.
+With zero counts named, the Run command drives each selected work on the calling thread alone.
+\tabularnewline\cline{1-2}
+4 & \textbf{WebAssembly Engine:} This parameter specifies the WebAssembly engine claiming a WebAssembly module.
+The caller names an engine from the WebAssembly engines of the build.
+\tabularnewline\cline{1-2}
+5 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+With a Machine named, the Name, Scope, Thread Count, and WebAssembly Engine parameters stay reserved.
+A caller naming such a parameter completes the Run command with the Parameter Range Error kind.
+
+\subsubsection{Module Processing requirements}\label{sec:cs-run-processing}
+The Run command processes the paths in path order.
+A native shared object emitted from a PolyASM image by the Polytime engine stands as an emitted image.
+A request naming an emitted image beside the PolyASM image of the same name holds a pair.
+For such a pair, the Run command proceeds to the next path at the emitted image.
+The PolyASM image of the pair stands as the guest, and the Run command enters that guest once.
+An emitted image named alone reaches the native engine as the guest of the path.
+A compiled WebAssembly module opens through the compiled form of the WebAssembly engine.
+That module opens with zero compilations.
+For each other path, the extension of the path names the engine, as Figure~\ref{fig:cs-module-kinds} defines.
+
+\subsubsection{Work Selection requirements}\label{sec:cs-run-selection}
+The Run command selects the works of a module before the first thread starts.
+Every thread then drives the same works in the same order.
+The Run command reads the work table of the module and sorts the works by scope and by name.
+If the caller names the Name parameter, then the name of each selected work equals that parameter.
+If the caller names the Scope parameter, then the scope of each selected work equals that parameter.
+With zero Name and Scope parameters named, every work of the module stays selected.
+The export attribute publishes the name of each work in lowercase words joined by hyphens.
+A caller names a work by that published name.
+The Run command selects works by name alone, as the work table orders the works by name.
+If the selection of a module holds zero works, then the Run command completes with an error.
+That error carries the Parameter Range Error kind.
+
+\subsubsection{Thread requirements}\label{sec:cs-run-threads}
+The Thread Count parameter names the count of threads driving each selected work concurrently.
+The calling thread drives each selected work on the local runtime of the calling thread.
+For a count of $N$, the Run command starts $N-1$ peer threads.
+A peer thread builds a local runtime from the runtime settings.
+That peer thread then drives every selected work once, in selection order.
+Every thread instantiates each work on a reservation of that thread.
+The threads share the module and share zero linear memory.
+The Run command counts the works each thread entered.
+If a peer thread ends with zero answers, then the Run command completes with the Interrupted kind.
+
+\subsubsection{Work Answer requirements}\label{sec:cs-run-answer-rules}
+The layout of each work names the answer of the work.
+A work with an answer of zero bytes runs as the work stands.
+A work with an answer of 1, 2, 4, 8, or 16 bytes answers a natural number.
+The width of that natural number equals the size of the answer.
+The Run command reports each answer of 1 byte or more, as Figure~\ref{fig:cs-run-answer} defines.
+
+\subsubsection{Command Completion}\label{sec:cs-run-completion}
+Upon completion of the Run command, the runtime ends the process with an exit code.
+That exit code indicates the status for the Run command, as Figure~\ref{fig:cs-exit} defines.
+For each entered work with an answer of 1 byte or more, the Run command reports a line.
+That line holds the parts of Figure~\ref{fig:cs-run-answer}.
+Every thread of the command reports a line for each work the thread entered.
+A run on $N$ threads thus reports $N$ lines for each such work.
+The lines of the threads arrive as the threads complete each work.
+A work with an answer of zero bytes reports zero lines.
+A Run command with a result entered 1 work or more of each module.
+The Run command removes the scratch directory of the compilation at the end of the command.
+The store keeps each instantiated port of an image for the next command.
+Each work of a module closes with the local runtime of the thread that drove the work.
+Figure~\ref{fig:cs-run-status} defines the command specific status values of the Run command.
+
+\begin{spectable}{Run – Work Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-run-answer}
+1 & \textbf{Scope:} This part names the scope of the work.
+\tabularnewline\cline{1-2}
+2 & \textbf{Name:} This part names the work.
+A slash joins the scope and the name.
+\tabularnewline\cline{1-2}
+3 & \textbf{Answer:} This part holds the answer of the work as a decimal number.
+A colon and a space join the name and the answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specvalues}{Run – Command Specific Status Values}\label{fig:cs-run-status}
+14 & \textbf{Interrupted:} A peer thread ended with zero answers.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} A path carries another extension.
+That extension stands outside the module kinds of Figure~\ref{fig:cs-module-kinds}.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} The selection of a module holds zero works.
+A Machine stands named together with a Name, a Scope, a Thread Count, or a WebAssembly Engine.
+A WebAssembly Engine parameter names an engine outside the WebAssembly engines of the build.
+\tabularnewline\cline{1-2}
+36 & \textbf{Platform Limit:} The build of the instance carries zero engines for a named module.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Service Commands}\label{sec:cs-service}
+This section describes commands that start a service of the runtime.
+
+The Gateway command and the Pipe command each start the main task of a local runtime.
+That main task runs on the calling thread of the command.
+Each service command serves until the end of that main task.
+The runtime builds that local runtime from the runtime settings.
+Section~\ref{sec:arch-local-initialization} describes the build of a local runtime.
+A service command takes zero guest packages and compiles zero guests.
+The Gateway command opens modules from a watched directory and from deployment records.
+The Pipe command builds an element graph from a text of the caller.
+Each service command reports the events of the service through tracing.
+A service command completes with a result at the end of the service.
+An error at the start of the service completes the command with an error.
+The runtime records that error through tracing and ends the process with the code of a command error.
+The service commands share the core layer of the runtime with every other command.
+Every request of a served guest reaches the node through the eDMA kind in the runtime settings.
+Section~\ref{sec:cs-gateway} describes the Gateway command.
+The Pipe command follows in Section~\ref{sec:cs-pipe}.
+
+\subsection{Gateway command}\label{sec:cs-gateway}
+The Gateway command serves the works of guests over the Hypertext Transfer Protocol.
+The Gateway command watches a directory and loads each module entering the directory.
+The Gateway command also serves the deployment records of a file store root.
+Each module publishes a single work, the handler of the requests of a route.
+For each request, the Gateway command calls the handler of the route of the request.
+Section~\ref{ch:gateway-operation-set} defines the operations of a served work.
+
+The Gateway command uses the Polytime Engine Parameters of Figure~\ref{fig:cs-polytime-par}.
+The parameters of Figure~\ref{fig:cs-gateway-par} complete the parameters of the Gateway command.
+All other command specific parameters stay reserved.
+
+\begin{spectable}{Gateway – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-gateway-par}
+1 & \textbf{Watched Directory:} Names the directory to watch.
+That directory holds the modules the Gateway command serves.
+The default directory holds the debug output of the package compiler within the working directory.
+The caller names this parameter on the command line or in the environment.
+\tabularnewline\cline{1-2}
+2 & \textbf{File Store Root:} Names the file store root for deployments.
+The Gateway command also runs within that root.
+With zero roots named, the Gateway command serves zero deployments.
+The caller names this parameter on the command line or in the environment.
+\tabularnewline\cline{1-2}
+3 & \textbf{Record Directory:} Names the directory of deployment records.
+That directory stands within the file store root, and the default directory carries the name deployments.
+The caller names this parameter on the command line or in the environment.
+\tabularnewline\cline{1-2}
+4 & \textbf{Bind Address:} Names the socket address the listener binds.
+A debug build of the runtime binds port 9000 of the local address of the node by default.
+A release build of the runtime binds port 9000 of every address of the node by default.
+\tabularnewline\cline{1-2}
+5 & \textbf{Pending Connection Limit:} Names the count of connections waiting in the listen queue.
+The listener holds 128 connections in that queue by default.
+\tabularnewline\cline{1-2}
+6 & \textbf{Local Thread Limit:} Names the largest count of local worker threads.
+The caller names this parameter on the command line or in the environment.
+\tabularnewline\cline{1-2}
+7 & \textbf{Processor Affinity:} If the caller names this parameter, then each worker thread binds to a processor.
+The caller names this parameter on the command line or in the environment.
+\tabularnewline\cline{1-2}
+8 & \textbf{WebAssembly Engine Settings:} Names the settings of the WebAssembly engine.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Gateway Start requirements}\label{sec:cs-gateway-start}
+Upon the start of the Gateway command, the runtime takes these steps on the main task:
+
+\begin{steps}
+\item The runtime opens the signal descriptor of the process before the first worker thread starts.
+\item The runtime builds each engine from the parameters of that engine.
+\item The runtime starts the watcher of the watched directory on a separate thread.
+\item With a file store root named, the runtime starts the deployment watcher.
+\item The runtime binds the listener on the bind address.
+\item The runtime serves the events of the listener, the signal descriptor, and both watchers.
+\end{steps}
+
+After these steps, the Gateway command serves every route of the gateway.
+Section~\ref{sec:arch-gateway-initialization} describes the registration of each route.
+Section~\ref{sec:cs-gateway-deploy} describes the deployment watcher.
+
+\subsubsection{Watched Directory requirements}\label{sec:cs-gateway-watch}
+The watcher reports each module file of the watched directory upon the start of the watcher.
+The watcher then reports each created module file and each removed module file of the directory.
+The reports cover the files of the directory itself, and the files of child directories stay outside.
+A module file carries the extension of a PolyASM image, a native shared object, or a WebAssembly module.
+For each created module file, the Gateway command opens the module.
+The Gateway command then registers the handler of the module under the path of the file.
+For each removed module file, the Gateway command releases the handler under the path of the file.
+Section~\ref{sec:arch-route-reset} describes the replacement of a module file.
+
+\subsubsection{Handler requirements}\label{sec:cs-gateway-handler}
+The handler of a module stands as the work the offload attribute publishes for web requests.
+The manifest of that work declares the route of the handler.
+The Gateway command reads the manifest upon the open of the module and registers the route.
+A serving thread instantiates the handler upon the first request of that serving thread.
+The Gateway command allocates the request handle in the linear memory of the guest.
+That allocation happens once for each serving thread.
+For each request, the Gateway command copies the request handle into that allocation.
+The Gateway command then calls the handler with the guest address of the request handle.
+The pointer width of a PolyASM image names the width of that guest address.
+For a WebAssembly module, that guest address spans 32 bits.
+A native shared object takes the request handle itself.
+
+If the open of a module completes with an error, then the runtime records the error through tracing.
+The registration of a route also records each error through tracing.
+The other routes of the gateway stay in service through each such error.
+
+\subsubsection{Deployment requirements}\label{sec:cs-gateway-deploy}
+If the caller names a file store root, then the Gateway command serves the deployment records.
+Upon the start of the command, the runtime takes these steps for the deployments:
+
+\begin{steps}
+\item The runtime creates the root directory and attaches the store of the process at that root.
+\item The runtime creates the record directory within the record table of the file store.
+\item The runtime starts the deployment watcher on the record directory and every child directory.
+\item The runtime moves the working directory of the process to the root.
+\item The runtime reads the record table and deploys each record.
+\end{steps}
+
+Each guest of a deployment names each file by the path of the file within the root.
+Each deployment record names the module of the deployment as a path within the file store.
+The name of the record stands as the name of the deployment.
+A deployment record publishes through a single rename into the record directory.
+Upon each change below the record directory, the Gateway command reads the record table.
+The Gateway command releases each served deployment with a record outside the table.
+The Gateway command deploys each added record and each record with a changed object.
+A record with the same object keeps the served deployment.
+
+For each deployed record, the Gateway command opens the module from the object of the module.
+The Gateway command registers the handler under the key of the record.
+The key joins the record directory and the name of the record.
+After the registration, the Gateway command replays the recorded requests of the deployment.
+The replay runs on a separate thread.
+Each recorded request names a method, a path, and a body.
+The replay sends the recorded requests to the listener in the name order of the recorded files.
+For a bind address naming every address of the node, the replay sends to the local address.
+The Gateway command records the count of answered requests through tracing.
+The deployment thus warms up with zero manual requests.
+
+\subsubsection{Signal requirements}\label{sec:cs-gateway-signal}
+The Gateway command ends upon a signal of the caller, such as an interrupt from the terminal.
+The Gateway command also ends upon the close of the listener.
+At the end, the Gateway command closes the deployment channel and joins the deployment watcher.
+The Gateway command then closes the watcher channel and joins the watcher.
+The listener and the signal descriptor close at the end.
+The Gateway command records the error of each close through tracing and completes with a result.
+
+\subsubsection{Command Completion}\label{sec:cs-gateway-completion}
+Upon completion of the Gateway command, the runtime ends the process with an exit code.
+That exit code indicates the status for the Gateway command, as Figure~\ref{fig:cs-exit} defines.
+The Gateway command completes with a result upon a signal of the caller.
+The close of the listener also completes the Gateway command with a result.
+An error within the steps of Section~\ref{sec:cs-gateway-start} completes the command with an error.
+An error of a module, a route, or a replay stays within the tracing record of that error.
+Such an error keeps the Gateway command in service.
+Each registered route serves until the module file of the route exits the watched directory.
+Each deployment serves until the deployment record exits the record table.
+The tracing record of each registered route names the path of the module file.
+The tracing record of each deployment names the deployment, together with the count of replayed requests.
+The release of each handler follows the end of the command, with every module of the gateway.
+The store keeps each instantiated port of an image for the next command.
+Figure~\ref{fig:cs-gateway-status} defines the command specific status values of the Gateway command.
+
+\begin{specvalues}{Gateway – Command Specific Status Values}\label{fig:cs-gateway-status}
+0 & \textbf{Address In Use:} Another socket holds the address.
+That socket holds a bind on the bind address of the listener.
+\tabularnewline\cline{1-2}
+15 & \textbf{Encoding Error:} The file watch service of the node reports a general error upon the start of a watcher.
+\tabularnewline\cline{1-2}
+17 & \textbf{Parameter Range Error:} The watch count of the node reaches the limit of the node.
+The path of the file store root carries bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} The node holds zero directories at the path of the watched directory.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\subsection{Pipe command}\label{sec:cs-pipe}
+The Pipe command runs a standalone element graph from a text of the caller.
+The text names the elements of the graph and the links of the elements.
+The Pipe command builds the default element graph interpreter on the main task.
+The Pipe command then reads the text into an element graph and starts the graph.
+The Pipe command waits for the end of the element graph.
+Section~\ref{ch:epipe-operation-set} defines the element graphs.
+The default interpreter offers the built-in elements of the core layer.
+Each element moves buffers from the sources of the graph toward the sinks of the graph.
+The graph joins each element to the next element through a ring of buffers.
+The element graph runs within the local runtime of the calling thread.
+A guest reaches the same element graphs through the element graph operation set.
+The Pipe command reaches element graphs with zero guests.
+
+The Pipe command uses the parameter of Figure~\ref{fig:cs-pipe-par}.
+All other command specific parameters stay reserved.
+
+\begin{spectable}{Pipe – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-pipe-par}
+1 & \textbf{Graph Text:} This parameter holds the graph text.
+The caller names the text of the element graph as a single argument.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsubsection{Graph Text requirements}\label{sec:cs-pipe-text}
+The graph text names a sequence of elements joined by exclamation marks.
+Each element names a kind, followed by zero arguments or more.
+A kind starts with a lowercase letter and holds lowercase letters, digits and hyphens.
+In each argument, an equals sign joins the key to the value.
+A comma or a space separates two arguments.
+A value holds a number or a sequence of characters.
+A value in single quotes or in double quotes holds any characters.
+A kind with a dot at the end names a reference to an element.
+The default interpreter defines zero references.
+A reference completes the Pipe command with the Parameter Range Error kind.
+A text outside the grammar of this section completes the Pipe command with an error.
+That error carries the Parameter Range Error kind.
+A kind outside the elements of the interpreter completes the Pipe command with the Zero Entities kind.
+
+\subsubsection{Command Completion}\label{sec:cs-pipe-completion}
+Upon completion of the Pipe command, the runtime ends the process with an exit code.
+That exit code indicates the status for the Pipe command, as Figure~\ref{fig:cs-exit} defines.
+The Pipe command completes with the completion of the element graph.
+An element graph with a result completes the Pipe command with a result.
+An element graph with an error completes the Pipe command with that error.
+Section~\ref{ch:epipe-operation-set} defines the status values of the element graphs.
+The runtime records the error of the element graph through tracing before the end of the process.
+At the end of the command, the local runtime of the calling thread drops the element graph.
+That drop releases the buffers of each element, the rings of the graph, and each file of the elements.
+The Pipe command writes zero lines of answers, and each sink of the graph writes the output of the graph.
+Figure~\ref{fig:cs-pipe-status} defines the command specific status values of the Pipe command.
+
+\begin{specvalues}{Pipe – Command Specific Status Values}\label{fig:cs-pipe-status}
+17 & \textbf{Parameter Range Error:} The text departs from the grammar.
+Section~\ref{sec:cs-pipe-text} defines that grammar.
+The graph text names a reference to an element.
+\tabularnewline\cline{1-2}
+23 & \textbf{Zero Entities:} The graph text names an element kind outside the elements of the interpreter.
+\tabularnewline\cline{1-2}
+26 & \textbf{Memory Limit:} The element table of the graph requires memory beyond the free memory of the node.
+\tabularnewline\cline{1-2}
+\end{specvalues}

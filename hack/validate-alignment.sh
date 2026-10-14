@@ -183,7 +183,9 @@ set -o nounset -o pipefail
 #   place of `Runtime<(), (), (), ()>` beside hand-run components.
 # - `guest-device`: a guest is plain device-agnostic code: its code,
 #   literals, comments, manifest dependencies and Python sources name zero
-#   device, device command or runtime internal.
+#   device, device command or runtime internal; the comments of the serving
+#   guests in services/ai-inference name the device and the accelerator
+#   command of each call.
 # - `guest-storage`: guest storage goes through wasm-direct-fs; `std::fs`
 #   and the `fs` of wasm-direct-core stay outside the guest.
 # - `runner-device`: a runner passes availability and settings, and the
@@ -7612,6 +7614,7 @@ FNR == 1 {
     build_script = (rel ~ /(^|\/)build\.rs$/ && rel !~ /(^|\/)src\//)
     driver = (rel ~ /^examples\/furiosa-npu-driver-rngd\/guest\//)
     guest = !driver && (rel ~ /^examples\/(.+\/)?guest\// || rel ~ /^(scenarios\/[^\/]+|services|contrib\/polydoom\/guest)\//)
+    serving = (rel ~ /^services\/ai-inference\//)
     dynmodel = (rel ~ /^contrib\/dynmodel\//)
     math = (rel ~ /^crates\/wasm-direct-core\/src\/math\//)
     polylogy = (rel ~ /^contrib\/polylogy[^\/]*\//)
@@ -8221,9 +8224,10 @@ function item_key(line,    key) {
 
     # A guest is plain device-agnostic Rust: its code, literals and comments
     # name zero device; the placement markers of polyasm::property await
-    # the placement-hint ruling.
+    # the placement-hint ruling. A serving guest's comments name the device
+    # and the accelerator command of each call (the serving comment rule).
     if (guest || dynmodel) {
-        named = SRC " " NOTE
+        named = SRC " " (serving ? "" : NOTE)
         gsub(/(polyasm::property::)?(marker|require_always)::<[^>]*>|polyasm::property(::[A-Za-z_{}, ]*)?|arch::[A-Z][A-Za-z0-9]*/, " ", named)
         n = patsplit(named, words, /[A-Za-z_][A-Za-z0-9_]*/)
         delete seen

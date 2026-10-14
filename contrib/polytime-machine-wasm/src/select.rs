@@ -917,6 +917,24 @@ pub enum Selected {
     VectorShuffle8X512(
         ::polyasm_format::operands::carried::VectorShuffle8X512<'static>,
     ),
+    VectorLoadX128O64(
+        ::polyasm_format::operands::carried::VectorLoadX128O64<'static>,
+    ),
+    VectorStoreX128O64(
+        ::polyasm_format::operands::carried::VectorStoreX128O64<'static>,
+    ),
+    VectorLoadX256O64(
+        ::polyasm_format::operands::carried::VectorLoadX256O64<'static>,
+    ),
+    VectorStoreX256O64(
+        ::polyasm_format::operands::carried::VectorStoreX256O64<'static>,
+    ),
+    VectorLoadX512O64(
+        ::polyasm_format::operands::carried::VectorLoadX512O64<'static>,
+    ),
+    VectorStoreX512O64(
+        ::polyasm_format::operands::carried::VectorStoreX512O64<'static>,
+    ),
     XLoad8U32O64(::polyasm_format::operands::carried::XLoad8U32O64<'static>),
     XLoad8S32O64(::polyasm_format::operands::carried::XLoad8S32O64<'static>),
     XLoad16LeU32O64(

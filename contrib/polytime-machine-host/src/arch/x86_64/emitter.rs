@@ -57037,6 +57037,255 @@ impl Emitter for Emission<'_> {
         )
     }
 
+    /// Reads sixteen bytes of the guest's memory at a sixty-four-bit address
+    /// into a guest vector register.
+    ///
+    /// The whole guest register is the address, the memory base is added to
+    /// it, and both moves take the unaligned spelling the thirty-two-bit row
+    /// takes.
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: Memory {
+                base: scratch(),
+                displacement,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: value.register,
+            })?,
+        })
+    }
+
+    /// Writes a guest vector register into sixteen bytes of the guest's
+    /// memory at a sixty-four-bit address.
+    ///
+    /// The address is formed first from the whole guest register and the
+    /// value fetched after it, as the thirty-two-bit row does.
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: base.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: value.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: Memory {
+                base: scratch(),
+                displacement,
+            },
+        })
+    }
+
+    /// Answers `Unsupported` to a request to read thirty-two bytes of the
+    /// guest's memory at a sixty-four-bit address into a guest vector
+    /// register, for the reason the thirty-two-bit row answers it.
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "reading thirty-two bytes into vector register {} at integer \
+             register {} plus {displacement} needs the wide prefix, which \
+             this alphabet leaves unspelled",
+            value.register.number(),
+            base.register.number()
+        )
+    }
+
+    /// Answers `Unsupported` to a request to write a guest vector register into
+    /// thirty-two bytes of the guest's memory at a sixty-four-bit address.
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "writing thirty-two bytes from vector register {} at integer \
+             register {} plus {displacement} needs the wide prefix, which \
+             this alphabet leaves unspelled",
+            value.register.number(),
+            base.register.number()
+        )
+    }
+
+    /// Answers `Unsupported` to a request to read sixty-four bytes of the
+    /// guest's memory at a sixty-four-bit address into a guest vector
+    /// register.
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "reading sixty-four bytes into vector register {} at integer \
+             register {} plus {displacement} needs the masked prefix, which \
+             this alphabet leaves unspelled",
+            value.register.number(),
+            base.register.number()
+        )
+    }
+
+    /// Answers `Unsupported` to a request to write a guest vector register into
+    /// sixty-four bytes of the guest's memory at a sixty-four-bit address.
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        bail!(
+            Unsupported,
+            "writing sixty-four bytes from vector register {} at integer \
+             register {} plus {displacement} needs the masked prefix, which \
+             this alphabet leaves unspelled",
+            value.register.number(),
+            base.register.number()
+        )
+    }
+
     /// Reads one byte of the guest's memory at a sixty-four-bit address and
     /// fills the rest of the register with nothing.
     ///

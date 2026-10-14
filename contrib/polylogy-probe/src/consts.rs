@@ -21,6 +21,15 @@ pub(crate) mod discover {
     pub(crate) const MODULES: &str = "/sys/module";
 }
 
+pub(crate) mod kernel {
+    /// The directory the kernel publishes block devices under.
+    pub(crate) const BLOCK: &str = "/sys/class/block";
+
+    /// The `device` links one walk from a block device toward its PCI
+    /// function follows at most.
+    pub(crate) const DEVICE_CHAIN: usize = 8;
+}
+
 pub(crate) mod kube {
     /// The API paths of one read: the version, every node, every pod and the
     /// `resource.k8s.io` group document.

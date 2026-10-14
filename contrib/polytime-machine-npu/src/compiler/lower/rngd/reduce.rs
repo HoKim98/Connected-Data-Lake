@@ -32,7 +32,7 @@
 //! | Row | Mains |
 //! |---|---|
 //! | `Softmax` | maximum (`Mul0` scale), exponential total (`FMA` x − max, `Exp`), probabilities (`FPU` ÷ total, BF16 cast); masks add by the alternating run (a Bool8 mask converts to FP32 `0`/`-3.4e38` by `Int8` fetch and `FXP` add and product); a sink adds `exp(sink − max)` to each total; the soft-cap runs `2cap·(σ(2x/cap) − ½)` first |
-//! | `Normalize` | RMS: square total ÷ width; `FMA` + ε, `FPU` √, `Div` 1/x into the register file; `Mul0` × inverse; gain and shift by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
+//! | `Normalize` | RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum; `FPU` √, `Div` 1/x into the register file; `Mul0` × gain, `Mul1` × inverse; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
 //! | `Reduce` | Sum, Mean, Max, Min, sum of squares; Any and All of Bool8 (`IntMax`, `IntMin`); ArgMax and ArgMin: the extreme, the Branch unit's sentinel where `d > 0`, column labels ORed in, `IntMin` |
 //! | `TopK` | k rounds of the maximum, its first column and that cell's removal |
 //! | `Scan` | log-step prefixes: rows in slots behind (ahead of) an identity span, each slot within one 2 KiB block; pass `s` copies every row from `s` elements back (ahead) by DMA and combines the two runs by the alternating run; longer rows move into lanes (column `j` flit `j`) by one-word fragments |
@@ -2807,9 +2807,10 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 segment * xb,
                 true,
             )?;
+            // The inverse's stream: zeros, the statistic carrying ε.
             inward.extend(rows.fill(
                 &mut plan,
-                &epsilon.to_bits().to_le_bytes(),
+                &0.0_f32.to_bits().to_le_bytes(),
                 stats * 32,
                 er,
             )?);
@@ -2948,11 +2949,20 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
             spread.reduce(FLOAT_ADD, accesses, units, 0)?;
             spread.group(FLOAT_ADD, rows.log())?;
             spread.unit(AT_DIV, scalar(DIV, 0), (part as f32).to_bits())?;
+            // The supplied RMS Main 0x8e40: every slice adds ε/G to its share
+            // of the statistic by Clip Add ahead of the group sum.
+            spread.0.set_u32(0x3f8, 0x1004)?;
+            spread.0.set_u32(0x400, 0xf000_0103)?;
+            spread.0.set_u32(
+                0x408,
+                (epsilon / f32::from(1_u16 << rows.log())).to_bits(),
+            )?;
             plan.run_file(&spread, at, stats)?;
             plan.run_file(&inverse(er, at, units)?, at + stats, stats)?;
             if in_file {
-                // Gain and shift into register-file rows, then x · inverse · γ
-                // + β.
+                // Gain and shift into register-file rows, then x · γ · inverse
+                // + β: the supplied RMS Main 0x9990's Mul0 reads the gain by
+                // flit and its Mul1 the inverse by row.
                 let mut row = file_base;
                 let mut readers = Vec::new();
                 for &(slot, raw, load) in &shared {
@@ -2970,26 +2980,45 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 let yr = sram.chunks(flits, ystore.flit())?;
                 let mut product = Main::new(10)?;
                 product.fetch_run(scaled, scaled_load, flits)?;
-                let mut chain = vec![MUL0];
-                product.mode(AT_MUL0, file(MUL))?;
+                let at_row = |wanted: usize| {
+                    readers
+                        .iter()
+                        .find(|&&(slot, _)| slot == wanted)
+                        .map(|&(_, row)| row)
+                };
+                let mut chain = Vec::new();
+                if let Some(row) = at_row(1) {
+                    chain.push(MUL0);
+                    product.mode(AT_MUL0, file(MUL))?;
+                    product.reader(
+                        0,
+                        READ_MUL0,
+                        CONTIGUOUS,
+                        32 * row,
+                        &[2, segment_rows, per],
+                        &[16, 32, 0],
+                    )?;
+                }
+                let (unit, at_unit, module, reader) = if chain.is_empty() {
+                    (MUL0, AT_MUL0, READ_MUL0, 0)
+                } else {
+                    (MUL1, AT_MUL1, READ_MUL1, 1)
+                };
+                chain.push(unit);
+                product.mode(at_unit, file(MUL))?;
                 product.per_row(
-                    0,
-                    READ_MUL0,
+                    reader,
+                    module,
                     32 * (at + stats),
                     group_flits,
                     units,
                 )?;
-                for &(slot, row) in &readers {
-                    let (unit, at_unit, module, op, reader) = if slot == 1 {
-                        (MUL1, AT_MUL1, READ_MUL1, MUL, 1)
-                    } else {
-                        (FMA, AT_FMA, READ_FMA, ADD, 2)
-                    };
-                    chain.push(unit);
-                    product.mode(at_unit, file(op))?;
+                if let Some(row) = at_row(2) {
+                    chain.push(FMA);
+                    product.mode(AT_FMA, file(ADD))?;
                     product.reader(
-                        reader,
-                        module,
+                        2,
+                        READ_FMA,
                         CONTIGUOUS,
                         32 * row,
                         &[2, segment_rows, per],

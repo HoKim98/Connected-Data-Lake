@@ -1,2 +1,1037 @@
-\chapter{Namespace Operation Set}
-\label{ch:namespace-operation-set}
+\chapter{Namespace Operation Set}\label{ch:namespace-operation-set}
+This operation set defines the operations a holder submits to the namespace.
+Section~\ref{sec:nos-common} describes the namespace operations common to all node kinds.
+The namespace operations specific to a grant follow in Section~\ref{sec:nos-grant}.
+Section~\ref{sec:nos-works} describes the namespace operations specific to the works of the image.
+
+Section~\ref{ch:data-structures} defines the demand record with the fields common to all operations.
+That section also defines the lease record with the fields common to every answer of a grant.
+This section defines the parameters and the answer of each namespace operation.
+
+Each namespace operation proceeds with zero waits on the leases of other holders.
+For example, a device class with zero free devices holds back zero Release operations of other grants.
+
+\newenvironment{nositems}{\itemize}{\enditemize}%
+\newenvironment{nosletters}{\enumerate}{\endenumerate}%
+\newenvironment{nossteps}{\steps}{\endsteps}%
+\newcommand{\nosnote}[1]{\textsuperscript{#1}}%
+Figure~\ref{fig:nos-operations} defines all namespace operations.
+Figure~\ref{fig:pa-op-support} defines the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Namespace Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\nosnote{1} & \spechd{Data Transfer}\nosnote{2} & \spechd{Inputs}\nosnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\nosnote{4}}
+\multicolumn{6}{|c|}{\textbf{Common Operations}\label{fig:nos-operations}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Graph & Open: opens the namespace over the settings of a node. &\ref{sec:nos-open}\tabularnewline\cline{1-6}
+
+Library & 11b & 1 & Vertex List & Select: answers the vertices a selector names. &\ref{sec:nos-select}\tabularnewline\cline{1-6}
+
+Library & 11b & 1 & Class Record & Class: answers the device class of a class name. &\ref{sec:nos-class}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Held Devices & Grant: places a demand and takes the placed devices. &\ref{sec:nos-grant-op}\tabularnewline\cline{1-6}
+
+Library & 11b & 3 & Held Groups & Deployment: holds every group of a plan. &\ref{sec:nos-deploy}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Grant Lifetime Operations}}\tabularnewline\cline{1-6}
+
+Library & 11b & 1 & Lease Record & Renewal: restarts the lifetime of the lease of a grant. &\ref{sec:nos-renew}\tabularnewline\cline{1-6}
+
+Library & 10b & 0 & Release Report & Release: returns the devices with the reading of each change. &\ref{sec:nos-release}\tabularnewline\cline{1-6}
+
+Library & 00b & 0 & Zero Parts & Drop: returns the devices upon the drop of a grant. &\ref{sec:nos-drop}\tabularnewline\cline{1-6}
+
+Library & 10b & 0 & Lease Record & Handover: hands the lease over and keeps the devices held. &\ref{sec:nos-handover}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Works of the Image}}\tabularnewline\cline{1-6}
+
+Work & 11b & 2 & Hop List & Path Work: answers the way from a selected vertex to another. &\ref{sec:nos-path-work}\tabularnewline\cline{1-6}
+
+Work & 11b & 2 & Drawing & Render Work: answers the drawing of the namespace. &\ref{sec:nos-render-work}\tabularnewline\cline{1-6}
+
+Work & 11b & 3 & Grant Report & Grant Work: grants a demand, holds the grant, and returns the devices. &\ref{sec:nos-grant-work}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Operations of Other Operation Sets}}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 2 & Hop List & Path: the way from a vertex to another, with the line of each hop. &\ref{ch:graph-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Drawing & Render: the graph of the namespace in a drawing format. &\ref{ch:graph-operation-set}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Placement Record & Place: the placement of a demand over the graph of the namespace. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-6}
+
+Library & 11b & 2 & Group List & Plan: the groups of a step over each class with a runtime target. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the holder to the namespace.
+10b names a transfer from the namespace to the holder, and 11b names a transfer in both directions.
+\item Inputs: the count of parameters of each operation.
+\item Section~\ref{sec:nos-common} holds the operations common to all node kinds.
+Section~\ref{sec:nos-grant} holds the grant lifetime operations, with the works in Section~\ref{sec:nos-works}.
+The section of each other operation set holds the operations of that set.}
+\end{spectable}}
+
+Figure~\ref{fig:nos-works} lists the works of the Polylogy image.
+Each work reads a single request and writes a single answer, as Section~\ref{sec:nos-works} describes.
+The Reference column names the section defining the request fields and the answer of each work.
+
+\begin{spectable}{Polylogy Works}{|L{70bp}|D{157bp}|D{151.88bp}|C{46bp}|}{\spechd{Work} & \spechd{Request Fields} & \spechd{Answer} & \spechd{Reference}}\label{fig:nos-works}
+
+Walk & Zero fields beside the common fields. & The fragment of this machine, with the summary of that fragment. &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-4}
+
+Availability & The Open Group Reading flag. & The availability of each function, with the counts of each class. &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-4}
+
+Network Walk & Zero fields beside the common fields. & The walk of the network switches, with the fragment of that walk. &\ref{ch:discovery-operation-set}\tabularnewline\cline{1-4}
+
+Graph & The scope, the Network Walk flag, and the Open Group Reading flag. & The graph joined with each peer graph, with the gateway of each machine. &\ref{ch:graph-operation-set}\tabularnewline\cline{1-4}
+
+Place & The demand, the scope, the calibration, and the graph. & The count range, the free and held devices, and the ring order. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Lease & The fields of a lease request record, with the scope. & A lease on the placed devices, on the machine of the placement. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-4}
+
+Lease List & Zero fields beside the common fields. & Every lease on file in the ledger. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-4}
+
+Renew & The lease identifier and the lifetime. & The lease record after the renewal. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-4}
+
+Release & The lease identifier. & The release report of the lease. &\ref{ch:lease-operation-set}\tabularnewline\cline{1-4}
+
+Control Action & The control actions, in order. & The control actions in order, with the reading of each action. &\ref{ch:control-operation-set}\tabularnewline\cline{1-4}
+
+Virtual Machine & The lease identifier, the machine description, and the stop flag. & The virtual machine of a lease in the virtual form. &\ref{ch:control-operation-set}\tabularnewline\cline{1-4}
+
+Calibrate & The samples, the edges, the tools of each link, and the global terms. & The calibration on file in the ledger directory. &\ref{ch:placement-operation-set}\tabularnewline\cline{1-4}
+
+Launch & The fields of a launch, with the machine of the launch. & A program in a control group of the machine of the launch. &\ref{ch:control-operation-set}\tabularnewline\cline{1-4}
+
+Launch List & Zero fields beside the common fields. & Every launch on file. &\ref{ch:control-operation-set}\tabularnewline\cline{1-4}
+
+Stop & The name of a launch. & The stop of that launch. &\ref{ch:control-operation-set}\tabularnewline\cline{1-4}
+
+Node Daemon & The settings of the node daemon. & The node daemon, with a single line for each heartbeat. &\ref{ch:node-agent-operation-set}\tabularnewline\cline{1-4}
+
+Control Plane & The count of passes. & The reconcile passes of the shim. &\ref{ch:kubernetes-shim-operation-set}\tabularnewline\cline{1-4}
+
+Path & Two selectors. & The path in the namespace, hop by hop, with the line of each hop. &\ref{sec:nos-path-work}\tabularnewline\cline{1-4}
+
+Render & The format and the raw flag. & The drawing of the namespace. &\ref{sec:nos-render-work}\tabularnewline\cline{1-4}
+
+Grant & The demand, the hold milliseconds, and the drop flag. & The grant of the namespace, held and returned, with the timings. &\ref{sec:nos-grant-work}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A holder places each demand of a device class through the ledger lock of the placed machine.
+If a grant of a class holds the ledger lock, then a Grant operation for that class waits for the lock.
+The Grant operations of that class follow the lock order.
+Each Grant operation then reads the free devices after the grant ahead of that operation.
+
+\section{Common Operations}\label{sec:nos-common}
+This section describes the namespace operations common to all node kinds.
+
+The namespace forms a single global topology namespace over the graph of Polylogy.
+A holder asks the namespace for devices by condition, and the namespace supplies the devices.
+The holder owns the answer as a grant.
+Dropping the grant returns the devices, as a Rust value returns the resources it owns.
+The namespace follows the dynamic resource allocation of a container cluster.
+Section~\ref{sec:nos-grant-terms} maps the terms of that allocation to the terms of this specification.
+
+The namespace joins the walk of this machine with the graph of every peer gateway.
+Each cluster context of the settings joins the namespace as a cluster of machines.
+Every cluster node joins as a machine vertex, with the network path to that node.
+A dotted line marks each link of that path outside the observation of a node.
+The namespace also merges the fragment files of the settings.
+
+The Open operation builds the graph of the namespace.
+Every other common operation reads that graph.
+The Select operation and the Class operation answer from the graph alone.
+The Grant operation and the Deployment operation take leases from the owner of each placed machine.
+The library form and the image form of Polylogy carry the common operations alike.
+
+\subsection{Open operation}\label{sec:nos-open}
+The Open operation opens a namespace over the configuration file of a node.
+Section~\ref{sec:pa-settings} describes the settings of that file.
+The ledger of the node continues to grant leases during this operation.
+
+The namespace joins the graph of this machine with the availability of each device.
+If the scope names the cluster value, then the namespace joins the graph of every peer gateway.
+The namespace also merges each fragment file of the Fragment Files setting.
+A single graph of every machine within reach results from these joins.
+Every other namespace operation reads that graph.
+
+The Open operation takes three parameters, the configuration file, the classes, and the scope.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-open-par} defines the parameters.
+
+\begin{spectable}{Open \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-open-par}
+
+1 & \textbf{Configuration File:} this parameter specifies the configuration file of the node.
+A request with zero text for this parameter takes the configuration file of the machine.
+The path of that file follows the implementation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Classes:} this parameter specifies the device class records the caller adds.
+Each added record replaces the record on file with the same class name.
+A runtime adds the class records of the runtime through this parameter.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Scope:} this parameter specifies the reach of the namespace.
+\begin{specsubvalues}[Definition][70bp]
+Local & The namespace holds this machine alone.
+\tabularnewline\cline{1-2}
+Cluster & The namespace joins the graph of each peer gateway.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text for this parameter takes the Scope setting of the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Join requirements}\label{sec:nos-open-join}
+This section describes the procedure for joining the graph of a namespace.
+The namespace takes the following steps:
+
+\begin{nossteps}
+\item The namespace reads the walk of this machine, with the availability of each device.
+\item If the scope names the cluster value, then the namespace joins the graph of each peer gateway.
+\item Next, the namespace merges each fragment file of the Fragment Files setting into the graph.
+\item The namespace reads the class records of the namespace in the steps below.
+\begin{nossteps}
+\item The namespace reads each class record on file in the class directory of the node.
+\item Each record from the caller replaces the record on file with the same name.
+\item The namespace reads the class records of each peer gateway with an answer.
+\end{nossteps}
+\item Each device of a class takes the mark of that class through the class match.
+\item A router vertex with the address of a peer interface joins the vertex of that peer machine.
+\item Each guest machine of a lease joins the virtual machine of that lease.
+\item The namespace takes the solid line for a traced route with two ends on solid traffic edges.
+\item Each vertex and each edge then takes a single entry from all readings of that vertex or edge.
+\item The namespace marks each device of a lease of the ledger as held by that lease.
+\item Last, the namespace reads the machine identifier of this machine and the calibration.
+\end{nossteps}
+
+At the end of this procedure, the namespace holds a single graph of every machine within reach.
+
+A peer gateway joins the graph by vertex identifier.
+Two peer graphs naming a single machine join on the vertex identifier of that machine.
+The merge of two readings takes the owned realm over the foreign realm.
+That merge also takes the solid line over the dotted line.
+
+A class record of a peer gateway joins the namespace where this machine holds zero records of that name.
+Such a class forms a peer class of the namespace.
+A grant reaching that peer takes the class of the peer.
+Section~\ref{sec:nos-grant-path} describes that grant.
+
+A peer gateway answering an error stays in the peer answers with that error.
+The namespace joins the graph of every other peer gateway.
+A router vertex names the address of a hop of a traced route.
+After the merge of the peer graphs, a router with the address of a peer interface joins that peer.
+A path to a peer then ends at the machine vertex of that peer.
+
+\subsubsection{Operation Completion}\label{sec:nos-open-completion}
+Upon completion of the Open operation, the node posts an answer to the holder.
+The answer indicates the status for the Open operation.
+Figure~\ref{fig:nos-open-answer} defines the parts of the answer.
+
+\begin{spectable}{Open Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-open-answer}
+
+1 & \textbf{Graph:} this part holds the merged graph of the namespace.
+Section~\ref{ch:data-structures} defines the graph format.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine Gateways:} this part maps each machine vertex to the peer gateway serving that machine.
+This machine maps to a gateway name of zero bytes.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Peer Answers:} this part holds the answer of each peer gateway.
+A peer gateway with an error carries that error in this part.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Local Machine:} this part holds the identifier of the vertex of this machine.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Classes:} this part holds the device class records of the namespace.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Peer Classes:} this part names the classes on file at a peer gateway alone.
+This machine holds zero records of each named class.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Calibration:} this part holds the calibration of the node.
+Section~\ref{ch:placement-operation-set} defines the calibration.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:nos-open-status} defines the operation specific status values of the Open operation.
+
+\begin{spectable}{Open \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nos-open-status}
+
+Configuration Error & The configuration file holds text outside the format of the settings.
+\tabularnewline\cline{1-2}
+
+Fragment File Error & A fragment file of the Fragment Files setting holds text outside the graph format.
+\tabularnewline\cline{1-2}
+
+Ledger Error & The ledger directory of the node holds a lease record outside the lease format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With any of these status values, the answer holds zero graphs.
+Next, the holder adjusts the named file and issues the Open operation a second time.
+A peer gateway with an error leaves the status of the Open operation successful.
+The answer names that peer gateway with the error in the Peer Answers part.
+
+\subsection{Select operation}\label{sec:nos-select}
+The Select operation answers the vertices a single selector names.
+A selector names a vertex by any of the following:
+
+\begin{nositems}
+\item The vertex identifier, or another name of the vertex from a topology source.
+\item The machine identifier or the computer name of a machine.
+\item The node name or a node address of a cluster node.
+\item The name of a cluster or of a switch.
+\item The PCIe address or the name of a device.
+\end{nositems}
+
+The Select operation takes the Selector parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-select-par} defines the parameter.
+
+\begin{spectable}{Select \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-select-par}
+
+1 & \textbf{Selector:} this parameter specifies the name of the vertices the holder selects.
+The name takes the form of a string of text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Select operation, the namespace posts an answer to the holder.
+The answer holds the vertices the selector names, in graph order.
+A selector outside the graph names zero vertices, and the answer then holds zero vertices.
+The Select operation carries zero operation specific status values.
+The Path Work reads the first vertex of each answer as the vertex of that selector.
+
+\subsection{Class operation}\label{sec:nos-class}
+The Class operation answers the device class record of a class name.
+The namespace reads the class records in the following steps:
+
+\begin{nossteps}
+\item The namespace reads the class records on file in the class directory of the node.
+\item Next, the namespace reads the class records from the caller of the Open operation.
+\item Last, the namespace reads the class records on file at a peer gateway.
+\end{nossteps}
+
+If those records hold zero records of that name, then the namespace reads the cluster devices of the graph.
+A cluster device advertises a name as an extended resource, a dynamic resource driver, or a device class.
+For an advertised name, the namespace answers a class record of that name.
+That record matches the name in all three ways.
+
+The Class operation takes the Class Name parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-class-par} defines the parameter.
+
+\begin{spectable}{Class \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-class-par}
+
+1 & \textbf{Class Name:} this parameter specifies the name of the device class.
+Section~\ref{ch:data-structures} defines the names of device classes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Class operation, the namespace posts an answer to the holder.
+The answer holds the device class record of the name.
+Figure~\ref{fig:nos-class-status} defines the operation specific status values of the Class operation.
+
+\begin{spectable}{Class \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nos-class-status}
+
+Class Name Error & The name matches zero records on file, zero added records, and zero peer records.
+Zero cluster devices advertise that name.
+The message names the class directory of the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Grant operation}\label{sec:nos-grant-op}
+The Grant operation places a single demand.
+The operation then takes the placed devices from the owner of the placed machine.
+The answer of the Grant operation forms a grant, and the holder owns that grant.
+Dropping the grant returns the devices, as a Rust value returns the resources it owns.
+
+The Grant operation takes three parameters, the demand, the holder name, and the process identifier.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-grant-par} defines the parameters.
+
+\begin{spectable}{Grant \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-grant-par}
+
+1 & \textbf{Demand:} this parameter specifies the demand record of the grant.
+Section~\ref{ch:data-structures} defines the demand record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Holder Name:} this parameter specifies the name of the holder of the grant.
+A request with zero text for this parameter takes the Holder Name setting of the node.
+With zero text in that setting, the name joins the image name with the process identifier.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Process Identifier:} this parameter specifies the holder process of the grant.
+A grant for the calling holder names the process of that holder.
+A grant with zero process identifiers holds for the lifetime from renewal to renewal.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+If the holder process runs on this machine, then the ledger names that process in the lease.
+The ledger reclaims such a lease at the end of both that process and the lifetime.
+A grant for another holder names the holder name and the process identifier of that holder.
+
+\subsubsection{Grant Path requirements}\label{sec:nos-grant-path}
+The owner of the placed machine grants the demand.
+Figure~\ref{fig:nos-owners} shows the three owner kinds.
+The ledger of this machine owns each lease of this machine.
+That ledger also owns each recorded lease of a cluster with read rights.
+A peer gateway owns each lease on a machine of that gateway.
+On a cluster with write rights, a holder pod owns the lease with the record of that lease.
+
+\def\nosdrawowners{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Grant Owner};
+    \node at (81.90,86.05) {Ledger};
+    \node at (221.80,86.05) {Peer Gateway};
+    \node at (371.20,86.05) {Holder Pod};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Grant Owner Kinds\label{fig:nos-owners}}
+\nosdrawowners%
+\end{specdrawing}
+
+Figure~\ref{fig:nos-paths} defines the grant of each placed device, with the return of that device.
+
+\begin{spectable}{Grant \textendash{} Grant Paths}{|L{110bp}|D{180bp}|D{144.88bp}|}{\spechd{Placed Device} & \spechd{Grant} & \spechd{Return on a Drop or a Release}}\label{fig:nos-paths}
+
+A device of this machine & The ledger of this machine grants the lease, with the holder process on record. & The ledger releases the lease.
+\tabularnewline\cline{1-3}
+
+A device of a machine of a peer gateway & The peer gateway grants the lease through the Lease route of that gateway. & The Release route of that peer gateway releases the lease.
+\tabularnewline\cline{1-3}
+
+A device of a cluster with read rights & The ledger of this machine records the lease with zero hardware changes. & The ledger removes the record of the lease.
+\tabularnewline\cline{1-3}
+
+A device of a cluster with write rights & The cluster runs a holder pod, and the ledger records the lease. & The holder pod leaves, and the record leaves.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The namespace grants a placement through a pinned demand.
+The request and the limit of the pinned demand both take the placed count.
+That demand names the placed machine and clears the listed counts and the footprint.
+Each device of the class on the placed machine outside the placement joins the outside vertices.
+The ledger then grants the placed devices alone.
+
+If every placed device belongs to a cluster, then the grant takes the cluster path of Section~\ref{sec:nos-grant-cluster}.
+If the placed machine holds zero gateways in the namespace, then the Grant operation ends with an error.
+The status of that error reads Machine Outside the Gateways.
+
+For a placement on this machine, the ledger of this machine grants the lease.
+Section~\ref{sec:pa-ledger-usage} describes that grant.
+
+For a placement on a peer machine, the namespace forwards the lease request to the peer gateway.
+The forwarded request carries zero process identifiers, because the holder process runs on this machine.
+The ledger of the peer keeps the lease for the lifetime from renewal to renewal.
+A class on file at the peer stays the class of the peer, and the request carries zero class records.
+A class from this machine travels with the request.
+
+\subsubsection{Cluster Grant requirements}\label{sec:nos-grant-cluster}
+The cluster settings of this machine alone grant the write right of a cluster.
+A merged cluster vertex of a peer or of a fragment file carries zero write rights.
+
+For a cluster with read rights, the ledger of this machine records the lease.
+That record makes zero hardware changes and zero cluster writes.
+
+For a cluster with write rights, the namespace creates a holder pod ahead of the record.
+The holder pod meets the following requirements:
+
+\begin{nosletters}
+\item The pod carries the holder label of Polylogy and binds to the placed cluster node.
+\item The pod takes the Holder Space setting as the cluster namespace of the pod.
+\item The single container of the pod runs the image of the Holder Image setting.
+\item That container requests the placed units of each extended resource, with equal limits.
+\item The pod runs a single time, with zero restarts.
+\end{nosletters}
+
+The ledger then records the lease with a label naming the holder pod.
+If that record ends in an error, then the namespace deletes the holder pod.
+
+Each device of a holder pod names an extended resource.
+Every device of a holder pod sits on a single cluster node.
+A placement outside either rule ends the Grant operation with an error.
+
+\subsubsection{Cluster Allocation Terms}\label{sec:nos-grant-terms}
+This section holds informative text.
+The namespace follows the dynamic resource allocation of a container cluster.
+Figure~\ref{fig:nos-terms} maps each allocation term to the term of this specification.
+
+\begin{spectable}{Cluster Allocation Terms}{|L{110bp}|D{326.88bp}|}{\spechd{Cluster Term} & \spechd{Polylogy Term}}\label{fig:nos-terms}
+
+Device Class & A device class record: a record on file, a record from the caller, or a record of a peer.
+A name a cluster device advertises forms a device class record as well.
+\tabularnewline\cline{1-2}
+
+Resource Slice & The device vertices of the graph, with the availability of each vertex.
+\tabularnewline\cline{1-2}
+
+Resource Request & The demand record.
+\tabularnewline\cline{1-2}
+
+Allocation Result & The lease record, with the placement of the devices in ring order.
+\tabularnewline\cline{1-2}
+
+Request Deletion & The Drop operation or the Release operation of the grant.
+\tabularnewline\cline{1-2}
+
+Owner Pod of a Request & The holder name and the process identifier of the holder of the grant.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Operation Completion}\label{sec:nos-grant-completion}
+Upon completion of the Grant operation, the owner posts an answer to the holder.
+The answer indicates the status for the Grant operation.
+Figure~\ref{fig:nos-grant-answer} defines the parts of the grant the answer holds.
+
+\begin{spectable}{Grant Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-grant-answer}
+
+1 & \textbf{Lease Record:} this part holds the lease record behind the grant.
+Section~\ref{ch:data-structures} defines the lease record.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Devices:} this part lists the devices of the grant in ring order.
+Figure~\ref{fig:nos-grant-device} defines each device entry.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Outcomes:} this part lists the control actions of the grant.
+Each entry carries the reading of the control action.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Placement:} this part holds the placement record of the grant.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Owner:} this part names the owner returning the devices.
+Section~\ref{sec:nos-grant-path} defines the owner kinds.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Grant \textendash{} Device Entry}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:nos-grant-device}
+
+1 & \textbf{Vertex Identifier:} the vertex identifier of the device.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Machine:} this field specifies the identifier of the machine vertex of the device.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Ordinal:} this field specifies the position of the device in the ring.
+The peer group ordinals follow this ordinal.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{PCIe Address:} this field specifies the PCIe address of the device, if present.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Cluster:} this field specifies the identifier of the cluster vertex of a cluster device, if present.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Node:} this field specifies the cluster node of a cluster device, if present.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Unit:} this field names the device of a resource slice, if present.
+For an extended resource, this field names the unit of that resource.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Memory Domain:} this field specifies the memory domain of the device, if present.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The answer lists the devices by ordinal.
+Each device names the machine of the lease as a machine vertex.
+Figure~\ref{fig:nos-grant-status} defines the operation specific status values of the Grant operation.
+
+\begin{spectable}{Grant \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nos-grant-status}
+
+Placement Error & The free devices of the class reach zero rings within the count range of the demand.
+The message names the free devices, the devices of the class, and the count range.
+The message also names the request and the limit of the demand.
+\tabularnewline\cline{1-2}
+
+Machine Outside the Gateways & The placed machine holds zero gateways in the namespace.
+\tabularnewline\cline{1-2}
+
+Holder Pod Resource Error & A placed device on a cluster with write rights names zero extended resources.
+\tabularnewline\cline{1-2}
+
+Holder Pod Node Error & The placed devices on a cluster with write rights span two cluster nodes or more.
+\tabularnewline\cline{1-2}
+
+Class Name Error & Figure~\ref{fig:nos-class-status} defines this status.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The ledger of the owner adds the status values of the Lease operation.
+Section~\ref{ch:lease-operation-set} defines those status values.
+With any status value, the answer holds zero grants, and the holder owns zero devices of the demand.
+
+\subsection{Deployment operation}\label{sec:nos-deploy}
+The Deployment operation holds every group of a plan from the owner of the machine of that group.
+Each group takes the form of the group and the ring order of the group.
+Section~\ref{ch:placement-operation-set} defines the plan of a step.
+
+The Deployment operation takes three parameters, the plan, the holder name, and the process identifier.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-deploy-par} defines the parameters.
+
+\begin{spectable}{Deployment \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-deploy-par}
+
+1 & \textbf{Plan:} this parameter specifies the plan of a step.
+Each group of the plan names a class, a device count, a form, and a machine.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Holder Name:} the holder name of Figure~\ref{fig:nos-grant-par}.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Process Identifier:} the process identifier of Figure~\ref{fig:nos-grant-par}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Group Grant requirements}\label{sec:nos-deploy-group}
+For each group, the namespace builds a demand with the following fields:
+
+\begin{nositems}
+\item The device class of the group.
+\item The device count of the group as the request and as the limit.
+\item The driver mode of the form of the group.
+\item The form of the group, as the single form of the demand.
+\item The machine of the group.
+\end{nositems}
+
+The placement of each group holds the devices and the score of the group, with zero alternatives.
+Each group then takes the grant path of Section~\ref{sec:nos-grant-path}.
+If the grant of a group ends in an error, then the namespace returns the groups held ahead of that grant.
+The holder holds zero groups of the plan after that return.
+
+The groups of a single class read a single graph of the namespace.
+That graph marks the devices of the class and the redirect settings of each switch.
+The graph also marks each device of a lease of the ledger as held.
+Every other group of that class reads the same graph.
+
+\subsubsection{Operation Completion}\label{sec:nos-deploy-completion}
+Upon completion of the Deployment operation, the namespace posts an answer to the holder.
+The answer indicates the status for the Deployment operation.
+Figure~\ref{fig:nos-deploy-answer} defines the parts of the deployment the answer holds.
+
+\begin{spectable}{Deployment Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-deploy-answer}
+
+1 & \textbf{Plan:} this part holds the plan of the deployment.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Held Groups:} this part lists the held groups.
+Each held group carries the group of the plan, the grant, and the endpoint of the group.
+\begin{specsubvalues}[Endpoint][70bp]
+In Process & A group in the physical form on this machine.
+\tabularnewline\cline{1-2}
+Executor & Every other group.
+The endpoint names the machine, the gateway of the machine, and the lease identifier.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Graph:} this part holds the graph of the namespace after the grants.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Calibration:} this part holds the calibration of the node.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Dropping a held group returns the devices of that group.
+Figure~\ref{fig:nos-grant-status} defines the status values of each grant of the deployment.
+With any status value, the answer holds zero held groups.
+Next, the holder places the plan a second time over the graph after the error.
+
+\section{Grant Lifetime Operations}\label{sec:nos-grant}
+This section describes the namespace operations specific to a grant.
+
+A grant holds the lease record, the devices in ring order, the outcomes, and the owner.
+The owner returns the devices of the grant.
+A grant names a single owner, the ledger of this machine, a peer gateway, or a holder pod.
+Figure~\ref{fig:nos-owners} shows these owner kinds.
+
+The ledger of this machine owns each lease of the ledger.
+That ledger also owns each recorded lease of a cluster with read rights.
+A peer gateway owns each lease on a machine of that gateway.
+A holder pod owns a lease on a cluster with write rights, with the record of that lease.
+
+The Release operation and the Handover operation each end the ownership of a grant.
+A Drop operation on a grant with an owner returns the devices through that owner.
+An operation of this section on a grant with zero owners ends with the Grant Returned status.
+The message of that status names the lease identifier of the grant.
+Figure~\ref{fig:nos-life-status} defines the operation specific status values of these operations.
+
+\begin{spectable}{Grant Lifetime Operations \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nos-life-status}
+
+Grant Returned & The grant holds zero owners, because the devices of the grant returned.
+\tabularnewline\cline{1-2}
+
+Holder Pod Deletion Error & The cluster answers an error to the deletion of the holder pod of the grant.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Renewal operation}\label{sec:nos-renew}
+The Renewal operation serves the lifetime of each lease, with the lease lifetime of the settings.
+Section~\ref{sec:pa-lifetime} describes that capability.
+The owner processes the Renewal operation upon receipt of the operation.
+If the lifetime of the lease runs, then upon processing a Renewal operation, the owner restarts the lifetime.
+
+The ledger of this machine renews each lease of the ledger, with the lease of each holder pod.
+A peer gateway renews a lease through the Renew route of that gateway.
+The holder of a grant on a peer gateway renews within the lifetime of that grant.
+
+The Renewal operation takes the Lifetime parameter.
+Every other parameter stays reserved.
+Figure~\ref{fig:nos-renew-par} defines the parameter.
+
+\begin{spectable}{Renewal \textendash{} Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:nos-renew-par}
+
+1 & \textbf{Lifetime:} this parameter specifies the lifetime from this renewal to the next, in milliseconds.
+If this parameter names a lifetime, then that lifetime replaces the lifetime of the lease.
+A renewal with zero text for this parameter keeps the lifetime of the lease.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Renewal operation, the owner posts an answer to the holder.
+The answer holds the lease record after the renewal, and the grant keeps that record.
+Figure~\ref{fig:nos-life-status} defines the operation specific status values of the Renewal operation.
+
+\subsection{Release operation}\label{sec:nos-release}
+The Release operation returns the devices of a grant to the owner of that grant.
+The answer carries the report of each hardware change of the release.
+
+Each owner kind returns the devices of Figure~\ref{fig:nos-paths} in these ways:
+
+\begin{nositems}
+\item The ledger of this machine releases the lease under the ledger lock.
+\item A peer gateway releases the lease through the Release route of that gateway.
+\item For a holder pod, the namespace deletes the holder pod, and the ledger then releases the record.
+\end{nositems}
+
+A holder pod outside the cluster at the deletion counts toward a deleted pod.
+The Release operation takes zero parameters.
+
+Upon completion of the Release operation, the owner posts an answer to the holder.
+The answer holds the release report that Figure~\ref{fig:nos-release-answer} defines.
+
+\begin{spectable}{Release Operation \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-release-answer}
+
+1 & \textbf{Lease Record:} this part holds the lease record of the release.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Outcomes:} this part lists each control action of the release, with the reading of that action.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:nos-life-status} defines the operation specific status values of the Release operation.
+Each device of the grant reads free after a release with a successful status.
+
+\subsection{Drop operation}\label{sec:nos-drop}
+The Drop operation returns the devices of a grant upon the drop of that grant.
+The holder drops a grant as a Rust value drops the resources it owns.
+A drop of a grant with an owner hands the release of the lease to the return path of the program.
+
+A dropped grant returns in either of two forms:
+
+\begin{nositems}
+\item An immediate return ends the release ahead of the end of the drop.
+\item A deferred return runs the release once the work awaits the dropped grants.
+\end{nositems}
+
+A runtime program performs an immediate return.
+A guest module under a runtime performs a deferred return.
+That module covers the guest image and the module of the processor.
+
+If the holder process ends ahead of either return, then the ledger reclaims the lease.
+That reclaim follows the end of the holder process and the end of the lifetime.
+Section~\ref{sec:pa-expiry} describes the reclaim.
+
+The Drop operation posts zero answers to the holder.
+For the reading of each control action, the holder uses the Release operation.
+Section~\ref{sec:pa-drop} describes the drop processing of the ledger.
+
+\subsubsection{Immediate Return requirements}\label{sec:nos-drop-immediate}
+On an immediate return, the release of the lease ends ahead of the end of the drop.
+The drop starts a thread of that drop, with a runtime of the default transfer engine.
+That thread runs the release to the end, and the drop joins that thread.
+
+A thread start error, a runtime error, or a release error leaves a report event naming the lease.
+The ledger reclaims such a lease at the end of both the holder process and the lifetime.
+
+\subsubsection{Deferred Return requirements}\label{sec:nos-drop-deferred}
+On a deferred return, the drop hands the release to the list of dropped grants.
+Every work awaits the return of the dropped grants ahead of the answer of that work.
+The returns run in drop order, on the runtime driving the work.
+Each transfer of each release completes ahead of the answer of the work.
+
+The drop itself drives zero runtime instances.
+A transfer completes when the runtime driving the work turns.
+The release of a dropped grant thus waits for the work to await that release.
+A release error of a dropped grant leaves a report event naming the lease.
+The ledger reclaims such a lease at the end of both the holder process and the lifetime.
+
+Figure~\ref{fig:nos-deferred} shows a deferred return as a ladder diagram.
+The work takes a lease and renews that lease ahead of the drop.
+After the drop, the work releases each dropped grant ahead of the answer of the work.
+The owner answers each release with the report of that release.
+
+\def\nosdrawdeferred{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {GRANT DROPPED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Lease Request};
+    \node at (222.47,35.85) {Lease Answer};
+    \node at (222.47,64.72) {Renew Request};
+    \node at (222.47,85.10) {Lease Answer};
+    \node at (222.47,145.86) {Release Request};
+    \node at (222.47,165.44) {Release Report};
+    \node at (222.47,213.66) {Release Request};
+    \node at (222.47,233.96) {Release Report};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (58.42,90.96) {Lifetime of the};
+    \node at (52.89,102.97) {lease restarted};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (92.18,270.61) {WORK};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {OWNER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each Dropped Grant};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp, rounded corners=18bp] (319.49,146.40) -- (348.01,146.40) -- (348.01,254.36) -- (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Deferred Return Flow\label{fig:nos-deferred}}
+\nosdrawdeferred%
+\end{specdrawing}
+
+The band of the figure marks the drop of the grant within the work.
+Every release request after that band runs ahead of the answer of the work.
+The brace on the right covers the release of each dropped grant in drop order.
+A work with two dropped grants sends two release requests, and each owner answers a report.
+The dots of the figure stand for the release of every other dropped grant.
+
+\subsection{Handover operation}\label{sec:nos-handover}
+The Handover operation hands the lease of a grant over to the holder and keeps the devices held.
+After the handover, the grant holds zero owners, and a drop of the grant returns zero devices.
+The holder of the lease releases that lease through the ledger or the gateway granting the lease.
+The Handover operation takes zero parameters.
+
+The Grant route of a gateway uses this operation.
+That route places a demand and answers the devices with the lease of the grant.
+The ledger of the gateway keeps that lease for the lifetime of the lease.
+Next, the holder renews the lease through the Renew route of the gateway.
+The Release route of the gateway returns the devices of that lease.
+Section~\ref{ch:gateway-operation-set} defines the routes of the gateway.
+
+A holder with a handed lease reaches the devices through the lease identifier alone.
+The holder renews that lease within the lifetime of the lease.
+At the end of the lifetime with zero renewals, the ledger reclaims the lease.
+The availability report shows each device of that lease as held by that lease.
+
+Upon completion of the Handover operation, the namespace posts an answer to the holder.
+The answer holds the lease record of the grant.
+Figure~\ref{fig:nos-life-status} defines the operation specific status values of the Handover operation.
+
+\section{Image Works}\label{sec:nos-works}
+This section describes the namespace operations specific to the works of the image.
+
+Each work reads a single request from the standard input of the work.
+That request takes the form of the JavaScript Object Notation.
+A work prints a single answer on the standard output of the work.
+Both the standard input and the standard output take the form of a pipe.
+
+Every request takes the common fields that Figure~\ref{fig:nos-work-request} defines.
+The answer of each work takes the format of Figure~\ref{fig:nos-work-answer}.
+Every work awaits the return of the dropped grants ahead of the answer of that work.
+Section~\ref{sec:nos-drop-deferred} describes that return.
+
+\begin{spectable}{Work Request \textendash{} Common Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:nos-work-request}
+
+1 & \textbf{Configuration File:} this field specifies the configuration file of the node.
+Figure~\ref{fig:nos-open-par} defines the default value of this field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Classes:} this field specifies the device class records beside the records on file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{spectable}{Work Answer \textendash{} Format}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-work-answer}
+
+1 & \textbf{Answer Value:} this part holds the answer value of the work upon a successful status.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Error:} this part holds the error object of the work upon an error status.
+The error object carries a kind and a message.
+The kind names the class of the error, and the message names the cause of the error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The answer holds a single part of the two.
+
+\subsection{Path Work}\label{sec:nos-path-work}
+The Path Work opens the namespace and answers the path from the vertex of a selector to another.
+Each selector takes the first vertex that the Select operation answers for that selector.
+Section~\ref{ch:graph-operation-set} defines the path from a vertex to another vertex.
+
+\begin{spectable}{Path Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:nos-path-work-request}
+
+1 & \textbf{From:} this field specifies the selector of the first vertex of the path.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{To:} this field specifies the selector of the last vertex of the path.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Path Work, the work prints the path, hop by hop.
+Each hop carries the two vertices of the hop, the edge kind, the realm, and the line of the hop.
+Figure~\ref{fig:nos-path-status} defines the operation specific status values of the Path Work.
+
+\begin{spectable}{Path Work \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:nos-path-status}
+
+Vertex Outside the Graph & A selector of the request names zero vertices of the namespace.
+\tabularnewline\cline{1-2}
+
+Path Outside the Graph & The traffic edges of the namespace join the two vertices through zero paths.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Render Work}\label{sec:nos-render-work}
+The Render Work opens the namespace and answers the drawing of the namespace in a single format.
+Figure~\ref{fig:nos-render-work-request} defines the request fields of the Render Work.
+
+\begin{spectable}{Render Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:nos-render-work-request}
+
+1 & \textbf{Format:} this field specifies the format of the drawing.
+\begin{specsubvalues}[Definition][70bp]
+Dot & The graph in the dot language of graph drawing tools.
+\tabularnewline\cline{1-2}
+Object Text & The graph in the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+Text & The domain trees of the graph in plain text.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Raw:} if this flag holds true, then the work prints the drawing alone.
+If this flag holds false, then the work prints the drawing within the answer of the work.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Render Work, the work prints the drawing of the namespace.
+The Render Work carries zero operation specific status values.
+
+\subsection{Grant Work}\label{sec:nos-grant-work}
+The Grant Work opens the namespace, grants a demand, holds the grant, and returns the devices.
+The work returns the devices through the Release operation or through the Drop operation.
+Each step of the work reports a single line, and the answer carries the timings of the work.
+Figure~\ref{fig:nos-grant-work-request} defines the request fields of the Grant Work.
+
+\begin{spectable}{Grant Work \textendash{} Request}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:nos-grant-work-request}
+
+1 & \textbf{Demand:} this field specifies the demand record of the grant.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Hold Milliseconds:} this field specifies the time the work holds the grant.
+The value 0 returns the devices upon the grant.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Drop:} if this flag holds true, then the work returns the devices through the Drop operation.
+If this flag holds false, then the work returns the devices through the Release operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Grant Work Steps}\label{sec:nos-grant-work-steps}
+The Grant Work takes the following steps:
+
+\begin{nossteps}
+\item The work opens the namespace through the Open operation.
+\item Next, the work grants the demand through the Grant operation.
+\item The work reports the lease, the machine, the devices, and the count of outcomes of the grant.
+\item The work holds the grant for the Hold Milliseconds value.
+\item The work returns the devices through the Drop operation or the Release operation.
+\item Last, the work reads the lease records of the ledger after the return.
+\end{nossteps}
+
+Each report of a step travels as a single line of the event stream of the work.
+The event stream of the work stays separate from the answer of the work.
+A drop of the grant returns the devices through the deferred return of Section~\ref{sec:nos-drop-deferred}.
+A release of the grant returns the devices with the reading of each control action.
+
+\subsubsection{Operation Completion}\label{sec:nos-grant-work-completion}
+Upon completion of the Grant Work, the work prints the answer that Figure~\ref{fig:nos-grant-work-answer} defines.
+
+\begin{spectable}{Grant Work \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:nos-grant-work-answer}
+
+1 & \textbf{Lease Identifier:} this part holds the lease identifier of the grant.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Return Path:} this part names the drop or the release as the return of the devices.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Lease on File:} this flag holds true where the ledger holds the lease record after the return.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Release Outcomes:} this part holds the count of control actions of a release.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Open Milliseconds:} this part holds the time of the Open operation.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Grant Milliseconds:} this part holds the time of the Grant operation.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Return Milliseconds:} this part holds the time of the return of the devices.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Return Processor Milliseconds:} this part holds the processor time of the return.
+The processor time adds the user time and the kernel time of every thread of the process.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A successful return leaves zero lease records of the grant in the ledger.
+The Lease on File flag then holds false.
+The Release Outcomes part holds zero text for a return through the Drop operation.
+The Grant Work adds the status values of the Open operation and of the Grant operation.
+Figure~\ref{fig:nos-open-status} and Figure~\ref{fig:nos-grant-status} define those status values.

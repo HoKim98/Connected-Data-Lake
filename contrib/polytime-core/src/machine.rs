@@ -4993,6 +4993,36 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()>;
 
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()>;
+
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()>;
+
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()>;
+
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()>;
+
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()>;
+
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()>;
+
     /// Shifts every lane of a vector register towards its high end by the one
     /// count an integer register holds, the `simd_shl_scalar` intrinsic.
     ///
@@ -6701,6 +6731,24 @@ pub trait Emitter: Environment {
             }
             OpCode::VectorShuffle8X512(operands) => {
                 self.emit_VectorShuffle8X512(operands)
+            }
+            OpCode::VectorLoadX128O64(operands) => {
+                self.emit_VectorLoadX128O64(operands)
+            }
+            OpCode::VectorStoreX128O64(operands) => {
+                self.emit_VectorStoreX128O64(operands)
+            }
+            OpCode::VectorLoadX256O64(operands) => {
+                self.emit_VectorLoadX256O64(operands)
+            }
+            OpCode::VectorStoreX256O64(operands) => {
+                self.emit_VectorStoreX256O64(operands)
+            }
+            OpCode::VectorLoadX512O64(operands) => {
+                self.emit_VectorLoadX512O64(operands)
+            }
+            OpCode::VectorStoreX512O64(operands) => {
+                self.emit_VectorStoreX512O64(operands)
             }
             OpCode::XLoad8U32O64(operands) => self.emit_XLoad8U32O64(operands),
             OpCode::XLoad8S32O64(operands) => self.emit_XLoad8S32O64(operands),
@@ -11472,6 +11520,54 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         (**self).emit_VectorShuffle8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX512O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX512O64(operands)
     }
 
     #[inline]
@@ -16904,6 +17000,54 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         (**self).emit_VectorShuffle8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorLoadX512O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        (**self).emit_VectorStoreX512O64(operands)
     }
 
     #[inline]
@@ -22458,6 +22602,54 @@ pub macro composed_emitter() {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         Composition::emitting_mut(self).emit_VectorShuffle8X512(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX128O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX256O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorLoadX512O64(operands)
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        Composition::emitting_mut(self).emit_VectorStoreX512O64(operands)
     }
 
     #[inline]

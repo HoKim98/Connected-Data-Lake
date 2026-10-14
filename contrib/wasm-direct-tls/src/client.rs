@@ -301,6 +301,16 @@ impl Request<'_> {
     ) -> Result<Option<Response>> {
         exchange(self, Some(credentials), halt, None).await
     }
+
+    /// Runs an authenticated request with a body allowance and cancellation.
+    pub async fn halting_bounded_with_credentials(
+        self,
+        credentials: &Credentials<'_>,
+        halt: &impl Halt,
+        limit: usize,
+    ) -> Result<Option<Response>> {
+        exchange(self, Some(credentials), halt, Some(limit)).await
+    }
 }
 
 /// Decodes HTTP bytes after the TLS record layer authenticates them,

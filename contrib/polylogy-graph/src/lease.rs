@@ -63,6 +63,10 @@ pub enum Holder {
     },
     /// A driver other than the class's host module or vfio-pci serves it.
     Driver { name: String },
+    /// The kernel holds a block device of the function: `user` names the
+    /// mount point of a file system on it, `swap` for a swap area, or the
+    /// block device stacked on it.
+    Kernel { device: String, user: String },
     /// Processing elements of the function are busy.
     Engines { busy: u32 },
     /// A Kubernetes pod requests the unit (an extended resource).

@@ -39838,6 +39838,290 @@ impl Emitter for Emission<'_> {
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        operands: &carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        self.assembler.ld(IntegerLoad {
+            destination: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })?;
+        self.assembler.ld(IntegerLoad {
+            destination: third_scratch(),
+            base: scratch(),
+            offset: 8,
+        })?;
+        let destination = vector_offset(value.register)?;
+        self.assembler.sd(IntegerStore {
+            source: second_scratch(),
+            base: register_file(),
+            offset: destination,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: third_scratch(),
+            base: register_file(),
+            offset: destination + 8,
+        })
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        operands: &carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX128O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        let source = vector_offset(value.register)?;
+        self.assembler.ld(IntegerLoad {
+            destination: second_scratch(),
+            base: register_file(),
+            offset: source,
+        })?;
+        self.assembler.ld(IntegerLoad {
+            destination: third_scratch(),
+            base: register_file(),
+            offset: source + 8,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: second_scratch(),
+            base: scratch(),
+            offset: 0,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: third_scratch(),
+            base: scratch(),
+            offset: 8,
+        })
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        operands: &carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        let destination = vector_offset(value.register)?;
+        for half in [0_i32, 8, 16, 24] {
+            self.assembler.ld(IntegerLoad {
+                destination: second_scratch(),
+                base: scratch(),
+                offset: half,
+            })?;
+            self.assembler.sd(IntegerStore {
+                source: second_scratch(),
+                base: register_file(),
+                offset: destination + half,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        operands: &carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX256O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        let source = vector_offset(value.register)?;
+        for half in [0_i32, 8, 16, 24] {
+            self.assembler.ld(IntegerLoad {
+                destination: second_scratch(),
+                base: register_file(),
+                offset: source + half,
+            })?;
+            self.assembler.sd(IntegerStore {
+                source: second_scratch(),
+                base: scratch(),
+                offset: half,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        operands: &carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorLoadX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        let destination = vector_offset(value.register)?;
+        for half in [0_i32, 8, 16, 24, 32, 40, 48, 56] {
+            self.assembler.ld(IntegerLoad {
+                destination: second_scratch(),
+                base: scratch(),
+                offset: half,
+            })?;
+            self.assembler.sd(IntegerStore {
+                source: second_scratch(),
+                base: register_file(),
+                offset: destination + half,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        operands: &carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        let carried::VectorStoreX512O64 {
+            value,
+            base,
+            displacement,
+        } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: base.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: linear_memory(),
+            rhs: scratch(),
+        })?;
+        self.assembler.immediate(Immediate {
+            destination: second_scratch(),
+            value: i64::from(displacement).cast_unsigned(),
+        })?;
+        self.assembler.add(IntegerRegisters {
+            destination: scratch(),
+            lhs: scratch(),
+            rhs: second_scratch(),
+        })?;
+        let source = vector_offset(value.register)?;
+        for half in [0_i32, 8, 16, 24, 32, 40, 48, 56] {
+            self.assembler.ld(IntegerLoad {
+                destination: second_scratch(),
+                base: register_file(),
+                offset: source + half,
+            })?;
+            self.assembler.sd(IntegerStore {
+                source: second_scratch(),
+                base: scratch(),
+                offset: half,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &carried::XLoad8U32O64<'_>,

@@ -3,23 +3,55 @@
 //! 아래 좌표는 Python 연산 또는 그 연산의 Rust 저장공간·형상 어댑터를 가리킨다.
 //! LLAMA = language/architecture/llama.py.
 //! ROPE = core/operators/rotary_embedding.py.
+//! LROPE = core/layers/rotary_embedding.py.
 //! LOGITS = core/layers/logits_processor.py.
 //! ATT = core/attention/ops/scaled_dot_product.py.
 //! BACKEND = core/attention/backends/llm.py.
-//! MID = binary_bundle.zip/8cd6f75314feee424de74296b2d5682b.edf의 PE payload.
-//! MID Main: 기본 모델 0xeca0, v2026.3 모델 0xe5a8. 두 모델의 제어값은
-//! BF16 fetch=0x80080, FPU_SIGMOID=6, Mul0, VRU cast=0x16, Commit cast=0이다.
-//! RNGD는 runner plan.json.cards의 할당 장치다. RNGD 주석은 stage 채택·bucket
-//! 일치 조건의 경로다. CPU는 그 밖의 본체 실행과 메타데이터를 담당한다.
-//! Tensor/View/Option은 메타데이터·저장공간 어댑터다. CPU가 호출하고, stage 내부
-//! 주소·분기 계산은 NPU PE(AArch64) 또는 컴파일 상수로 표현한다. 텐서 ISA는 아래 op가 결정한다.
-//! EXEC(...) 값은 subunits mask: TRF=0x141, DPE=0x27/0x2f, vector=0x2b/0x20b.
-//! TUC opcode: EXEC=16, WAIT=17, DMA_W=22, LOADSFR=4 (isa.rs).
-//! 명령 소스 루트: contrib/polytime-machine-npu/src/compiler/; TucCommand는
-//! isa.rs에 정의한다. 기능 동일 판정은 공식 EDF와 실행 stage의 명령·Main/Sub
-//! SFR·자료형·누산 순서 및 출력 비교를 함께 요구한다. 명령 계열 대응은 아래에
-//! 표시하며, 모델별 실행 판정은 examples/furiosa-inference의 benchmark 결과에
-//! 둔다.
+//! UTILS = core/attention/ops/utils.py.
+//! HF = transformers 5.1.0 models/llama/modeling_llama.py.
+//! 호출 위 첫 주석 줄은 원문 좌표 · HF 좌표와 그 Rust 호출이 옮긴 원문
+//! 문장이다. 둘째 줄은 실행 장치와 가속기 명령, 공식 EDF의 같은 연산이다.
+
+//! 장치: RNGD는 runner plan.json.cards가 할당한 카드의 PE와 연산 unit이다.
+//! RNGD 줄은 그 호출의 row를 담은 stage step의 프로그램(gateway log의
+//! `stage-*: schedule cluster N step M <프로그램> <row>`, contrib/polytime-
+//! machine-npu/src/compiler/lower/rngd)과 그 TUC 명령이다. CPU 줄은
+//! wasm-direct 호스트가 실행하는 본체·분기·메타데이터다. Tensor/View/Option은
+//! 메타데이터·저장공간 어댑터이고, 장치 명령은 그 View를 받는 op가 정한다.
+//! TUC opcode(isa.rs): LOADSFR 4, EXEC 16, WAIT 17, DMA_W 22. EXEC 단어는
+//! 16<<25 | context<<24 | Main<<16 | unit mask다(EXEC_FIELDS.md). 프로그램의
+//! 명령열: dpe gemm = X·W panel DMA_W → Main0·TRF image LOADSFR → EXEC TRF
+//! 0x21000141 → EXEC DPE 0x20000027(K ≤ 1024) 또는 0x2000002f(K group 누산)
+//! → WAIT, bias·잔차 run은 FP32 합 위 vector pair Main(EXEC 0x2000002b).
+//! dpe attend = DPE Q·Kᵀ(scale은 그 pass의 VRD Mul, EXEC 0x2000002f) →
+//! vector mask·softmax Main(EXEC 0x2000020b 행 max·합, 0x2000002b exp·÷) →
+//! DPE 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다 Main0 image
+//! 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행 max·합과
+//! 0x2000002b exp·÷. vector-normalize = EXEC 0x2000020b 제곱합 → FPU √
+//! mode 2 → Mul0. dma = 256 B tensor DMA_W descriptor(Gather·Scatter·
+//! Convert·Fill)와 WAIT다.
+
+//! 공식 명령: furiosa-ai/Llama-3.1-8B-Instruct binary_bundle.zip(artifact
+//! 3.0, compiler b4e5762f15, PAGED_ATTENTION, npu:0:0-7)의 EDF PE 기계어다.
+//! runner inspect가 EDF를 읽는다. stage는 tokenwise(T = 1·2·4·…·1024
+//! bucket: embedding·norm·QKV·rope 또는 o_proj·잔차·norm·MLP·다음 층 QKV)와
+//! attention(batch·q_len·kv_len bucket)이 층마다 교대한다. decode MID =
+//! 8cd6f75314feee424de74296b2d5682b.edf(T = 1, Main 기본 0xeca0, v2026.3
+//! 0xe5a8; BF16 fetch 0x80080, FPU_SIGMOID 6, Mul0, VRU cast 0x16, Commit
+//! cast 0).
+//! 공식 task는 Main0·Main1 image와 EXEC mask 0x23(fetch·commit)·0x33(tensor
+//! unit)·0x3f를 0x27·0x2b·0x20b·0x141 곁에 쓴다. 우리 stage step은 Main0
+//! image와 mask 0x141·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다.
+//! "기능 동일"은 그 줄 연산의 공식 명령 구성(unit, TUC opcode, EXEC 단어,
+//! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
+//! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
+//! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은
+//! runner plan(prompt 8, token 4)의 LlamaModel::forward 전체 stage(prefill
+//! 8행 1223 step·72021 명령, decode 775 step·68462 명령)와 compute_logits
+//! stage(1907 명령)다. K 4096·14336의 dpe gemm은 K group walk(DPE
+//! 0x2000002f)이고 decode 잔차는 그 pair Main(0x2000002b)이다. prefill
+//! attention은 dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax →
+//! dpe gemm P·V 행 사슬이고 K·V·P 배치는 dma Fill·Convert다.
 
 //! Furiosa `llama.LlamaForCausalLM`: BF16 projections, NeoX rotary matrices,
 //! full causal attention, SiLU-gated MLP and the reference residual order.
@@ -55,48 +87,46 @@ struct LlamaMlp {
 
 impl LlamaMlp {
     fn new(tensors: &Tensors, prefix: &str, bias: bool) -> Option<Self> {
-        // 원문 LLAMA:73.
-        // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+        // LLAMA:71 prefix=f"{prefix}.gate_proj" (up, down) · HF:176-178
+        // CPU: checkpoint 이름 문자열 구성.
         let name = |suffix: &str| alloc::format!("{prefix}.{suffix}");
-        // 원문 LLAMA:80.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:56 def __init__(self, hidden_size, …) · HF:171
+        // CPU: 모듈 값 구성. 장치 명령은 forward에서 생성.
         Some(Self {
-            // 원문 LLAMA:66.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:66 self.gate_proj = Linear(…) · HF:176
+            // CPU: View 바인딩. 공식 MID mlp gate weight.
             gate_proj: Linear::new(tensors, &name("gate_proj"), bias)?,
-            // 원문 LLAMA:73.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:73 self.up_proj = Linear(…) · HF:177
+            // CPU: View 바인딩. 공식 MID mlp up weight.
             up_proj: Linear::new(tensors, &name("up_proj"), bias)?,
-            // 원문 LLAMA:80.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:80 self.down_proj = Linear(…) · HF:178
+            // CPU: View 바인딩. 공식 MID mlp down weight.
             down_proj: Linear::new(tensors, &name("down_proj"), bias)?,
         })
     }
 
     #[inline(never)]
     fn forward(&self, x: View) -> Option<Tensor> {
-        // x = self.act_fn(self.gate_proj(x)) * self.up_proj(x)
-        // 원문 LLAMA:103.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:103 self.gate_proj(x) · HF:182
+        // RNGD dpe gemm 4096→14336(EXEC 0x141·0x2f). 공식 MID gate dot
         let gate = self.gate_proj.forward(x)?;
-        // 원문 LLAMA:103.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LLAMA:103 self.act_fn(…) BF16 출력 · HF:182
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut act = Tensor::empty(code::BF16, gate.sizes());
-        // 원문 LLAMA:103; MID 기본 0xeca0/v2026.3 0xe5a8의 BF16 입력·VRU BF16 저장 경계.
-        // RNGD: LOADSFR→EXEC(0x2b), FPU_SIGMOID(mode 6)→Mul0→VRU cast(0x16)→WAIT.
+        // LLAMA:103 self.act_fn(self.gate_proj(x)) · HF:182 act_fn
+        // RNGD vector chain MapUnary SiLU(EXEC 0x2b). 공식 MID 0xeca0
         op::silu(act.out(), gate.view()).ok()?;
-        // 원문 LLAMA:103.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:103 … * self.up_proj(x) · HF:182
+        // RNGD dpe gemm 4096→14336(EXEC 0x141·0x2f). 공식 MID up dot
         let up = self.up_proj.forward(x)?;
-        // 원문 LLAMA:103.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LLAMA:103 x = act * up BF16 출력 · HF:182
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut gated = Tensor::empty(code::BF16, up.sizes());
-        // 원문 LLAMA:103.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // LLAMA:103 x = self.act_fn(self.gate_proj(x)) * self.up_proj(x)
+        // RNGD vector chain MapBinary mul(EXEC 0x2b). 공식 MID Mul0
         op::mul(gated.out(), act.view(), up.view()).ok()?;
-        // x = self.down_proj(x)
-        // 원문 LLAMA:104.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:104 x = self.down_proj(x) · HF:182
+        // RNGD dpe gemm K group(0x2f), decode 잔차 pair 0x2b. 공식 MID down
         self.down_proj.forward(gated.view())
     }
 }
@@ -121,65 +151,62 @@ impl LlamaAttention {
         tensors: &Tensors,
         prefix: &str,
     ) -> Option<Self> {
-        // 원문 LLAMA:129-219.
-        // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+        // LLAMA:166 prefix=f"{prefix}.q_proj" (k, v, o) · HF:238-247
+        // CPU: checkpoint 이름 문자열 구성.
         let name = |suffix: &str| alloc::format!("{prefix}.{suffix}");
         let num_heads = config.num_attention_heads;
-        // self.num_kv_heads = max(1, num_kv_heads)
-        // 원문 LLAMA:129-219.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:147 self.num_kv_heads = max(1, num_kv_heads) · HF:233
+        // CPU: 설정 정수.
         let num_kv_heads = config.num_key_value_heads.max(1);
-        // self.head_dim = head_dim or self.hidden_size // self.num_heads
+        // LLAMA:149 self.head_dim = head_dim or … · HF:232
         let head_dim = config.head_dim;
         let rotary_dim =
             (head_dim as f64 * config.partial_rotary_factor) as usize;
-        // 원문 LLAMA:129-219.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:129 def __init__(self, hidden_size, num_heads, …) · HF:228
+        // CPU: 모듈 값 구성. 장치 명령은 forward에서 생성.
         Some(Self {
-            // 원문 LLAMA:161.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:161 self.q_proj = Linear(…) · HF:238
+            // CPU: View 바인딩. 공식 FIRST/MID attn_Q_proj_weight.
             q_proj: Linear::new(
                 tensors,
-                // 원문 LLAMA:161.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:166 prefix=f"{prefix}.q_proj" · HF:238
+                // CPU: checkpoint 이름.
                 &name("q_proj"),
                 config.attention_bias,
             )?,
-            // 원문 LLAMA:168.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:168 self.k_proj = Linear(…) · HF:241
+            // CPU: View 바인딩. 공식 FIRST/MID attn_K_proj_weight.
             k_proj: Linear::new(
                 tensors,
-                // 원문 LLAMA:168.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:173 prefix=f"{prefix}.k_proj" · HF:241
+                // CPU: checkpoint 이름.
                 &name("k_proj"),
                 config.attention_bias,
             )?,
-            // 원문 LLAMA:175.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:175 self.v_proj = Linear(…) · HF:244
+            // CPU: View 바인딩. 공식 FIRST/MID attn_V_proj_weight.
             v_proj: Linear::new(
                 tensors,
-                // 원문 LLAMA:175.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:180 prefix=f"{prefix}.v_proj" · HF:244
+                // CPU: checkpoint 이름.
                 &name("v_proj"),
                 config.attention_bias,
             )?,
-            // 원문 LLAMA:182.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:182 self.o_proj = Linear(…) · HF:247
+            // CPU: View 바인딩. 공식 MID attn_O_proj_weight.
             o_proj: Linear::new(
                 tensors,
-                // 원문 LLAMA:182.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:187 prefix=f"{prefix}.o_proj" · HF:247
+                // CPU: checkpoint 이름.
                 &name("o_proj"),
                 config.attention_bias,
             )?,
-            // self.rotary_emb = RotaryEmbedding(self.head_dim,
-            // rotary_dim=self.head_dim, ..., is_neox_style=True)
-            // 원문 LLAMA:191.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:191 self.rotary_emb = RotaryEmbedding(self.head_dim, …)
+            // CPU: cos_sin_cache View 바인딩. 공식 rope 입력 표.
             rotary_emb: RotaryEmbeddingLayer::new(
                 tensors,
-                // 원문 LLAMA:191.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:191 RotaryEmbedding(…) 층 prefix · HF:371
+                // CPU: checkpoint 이름.
                 &name("rotary_emb"),
                 head_dim,
                 rotary_dim,
@@ -188,16 +215,16 @@ impl LlamaAttention {
             num_heads,
             num_kv_heads,
             head_dim,
-            // 원문 core/attention/ops/utils.py:47-48; GQA 반복 횟수.
+            // UTILS:47 query.size(-3) // key.size(-3) · HF:233
             // CPU: head 수의 정수 나눗셈.
             num_key_value_groups: num_heads.checked_div(num_kv_heads)?,
-            // self.scaling = self.head_dim**-0.5
+            // LLAMA:157 self.scaling = self.head_dim**-0.5 · HF:234
             scaling: 1.0
-                // 원문 LLAMA:157.
-                // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                // LLAMA:157 self.head_dim**-0.5 · HF:234
+                // CPU: 적재 시 f64 제곱근 한 번.
                 / core::f64::math::sqrt(f64::from(
-                    // 원문 LLAMA:157.
-                    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                    // LLAMA:157 self.head_dim · HF:234
+                    // CPU: head_dim의 u32 변환.
                     u32::try_from(head_dim).ok()?,
                 )),
         })
@@ -212,46 +239,40 @@ impl LlamaAttention {
         end: usize,
         attention_mask: View,
     ) -> Option<Tensor> {
-        // q = self.q_proj(hidden_states); k = self.k_proj(hidden_states);
-        // v = self.v_proj(hidden_states)
-        // 원문 LLAMA:241.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:241 q = self.q_proj(hidden_states) · HF:263
+        // RNGD dpe gemm 4096→4096(EXEC 0x141·0x2f). 공식 FIRST/MID Q dot
         let q = self.q_proj.forward(hidden_states)?;
-        // 원문 LLAMA:242.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:242 k = self.k_proj(hidden_states) · HF:264
+        // RNGD dpe gemm 4096→1024(EXEC 0x141·0x2f). 공식 FIRST/MID K dot
         let k = self.k_proj.forward(hidden_states)?;
-        // 원문 LLAMA:243.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:243 v = self.v_proj(hidden_states) · HF:265
+        // RNGD dpe gemm 4096→1024(EXEC 0x141·0x2f). 공식 FIRST/MID V dot
         let v = self.v_proj.forward(hidden_states)?;
-        // q, k = self.rotary_emb(position_ids, q, k)
-        // 원문 LLAMA:244.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:244 q, k = self.rotary_emb(position_ids, q, k) · HF:268
+        // CPU: 회전 호출이 답하는 쌍.
         let (q, k) =
-            // 원문 LLAMA:244.
-            // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+            // LLAMA:244 self.rotary_emb(position_ids, q, k) · HF:268
+            // RNGD vector-maps Convert·chain 곱·합, Gather는 stage당 1회
             self.rotary_emb.forward(position_ids, q.view(), k.view())?;
-        // attn_output = self.attn(q, k, v, kv_cache, attention_metadata,
-        // attention_mask)
-        // 원문 LLAMA:245.
-        // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+        // LLAMA:245 attn_output = self.attn(q, k, v, kv_cache, …) · HF:280
+        // RNGD decode는 dpe attend 한 행, prefill은 행 사슬. 공식 attention
         let attn_output = self.attn(
-            // 원문 LLAMA:245.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:245 self.attn(q, …) · HF:282 query_states
+            // CPU: q의 View.
             q.view(),
-            // 원문 LLAMA:245.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:245 self.attn(q, k, …) · HF:283 key_states
+            // CPU: k의 View.
             k.view(),
-            // 원문 LLAMA:245.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:245 self.attn(q, k, v, …) · HF:284 value_states
+            // CPU: v의 View.
             v.view(),
             cache,
             cache_position,
             end,
             attention_mask,
         )?;
-        // output = self.o_proj(attn_output)
-        // 원문 LLAMA:246.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LLAMA:246 output = self.o_proj(attn_output) · HF:291
+        // RNGD dpe gemm 4096→4096(0x2f), decode 잔차 pair 0x2b. 공식 MID O
         self.o_proj.forward(attn_output.view())
     }
 
@@ -277,105 +298,94 @@ impl LlamaAttention {
         attention_mask: View,
     ) -> Option<Tensor> {
         let positions = query.extents[1];
-        // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // BACKEND:308 query.view(batch_size, q_len, …) · HF:262 hidden_shape
+        // CPU: 설정 정수.
         let (heads, width) = (self.num_heads, self.head_dim);
-        // query_states = query.view(hidden_shape).transpose(1, 2)
         let query_states =
-            // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:308 query = query.view(batch_size, q_len, …) · HF:263
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             query.view(&[1, positions, heads, width]).transpose(1, 2);
         let key_states = key
-            // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:366 key = key.view(batch_size, kv_len, …) · HF:264
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             .view(&[1, positions, self.num_kv_heads, width])
-            // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:366 key [B, S, H, D]를 [B, H, S, D]로 · HF:264
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             .transpose(1, 2);
         let value_states = value
-            // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:367 value = value.view(batch_size, kv_len, …) · HF:265
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             .view(&[1, positions, self.num_kv_heads, width])
-            // 원문 BACKEND:308,366-367; [B,H,T,D]는 Rust KV 축 어댑터.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // BACKEND:367 value [B, S, H, D]를 [B, H, S, D]로 · HF:265
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             .transpose(1, 2);
-        // key_states, value_states = past_key_value.update(key_states,
-        // value_states, self.layer_idx)
-        // 원문 BACKEND:209-218,335-354; 페이지 KV를 연속 KV로 배치하는 어댑터.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // BACKEND:209 write_to_paged_cache(key_to_write, …) · HF:273
+        // CPU: update가 답하는 cache View 쌍.
         let (keys, values) =
-            // 원문 BACKEND:209-218,335-354; 페이지 KV를 연속 KV로 배치하는 어댑터.
-            // CPU: KV 주소·형상 구성. RNGD stage: DMA_W→WAIT.
+            // BACKEND:209-218 write_to_paged_cache(…) · HF:273 update(…)
+            // RNGD dma Scatter(prefill)·index 위치 Convert(decode).
             cache.update(key_states, value_states, cache_position, end)?;
-        // key_states = repeat_kv(key, module.num_key_value_groups)
-        // 원문 core/attention/ops/utils.py:47-48; GQA head 반복.
-        // CPU: KV 주소·형상 구성. RNGD stage: DMA_W→WAIT.
+        // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:208
+        // RNGD decode는 Attend broadcast 축; prefill은 dma Fill·Convert.
         let key_states = repeat_kv(keys, self.num_key_value_groups)?;
-        // 원문 core/attention/ops/utils.py:47-48; GQA head 반복.
-        // CPU: KV 주소·형상 구성. RNGD stage: DMA_W→WAIT.
+        // UTILS:48 value.repeat_interleave(…, -3) · HF:209
+        // RNGD decode는 Attend broadcast 축; prefill은 dma Fill·Convert.
         let value_states = repeat_kv(values, self.num_key_value_groups)?;
         let scores_shape = [1, heads, positions, end];
-        // attn_weights = torch.matmul(query, key_states.transpose(2, 3)) *
-        // scaling
-        // 원문 ATT:93.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:211
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scores = Tensor::empty(code::BF16, &scores_shape);
-        // 원문 ATT:93.
-        // RNGD: DMA_W/LOADSFR→EXEC(0x141 TRF, 0x27/0x2f DPE)→WAIT.
+        // ATT:93 query @ key.transpose(-2, -1) · HF:211 torch.matmul(…)
+        // RNGD decode Attend Q·Kᵀ(0x2f); prefill dpe gemm(0x27). 공식 QK
         op::matmul(
-            // 원문 ATT:93.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ATT:93 attn_score · HF:211 attn_weights
+            // CPU: 출력 View.
             scores.out(),
             query_states,
-            // 원문 ATT:93.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // ATT:93 key.transpose(-2, -1) · HF:211 key_states.transpose(2, 3)
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
             key_states.view().transpose(2, 3),
         )
-        // 원문 ATT:93.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // ATT:93 attn_score = … · HF:211
+        // CPU: Answer를 Option으로 전달.
         .ok()?;
-        // 원문 ATT:93.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ATT:93 … * scale · HF:211 * scaling
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scaled = Tensor::empty(code::BF16, &scores_shape);
-        // 원문 ATT:93.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // ATT:93 (query @ key.transpose(-2, -1)) * scale · HF:211 * scaling
+        // RNGD decode Q·Kᵀ pass의 VRD Mul; prefill chain mul(0x2b). 공식 QK
         op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
-        // attn_weights = attn_weights + causal_mask
-        // 원문 ATT:95-101.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ATT:95-101 _apply_attention_mask(…) · HF:214 + causal_mask
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut masked = Tensor::empty(code::BF16, &scores_shape);
-        // 원문 ATT:95-101.
-        // RNGD: LOADSFR→EXEC(0x2b), FMA(Add)/stream Clip(AddF)→WAIT
+        // ATT:95-101 _apply_attention_mask(attn_mask, …) · HF:214
+        // RNGD decode Attend mask run; prefill chain add(0x2b). 공식 mask
         op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
-        // attn_weight = torch.softmax(masked_attn_score, dim=-1)
-        // 원문 ATT:116.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:216
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
-        // 원문 ATT:116.
-        // RNGD: EXEC(0x20b/0x2b), VRU Max→FMA/Exp→VRU Add→Div (lower/rngd/reduce.rs).
+        // ATT:116 torch.softmax(masked_attn_score, dim=-1) · HF:216
+        // RNGD Attend(decode)·vector-softmax(prefill) Main(0x20b, 0x2b)
         op::softmax(attn_weights.out(), masked.view(), 3, false).ok()?;
-        // attn_output = torch.matmul(attn_weights, value_states)
         let mut attended =
-            // 원문 ATT:118.
-            // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+            // ATT:118 return attn_weight @ value · HF:218
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
-        // 원문 ATT:118.
-        // RNGD: DMA_W/LOADSFR→EXEC(0x141 TRF, 0x27/0x2f DPE)→WAIT.
+        // ATT:118 return attn_weight @ value · HF:218 torch.matmul(…)
+        // RNGD decode Attend Vᵀ·P·V; prefill dma Fill·Convert, gemm P·V
         op::matmul(attended.out(), attn_weights.view(), value_states.view())
-            // 원문 ATT:118.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // ATT:118 attn_weight @ value · HF:218
+            // CPU: Answer를 Option으로 전달.
             .ok()?;
-        // attn_output = attn_output.transpose(1, 2).contiguous()
         let mut transposed =
-            // 원문 BACKEND:390-397.
-            // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+            // BACKEND:393 attn_output.reshape(batch_size, q_len, …) · HF:219
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, positions, heads, width]);
-        // 원문 BACKEND:390-397.
-        // RNGD: 복사 DMA_W/WAIT; 형 변환 EXEC(0x2b) fetch/commit.
+        // BACKEND:393 [B, H, L, D]를 [B, L, H * D]로 · HF:219
+        // RNGD dma Convert strided 복사(prefill); decode는 Attend 행의 Y.
         op::copy(transposed.out(), attended.view().transpose(1, 2)).ok()?;
-        // attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        // 원문 BACKEND:390-397.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // BACKEND:393 output = attn_output.reshape(…) · HF:290
+        // CPU: 복사된 행의 View 메타데이터.
         Some(transposed.reshaped(&[1, positions, heads * width]))
     }
 }
@@ -394,40 +404,40 @@ impl LlamaDecoder {
         tensors: &Tensors,
         prefix: &str,
     ) -> Option<Self> {
-        // 원문 LLAMA:261-320.
-        // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+        // LLAMA:307 prefix=f"{prefix}.self_attn" (mlp, norm) · HF:300-304
+        // CPU: checkpoint 이름 문자열 구성.
         let name = |suffix: &str| alloc::format!("{prefix}.{suffix}");
         let eps = config.rms_norm_eps;
-        // 원문 LLAMA:261-320.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:261 def __init__(self, llm_config, …) · HF:296
+        // CPU: 모듈 값 구성. 장치 명령은 forward에서 생성.
         Some(Self {
-            // 원문 LLAMA:293.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:293 self.self_attn = LlamaAttention(…) · HF:300
+            // CPU: attention 블록 바인딩.
             self_attn: LlamaAttention::new(
                 config,
                 tensors,
-                // 원문 LLAMA:293.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:307 prefix=f"{prefix}.self_attn" · HF:300
+                // CPU: checkpoint 이름.
                 &name("self_attn"),
             )?,
-            // 원문 LLAMA:309.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:309 self.mlp = LlamaMLP(…) · HF:302
+            // CPU: MLP 블록 바인딩.
             mlp: LlamaMlp::new(tensors, &name("mlp"), config.mlp_bias)?,
-            // 원문 LLAMA:317.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:317 self.input_layernorm = RMSNorm(…) · HF:303
+            // CPU: View 바인딩. 공식 norm_weight.
             input_layernorm: RmsNorm::new(
                 tensors,
-                // 원문 LLAMA:317.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:317 input_layernorm · HF:303
+                // CPU: checkpoint 이름.
                 &name("input_layernorm.weight"),
                 eps,
             )?,
-            // 원문 LLAMA:318.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:318 self.post_attention_layernorm = RMSNorm(…) · HF:304
+            // CPU: View 바인딩. 공식 MID norm_weight.
             post_attention_layernorm: RmsNorm::new(
                 tensors,
-                // 원문 LLAMA:318.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:318 post_attention_layernorm · HF:304
+                // CPU: checkpoint 이름.
                 &name("post_attention_layernorm.weight"),
                 eps,
             )?,
@@ -443,52 +453,46 @@ impl LlamaDecoder {
         end: usize,
         attention_mask: View,
     ) -> Option<Tensor> {
-        // residual = hidden_states
+        // LLAMA:342 residual = hidden_states · HF:317
         let residual = hidden_states;
-        // hidden_states = self.input_layernorm(hidden_states)
-        // 원문 LLAMA:344.
-        // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+        // LLAMA:344 hidden_states = self.input_layernorm(…) · HF:318
+        // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 norm
         let normalized = self.input_layernorm.forward(residual.view())?;
-        // hidden_states = self.self_attn(...)
-        // 원문 LLAMA:346.
-        // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+        // LLAMA:346 hidden_states = self.self_attn(…) · HF:320
+        // RNGD: attention 블록의 row, LlamaAttention의 주석.
         let attended = self.self_attn.forward(
             position_ids,
-            // 원문 LLAMA:346.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:348 hidden_states=hidden_states · HF:321
+            // CPU: 정규화 행의 View.
             normalized.view(),
             cache,
             cache_position,
             end,
             attention_mask,
         )?;
-        // hidden_states = residual + hidden_states
-        // 원문 LLAMA:353.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LLAMA:353 hidden_states = residual + hidden_states · HF:330
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
-        // 원문 LLAMA:353.
-        // RNGD: LOADSFR→EXEC(0x2b), FMA(Add)/stream Clip(AddF)→WAIT
+        // LLAMA:353 hidden_states = residual + hidden_states · HF:330
+        // RNGD prefill vector-maps add; decode o_proj gemm의 pair. 공식 MID
         op::add(hidden.out(), residual.view(), attended.view(), 1.0).ok()?;
-        // residual = hidden_states
+        // LLAMA:356 residual = hidden_states · HF:333
         let residual = hidden;
-        // hidden_states = self.post_attention_layernorm(hidden_states)
         let normalized =
-            // 원문 LLAMA:357.
-            // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+            // LLAMA:357 self.post_attention_layernorm(…) · HF:334
+            // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 MID
             self.post_attention_layernorm.forward(residual.view())?;
-        // hidden_states = self.mlp(hidden_states)
-        // 원문 LLAMA:358.
-        // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+        // LLAMA:358 hidden_states = self.mlp(hidden_states) · HF:335
+        // RNGD: MLP 블록의 row, LlamaMlp의 주석.
         let mixed = self.mlp.forward(normalized.view())?;
-        // hidden_states = hidden_states + residual
-        // 원문 LLAMA:369.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LLAMA:369 hidden_states = hidden_states + residual · HF:336
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
-        // 원문 LLAMA:369.
-        // RNGD: LOADSFR→EXEC(0x2b), FMA(Add)/stream Clip(AddF)→WAIT
+        // LLAMA:369 hidden_states = hidden_states + residual · HF:336
+        // RNGD prefill vector-maps add; decode down gemm의 pair. 공식 MID
         op::add(hidden.out(), mixed.view(), residual.view(), 1.0).ok()?;
-        // 원문 LLAMA:369.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:371 return hidden_states · HF:337
+        // CPU: 결과 소유권 반환.
         Some(hidden)
     }
 }
@@ -504,9 +508,11 @@ struct LlamaModel {
 
 impl LlamaModel {
     fn new(config: &LlamaConfig, tensors: &Tensors) -> Option<Self> {
-        // 원문 core/layers/rotary_embedding.py:75-93; CPU: 동일 RoPE cache를 모든 층에 공유.
+        // LROPE:75-93 모든 층이 공유하는 RoPE cache · HF:371
+        // CPU: checkpoint 표의 복제.
         let mut parameters = tensors.clone();
-        // 원문 ROPE:578; CPU: 공개 checkpoint의 cache를 우선 사용.
+        // ROPE:578 rotary_matrix = cos_sin_cache[positions]
+        // CPU: 공개 checkpoint의 cache 이름 검색.
         let published = parameters
             .keys()
             .any(|name| name.ends_with(".rotary_emb.cos_sin_cache"));
@@ -515,57 +521,61 @@ impl LlamaModel {
         } else {
             let dim = (config.head_dim as f64 * config.partial_rotary_factor)
                 as usize;
-            // 원문 ROPE:664-687; CPU 초기화: config의 llama3 주파수 계산.
+            // ROPE:664-687 Llama3RotaryEmbeddingOp._compute_inv_freq
+            // CPU 적재: config의 llama3 주파수 계산.
             let rotary = RotaryEmbedding::new(dim, &config.rope)?;
-            // 원문 ROPE:299-308; CPU 초기화: 원문 register_buffer의 BF16 행렬 cache.
+            // ROPE:299-308 _compute_cos_sin_cache(…) · HF:123-134
+            // CPU 적재: register_buffer의 BF16 행렬 cache.
             let cache = rotary.matrix_cache(config.max_position_embeddings)?;
-            // 원문 core/layers/rotary_embedding.py:75-93; CPU: 공유 View 이름 바인딩.
+            // LROPE:75-93 cos_sin_cache 이름
+            // CPU: 공유 View 이름 바인딩.
             parameters.insert(
                 "model.layers.0.self_attn.rotary_emb.cos_sin_cache".into(),
                 cache.view(),
             );
-            // 원문 core/layers/rotary_embedding.py:91-93; CPU: 모델 수명 동안 cache 메모리 보유.
+            // LROPE:91-93 register_buffer(…)
+            // CPU: 모델 수명 동안 cache 메모리 보유.
             Some(cache)
         };
         let tensors = &parameters;
         // The tied checkpoint publishes the shared embedding once, under the
         // output head's name.
         let weight =
-            // 원문 LLAMA:412.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:412 self.embed_tokens = VocabEmbedding(…) · HF:366
+            // CPU: View 바인딩. 공식 embedding_table.
             parameter(tensors, "model.embed_tokens.weight").or_else(|| {
                 config
                     .tie_word_embeddings
-                    // 원문 LLAMA:412.
-                    // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                    // LLAMA:543 if self.config.tie_word_embeddings: · HF:441
+                    // CPU: 설정 flag.
                     .then(|| parameter(tensors, "lm_head.weight"))
-                    // 원문 LLAMA:412.
-                    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                    // LLAMA:544 self.lm_head.tie_weights(…) · HF:441
+                    // CPU: 공개 표 하나를 함께 사용.
                     .flatten()
             })?;
         let layers = (0..config.num_hidden_layers)
-            // 원문 LLAMA:416.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // LLAMA:416 self.layers = make_layers(…) · HF:367
+            // CPU: 층 번호마다 decoder 하나.
             .map(|idx| {
-                // 원문 LLAMA:416.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // LLAMA:416 layer_fn=lambda idx: … · HF:368
+                // CPU: decoder 하나 바인딩.
                 LlamaDecoder::new(
                     config,
                     tensors,
-                    // 원문 LLAMA:416.
-                    // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                    // LLAMA:422 prefix=f"{prefix}.layers.{idx}" · HF:368
+                    // CPU: checkpoint prefix.
                     &alloc::format!("model.layers.{idx}"),
                 )
             })
             .collect::<Option<Vec<_>>>()?;
-        // 원문 LLAMA:416.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:390 def __init__(self, *, llm_config, prefix, …) · HF:361
+        // CPU: 모듈 값 구성. 장치 명령은 forward에서 생성.
         Some(Self {
             embed_tokens: Embedding { weight },
             _rotary_cache: rotary_cache,
             layers,
-            // 원문 LLAMA:425.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:425 self.norm = RMSNorm(config.hidden_size, …) · HF:370
+            // CPU: View 바인딩. 공식 LAST norm_weight.
             norm: RmsNorm::new(
                 tensors,
                 "model.norm.weight",
@@ -583,17 +593,14 @@ impl LlamaModel {
         end: usize,
         attention_mask: View,
     ) -> Option<Tensor> {
-        // hidden_states = self.get_input_embeddings(input_ids)
-        // 원문 LLAMA:473.
-        // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+        // LLAMA:473 hidden_states = self.get_input_embeddings(…) · HF:394
+        // RNGD dma Gather: id마다 표의 행 하나. 공식 FIRST embedding
         let mut hidden_states = self.embed_tokens.forward(input_ids)?;
-        // for i, layer in enumerate(self.layers): hidden_states =
-        // layer(position_ids, hidden_states, kv_caches[i], ...)
-        // 원문 LLAMA:491.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:489 for i, layer in enumerate(self.layers): · HF:420
+        // RNGD: 모든 층의 row가 forward 전체의 stage 하나에 모인다.
         for (layer, kv_cache) in self.layers.iter().zip(kv_caches.iter_mut()) {
-            // 원문 LLAMA:491.
-            // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+            // LLAMA:491 hidden_states = layer(position_ids, …) · HF:421
+            // RNGD: decoder의 row, LlamaDecoder의 주석.
             hidden_states = layer.forward(
                 position_ids,
                 hidden_states,
@@ -603,9 +610,8 @@ impl LlamaModel {
                 attention_mask,
             )?;
         }
-        // hidden_states = self.norm(hidden_states)
-        // 원문 LLAMA:509.
-        // CPU 호출→RNGD VRU 합산·FPU_SQRT·Div·Mul0. 경계는 layer.rs.
+        // LLAMA:509 hidden_states = self.norm(hidden_states) · HF:432
+        // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 LAST
         self.norm.forward(hidden_states.view())
     }
 }
@@ -622,26 +628,26 @@ impl LlamaForCausalLM {
     /// `lm_head(hidden_states)[..., :org_vocab_size]` (the published head
     /// holds `vocab_size` rows) times `logit_scale`.
     fn compute_logits(&self, hidden_states: View) -> Option<Tensor> {
-        // 원문 LOGITS:105-106.
-        // CPU 호출→RNGD DPE/vector. layer.rs 또는 fp8.rs의 Linear 참조.
+        // LOGITS:105 logits = self.lm_head(hidden_states) · HF:500
+        // RNGD compute_logits stage: dpe gemm 4096→128256. 공식 LAST lm_head
         let logits = self.lm_head.forward(hidden_states)?;
-        // if self.scale != 1.0: logits *= self.scale
+        // LOGITS:89 if self.scale != 1.0:
         if self.config.logit_scale == LOGIT_SCALE {
-            // 원문 LOGITS:105-106.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // LOGITS:92 return logits
+            // CPU: 결과 소유권 반환.
             return Some(logits);
         }
-        // 원문 LOGITS:89-90.
-        // CPU: 텐서 메모리·수명. stage 채택 시 RNGD scratch/입출력 배치.
+        // LOGITS:90 logits *= self.scale
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scaled = Tensor::empty(code::BF16, logits.sizes());
-        // 원문 LOGITS:89-90.
-        // RNGD: LOADSFR→EXEC(0x2b), Mul0/stream FMA(MulF)→WAIT
+        // LOGITS:90 logits *= self.scale
+        // RNGD vector-maps MapBinary mul(EXEC 0x2b), logit_scale ≠ 1
         op::mul_scalar(scaled.out(), logits.view(), self.config.logit_scale)
-            // 원문 LOGITS:105-106.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // LOGITS:90 logits *= self.scale
+            // CPU: Answer를 Option으로 전달.
             .ok()?;
-        // 원문 LOGITS:105-106.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LOGITS:92 return logits
+        // CPU: 결과 소유권 반환.
         Some(scaled)
     }
 }
@@ -651,25 +657,25 @@ impl Model for LlamaForCausalLM {
     type Config = LlamaConfig;
 
     fn new(config: LlamaConfig, tensors: &Tensors) -> Option<Self> {
-        // 원문 LLAMA:524.
-        // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+        // LLAMA:524 self.model = self._init_model(…) · HF:447
+        // CPU: decoder stack 바인딩.
         let model = LlamaModel::new(&config, tensors)?;
-        // if self.config.tie_word_embeddings: self.lm_head =
-        // self.lm_head.tie_weights(self.model.embed_tokens)
+        // LLAMA:543 if self.config.tie_word_embeddings: self.lm_head =
+        // self.lm_head.tie_weights(self.model.embed_tokens) · HF:441
         let lm_head = if config.tie_word_embeddings {
-            // 원문 LLAMA:544.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // LLAMA:544 self.lm_head.tie_weights(…) · HF:441
+            // CPU: embedding View를 head로 바인딩.
             Linear::Dense(Dense {
                 weight: model.embed_tokens.weight,
                 bias: None,
             })
         } else {
-            // 원문 LLAMA:531.
-            // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+            // LLAMA:531 self.lm_head = LMHead(…) · HF:449
+            // CPU: View 바인딩. 공식 LAST lm_head weight.
             Linear::new(tensors, "lm_head", false)?
         };
-        // 원문 LLAMA:531.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:521 def __init__(self, *, llm_config, prefix) · HF:445
+        // CPU: 모듈 값 구성. 장치 명령은 forward에서 생성.
         Some(Self {
             config,
             model,
@@ -684,21 +690,21 @@ impl Model for LlamaForCausalLM {
         }
         let head_dim = config.head_dim;
         (0..config.num_hidden_layers)
-            // 원문 BACKEND:324-348.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // BACKEND:311 key_cache, value_cache = kv_cache · HF:397
+            // CPU: 층마다 cache 쌍 하나.
             .map(|_| {
-                // 원문 BACKEND:324-348.
-                // CPU: 설정·체크포인트 바인딩. NPU 명령은 forward에서 생성.
+                // BACKEND:312 key_cache, value_cache = kv_cache · HF:397
+                // CPU: 0 KV 저장소 할당. 공식 k_cache·v_cache
                 Cache::new(
-                    // 원문 BACKEND:324-348.
-                    // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+                    // LLAMA:147 self.num_kv_heads = max(1, …) · HF:233
+                    // CPU: 설정 정수.
                     config.num_key_value_heads.max(1),
                     capacity,
                     head_dim,
                 )
             })
-            // 원문 BACKEND:324-348.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // BACKEND:311 모든 층의 kv_cache · HF:397 DynamicCache
+            // CPU: cache 쌍 목록.
             .collect()
     }
 
@@ -711,59 +717,55 @@ impl Model for LlamaForCausalLM {
         cache: &mut Vec<Cache>,
         past: usize,
     ) -> Option<Tensor> {
-        // 원문 LLAMA:576-611.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:578 input_ids: Optional[torch.Tensor] 길이 · HF:458
+        // CPU: 요청 정수.
         let positions = input_ids.len();
-        // 원문 LLAMA:576-611.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // BACKEND:321 num_blocks * block_size < q_len · HF:403
+        // CPU: 위치 합.
         let end = past.checked_add(positions)?;
-        // 원문 LLAMA:576-611.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // BACKEND:317 key_cache.shape[0] cache 용량 · HF:401
+        // CPU: cache View의 extent.
         let capacity = *cache.first()?.keys.sizes().get(2)?;
         if positions == 0
             || end > capacity
-            // 원문 LLAMA:576-611.
-            // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+            // LLAMA:436 self.embed_tokens(input_ids) vocab 범위 · HF:394
+            // CPU: id마다 비교 한 번.
             || input_ids.iter().any(|&id| id >= self.config.vocab_size)
         {
             return None;
         }
-        // 원문 LLAMA:576-611.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:578 input_ids: Optional[torch.Tensor] · HF:458
+        // CPU: step의 id를 I64 tensor 하나로. 공식 input_ids i32
         let input_ids = layer::input_ids(input_ids)?;
-        // position_ids = cache_position.unsqueeze(0)
-        // 원문 LLAMA:576-611.
-        // 호스트 CPU: 값·분기·소유권. stage 내부는 NPU PE(AArch64)의 주소·상수 계산.
+        // LLAMA:579 position_ids(past..past + positions) · HF:402 arange
+        // CPU: 위치 Arange row. 공식 position_ids i32
         let cache_position = layer::cache_position(past, positions)?;
-        // 원문 LLAMA:576-611.
-        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        // LLAMA:579 position_ids([1, positions]) · HF:406 unsqueeze(0)
+        // CPU: View 메타데이터.
         let position_ids = cache_position.view().unsqueeze(0);
-        // FullAttentionMask
+        // LLAMA:582 attention_masks: FullAttentionMask · HF:408
         let attention_mask =
-            // 원문 LLAMA:576-611.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:582 step 위치의 FullAttentionMask · HF:408
+            // CPU: Bool8 mask의 Arange·비교 row.
             layer::attention_mask(cache_position.view(), end, None)?;
-        // model_output = self.model(input_ids, position_ids, kv_caches,
-        // attention_metadata, attention_masks)
-        // 원문 LLAMA:601.
-        // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+        // LLAMA:601 model_output = self.model(input_ids, …) · HF:486
+        // RNGD: exact bucket마다 forward 전체의 stage 하나.
         let model_output = self.model.forward(
-            // 원문 LLAMA:601.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:602 input_ids · HF:487
+            // CPU: id의 View.
             input_ids.view(),
             position_ids,
             cache,
-            // 원문 LLAMA:601.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:605 attention_metadata 위치 · HF:493
+            // CPU: 위치의 View.
             cache_position.view(),
             end,
-            // 원문 LLAMA:601.
-            // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+            // LLAMA:606 attention_masks · HF:488
+            // CPU: mask의 View.
             attention_mask.view(),
         )?;
-        // self.compute_logits(model_output[:, -logits_to_keep:, :])
-        // 원문 LLAMA:610.
-        // CPU 호출→RNGD stage. 하위 op의 DMA_W/LOADSFR/EXEC/WAIT 실행.
+        // LLAMA:610 return self.compute_logits(model_output) · HF:500
+        // RNGD: head의 stage, compute_logits의 주석.
         self.compute_logits(model_output.view().slice(
             1,
             positions - 1,

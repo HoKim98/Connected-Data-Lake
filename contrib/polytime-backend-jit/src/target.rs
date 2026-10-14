@@ -18,11 +18,23 @@
 //! pointer the process placed it at. A general-dynamic thread-local sequence
 //! is relaxed into the initial-exec one, the way a linker relaxes it for an
 //! executable, so it reads the same slot.
+//!
+//! A thread-local symbol a part defines stands in the image's own
+//! thread-local block, laid out of every part's thread-local sections the way
+//! a linker lays one module's. Each thread takes its copy of that block the
+//! first time a dynamic thread-local sequence of the image reaches it,
+//! through the call that stands where `__tls_get_addr` stood, and the copy
+//! stays with the thread until the thread ends.
 
 use ::alloc::{
-    collections::BTreeMap, ffi::CString, string::String, sync::Arc, vec::Vec,
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    ffi::CString,
+    string::String,
+    sync::Arc,
+    vec::Vec,
 };
-use ::core::{any::Any, ffi::c_void, ptr::NonNull};
+use ::core::{any::Any, cell::RefCell, ffi::c_void, ptr::NonNull};
 
 use ::object::{
     Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget,
@@ -44,8 +56,25 @@ use ::wasm_direct_core::{
 
 use crate::consts::target::{
     GOT_BYTES, PAGE_BYTES, STUB_BYTES, STUB_JUMP, STUB_PADDING, TLS_GD_CALL,
-    TLS_GD_LEAD, TLS_GET_ADDR, TLS_IE,
+    TLS_GD_LEAD, TLS_GET_ADDR, TLS_IE, TLS_INDEX_SLOTS, TLS_LINE_BYTES,
 };
+
+/// The bytes every loaded image's thread-local block starts from, by image,
+/// while the image stands.
+static TEMPLATES: ::spin::RwLock<Vec<Option<Arc<[u8]>>>> =
+    ::spin::RwLock::new(Vec::new());
+
+::std::thread_local! {
+    /// The thread-local blocks of loaded images this thread holds, by image.
+    static BLOCKS: RefCell<Vec<Option<Box<[Line]>>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// One line of a thread-local block, which sets the widest alignment a block
+/// stands at.
+#[derive(Copy, Clone)]
+#[repr(C, align(64))]
+struct Line([u8; TLS_LINE_BYTES]);
 
 /// Every symbol the loaded image defines, by name, at its address in this
 /// process, and the mapping that keeps those addresses standing.
@@ -108,6 +137,8 @@ struct Mapping {
     base: NonNull<u8>,
     /// How many bytes it covers.
     len: usize,
+    /// The image's thread-local block, where its parts define one.
+    threads: Option<usize>,
 }
 
 // SAFETY: the mapping is plain memory owned by this value; after the load it
@@ -118,11 +149,77 @@ unsafe impl Sync for Mapping {}
 
 impl Drop for Mapping {
     fn drop(&mut self) {
+        if let Some(threads) = self.threads
+            && let Some(template) = TEMPLATES.write().get_mut(threads)
+        {
+            *template = None;
+        }
         // SAFETY: `base` and `len` name the mapping this value created.
         unsafe {
             ::libc::munmap(self.base.as_ptr().cast::<c_void>(), self.len);
         }
     }
+}
+
+/// Answers where one thread-local symbol of a loaded image stands on the
+/// calling thread.
+///
+/// The call every dynamic thread-local sequence of an image makes in place of
+/// `__tls_get_addr`, with the same argument: the index the sequence's slots
+/// hold, the image's block and the offset inside it. The calling thread takes
+/// its copy of the block from the image's template the first time it asks,
+/// and every later call answers the same copy. A thread asking after its own
+/// blocks are gone, or for an image that stands no more, is answered null.
+extern "C" fn block(index: *const [u64; TLS_INDEX_SLOTS]) -> *mut u8 {
+    // SAFETY: every caller is a sequence this form bound, and its argument is
+    // the index its own slots hold.
+    let [image, offset] = unsafe { index.read() };
+    let (Ok(image), Ok(offset)) =
+        (usize::try_from(image), usize::try_from(offset))
+    else {
+        return ::core::ptr::null_mut();
+    };
+    BLOCKS
+        .try_with(|blocks| {
+            let Ok(mut blocks) = blocks.try_borrow_mut() else {
+                return ::core::ptr::null_mut();
+            };
+            if blocks.len() <= image {
+                blocks.resize_with(image + 1, || None);
+            }
+            let Some(held) = blocks.get_mut(image) else {
+                return ::core::ptr::null_mut();
+            };
+            if held.is_none() {
+                let Some(template) =
+                    TEMPLATES.read().get(image).cloned().flatten()
+                else {
+                    return ::core::ptr::null_mut();
+                };
+                let mut lines = ::alloc::vec![
+                    Line([0; size_of::<Line>()]);
+                    template.len().div_ceil(size_of::<Line>())
+                ]
+                .into_boxed_slice();
+                // SAFETY: the lines cover at least the template's bytes, and
+                // a line is plain bytes.
+                let bytes = unsafe {
+                    ::core::slice::from_raw_parts_mut(
+                        lines.as_mut_ptr().cast::<u8>(),
+                        template.len(),
+                    )
+                };
+                bytes.copy_from_slice(&template);
+                *held = Some(lines);
+            }
+            match held {
+                Some(lines) if offset < lines.len() * size_of::<Line>() => {
+                    lines.as_mut_ptr().cast::<u8>().wrapping_add(offset)
+                }
+                _ => ::core::ptr::null_mut(),
+            }
+        })
+        .unwrap_or(::core::ptr::null_mut())
 }
 
 /// Where one allocated section of one part stands in the mapping.
@@ -145,6 +242,16 @@ enum Named {
     Section(usize, usize),
 }
 
+/// The address of [`block`], as the stub of `__tls_get_addr` jumps to it.
+#[expect(
+    clippy::as_conversions,
+    reason = "a function item reaches its entry address through a pointer \
+              cast alone"
+)]
+fn block_address() -> usize {
+    (block as *const ()).addr()
+}
+
 /// What a global offset table slot holds.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
@@ -152,6 +259,22 @@ enum Slot {
     Address,
     /// The symbol's offset from the thread pointer.
     ThreadOffset,
+    /// The index of the image's thread-local block at its first byte, over
+    /// two slots: what a local-dynamic sequence hands [`block`].
+    Block,
+    /// The index of the symbol inside the image's thread-local block, over
+    /// two slots: what a general-dynamic sequence hands [`block`].
+    Within,
+}
+
+impl Slot {
+    /// Answers how many slots one entry of this kind takes.
+    const fn slots(self) -> usize {
+        match self {
+            Self::Address | Self::ThreadOffset => 1,
+            Self::Block | Self::Within => TLS_INDEX_SLOTS,
+        }
+    }
 }
 
 /// Every part parsed, with where each of its sections stands.
@@ -160,6 +283,9 @@ struct Parts<'a> {
     files: Vec<File<'a>>,
     /// For each part, where each section index stands, where it is laid.
     placed: Vec<BTreeMap<usize, Placed>>,
+    /// For each part, where each thread-local section index stands inside
+    /// the image's thread-local block.
+    threaded: Vec<BTreeMap<usize, Placed>>,
     /// Every global the image defines: the part, the section and the value.
     globals: BTreeMap<String, (usize, usize, u64)>,
 }
@@ -182,10 +308,14 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
     // a page of their own.
     let mut placed: Vec<BTreeMap<usize, Placed>> =
         Vec::with_capacity(files.len());
+    let mut threaded: Vec<BTreeMap<usize, Placed>> =
+        Vec::with_capacity(files.len());
     let mut read_only = 0_usize;
     let mut writable = Vec::new();
-    for (part, file) in files.iter().enumerate() {
+    let mut thread_local = 0_usize;
+    for file in &files {
         let mut sections = BTreeMap::new();
+        let mut locals = BTreeMap::new();
         for section in file.sections() {
             let SectionFlags::Elf { sh_flags } = section.flags() else {
                 continue;
@@ -194,25 +324,32 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
             {
                 continue;
             }
-            if sh_flags & u64::from(elf::SHF_TLS) != 0 {
-                bail!(
-                    Unsupported,
-                    "a part defines thread-local storage of its own"
-                )
-            }
             let align = usize::try_from(section.align().max(1))
                 .map_err(|_| error!(InvalidData, "a section alignment"))?;
             let size = usize::try_from(section.size())
                 .map_err(|_| error!(InvalidData, "a section size"))?;
-            if sh_flags & u64::from(elf::SHF_WRITE) == 0 {
+            if sh_flags & u64::from(elf::SHF_TLS) != 0 {
+                if align > align_of::<Line>() {
+                    bail!(
+                        Unsupported,
+                        "a part's thread-local section asks for {align}-byte \
+                         alignment, past the {} bytes a block stands at",
+                        align_of::<Line>()
+                    )
+                }
+                let offset = thread_local.next_multiple_of(align);
+                thread_local = offset + size;
+                locals.insert(section.index().0, Placed { offset });
+            } else if sh_flags & u64::from(elf::SHF_WRITE) == 0 {
                 let offset = read_only.next_multiple_of(align);
                 read_only = offset + size;
                 sections.insert(section.index().0, Placed { offset });
             } else {
-                writable.push((part, section.index().0, align, size));
+                writable.push((placed.len(), section.index().0, align, size));
             }
         }
         placed.push(sections);
+        threaded.push(locals);
     }
 
     let mut globals = BTreeMap::new();
@@ -235,13 +372,18 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
     let parts_read = Parts {
         files,
         placed,
+        threaded,
         globals,
     };
 
     // Every slot and every stub a relocation asks for, named before any
-    // address is known.
+    // address is known, and every call to `__tls_get_addr` that a relaxed
+    // general-dynamic sequence leaves unused.
     let mut slots: BTreeMap<(Named, Slot), usize> = BTreeMap::new();
+    let mut slot_count = 0_usize;
     let mut stubs: BTreeMap<Named, usize> = BTreeMap::new();
+    let mut relaxed_calls: BTreeSet<(usize, usize, u64)> = BTreeSet::new();
+    let mut dynamic = false;
     for (part, file) in parts_read.files.iter().enumerate() {
         for section in file.sections() {
             if !parts_read.placed[part].contains_key(&section.index().0)
@@ -251,23 +393,36 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
             {
                 continue;
             }
-            for (_, relocation) in section.relocations() {
+            for (offset, relocation) in section.relocations() {
                 let RelocationFlags::Elf { r_type } = relocation.flags() else {
                     continue;
                 };
                 let named = self::named(&parts_read, part, &relocation)?;
-                match r_type {
+                let slot = match r_type {
                     elf::R_X86_64_GOTPCREL
                     | elf::R_X86_64_GOTPCRELX
-                    | elf::R_X86_64_REX_GOTPCRELX => {
-                        let next = slots.len();
-                        slots.entry((named, Slot::Address)).or_insert(next);
+                    | elf::R_X86_64_REX_GOTPCRELX => Some(Slot::Address),
+                    elf::R_X86_64_GOTTPOFF => Some(Slot::ThreadOffset),
+                    elf::R_X86_64_TLSGD
+                        if self::thread_offset(&parts_read, &named)?
+                            .is_some() =>
+                    {
+                        dynamic = true;
+                        Some(Slot::Within)
                     }
-                    elf::R_X86_64_GOTTPOFF | elf::R_X86_64_TLSGD => {
-                        let next = slots.len();
-                        slots
-                            .entry((named, Slot::ThreadOffset))
-                            .or_insert(next);
+                    elf::R_X86_64_TLSGD => {
+                        relaxed_calls.insert((
+                            part,
+                            section.index().0,
+                            offset
+                                + (size_of::<u32>() + TLS_GD_CALL.len())
+                                    .to_u64(),
+                        ));
+                        Some(Slot::ThreadOffset)
+                    }
+                    elf::R_X86_64_TLSLD => {
+                        dynamic = true;
+                        Some(Slot::Block)
                     }
                     elf::R_X86_64_PLT32 | elf::R_X86_64_PC32 => {
                         if let Named::Global(name) = &named
@@ -275,18 +430,65 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                             && name != TLS_GET_ADDR
                         {
                             let next = stubs.len();
-                            stubs.entry(named).or_insert(next);
+                            stubs.entry(named.clone()).or_insert(next);
                         }
+                        None
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    slots.entry((named, slot)).or_insert_with(|| {
+                        let next = slot_count;
+                        slot_count += slot.slots();
+                        next
+                    });
                 }
             }
         }
     }
+    if dynamic {
+        let next = stubs.len();
+        stubs
+            .entry(Named::Global(String::from(TLS_GET_ADDR)))
+            .or_insert(next);
+    }
+
+    // The image's thread-local block: every thread-local section of every
+    // part laid at its offset, the initialized ones with their bytes.
+    let template = if thread_local == 0 {
+        None
+    } else {
+        let mut template = ::alloc::vec![0_u8; thread_local];
+        for (part, file) in parts_read.files.iter().enumerate() {
+            for section in file.sections() {
+                let Some(placed) =
+                    parts_read.threaded[part].get(&section.index().0)
+                else {
+                    continue;
+                };
+                if section.kind() == ObjectSectionKind::UninitializedTls {
+                    continue;
+                }
+                let data = section.data().map_err(|error| {
+                    error!(InvalidData, "a thread-local section: {error}")
+                })?;
+                let Some(into) =
+                    template.get_mut(placed.offset..placed.offset + data.len())
+                else {
+                    bail!(
+                        InvalidData,
+                        "a thread-local section lands past the block"
+                    )
+                };
+                into.copy_from_slice(data);
+            }
+        }
+        Some(template)
+    };
 
     let stub_base = read_only.next_multiple_of(STUB_BYTES);
     let slot_base = stub_base + stubs.len() * STUB_BYTES;
-    let executable = (slot_base + slots.len() * GOT_BYTES)
+    let executable = (slot_base + slot_count * GOT_BYTES)
         .next_multiple_of(PAGE_BYTES)
         .max(PAGE_BYTES);
     let mut parts_read = parts_read;
@@ -316,7 +518,12 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
     let Some(base) = NonNull::new(raw.cast::<u8>()) else {
         bail!(OutOfMemory, "this process maps no {len} bytes for an image")
     };
-    let mapping = Mapping { base, len };
+    let threads = template.map(|template| {
+        let mut templates = TEMPLATES.write();
+        templates.push(Some(Arc::from(template)));
+        templates.len() - 1
+    });
+    let mapping = Mapping { base, len, threads };
     // SAFETY: the mapping is `len` writable bytes this call owns alone.
     let image =
         unsafe { ::core::slice::from_raw_parts_mut(base.as_ptr(), len) };
@@ -351,7 +558,12 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
         self::address(&parts_read, origin, named)
     };
     for (named, stub) in &stubs {
-        let target = resolve(named)?;
+        let target = match named {
+            Named::Global(name) if name == TLS_GET_ADDR => {
+                self::block_address()
+            }
+            named => resolve(named)?,
+        };
         let at = stub_base + stub * STUB_BYTES;
         let Some(into) = image.get_mut(at..at + STUB_BYTES) else {
             bail!(InvalidData, "a stub lands past the image")
@@ -362,18 +574,45 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
         into[STUB_JUMP.len() + size_of::<u64>()..].fill(STUB_PADDING);
     }
     for ((named, slot), index) in &slots {
-        let target = resolve(named)?;
-        let value = match slot {
-            Slot::Address => target.to_u64(),
-            Slot::ThreadOffset => target
-                .to_u64()
-                .wrapping_sub(self::thread_pointer().to_u64()),
+        let values = match slot {
+            Slot::Address => [resolve(named)?.to_u64(), 0],
+            Slot::ThreadOffset => [
+                resolve(named)?
+                    .to_u64()
+                    .wrapping_sub(self::thread_pointer().to_u64()),
+                0,
+            ],
+            Slot::Block | Slot::Within => {
+                let Some(threads) = threads else {
+                    bail!(
+                        InvalidData,
+                        "a dynamic thread-local sequence names an image \
+                         that defines no thread-local storage"
+                    )
+                };
+                let within = match slot {
+                    Slot::Within => {
+                        match self::thread_offset(&parts_read, named)? {
+                            Some(offset) => offset.to_u64(),
+                            None => bail!(
+                                InvalidData,
+                                "a general-dynamic sequence names a symbol \
+                                 outside the image's thread-local block"
+                            ),
+                        }
+                    }
+                    _ => 0,
+                };
+                [threads.to_u64(), within]
+            }
         };
-        let at = slot_base + index * GOT_BYTES;
-        let Some(into) = image.get_mut(at..at + GOT_BYTES) else {
-            bail!(InvalidData, "a slot lands past the image")
-        };
-        into.copy_from_slice(&value.to_le_bytes());
+        for (word, value) in values.iter().take(slot.slots()).enumerate() {
+            let at = slot_base + (index + word) * GOT_BYTES;
+            let Some(into) = image.get_mut(at..at + GOT_BYTES) else {
+                bail!(InvalidData, "a slot lands past the image")
+            };
+            into.copy_from_slice(&value.to_le_bytes());
+        }
     }
 
     for (part, file) in parts_read.files.iter().enumerate() {
@@ -439,7 +678,11 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                         if matches!(
                             &named,
                             Named::Global(name) if name == TLS_GET_ADDR
-                        ) => {}
+                        ) && relaxed_calls.contains(&(
+                            part,
+                            section.index().0,
+                            offset,
+                        )) => {}
                     elf::R_X86_64_PC32 | elf::R_X86_64_PLT32 => {
                         let value = called(&named)? + addend - here;
                         self::write(
@@ -466,6 +709,17 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                             &self::narrow(value)?.to_le_bytes(),
                         )?;
                     }
+                    elf::R_X86_64_TLSGD
+                        if self::thread_offset(&parts_read, &named)?
+                            .is_some() =>
+                    {
+                        let value = slot(Slot::Within)? + addend - here;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
                     elf::R_X86_64_TLSGD => {
                         self::relaxed(Relaxing {
                             image: &mut *image,
@@ -473,6 +727,35 @@ fn load(parts: &[&[u8]]) -> Result<Loaded> {
                             slot: slot(Slot::ThreadOffset)?,
                             origin,
                         })?;
+                    }
+                    elf::R_X86_64_TLSLD => {
+                        let value = slot(Slot::Block)? + addend - here;
+                        self::write(
+                            image,
+                            place,
+                            &self::narrow(value)?.to_le_bytes(),
+                        )?;
+                    }
+                    elf::R_X86_64_DTPOFF32 | elf::R_X86_64_DTPOFF64 => {
+                        let Some(within) =
+                            self::thread_offset(&parts_read, &named)?
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a block offset names a symbol outside the \
+                                 image's thread-local block"
+                            )
+                        };
+                        let value = within.to_i64() + addend;
+                        if r_type == elf::R_X86_64_DTPOFF64 {
+                            self::write(image, place, &value.to_le_bytes())?;
+                        } else {
+                            self::write(
+                                image,
+                                place,
+                                &self::narrow(value)?.to_le_bytes(),
+                            )?;
+                        }
                     }
                     elf::R_X86_64_32 | elf::R_X86_64_32S => {
                         let value = target(&named)? + addend;
@@ -605,6 +888,40 @@ fn address(parts: &Parts<'_>, origin: usize, named: &Named) -> Result<usize> {
             }
             Ok(found.addr())
         }
+    }
+}
+
+/// Answers where one named symbol stands inside the image's thread-local
+/// block, and nothing for a symbol that stands outside it.
+fn thread_offset(parts: &Parts<'_>, named: &Named) -> Result<Option<usize>> {
+    let within =
+        |part: usize, section: usize, value: u64| -> Result<Option<usize>> {
+            let Some(placed) = parts.threaded[part].get(&section) else {
+                return Ok(None);
+            };
+            let value = usize::try_from(value)
+                .map_err(|_| error!(InvalidData, "a symbol value"))?;
+            Ok(Some(placed.offset + value))
+        };
+    match named {
+        Named::Section(part, section) => within(*part, *section, 0),
+        Named::Local(part, index) => {
+            let symbol = parts.files[*part]
+                .symbol_by_index(::object::SymbolIndex(*index))
+                .map_err(|error| {
+                    error!(InvalidData, "a local symbol: {error}")
+                })?;
+            match symbol.section() {
+                SymbolSection::Section(section) => {
+                    within(*part, section.0, symbol.address())
+                }
+                _ => Ok(None),
+            }
+        }
+        Named::Global(name) => match parts.globals.get(name) {
+            Some(&(part, section, value)) => within(part, section, value),
+            None => Ok(None),
+        },
     }
 }
 

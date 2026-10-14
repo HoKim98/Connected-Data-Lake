@@ -5259,6 +5259,54 @@ impl Emitter for ShaderMachine {
     }
 
     #[inline]
+    fn emit_VectorLoadX128O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorLoadX128O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorStoreX128O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorLoadX256O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorStoreX256O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorLoadX512O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512O64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::VectorStoreX512O64<'_>,
+    ) -> Result<()> {
+        Err(Error::from_kind(ErrorKind::Unsupported))
+    }
+
+    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         _operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,

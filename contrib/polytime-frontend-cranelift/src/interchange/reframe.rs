@@ -43,11 +43,10 @@
 //! those expansions before the settled-row pass runs. The final encoded size
 //! equals the translated source size.
 //!
-//! On `polyasm64` a 128-bit vector access becomes its two eight-byte halves,
-//! four rows in place of one: every PolyASM vector access names a 32-bit
-//! base, and the guest's stack and upper heap sit past four gibibytes. The
-//! four frames cover their operands exactly, and the counters they add past
-//! the source frame are expansions of the same map.
+//! On `polyasm64` a 128-bit vector access takes its O64 row, the vector row
+//! whose base is eight bytes wide: the guest's stack and upper heap sit past
+//! four gibibytes. The row keeps the source frame and its operand order, as
+//! every scalar access with an O64 twin does.
 //!
 //! [`PacketRow`]: ::polytime_machine_polyasm::PacketRow
 
@@ -83,9 +82,6 @@ use ::polyasm::object::{
     },
 };
 
-use crate::consts::interchange::halves::{
-    HALF_BYTES, HIGH_LANE, LANE_REGISTER, LOW_LANE,
-};
 use crate::consts::interchange::pulley::{
     VBAND128, VBITMASK8X16, VBOR128, VEQ8X16, VLOAD128_O32, VLOAD128_Z, VMOV,
     VSHLI8X16, VSHRI8X16_S, VSHRI8X16_U, VSHUFFLE, VSPLATX8, VSTORE128_LE_O32,
@@ -562,36 +558,9 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
             // later instruction still starts where the input ISA's
             // pc-relative targets say it does; only the operand bytes are
             // restated in PolyASM's own order.
+            let translated = pointer_address(translated, pointer_width);
             let advance =
                 u16::try_from(prefix + consumed).map_err(|_| invalid())?;
-            if pointer_width == PointerWidth::Bits64
-                && let Some(split) = halves(translated, &operands)?
-            {
-                // The halves keep the source counters at their head and
-                // grow by what the source frame leaves short, so a landing
-                // past the access moves by exactly that growth.
-                let source_end = u32::try_from(cursor + prefix + consumed)
-                    .map_err(|_| invalid())?;
-                let mut remaining = advance;
-                for record in split {
-                    let source = record.advance.min(remaining);
-                    remaining -= source;
-                    let bytes = record.advance - source;
-                    if bytes != 0 {
-                        expansions.push(counter::Expansion {
-                            record: records.len(),
-                            source_end,
-                            bytes,
-                        });
-                    }
-                    records.push(record);
-                }
-                if remaining != 0 {
-                    return Err(invalid());
-                }
-                cursor += prefix + consumed;
-                continue;
-            }
             let offset = u16::try_from(operands.len())
                 .ok()
                 .and_then(|len| advance.checked_sub(len))
@@ -718,7 +687,9 @@ pub(crate) fn frame(framing: Framing<'_>) -> Result<FramedCode> {
 /// twin on `polyasm64`; `polyasm32` keeps the original O32 row.  The
 /// null-checked `Z` forms carry the same operands over the same 32-bit base,
 /// and a Rust body reaches them through a trapping memory flag on a plain host
-/// pointer, so on `polyasm64` they take the same O64 twin.  Guarded
+/// pointer, so on `polyasm64` they take the same O64 twin.  The 128-bit
+/// vector access the walk names from Pulley's `vload128le` and `vstore128le`
+/// takes its O64 vector row on `polyasm64` as well.  Guarded
 /// WebAssembly offsets remain G32 and are deliberately outside this
 /// translation.
 fn pointer_address(opcode: Opcode, pointer_width: PointerWidth) -> Opcode {
@@ -759,6 +730,12 @@ fn pointer_address(opcode: Opcode, pointer_width: PointerWidth) -> Opcode {
         (PointerWidth::Bits64, Opcode::Fload64LeZ) => Opcode::Fload64LeO64,
         (PointerWidth::Bits64, Opcode::Fstore32LeZ) => Opcode::Fstore32LeO64,
         (PointerWidth::Bits64, Opcode::Fstore64LeZ) => Opcode::Fstore64LeO64,
+        (PointerWidth::Bits64, Opcode::VectorLoadX128) => {
+            Opcode::VectorLoadX128O64
+        }
+        (PointerWidth::Bits64, Opcode::VectorStoreX128) => {
+            Opcode::VectorStoreX128O64
+        }
         (_, opcode) => opcode,
     }
 }
@@ -1094,69 +1071,6 @@ fn vector(payload: u16, operands: &[u8]) -> Option<(Opcode, Vec<u8>, usize)> {
         }
         _ => None,
     }
-}
-
-/// Restates one 128-bit vector access as its two eight-byte halves.
-///
-/// A PolyASM vector access names a 32-bit base, and a `polyasm64` guest
-/// holds its stack and its upper heap past four gibibytes, so each half
-/// crosses memory through the integer row with an O64 base and lands in or
-/// leaves its lane through the lane rows, carried by
-/// [`LANE_REGISTER`]. A load reads the lower half into the low lane and the
-/// upper half into the high lane; a store writes them back in the same order.
-/// Every record's frame is exactly its operands, and the caller spreads the
-/// source frame over them. Any other row answers `None`.
-fn halves(
-    opcode: Opcode,
-    operands: &[u8],
-) -> Result<Option<Vec<InstructionRecord>>> {
-    let (vector, base, displacement) = match (opcode, operands) {
-        (Opcode::VectorLoadX128, [vector, base, displacement @ ..])
-        | (Opcode::VectorStoreX128, [base, displacement @ .., vector]) => (
-            *vector,
-            *base,
-            i32::from_le_bytes(
-                <[u8; 4]>::try_from(displacement).map_err(|_| invalid())?,
-            ),
-        ),
-        _ => return Ok(None),
-    };
-    let mut split = Vec::with_capacity(4);
-    for (lane, offset) in [(LOW_LANE, 0), (HIGH_LANE, HALF_BYTES)] {
-        let at = displacement
-            .checked_add(offset)
-            .ok_or_else(invalid)?
-            .to_le_bytes();
-        if opcode == Opcode::VectorLoadX128 {
-            let mut loaded = vec![LANE_REGISTER, base];
-            loaded.extend_from_slice(&at);
-            split.push(framed(Opcode::XLoad64LeO64, loaded)?);
-            split.push(framed(
-                Opcode::VInsertX64,
-                vec![vector, vector, LANE_REGISTER, lane],
-            )?);
-        } else {
-            split.push(framed(
-                Opcode::XExtractV64x2,
-                vec![LANE_REGISTER, vector, lane],
-            )?);
-            let mut stored = vec![base];
-            stored.extend_from_slice(&at);
-            stored.push(LANE_REGISTER);
-            split.push(framed(Opcode::XStore64LeO64, stored)?);
-        }
-    }
-    Ok(Some(split))
-}
-
-/// Answers the record whose frame is exactly its operands.
-fn framed(opcode: Opcode, operands: Vec<u8>) -> Result<InstructionRecord> {
-    Ok(InstructionRecord {
-        advance: u16::try_from(operands.len()).map_err(|_| invalid())?,
-        opcode,
-        operand_offset: 0,
-        operands,
-    })
 }
 
 fn invalid() -> polyasm_format::Error {

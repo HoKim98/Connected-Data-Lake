@@ -1,2 +1,1197 @@
-\chapter{Store Command Set}
-\label{ch:store-command-set}
+\chapter{Store Command Set}\label{ch:store-command-set}
+A Store command forms a command submitted to a store handle by a process of the node.
+Figure~\ref{fig:scs-commands} lists the Store commands defined for use in every store handle.
+The following sections provide the definition of each command.
+Those sections follow the alphabetical order of the command names.
+Section~\ref{sec:arch-command-support} defines the commands that each file store kind carries.
+
+The rows and the contents of each file follow the File Command Set.
+Section~\ref{ch:filesystem-command-set} defines the File command behind each Store command.
+The lock and the commit point of each File command follow in that section as well.
+
+A process submits the Store commands on files once the process holds an attached root.
+Section~\ref{sec:arch-handle-initialization} defines the steps reaching an attached root.
+
+Section~\ref{sec:ds-common-stats} defines the statistics row common to all Store commands.
+The error kinds common to all Store commands follow in Figure~\ref{fig:scs-common-kinds}.
+In this section, each command defines the command specific parameters and the answer of the command.
+
+The store thread of each Store command serves that command alone.
+For example, a Write command awaiting the lock of a table directory delays zero Read commands.
+
+Figure~\ref{fig:scs-commands} defines all Store commands.
+The Thread column of that figure names the thread running each command.
+
+\begin{spectable}{Command Values for Store Commands}{|L{86bp}|C{50bp}|C{44.78bp}|C{60bp}|L{118.5bp}|C{44bp}|}{\spechd{Command} & \spechd{Thread} & \spechd{Data Transfer} & \spechd{Command Value} & \spechd{File Commands} & \spechd{Reference}}\label{fig:scs-commands}
+
+Delete & Store & 00b & Delete & The Delete command.{} &\ref{sec:scs-delete}\tabularnewline\cline{1-6}
+
+List & Store & 10b & List & The List command.{} &\ref{sec:scs-list}\tabularnewline\cline{1-6}
+
+Metadata & Store & 10b & Stat & The Metadata command.{} &\ref{sec:scs-metadata}\tabularnewline\cline{1-6}
+
+Names & Store & 10b & List & The Names command.{} &\ref{sec:scs-names}\tabularnewline\cline{1-6}
+
+Object Path & Note 8 & 10b & Note 8 & The Metadata command, for the name form.{} &\ref{sec:scs-object-path}\tabularnewline\cline{1-6}
+
+Publish Object & Store & 10b & Note 7 & The Publish Object command.{} &\ref{sec:scs-publish-object}\tabularnewline\cline{1-6}
+
+Publish Rows & Store & 01b & Write If & The Publish Rows command, then the Flush command.{} &\ref{sec:scs-publish-rows}\tabularnewline\cline{1-6}
+
+Read & Store & 10b & Read & The Read command.{} &\ref{sec:scs-read}\tabularnewline\cline{1-6}
+
+Read Object & Store & 10b & Read Object & The Read Object command.{} &\ref{sec:scs-read-object}\tabularnewline\cline{1-6}
+
+Read Range & Store & 10b & Read Range & The Read Range command.{} &\ref{sec:scs-read-range}\tabularnewline\cline{1-6}
+
+Root Attachment & Caller & 00b & Note 6 & Zero File commands.{} &\ref{sec:scs-attach}\tabularnewline\cline{1-6}
+
+Streamed Write & Stream & 01b & Stat, then Write If & The Metadata command, then the Write command.{} &\ref{sec:scs-streamed-write}\tabularnewline\cline{1-6}
+
+Write & Store & 01b & Write or Write If & The Write command.{} &\ref{sec:scs-write}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The store handle reserves each command name outside this figure.
+
+\item Every Store command uses the attached root of the process.
+
+\item The Data Transfer value 00b marks zero contents in either direction.
+
+\item The value 01b marks contents from the process to the file store.
+
+\item The value 10b marks a transfer from the file store to the process.
+
+\item The command records zero statistics rows.
+
+\item The Publish Object command records a Command value outside the naming rule of Section~\ref{ch:data-structures}.
+
+\item The key form runs on the caller thread and records zero statistics rows. The name form runs a Metadata command on a store thread, with the Stat value.
+
+\item The Command Value column names the Command column value of each statistics row of the command.
+
+\item The File Commands column names the File commands of the Store command, in run order.}
+\end{spectable}
+
+In the store subtype, the store threads live in the memory of the process.
+The store handle creates a store thread for each Store command, up to the thread limit of the node.
+For example, a gateway with four caller threads holds up to four store threads at a time.
+Each such store thread carries the pending command of a single caller thread.
+Figure~\ref{fig:scs-thread-pairs} provides a graphical representation of the store thread mechanism.
+That figure shows a 1:1 mapping of Store commands to answers for each caller thread.
+A single attachment serves every caller thread of the process in that figure as well.
+
+\begin{specdrawing}{Store Thread Example, 1:1 Mapping\label{fig:scs-thread-pairs}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 176.61);
+
+\filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+
+\node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (n1) at (233.98, 16.34) {Process};
+
+\fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+
+\fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+
+\fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+
+\fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+
+\node[specpanel, anchor=base west, text=black] (n2) at (21.21, 36.22) {Attachment};
+
+\node[specpanel, anchor=base] (n3) at (176.97, 36.22) {Caller Thread 0};
+
+\node[specpanel, anchor=base] (n4) at (290.73, 36.22) {Caller Thread 1};
+
+\node[specpanel, anchor=base] (n5) at (404.49, 36.22) {Caller Thread \textit{N}-1};
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (36.58, 77.28) rectangle (45.72, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (83.91, 77.28) rectangle (92.52, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (151.15, 77.28) rectangle (159.75, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (196.87, 77.28) rectangle (206.01, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (264.64, 77.28) rectangle (273.24, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (310.36, 77.28) rectangle (318.96, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (377.59, 77.28) rectangle (386.74, 101.91);
+
+\filldraw[fill=white, draw=black, line width=1.07bp] (424.39, 77.28) rectangle (433.53, 101.91);
+
+\draw[line width=1.07bp] (36.58, 91.73) -- (45.72, 91.73);
+
+\draw[line width=1.07bp] (151.15, 91.73) -- (159.75, 91.73);
+
+\draw[line width=1.07bp] (264.64, 91.73) -- (273.24, 91.73);
+
+\draw[line width=1.07bp] (377.59, 91.73) -- (386.74, 91.73);
+
+\draw[line width=1.07bp] (36.58, 94.95) -- (45.72, 94.95);
+
+\draw[line width=1.07bp] (151.15, 94.95) -- (159.75, 94.95);
+
+\draw[line width=1.07bp] (264.64, 94.95) -- (273.24, 94.95);
+
+\draw[line width=1.07bp] (377.59, 94.95) -- (386.74, 94.95);
+
+\draw[line width=1.07bp] (36.58, 98.69) -- (45.72, 98.69);
+
+\draw[line width=1.07bp] (151.15, 98.69) -- (159.75, 98.69);
+
+\draw[line width=1.07bp] (264.64, 98.69) -- (273.24, 98.69);
+
+\draw[line width=1.07bp] (377.59, 98.69) -- (386.74, 98.69);
+
+\draw[line width=1.07bp] (83.91, 81.02) -- (92.52, 81.02);
+
+\draw[line width=1.07bp] (196.87, 81.02) -- (206.01, 81.02);
+
+\draw[line width=1.07bp] (310.36, 81.02) -- (318.96, 81.02);
+
+\draw[line width=1.07bp] (424.39, 81.02) -- (433.53, 81.02);
+
+\draw[line width=1.07bp] (83.91, 84.24) -- (92.52, 84.24);
+
+\draw[line width=1.07bp] (196.87, 84.24) -- (206.01, 84.24);
+
+\draw[line width=1.07bp] (310.36, 84.24) -- (318.96, 84.24);
+
+\draw[line width=1.07bp] (424.39, 84.24) -- (433.53, 84.24);
+
+\draw[line width=1.07bp] (83.91, 87.99) -- (92.52, 87.99);
+
+\draw[line width=1.07bp] (196.87, 87.99) -- (206.01, 87.99);
+
+\draw[line width=1.07bp] (310.36, 87.99) -- (318.96, 87.99);
+
+\draw[line width=1.07bp] (424.39, 87.99) -- (433.53, 87.99);
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n6) at (41.15, 55.41) {Root};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n7) at (41.15, 64.55) {Attach};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n8) at (41.15, 74.21) {Call};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n9) at (88.22, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n10) at (88.22, 64.55) {Handle};
+
+\node[anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n11) at (88.22, 74.21) {Answer};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n12) at (155.45, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n13) at (155.45, 64.55) {Command};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n14) at (155.45, 74.21) {Thread 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n15) at (201.44, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n16) at (201.44, 64.55) {Answer};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n17) at (201.44, 74.21) {Thread 1};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n18) at (268.94, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n19) at (268.94, 64.55) {Command};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n20) at (268.94, 74.21) {Thread 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n21) at (314.66, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n22) at (314.66, 64.55) {Answer};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n23) at (314.66, 74.21) {Thread 2};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n24) at (382.17, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n25) at (382.17, 64.55) {Command};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n26) at (382.17, 74.21) {Thread \textit{N}};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n27) at (428.96, 55.41) {Store};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n28) at (428.96, 64.55) {Answer};
+
+\node[anchor=base, inner sep=0pt, text=white, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont] (n29) at (428.96, 74.21) {Thread \textit{N}};
+
+\filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+
+\node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] (n30) at (233.98, 170.75) {Attached Root};
+
+\draw[specsignal] (41.69, 104.85) -- (41.69, 140.73);
+
+\draw[specsignal] (155.18, 104.85) -- (155.18, 140.73);
+
+\draw[specsignal] (269.21, 104.85) -- (269.21, 140.73);
+
+\draw[specsignal] (383.24, 104.85) -- (383.24, 140.73);
+
+\draw[specsignal] (87.41, 140.73) -- (87.41, 104.85);
+
+\draw[specsignal] (201.44, 140.73) -- (201.44, 104.85);
+
+\draw[specsignal] (315.47, 140.73) -- (315.47, 104.85);
+
+\draw[specsignal] (428.96, 140.73) -- (428.96, 104.85);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+The store handle runs each Store command on a store thread, a thread of the process.
+That store thread drives the command on a runtime of the thread.
+Every kernel call of the command travels over the eDMA of that runtime.
+In turn, the caller thread awaits the end of the store thread and takes the answer of the command.
+Each answer reaches the caller thread that submitted the command.
+Callers within a runtime and callers outside a runtime wait for the answer alike.
+Two caller threads run Store commands side by side, each command on a store thread of the command.
+A command exits the pending set once the store thread of the command ends.
+Section~\ref{sec:arch-pending} defines the pending set.
+
+A stream thread serves a Streamed Write command from the open of the stream up to the finish.
+During the stream, the caller threads of the process submit other commands.
+The Root Attachment command runs on the caller thread, as the key form of the Object Path command does.
+Those two commands run zero File commands and record zero statistics rows.
+The end of the process resets the store handle, as Section~\ref{sec:arch-store-reset} defines.
+
+Figure~\ref{fig:scs-common-kinds} defines the error kinds common to all Store commands on a store thread.
+Section~\ref{sec:ds-command-kinds} defines the value of each kind.
+The kernel error kinds of Section~\ref{sec:ds-kernel-kinds} reach the answer of a Store command as well.
+
+\begin{specvalues}{Store Command Common Error Kind Values}\label{fig:scs-common-kinds}
+
+4 & \textbf{Pipe Closed:} the store thread of the command ended before the answer. The answer of the command stays with that thread.{} \tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Limit:} the process reached the thread limit of the node upon the start of the store thread.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Delete command}\label{sec:scs-delete}
+The Delete command removes a file, or a directory of files, from the table of the attached root.
+The store handle runs the Delete command of the File Command Set on a store thread of the command.
+That File command takes zero condition keys and removes the standing row of the name.
+For a file, the command removes the row of the file under the lock of the parent table directory.
+The object of the file stays in the object area, and a Collect command removes the object.
+A directory moves away from the table with a single rename, and the rows of the directory follow.
+Section~\ref{sec:scs-delete-directories} describes that removal.
+The caller thread awaits the end of the store thread and takes the outcome of the command.
+A guest file store and a work file store on the same root observe the removal at the commit point.
+Each process of the node thus removes the files of a shared root through this command.
+
+The Delete command uses the Name parameter, as Figure~\ref{fig:scs-delete-parameters} defines.
+
+\begin{spectable}{Delete – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-delete-parameters}
+
+0 & \textbf{Name:} the name of a file or of a table directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Directory Removal}\label{sec:scs-delete-directories}
+For a directory, the command first moves the directory away from the table with a single rename.
+The rename gives the directory a staged name under the lock of the parent table directory.
+The command then releases the lock and removes every row and child directory of the moved directory.
+After the rename, a List command of the parent directory answers zero entries of the directory.
+The removal of the rows of a moved directory runs after the commit point of the command.
+Every object named by those rows stays in the object area.
+A Collect command removes each such object once the object passes the Retention Window.
+Staged names stay outside every answer of a List command, as Section~\ref{sec:arch-published-names} defines.
+For a file, the removal of the row marks the commit point of the command.
+A Write command on the name after that point publishes a row under the name.
+The parent table directory holds the lock for the span of the rename alone.
+Mutating commands on other table directories run beside the Delete command.
+
+\subsection{Command Completion}\label{sec:scs-delete-completion}
+Upon completion of the Delete command, the store thread posts an answer to the caller.
+The answer holds the outcome of the command alone.
+If the name holds zero rows and zero directories, then the command completes with an error.
+The Outcome column of the command then holds the Zero Entities error kind.
+
+The statistics row of the command holds the Delete value in the Command column.
+In the Name column, the row holds the name of the Name parameter.
+The Destination column holds text of zero bytes, and the Offset column and the Length column hold zero.
+For a file, the Object Key column holds the object key of the removed row.
+The Object Key column of a directory removal holds text of zero bytes.
+Figure~\ref{fig:scs-delete-kinds} defines the command specific error kinds of the Delete command.
+
+\begin{specvalues}{Delete – Command Specific Error Kind Values}\label{fig:scs-delete-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names of Section~\ref{sec:arch-defined-names}.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of the parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of the Delete command as well.
+
+\section{List command}\label{sec:scs-list}
+The List command answers the files and the child directories of a table directory.
+The store handle runs the List command of the File Command Set on a store thread of the command.
+That command reads the 32 buckets of the directory side by side.
+Section~\ref{sec:arch-attributes} defines the width of the bucket reads.
+Each entry of the answer names a published file or a child directory.
+Staged files stay outside every answer of the List command.
+The answer orders the entries by the bytes of each name.
+A process of the node walks a directory tree of the root through a sequence of List commands.
+The store thread holds the entry list in the memory of the thread up to the answer.
+At the end of the thread, the caller thread takes the entry list with the answer.
+
+The List command uses the Directory parameter, as Figure~\ref{fig:scs-list-parameters} defines.
+
+\begin{spectable}{List – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-list-parameters}
+
+0 & \textbf{Directory:} the name of a table directory. The name of zero bytes names the top directory of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Bucket Reads}\label{sec:scs-list-buckets}
+Each bucket directory holds the rows of the name segments of the bucket.
+The child directories of those segments stand in the same bucket directory.
+The file store creates a bucket directory upon the first name of the bucket.
+Before that name, the read of the bucket adds zero entries to the answer.
+If every bucket of the directory stands outside the node, then the command reads the directory itself.
+For a standing table directory, the command answers zero entries.
+A table directory outside the node completes the command with the Zero Entities error kind.
+The command takes zero locks, and a mutating command on the directory runs beside the read.
+Each bucket read answers the entries of a single moment of that bucket.
+A row arriving by rename during the command reaches the answer or stays outside the answer.
+The command reads each entry name as text of the 8-bit Unicode Transformation Format.
+Entry names outside the format complete the command with the Encoding Error kind.
+
+\subsection{Command Completion}\label{sec:scs-list-completion}
+Upon completion of the List command, the store thread posts an answer to the caller.
+The answer holds an entry list, with each entry as Figure~\ref{fig:scs-list-answer} defines.
+
+\begin{spectable}{List – Answer Entry}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-list-answer}
+
+0 & \textbf{Name:} the name segment of the entry.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Directory:} the value true for a child directory, and the value false for a file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each entry holds the first two fields of the Entry List of Section~\ref{sec:ds-entry-list}.
+The File field of that list follows from the Directory field, and the Symbolic Link field holds false.
+The statistics row of the command holds the List value in the Command column.
+In the Name column, the row holds the name of the directory.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of entries of the answer.
+The Object Key column holds text of zero bytes.
+Figure~\ref{fig:scs-list-kinds} defines the command specific error kinds of the List command.
+
+\begin{specvalues}{List – Command Specific Error Kind Values}\label{fig:scs-list-kinds}
+
+15 & \textbf{Encoding Error:} an entry name of a bucket holds bytes outside the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name of the directory stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Metadata command}\label{sec:scs-metadata}
+The Metadata command answers the row of a file in binary form.
+The store handle runs the Metadata command of the File Command Set on a store thread of the command.
+The answer holds four fields of the row, from the object key up to the last write instant.
+Through this command, a process learns the size of a file, along with the object key.
+The answer matches the row in the answer of a Write command on the same file.
+The Metadata command of a store handle records the Stat value, as Section~\ref{sec:ds-common-stats} defines.
+The Object Path command runs this command for the name of a file.
+The Streamed Write command runs this command upon the open of a stream.
+A process ordering two writes on a shared file takes the condition key from this answer.
+Section~\ref{sec:scs-write-conditional} describes that order.
+
+The Metadata command uses the Name parameter, as Figure~\ref{fig:scs-metadata-parameters} defines.
+
+\begin{spectable}{Metadata – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-metadata-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Row Reads}\label{sec:scs-metadata-rows}
+The Metadata command opens the row file and reads the row with zero locks.
+The open of the row file forms the commit point of the command.
+The answer thus holds the row of a single moment of the file.
+A Write command in flight on the same name leaves the answer intact.
+The command reads the row file with a single read of the Row Read Size of Figure~\ref{fig:arch-properties}.
+A second read takes the rest of a longer row file.
+The command makes zero status calls on the row file and on the object of the row.
+For carried contents, the command copies zero bytes of the contents into the answer.
+The row names the object key of the contents for carried contents and object contents alike.
+A row file holding bytes outside the row format completes the command with the Encoding Error kind.
+For a name with zero rows, the command completes with the Zero Entities error kind.
+Section~\ref{sec:ds-row} defines the row format.
+
+\subsection{Command Completion}\label{sec:scs-metadata-completion}
+Upon completion of the Metadata command, the store thread posts an answer to the caller.
+The answer indicates the row of the file, as Figure~\ref{fig:scs-metadata-answer} defines.
+
+\begin{spectable}{Metadata – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-metadata-answer}
+
+0 & \textbf{Object Key:} the object key of the contents of the file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Size:} the count of bytes of the contents.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{First Write Instant:} the instant of the first write command of the file.{} \tabularnewline\cline{1-2}
+
+3 & \textbf{Last Write Instant:} the instant of the last write command of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:ds-row} defines the form of each field of the answer.
+The answer carries four of the six columns of a row, from the Object Key column on.
+The statistics row of the command holds the Stat value in the Command column.
+In the Name column, the row holds the name of the file.
+The Offset column and the Length column hold zero.
+For the Object Key column, the row holds the object key of the row of the file.
+Figure~\ref{fig:scs-metadata-kinds} defines the command specific error kinds of the Metadata command.
+
+\begin{specvalues}{Metadata – Command Specific Error Kind Values}\label{fig:scs-metadata-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Names command}\label{sec:scs-names}
+The Names command answers the names of the files of a table directory.
+The store handle runs the Names command of the File Command Set on a store thread of the command.
+That command reads the row names of the 32 buckets of the directory side by side.
+Child directories stay outside the answer of the Names command.
+The answer orders the names by the bytes of each name.
+A Names command of a store handle names zero windows, and the answer holds every name of the directory.
+A process needing the names of the files of a directory alone runs this command.
+Each name of the answer holds a single name segment.
+The store thread holds the name list in the memory of the thread up to the answer.
+At the end of the thread, the caller thread takes the name list with the answer.
+
+The Names command uses the Directory parameter, as Figure~\ref{fig:scs-names-parameters} defines.
+
+\begin{spectable}{Names – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-names-parameters}
+
+0 & \textbf{Directory:} the name of a table directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Name Order}\label{sec:scs-names-order}
+The command gathers the row names of each bucket into a single list.
+The list then takes the byte order of the names.
+A name holds the last segment of the name of a file.
+The Parquet suffix of the row file stays outside the name.
+Staged files stay outside the list, as each staged name starts with a dot.
+The command takes zero locks, and each bucket read answers a single moment of that bucket.
+If every bucket of the directory stands outside the node, then the command reads the directory itself.
+For a standing table directory, the command answers zero names.
+A table directory outside the node completes the command with the Zero Entities error kind.
+The Names command of a guest file store also serves windows of the names, as Section~\ref{sec:fcs-names} defines.
+A process of the node reads the full list with a single command of the store handle.
+An entry name outside the 8-bit Unicode Transformation Format meets the Encoding Error kind.
+
+\subsection{Command Completion}\label{sec:scs-names-completion}
+Upon completion of the Names command, the store thread posts an answer to the caller.
+The answer indicates the names of the directory, as Figure~\ref{fig:scs-names-answer} defines.
+
+\begin{spectable}{Names – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-names-answer}
+
+0 & \textbf{Names:} the Name List of the files of the directory, as Section~\ref{sec:ds-name-list} defines.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the command holds the List value in the Command column.
+In the Name column, the row holds the name of the directory.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of names of the directory.
+The Object Key column holds text of zero bytes.
+Figure~\ref{fig:scs-names-kinds} defines the command specific error kinds of the Names command.
+
+\begin{specvalues}{Names – Command Specific Error Kind Values}\label{fig:scs-names-kinds}
+
+15 & \textbf{Encoding Error:} an entry name of a bucket holds bytes outside the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name of the directory stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of the Names command as well.
+
+\section{Object Path command}\label{sec:scs-object-path}
+The Object Path command answers the node path of an object of the object area.
+A loader of the node maps or opens the object through that path, with zero commands of the file store.
+Each Object Path command selects a form through the parameter of the command.
+In the key form, the process names the object key of the object.
+The name form names a file of the table, and the command takes the object key from the row of the file.
+The key form runs on the caller thread and runs zero commands of the file store.
+For the name form, a Metadata command runs on a store thread first.
+The key form of the command then takes the object key of that answer.
+A process hands each answered path to a loader of the node.
+
+The Object Path command uses the Object Key parameter or the Name parameter.
+Figure~\ref{fig:scs-object-path-parameters} defines these parameters.
+
+\begin{spectable}{Object Path – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-object-path-parameters}
+
+0 & \textbf{Object Key:} an object key of 64 hexadecimal digits, for the key form.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Name:} the name of a file of the table, for the name form.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Object Presence}\label{sec:scs-object-path-presence}
+The node path of an object joins the root and the object area with the shard and the object key.
+Section~\ref{sec:fcs-publish-object-paths} defines that path.
+The command looks for a regular file at the node path of the key.
+The command answers the path once the regular file stands at the path of a key of 64 digits.
+For every other key, the command answers zero paths.
+Carried contents reach the object area through a Publish Object command alone.
+Before that command, the name form answers zero paths for a file of carried contents.
+A published object keeps the same bytes for the life of the object.
+A Collect command removes an object outside every row once the object passes the Retention Window.
+After that removal, the command answers zero paths for the key of the object.
+For the name form, the Metadata command reads the row with zero locks.
+Section~\ref{sec:scs-metadata} defines that command.
+
+\subsection{Command Completion}\label{sec:scs-object-path-completion}
+Upon completion of the Object Path command, the store handle posts an answer to the caller.
+The answer indicates the node path of the object, as Figure~\ref{fig:scs-object-path-answer} defines.
+
+\begin{spectable}{Object Path – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-object-path-answer}
+
+0 & \textbf{Object Path:} the node path of the object. For a key outside the object area, this field holds zero paths.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The key form records zero statistics rows.
+For the name form, the Metadata command records a statistics row with the Stat value.
+An error of that Metadata command turns into an answer of zero paths.
+The Object Path command thus completes with zero error kinds.
+A process reading zero paths for a file of carried contents runs a Publish Object command on the file.
+That command publishes the object and answers the path, as Section~\ref{sec:scs-publish-object} defines.
+The answer of the Object Path command reflects the object area upon the look.
+A Collect command after the answer removes an object outside every row.
+Section~\ref{sec:fcs-collect} defines that removal.
+Every object named by a row stays in the object area across each collection.
+
+\section{Publish Object command}\label{sec:scs-publish-object}
+The Publish Object command publishes the contents of a file as an object for a loader of the node.
+The store handle runs the Publish Object command of the File Command Set on a store thread.
+A loader maps or opens the object through the node path of the object.
+For object contents, the object stands in the object area, and the command answers the path.
+For carried contents, the command stages the contents as an object under the object key of the row.
+A barrier then makes the staged object durable, and a single rename publishes the object.
+The row of the file keeps the carried contents, and the object stands beside the row.
+A published object keeps the same bytes for the life of the object.
+A compiler process of the node publishes each compiled program through this command.
+The answer carries the row of the file together with the path of the object.
+
+The Publish Object command uses the Name parameter.
+Figure~\ref{fig:scs-publish-object-parameters} defines the parameter.
+
+\begin{spectable}{Publish Object – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-publish-object-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Object Publication}\label{sec:scs-publish-object-publication}
+The staged object of carried contents stands in the shard directory of the object key.
+The staged name of the object takes the batch token of the command, as Section~\ref{sec:ds-staged} defines.
+The command holds the descriptor of the staged object open until the barrier.
+The barrier makes the bytes of the object durable before the rename.
+The rename then gives the staged object the object key as the published name.
+Replacing a standing copy of the object takes the lock of the shard, as Section~\ref{sec:arch-shards} defines.
+The row of the file stays as the row stands, and the command writes zero rows.
+For object contents, the command stages zero files and answers the path of the object of the row.
+A Collect command keeps each object named by a row.
+The published object thus stays in the object area for the life of the row.
+A loader reads the object through the path with zero commands of the file store.
+Section~\ref{sec:fcs-publish-object-paths} defines the node path of each object.
+
+\subsection{Command Completion}\label{sec:scs-publish-object-completion}
+Upon completion of the Publish Object command, the store thread posts an answer to the caller.
+The answer indicates the row and the object path, as Figure~\ref{fig:scs-publish-object-answer} defines.
+
+\begin{spectable}{Publish Object – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-publish-object-answer}
+
+0 & \textbf{Row:} the row of the file, as Figure~\ref{fig:scs-metadata-answer} defines.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Object Path:} the node path of the object of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the command holds a value outside the naming rule of Section~\ref{ch:data-structures}.
+In the Name column, the row holds the name of the file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the size of the contents.
+The Object Key column holds the object key of the row.
+Figure~\ref{fig:scs-publish-object-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Publish Object – Command Specific Error Kind Values}\label{fig:scs-publish-object-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the lock of the shard stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of this command as well.
+
+\section{Publish Rows command}\label{sec:scs-publish-rows}
+The Publish Rows command publishes a set of rows as a single Parquet file of the table.
+The store handle runs the Publish Rows command of the File Command Set on a store thread.
+The same store thread then runs the Flush command of the File Command Set on the attached root.
+That Flush command publishes the buffered statistics rows of the root as a single statistics file.
+The statistics row of the published file thus reaches the statistics area with the file.
+A runtime of the node records telemetry rows and usage rows through this command.
+Each published file holds a single row group of required columns in the plain encoding.
+Every column chunk of the file holds the compression value zero.
+Every Store command reading a file serves the published file as well.
+
+The Publish Rows command uses the Area parameter and the Columns parameter.
+Figure~\ref{fig:scs-publish-rows-parameters} defines these parameters.
+
+\begin{spectable}{Publish Rows – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-publish-rows-parameters}
+
+0 & \textbf{Area:} the name of the table directory receiving the file.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Columns:} the columns of the rows. Each column holds a column name and the values of the column.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Section~\ref{sec:fcs-publish-rows} defines the value kinds of each column.
+
+\subsection{Row File Names}\label{sec:scs-publish-rows-names}
+The name of the file comes from the instant of the publication, along with a batch token.
+The file stands in a partition directory below the directory of the Area parameter.
+That directory carries the partition key of the instant.
+The partition naming follows Apache Hive.
+The extended form of standard 8601 gives the first ten bytes of the partition key.
+The name of the file holds the clock digits and the microseconds of the instant, then the token.
+The command writes the file through a conditional Write command for a free name.
+A name holding a row completes the command with the Resource Busy error kind.
+Each column of the rows holds a column name and the values of the column.
+Every column holds the same count of rows, and that count exceeds zero.
+Columns of two distinct row counts complete the command with the Parameter Range Error kind.
+A column of zero rows meets the same error kind.
+
+\subsection{Flush of the Statistics Rows}\label{sec:scs-publish-rows-flush}
+The answer of the command holds the outcome of the Publish Rows command alone.
+If the Flush command completes with an error, then the file store keeps the rows of the batch.
+The next publication of the root carries those rows, as Section~\ref{sec:fcs-flush-errors} defines.
+A Publish Rows command completing with an error reaches the same Flush command.
+The Flush command publishes every buffered statistics row of the root.
+Rows of other caller threads of the process reach the same statistics file.
+The statistics file stands under the partition directory of the batch, as Section~\ref{sec:ds-stats-file} defines.
+For a root with zero buffered rows, the Flush command publishes zero files.
+A store handle thus records the row of each published file before the answer of the command.
+Each other command of a store handle reaches the statistics area at the next publication of the root.
+Section~\ref{sec:arch-message-shutdown} lists the events publishing a batch.
+
+\subsection{Command Completion}\label{sec:scs-publish-rows-completion}
+Upon completion of the Publish Rows command, the store thread posts an answer to the caller.
+The answer indicates the name of the published file, as Figure~\ref{fig:scs-publish-rows-answer} defines.
+
+\begin{spectable}{Publish Rows – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-publish-rows-answer}
+
+0 & \textbf{Name:} the name of the published file, below the partition directory of the Area parameter.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the conditional Write command records this command, with the value named Write If.
+In the Name column, the row holds the name of the published file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the count of bytes of the published file.
+The Object Key column holds the object key of the published file.
+Figure~\ref{fig:scs-publish-rows-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Publish Rows – Command Specific Error Kind Values}\label{fig:scs-publish-rows-kinds}
+
+17 & \textbf{Parameter Range Error:} the columns hold two distinct row counts, or zero rows.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the name of the file holds a row, or the lock stays busy.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of this command as well.
+
+\section{Read command}\label{sec:scs-read}
+The Read command reads the full contents of a file.
+The store handle runs the Read command of the File Command Set on a store thread of the command.
+The command opens the row of the file, and the open forms the commit point of the command.
+For carried contents, the command answers the contents from the row alone.
+Object contents come from the object of the row, up to the size named by the row.
+The store thread holds the contents in the memory of the thread up to the end of the thread.
+At that end, the caller thread takes the contents with the answer.
+For a larger file, a process reads the contents span by span through the Read Range command.
+Each object keeps the bytes of the object key, and a Read command answers the bytes of a single key.
+The answer thus holds the contents of a single moment of the file.
+
+The Read command uses the Name parameter, as Figure~\ref{fig:scs-read-parameters} defines.
+
+\begin{spectable}{Read – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-read-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Read Parts}\label{sec:scs-read-parts}
+The command reads an object in parts of up to the Part Size of Figure~\ref{fig:arch-properties}.
+Each part takes a single read, after a single open of the object.
+The file store reserves room for the contents before the reads, up to the Whole Reservation Limit.
+Each part then lands in place within that room.
+The row replaces a status call for the object, and the read makes zero status calls.
+If the object ends before the size of the row, then the command completes with an error.
+The Outcome column of the command then holds error kind 35 of Figure~\ref{fig:scs-read-kinds}.
+A row file holding bytes outside the row format completes the command with the Encoding Error kind.
+For a name with zero rows, the command completes with the Zero Entities error kind.
+A Write command in flight on the same name leaves the answer of the Read command intact.
+The command takes zero locks, and a mutating command on the name runs beside the read.
+Section~\ref{sec:fcs-read} defines the reads of the File command.
+
+\subsection{Command Completion}\label{sec:scs-read-completion}
+Upon completion of the Read command, the store thread posts an answer to the caller.
+The answer indicates the contents of the file, as Figure~\ref{fig:scs-read-answer} defines.
+
+\begin{spectable}{Read – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-read-answer}
+
+0 & \textbf{Contents:} the bytes of the file, from the first byte up to the size of the row.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the command holds the Read value in the Command column.
+In the Name column, the row holds the name of the file.
+The Offset column holds zero, and the Length column holds the count of bytes of the answer.
+For the Object Key column, the row holds the object key of the row of the file.
+Figure~\ref{fig:scs-read-kinds} defines the command specific error kinds of the Read command.
+
+\begin{specvalues}{Read – Command Specific Error Kind Values}\label{fig:scs-read-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the object ends before the size of the row.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of the Read command as well.
+
+\section{Read Object command}\label{sec:scs-read-object}
+The Read Object command reads a span of an object of the object area by the object key.
+A process holding an object key of an answer reads the same bytes through this command.
+The store handle runs the Read Object command of the File Command Set on a store thread.
+That command appends the span to a buffer of the store thread.
+At the end of the thread, the answer hands that buffer to the caller thread.
+At the end of the object, the count of bytes falls below the Length parameter.
+Carried contents stay in the rows, and a Read command by name serves such contents.
+Each object keeps the bytes of the object key for the life of the object.
+Two Read Object commands on the same key thus answer bytes of the same contents.
+A process reading a large object takes a sequence of spans through a sequence of commands.
+
+The Read Object command uses three parameters, as Figure~\ref{fig:scs-read-object-parameters} defines.
+
+\begin{spectable}{Read Object – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-read-object-parameters}
+
+0 & \textbf{Object Key:} the object key of an object of the object area.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Offset:} the first byte of the span.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Length:} the count of bytes of the span.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Object Key Digits}\label{sec:scs-read-object-key}
+An object key holds 64 hexadecimal digits.
+If the Object Key parameter holds another form, then the command completes with an error.
+The Outcome column of the command then holds the Parameter Range Error kind.
+For a key outside the object area, the command completes with the Zero Entities error kind.
+The command takes zero locks and reads the object in parts of up to the Part Size.
+The span starts at the Offset parameter of the object.
+A span reaching beyond the end of the object ends at the end of the object.
+An offset beyond the end of the object answers zero bytes.
+The command reads zero rows, and the statistics row names zero files.
+A Collect command removes an object outside every row once the object passes the Retention Window.
+A key of a removed object completes the command with the Zero Entities error kind.
+Section~\ref{sec:fcs-read-object} defines the reads of the File command.
+
+\subsection{Command Completion}\label{sec:scs-read-object-completion}
+Upon completion of the Read Object command, the store thread posts an answer to the caller.
+The answer indicates the bytes of the span, as Figure~\ref{fig:scs-read-object-answer} defines.
+
+\begin{spectable}{Read Object – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-read-object-answer}
+
+0 & \textbf{Contents:} the bytes of the span. At the end of the object, this field holds the bytes up to that end.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the command holds the Read Object value in the Command column.
+In the Name column and the Destination column, the row holds text of zero bytes.
+The Offset column holds the Offset parameter, and the Length column holds the count of read bytes.
+For the Object Key column, the row holds the object key of the Object Key parameter.
+The count of read bytes equals the count of bytes of the answer.
+Figure~\ref{fig:scs-read-object-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Read Object – Command Specific Error Kind Values}\label{fig:scs-read-object-kinds}
+
+17 & \textbf{Parameter Range Error:} the Object Key parameter holds a form outside the form of 64 hexadecimal digits.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of this command as well.
+
+\section{Read Range command}\label{sec:scs-read-range}
+The Read Range command reads a span of the contents of a file.
+The span starts at the Offset parameter and holds up to the Length parameter in bytes.
+A span reaching beyond the end of the contents ends at the end of the contents.
+The store handle runs the Read Range command of the File Command Set on a store thread.
+For carried contents, the command answers the span from the row alone.
+For object contents, the command reads the span from the object in parts of up to the Part Size.
+A process reading a large file reads the file span by span through a sequence of these commands.
+A process reading a column chunk of a stored Parquet file names the span of a column extent.
+Section~\ref{sec:ds-extents} defines the column extent.
+The store thread holds the span in the memory of the thread up to the answer.
+
+The Read Range command uses three parameters, as Figure~\ref{fig:scs-read-range-parameters} defines.
+
+\begin{spectable}{Read Range – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-read-range-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Offset:} the first byte of the span within the contents.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Length:} the largest count of bytes of the span.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Span Bounds}\label{sec:scs-read-range-bounds}
+The command bounds the span by the size named by the row of the file.
+An offset beyond the size of the row answers zero bytes.
+The row replaces a status call for the object, and the command makes zero status calls.
+The open of the row file forms the commit point of the command.
+The answer thus holds a span of the contents of a single moment of the file.
+Each Read Range command opens the row of the file for that command alone.
+A Write command on the name hands the next Read Range command the contents of that Write command.
+A process holding the object key of an answer reads each span of the same contents by key.
+The Read Object command of Section~\ref{sec:scs-read-object} serves such reads.
+If the object ends before the last byte of the span, then the command completes with an error.
+The Outcome column of the command then holds error kind 35 of Figure~\ref{fig:scs-read-range-kinds}.
+For a name with zero rows, the command completes with the Zero Entities error kind.
+
+\subsection{Command Completion}\label{sec:scs-read-range-completion}
+Upon completion of the Read Range command, the store thread posts an answer to the caller.
+The answer indicates the bytes of the span, as Figure~\ref{fig:scs-read-range-answer} defines.
+
+\begin{spectable}{Read Range – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-read-range-answer}
+
+0 & \textbf{Contents:} the bytes of the span. An offset beyond the size of the row answers zero bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The statistics row of the command holds the Read Range value in the Command column.
+In the Name column, the row holds the name of the file.
+The Offset column of the row holds the Offset parameter.
+For the Length column, the row holds the count of bytes of the answer.
+The Object Key column holds the object key of the row of the file.
+Figure~\ref{fig:scs-read-range-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Read Range – Command Specific Error Kind Values}\label{fig:scs-read-range-kinds}
+
+15 & \textbf{Encoding Error:} the row file holds bytes outside the row format.{} \tabularnewline\cline{1-2}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+35 & \textbf{Early End of File:} the object ends before the last byte of the span.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of this command as well.
+
+\section{Root Attachment command}\label{sec:scs-attach}
+The Root Attachment command attaches a root to a process and answers the store handle of the root.
+The attachment stays across every command of the process, up to the end of the process.
+Every Store command of the process then runs on the attached root.
+The command takes three forms, as Figure~\ref{fig:scs-attach-forms} defines.
+The Root Attach form attaches the root of the Root parameter.
+In the Attached Root form, the command answers the store handle of the attached root alone.
+The Default Root form attaches the Default Root for a process with zero attachments.
+Each form runs on the caller thread and opens zero files of the root.
+A gateway attaches the root named on the command line of the gateway through the Root Attach form.
+A compiler or an offload runtime of the node reaches a root through the Default Root form.
+
+The Root Attachment command uses the Select parameter and the Root parameter.
+Figure~\ref{fig:scs-attach-parameters} defines these parameters.
+
+\begin{spectable}{Root Attachment – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-attach-parameters}
+
+0 & \textbf{Select:} the form of the attachment, as Figure~\ref{fig:scs-attach-forms} defines.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Root:} the node path of the root directory of the process, for the Root Attach form.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\begin{specvalues}{Root Attachment – Attachment Forms}[Definition][70bp]\label{fig:scs-attach-forms}
+
+Root Attach & The command attaches the root of the Root parameter.{} \tabularnewline\cline{1-2}
+
+Attached Root & The command answers the store handle of the attached root.{} \tabularnewline\cline{1-2}
+
+Default Root & The command attaches the Default Root for a process with zero attachments.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Attachment Requirements}\label{sec:scs-attach-requirements}
+A process holds a single attachment at a time.
+The first Root Attach form of the process creates the attachment.
+That attachment stays for the life of the process.
+A second Root Attach form keeps the first root and answers the store handle of that root.
+Two caller threads attaching side by side form a single attachment of the process.
+Both commands answer the store handle of the root of the command creating the attachment.
+Section~\ref{sec:arch-message} describes the static file store model of the attachment.
+The Root Attach form opens zero files and creates zero directories.
+Each directory of the root arises on demand, upon the first command needing the directory.
+The Attached Root form leaves the attachment of the process as the attachment stands.
+For a process with zero attachments, that form answers zero store handles.
+The end of the process ends the attachment, as Section~\ref{sec:arch-store-reset} defines.
+
+\subsection{Default Root Attachment}\label{sec:scs-default-attachment}
+The Default Root form takes these steps to answer a store handle.
+
+\begin{steps}
+\item If the process holds an attachment, then the command answers the store handle of the attached root.
+\item For a process with zero attachments, the command reads the Default Root setting of the process.
+\item Next, the directory of the Default Root arises on the node, along with each parent directory.
+\item A Root Attach form with the Default Root then creates the attachment of the process.
+\end{steps}
+
+After these steps, the answer holds the store handle of the attached root.
+The Default Root stands in the cache directory of the user, as Figure~\ref{fig:ds-settings} defines.
+That directory takes the name of the file store, as the title of this specification spells that name.
+For a process with zero Cache Home settings and zero Home settings, the command answers zero handles.
+If the creation of the directory completes with an error, then the command answers zero handles.
+A Default Root holding bytes outside the 8-bit Unicode Transformation Format yields zero handles as well.
+An attachment created by another caller thread keeps the first root.
+Section~\ref{sec:scs-attach-requirements} defines that rule.
+The first Default Root of a process stays for the life of the process.
+
+\subsection{Command Completion}\label{sec:scs-attach-completion}
+Upon completion of the Root Attachment command, the store handle posts an answer to the caller.
+The answer indicates the store handle of the attached root, as Figure~\ref{fig:scs-attach-answer} defines.
+
+\begin{spectable}{Root Attachment – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-attach-answer}
+
+0 & \textbf{Store Handle:} the store handle of the attached root. Every Store command of the process runs on that handle. For a process with zero attachments, the Attached Root form answers zero store handles. The Default Root form answers zero store handles in the cases of Section~\ref{sec:scs-default-attachment}.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Root Attachment command records zero statistics rows.
+Each form completes with zero error kinds.
+Every error of the Default Root form turns into an answer of zero store handles.
+The store handle of an answer serves every caller thread of the process.
+A caller within a runtime and a caller outside a runtime reach that handle alike.
+The handle keeps the root of the attachment as text for the life of the process.
+Each Store command on the handle then runs on the thread that Figure~\ref{fig:scs-commands} names.
+A second answer in the same process names the same store handle.
+Two processes of a node attach roots of their own, and each process holds a store handle of that root.
+
+\section{Streamed Write command}\label{sec:scs-streamed-write}
+The Streamed Write command writes a file part by part, as the process produces the contents.
+The command opens a stream thread for the file of the Name parameter.
+The process then writes the bytes of the file to the stream, in writes of any size.
+The memory of the process holds a single part of the file at a time.
+At the finish of the stream, the stream thread publishes the file and answers the object key.
+A process writing a large result file takes this command.
+The Write command of Section~\ref{sec:scs-write} serves contents held in the memory of the process.
+Each stream runs as a conditional Write command, as Section~\ref{sec:scs-streamed-write-processing} defines.
+A stream of a single part up to the Carried Contents Limit lands in the row as carried contents.
+Larger streams land in an object of the object area under the object key.
+
+The Streamed Write command uses the Name parameter and the Parts parameter.
+Figure~\ref{fig:scs-streamed-write-parameters} defines these parameters.
+
+\begin{spectable}{Streamed Write – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-streamed-write-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Parts:} the bytes of the file, written by the process in order. The finish of the stream marks the last byte.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Part Handover}\label{sec:scs-streamed-write-parts}
+The store handle holds the written bytes up to the Streamed Write Part of Figure~\ref{fig:arch-properties}.
+Once the held bytes reach that size, the handle hands the held bytes to the stream thread as a part.
+Up to four handed parts wait for the stream thread at a time.
+The next handover waits until the stream thread takes a part.
+The finish hands the remaining held bytes to the stream thread and ends the stream.
+Figure~\ref{fig:scs-streamed-write-flow} gives a ladder diagram describing a stream.
+
+\begin{specdrawing}{Streamed Write Flow\label{fig:scs-streamed-write-flow}}
+\begin{tikzpicture}[spec]
+
+\useasboundingbox (0, 0) rectangle (468, 278.81);
+
+\draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+
+\draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+
+\filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (315.79, 126.49) rectangle (129.13, 103.66);
+
+\node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] (n31) at (222.47, 118.10) {APPENDING TO A STAGED OBJECT};
+
+\node[speclabel, anchor=base] (n32) at (222.47, 16.98) {Stream Open};
+\draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+
+\node[speclabel, anchor=base] (n33) at (222.47, 35.85) {Part 1};
+\draw[specmsg] (129.13, 39.92) -- (315.80, 45.63);
+
+\node[speclabel, anchor=base] (n34) at (222.47, 64.72) {Part 2};
+\draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+
+\node[speclabel, anchor=base] (n35) at (222.47, 85.10) {Part 3};
+\draw[specmsg] (129.13, 89.18) -- (315.80, 94.25);
+
+\node[speclabel, anchor=base] (n36) at (222.47, 145.86) {Part 4};
+\draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+
+\node[speclabel, anchor=base] (n37) at (222.47, 165.44) {Part 5};
+\draw[specmsg] (129.13, 169.52) -- (315.80, 174.60);
+
+\node[speclabel, anchor=base] (n38) at (222.47, 213.66) {Finish with the Last Part};
+\draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+
+\node[speclabel, anchor=base] (n39) at (222.47, 233.96) {Object Key};
+\draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+
+\fill (223.70, 186.80) circle (1.2bp) ++(0, 5.70) circle (1.2bp) ++(0, 5.80) circle (1.2bp);
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont] (n40) at (36.00, 90.96) {Parts of the};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont] (n41) at (36.00, 102.97) {Streamed Write Part};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont] (n42) at (323.04, 27.00) {Standing row read};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont] (n43) at (323.04, 39.00) {for the condition key};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] (n44) at (72.00, 270.61) {PROCESS};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] (n45) at (323.04, 270.61) {STREAM THREAD};
+
+\node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] (n46) at (356.04, 176.64) {Each Further Part};
+
+\draw[draw=specbrace, line width=0.75bp, rounded corners=10bp] (319.49, 146.40) -- (348.01, 146.40) -- (348.01, 200.00) -- (319.49, 200.00);
+
+\end{tikzpicture}
+\end{specdrawing}
+
+In the figure, the process opens the stream and hands five parts to the stream thread.
+The finish carries the last part, and the stream thread answers the object key of the contents.
+A part holds at least the Streamed Write Part, and the last part holds the remaining bytes.
+The stream thread appends each part to the staged object as the part arrives.
+
+\subsection{Stream Processing}\label{sec:scs-streamed-write-processing}
+Upon the open, the stream thread runs the Metadata command of Section~\ref{sec:scs-metadata} on the name.
+The object key of the standing row becomes the condition key of the streamed Write command.
+For a name with zero rows, the free name condition serves as the condition key.
+Any error of that Metadata command yields the free name condition as well.
+Next, the stream thread runs a streamed Write command of the File Command Set with that condition key.
+Section~\ref{sec:fcs-write-streamed} defines that command.
+That command appends each part to a staged object and computes the object key alongside.
+The staged object of a stream stands in the top directory of the object area.
+If another command changes the row during the stream, then the stream completes with an error.
+The Outcome column of the streamed Write command then holds the Resource Busy error kind.
+Upon that error, the file store removes the staged object of the stream.
+The row of the name then holds the contents of the other command.
+
+\subsection{Command Completion}\label{sec:scs-streamed-write-completion}
+Upon completion of the Streamed Write command, the stream thread posts an answer to the process.
+The answer indicates the object key of the contents, as Figure~\ref{fig:scs-streamed-write-answer} defines.
+
+\begin{spectable}{Streamed Write – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-streamed-write-answer}
+
+0 & \textbf{Object Key:} the object key of the contents of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A stream records two statistics rows.
+The Metadata command of the open records a row with the Stat value.
+In turn, the streamed Write command records a row with the value named Write If.
+That row holds the size of the contents, along with the object key of the contents.
+If the stream thread ends before the finish, then each next handover completes with an error.
+Such a handover answers the Pipe Closed error kind.
+A finish holding bytes for an ended stream thread completes with the same kind.
+For every other finish, the answer holds the outcome of the stream thread.
+At the thread limit of the node, the open of the stream meets the Memory Limit error kind.
+Figure~\ref{fig:scs-streamed-write-kinds} defines the command specific error kinds of this command.
+
+\begin{specvalues}{Streamed Write – Command Specific Error Kind Values}\label{fig:scs-streamed-write-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} another command changes the row of the name during the stream. The lock of the parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Write command}\label{sec:scs-write}
+The Write command writes the contents of a file and answers the object key of the contents.
+The store handle runs the Write command of the File Command Set on a store thread of the command.
+The process hands all contents to the store thread with the command.
+The command computes the object key of the contents, as Section~\ref{sec:ds-key} defines.
+Contents of up to the Carried Contents Limit land in the row as carried contents.
+Larger contents land in an object of the object area under the object key.
+Each Write command forms a group commit of a single file, as Section~\ref{sec:arch-group} defines.
+The row keeps the First Write Instant of the standing row.
+The Last Write Instant of the row takes the start of the command.
+For a file beyond the memory of the process, the Streamed Write command serves the file.
+
+The Write command uses three parameters, as Figure~\ref{fig:scs-write-parameters} defines.
+
+\begin{spectable}{Write – Command Parameters}{|C{55bp}|D{391.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:scs-write-parameters}
+
+0 & \textbf{Name:} the name of a file of the table.{} \tabularnewline\cline{1-2}
+
+1 & \textbf{Contents:} the bytes of the file.{} \tabularnewline\cline{1-2}
+
+2 & \textbf{Condition Key:} an object key, or the free name condition, for a conditional Write command. A Write command with zero condition keys replaces the standing row of the name.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Conditional Write}\label{sec:scs-write-conditional}
+A conditional Write command names a condition key in the Condition Key parameter.
+With an object key, the command runs once the standing row names the key.
+For the free name condition, the command runs once the name holds zero rows.
+The command reads the standing row under the lock of the parent table directory.
+If the standing row differs from the condition key, then the command completes with an error.
+The Outcome column of the command then holds the Resource Busy error kind.
+Upon that error, the file store removes every staged file of the command.
+Section~\ref{sec:fs-to-conditions} describes how two callers order Write commands on a shared file.
+A process names the object key of a Metadata answer as the condition key.
+The Write command then replaces the row that the process read, and that row alone.
+A process creating a file once names the free name condition.
+The first of two such commands publishes the file, and the second meets the Resource Busy kind.
+
+\subsection{Command Completion}\label{sec:scs-write-completion}
+Upon completion of the Write command, the store thread posts an answer to the caller.
+The answer indicates the object key of the contents, as Figure~\ref{fig:scs-write-answer} defines.
+
+\begin{spectable}{Write – Answer}{|C{55bp}|D{391.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:scs-write-answer}
+
+0 & \textbf{Object Key:} the object key of the contents of the file.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For carried contents and object contents alike, the answer names the object key of the written bytes.
+The statistics row of the command holds the Write value for zero condition keys.
+Each conditional Write command records the value named Write If.
+In the Name column, the row holds the name of the file.
+The Destination column holds text of zero bytes, and the Offset column holds zero.
+For the Length column, the row holds the size of the contents.
+The Object Key column holds the object key of the contents.
+Figure~\ref{fig:scs-write-kinds} defines the command specific error kinds of the Write command.
+
+\begin{specvalues}{Write – Command Specific Error Kind Values}\label{fig:scs-write-kinds}
+
+17 & \textbf{Parameter Range Error:} the name stands outside the defined names.{} \tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} the standing row differs from the condition key. The lock of the parent table directory stays busy across the Lock Request Limit.{} \tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The error kinds of Figure~\ref{fig:scs-common-kinds} reach the answer of the Write command as well.

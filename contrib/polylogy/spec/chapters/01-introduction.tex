@@ -1,2 +1,621 @@
-\chapter{Introduction}
-\label{ch:introduction}
+\chapter{Introduction}\label{ch:introduction}
+This section describes the Polylogy interface and the scope of this specification.
+It also defines the conventions of this specification and each term of this specification.
+Section~\ref{sec:intro-overview} describes the interface and the family of specifications.
+The scope of this specification follows in Section~\ref{sec:intro-scope}.
+Section~\ref{sec:intro-outside-scope} names the subjects that the other specifications of the family define.
+The keywords, the numeric descriptions, and the units of data follow in Section~\ref{sec:intro-conventions}.
+Section~\ref{sec:intro-definitions} defines each term of this specification in alphabetical order.
+The terms of the device class specifications follow in Section~\ref{sec:intro-class-definitions}.
+Section~\ref{sec:intro-pcie-definitions} lists the terms of the PCIe Base Specification.
+The documents that this specification names follow in Section~\ref{sec:intro-references}.
+
+Polylogy holds the topology of every node as a single graph.
+Polylogy supplies the availability of each device from that graph.
+Every control of node hardware runs through Polylogy alone.
+A caller asks the graph for devices by condition and holds the grant that Polylogy answers.
+Polylogy serves the interface of a container cluster as a shim.
+
+\section{Overview}\label{sec:intro-overview}
+The Polylogy interface lets a caller discover, hold, and control the devices of a group of nodes.
+This interface reaches every accelerator and every storage device through a single graph.
+The nodes attach through PCIe, through Ethernet, and through the interface of a container cluster.
+A device class specification maps the operations of this document to a specific device kind.
+A topology source specification binds the graph structures of this document to a specific source.
+
+\subsection{Polylogy Specification Family}\label{sec:intro-family}
+Figure~\ref{fig:intro-family} shows the relationship of the Polylogy specifications to each other.
+These specifications form the Polylogy family of specifications.
+
+\def\plintrofamily{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 199.24);
+  \draw[specframe] (1.61, 0.36) rectangle (478.77, 198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79, 19.52) rectangle (371.81, 65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79, 79.54) rectangle (371.81, 125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79, 139.56) rectangle (371.81, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42, 19.52) rectangle (95.85, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06, 19.52) rectangle (469.49, 185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30, 39.96) {Device Class Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 54.48) {(e.g., NPU, GPU, NVMe SSD)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 97.13) {Polylogy Base};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30, 160.46) {Topology Source Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 174.97) {(e.g., PCIe\textsuperscript{\textregistered}, SNMP, Container Cluster)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (51.25, 101.10) {Polytime Base};
+      \node at (68.16, 101.10) {Specification};
+      \node at (425.45, 102.80) {wasm-direct Base};
+      \node at (442.37, 102.80) {Specification};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Polylogy Family of Specifications\label{fig:intro-family}}
+\plintrofamily%
+\end{specdrawing}
+
+The family structure in Figure~\ref{fig:intro-family} shows how the Polylogy specifications apply to each other.
+Each specification of the family stands beside the others as a peer.
+
+The Polylogy Base Specification, this specification, defines a protocol for the control of devices.
+That protocol runs over local topology sources and remote topology sources.
+
+The Polytime Base Specification defines a placement interface for the devices of Polylogy.
+The Polylogy Placement chooses the Machine for each record from the availability of Polylogy.
+
+Device class specifications define the data structures, the attributes, and the status values.
+These definitions extend the Polylogy Base Specification.
+
+Topology source specifications bind the Polylogy protocol to a specific topology source.
+That binding covers the properties of each vertex that the source reports.
+
+The runtime specification of the family defines constructs and guidelines for Polylogy works.
+
+\subsection{Polylogy Interface Attributes}\label{sec:intro-attributes}
+The Polylogy interface carries the following key attributes.
+A single topology graph holds the network, the PCIe tree, and the memory domains of every node.
+A caller asks the graph for devices by condition and receives the devices that meet the condition.
+Dropping a grant returns the devices of the grant, as a Rust value returns the resources it owns.
+Polylogy supplies the availability of each device, together with the inventory of each node.
+
+Every control of node hardware runs through Polylogy alone.
+Polylogy serves the interface of a container cluster as a shim.
+Polylogy supplies each node of a cluster to the graph, with the network path to that node.
+A dotted line marks each link that Polylogy deduces from the interface of a cluster.
+A link that Polylogy deduces from a route trace takes a dotted line as well.
+The graph draws each node outside the control of Polylogy with a dotted outline.
+
+Polylogy runs as a PolyASM guest, and the same source builds as a library for the processor.
+That library computes the offload efficiency of each device and places work on the devices.
+
+\section{Scope}\label{sec:intro-scope}
+This specification defines the graph structures and operations that control the devices of a node.
+These structures and operations make up the interface of Polylogy.
+Each instance of a Polylogy service provides these operations over a specific topology source.
+This specification also defines the common aspects of the device classes of a Polylogy service.
+
+Polylogy defines three kinds of nodes, as Section~\ref{ch:architecture} describes:
+\begin{enumerate}
+\item Local nodes.
+
+\item Peer nodes.
+
+\item Cluster nodes.
+\end{enumerate}
+
+This document writes the generic term node where the context names the node kind.
+
+\section{Outside Scope}\label{sec:intro-outside-scope}
+The graph structures and operation sets define the control interface to the devices of a node.
+That interface stands separate from every usage model of a device.
+Thus, the holder of each device chooses the usage model of that device.
+A device serves as a model server, a storage device, a virtual machine, or a packet path.
+The specifications of the family define specific usage models.
+
+This specification defines requirements and behaviors that hold for every implementation.
+Each implementation gives these requirements and behaviors the form of that implementation.
+For example, a Polylogy service under this specification runs as a PolyASM guest on a server.
+Another Polylogy service runs as a library within a runtime or within a virtual machine.
+
+This interface stands over the internal management of each device, such as engine scheduling.
+The firmware and the driver of a device abstract the command streams and the memory of the device.
+
+The driver of each device class keeps the scheduling algorithms and techniques of the device.
+
+Each published specification that this document names governs the use of that specification.
+For example, the PCIe Base Specification governs the PCIe tree of each node.
+The same rule covers the published specifications that each topology source specification names.
+
+\section{Conventions}\label{sec:intro-conventions}
+This section defines the conventions that every section of this specification follows.
+A capitalized term keeps the capitals of that term in every sentence.
+The terms Polylogy Placement and Machine show that form.
+A generic noun, such as node or device, keeps lowercase letters.
+Every table and every drawing of this specification forms a figure.
+Each figure carries a caption at the top, with a number counted through the whole book.
+The text names a figure by the figure number after the word Figure.
+The text names a section by the section number after the word Section.
+A figure prints the name of a field in bold with a colon after the name.
+The description of the field follows the colon.
+Each bit range runs from the high bit to the low bit, as in 31:16.
+
+Section~\ref{sec:intro-keywords} defines the keywords of this specification.
+The numeric descriptions follow in Section~\ref{sec:intro-numerical}.
+Section~\ref{sec:intro-byte-word} defines the units of data up to the double word.
+
+\subsection{Keywords}\label{sec:intro-keywords}
+This specification uses four keywords to differentiate the levels of requirements.
+Each keyword applies to the statement that carries the keyword or to the figure that names it.
+A statement with zero keywords carries the level of the required keyword.
+A field of a figure carries the level of the keyword that the figure names for that field.
+A reserved field carries the level of the reserved keyword.
+A figure with too little space for a keyword writes the abbreviation of that keyword.
+
+\subsubsection{Optional}
+A keyword that describes features that each implementation provides by choice.
+An implementation with an optional feature builds that feature as this specification defines it.
+
+\subsubsection{R for Reserved}
+A figure writes the letter R as an abbreviation for the word reserved.
+A figure uses that abbreviation where the full word exceeds the space of a cell.
+
+\subsubsection{Required}
+A keyword indicating items that every implementation provides as this specification defines them.
+Every statement of this specification with zero keywords carries the level of this keyword.
+Designers provide every required item for each implementation to work with the others.
+
+\subsubsection{Reserved}
+A keyword for the bits, the bytes, the fields, and the opcode values held for extension.
+Extensions to this specification or to other specifications define the use of reserved values.
+Each implementation writes zero to each reserved bit, each reserved byte, and each reserved field.
+The recipient of an operation reads the defined fields of that operation alone.
+A recipient reports a reserved coded value in a defined field as an error.
+Writing a reserved coded value into a device attribute produces results specific to that device.
+
+Each graph structure of this specification assigns each defined value of each field.
+Every other value of that field forms a reserved coded value.
+The vertex kinds, the edge kinds, and the forms take the defined values of this specification.
+A Polylogy service completes an operation that carries a reserved coded value with an error.
+Every topology source shares the defined values of this specification.
+The registers of a PCIe function follow the PCIe Base Specification.
+
+\subsection{Numeric Descriptions}\label{sec:intro-numerical}
+A zero-based value uses a numbering scheme where the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
+This numbering scheme represents every count from 1 item upward.
+Each value in this specification counts from 1, and the number 1 represents 1 item.
+A field that holds a zero-based value names that scheme in the description of the field.
+
+Size values take binary units or decimal units.
+Figure~\ref{fig:intro-units} shows the symbols that represent these values.
+
+\def\plintrounits{%
+\begin{tikzpicture}[spec, nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 126.89);
+  \fill[specshade] (85.94, -0.06) rectangle (229.25, 10.26);
+  \fill[specshade] (229.97, -0.06) rectangle (382.18, 10.26);
+  \fill[specshade] (85.94, 10.98) rectangle (229.25, 31.74);
+  \fill[specshade] (229.97, 10.98) rectangle (382.18, 31.74);
+  \fill[black] (85.22, -0.78) rectangle (382.90, -0.06);
+  \fill[black] (85.22, 10.26) rectangle (382.90, 10.98);
+  \fill[black] (85.22, 31.74) rectangle (382.90, 32.46);
+  \fill[black] (85.22, 134.49) rectangle (382.90, 135.21);
+  \fill[black] (85.22, -0.78) rectangle (85.94, 135.21);
+  \fill[black] (229.25, -0.78) rectangle (229.97, 135.21);
+  \fill[black] (382.18, -0.78) rectangle (382.90, 135.21);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (157.65, 8.34) {Decimal};
+    \node at (306.06, 8.34) {Binary};
+    \node at (121.68, 24.66) {Symbol};
+    \node at (193.74, 19.38) {Power};
+    \node at (193.73, 29.82) {(base-10)};
+    \node at (272.33, 24.66) {Symbol};
+    \node at (348.68, 19.38) {Power};
+    \node at (348.73, 29.82) {(base-2)};
+  \end{scope}
+  \foreach \y/\d/\e/\b/\p in {42.06/{kilo / k}/3/{kibi / Ki}/10, 54.66/{mega / M}/6/{mebi / Mi}/20,
+      67.41/{giga / G}/9/{gibi / Gi}/30, 80.01/{tera / T}/12/{tebi / Ti}/40,
+      92.61/{peta / P}/15/{pebi / Pi}/50, 105.33/{exa / E}/18/{exbi / Ei}/60,
+      117.93/{zetta / Z}/21/{zebi / Zi}/70, 130.65/{yotta / Y}/24/{yobi / Yi}/80}{%
+    \node at (121.65, \y) {\d};
+    \node at (193.60, \y+0.72) {10\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\e}};
+    \node at (272.25, \y) {\b};
+    \node at (348.57, \y+0.72) {2\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\p}};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Decimal and Binary Units\label{fig:intro-units}}
+\plintrounits%
+\end{specdrawing}
+
+The \textasciicircum{} operator raises a number, a symbol, or an expression to the power after the operator.
+
+Each name of this specification holds text in the 8-bit Unicode Transformation Format.
+Such text holds the byte values 32 to 126, the values 128 to 191, and the values 194 to 244 alone.
+Sections 1 to 3 of Request for Comments 3629 define these values.
+In the string “Copyright” the letter C occupies the first byte.
+The letter after the C occupies the second byte of that string.
+
+A hexadecimal string holds decimal digits with the first six letters of the alphabet.
+A PCIe address and a PCIe identifier take the lowercase form of a hexadecimal string.
+
+The value 7Eh shows the lowercase h suffix of a hexadecimal number in base 16 notation.
+In a hexadecimal value with nine or more digits, an underscore divides each group of eight digits.
+The value 2\_8000000Ah shows that form.
+
+The value 1001b shows the lowercase b suffix of a binary number in base 2 notation.
+In a binary value with five or more digits, an underscore divides each group of four digits.
+The value 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base.
+A decimal number, such as 175, consists of the numerals 0 to 9 and ends in a digit.
+This specification uses the following conventions for representing decimal numbers.
+A dot separates the integer part from the fraction part of a decimal number.
+A comma separates each group of three digits in the integer part of a decimal number.
+The fraction part of a decimal number holds zero commas.
+The decimal representation of a port number holds zero commas, as in the port 9180 of a gateway.
+
+\subsection{Byte to Double Word Relationships}\label{sec:intro-byte-word}
+Figure~\ref{fig:intro-byte-word-dword} illustrates the relationship of bytes, words, and dwords.
+A qword, a quadruple word, holds four words of data.
+Figure~\ref{fig:intro-byte-word-dword} draws the units up to the double word for space.
+This specification stores each value of two or more bytes with the least significant byte first.
+The byte at the lowest address of each word holds bits 7 to 0 of that word.
+The byte at the next address holds bits 15 to 8 of that word.
+A double word holds word 0 at the lower address and word 1 at the higher address.
+A qword holds double word 0 at the lower address and double word 1 at the higher address.
+Each bit number counts from bit 0, the least significant bit of the unit.
+The configuration space of each PCIe function holds each register in the same order.
+Polylogy reads the capability lists of a function from that space, double word by double word.
+Each capability offset of this specification names the first byte of a capability in that space.
+
+\def\plintrobytes{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50, 23.70) rectangle +(13.50, 46.20);
+    \pgfmathtruncatemacro\b{7-\i}
+    \node[anchor=base] at (327.22+\i*13.50, 21.78) {\b};
+  }
+  \node[anchor=base west] at (433.90, 52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50, 110.01) rectangle +(13.50, 46.08);
+    \pgfmathtruncatemacro\b{15-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (219.20+\i*13.50, 98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50, 108.09) {\u};
+  }
+  \node[anchor=base west] at (433.90, 138.93) {word};
+  \draw (212.45, 171.81) rectangle (320.47, 217.89);
+  \draw (320.47, 171.81) rectangle (428.50, 217.89);
+  \node[anchor=base] at (266.46, 200.73) {byte 1};
+  \node[anchor=base] at (374.48, 200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39, 257.99) rectangle +(13.39, 46.08);
+    \pgfmathtruncatemacro\b{31-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (6.71+\i*13.39, 246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39, 256.07) {\u};
+  }
+  \node[anchor=base west] at (433.90, 287.03) {dword};
+  \draw (0.02, 319.79) rectangle (214.26, 365.87);
+  \draw (214.26, 319.79) rectangle (428.50, 365.87);
+  \node[anchor=base] at (107.14, 348.83) {word 1};
+  \node[anchor=base] at (321.38, 348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12, 381.59) rectangle +(107.12, 46.11);
+    \node[anchor=base] at (53.58+\i*107.12, 410.51) {byte \n};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:intro-byte-word-dword}}
+\plintrobytes%
+\end{specdrawing}
+
+\section{Definitions}\label{sec:intro-definitions}
+This section defines each term of this specification in alphabetical order.
+Each definition names the term, the class of the term, and the property that sets the term apart.
+A definition names the section that defines the term in full.
+
+\subsection{Availability}
+The condition of a device that Polylogy reports for a grant.
+A device stands free, held by holders, or faulted.
+Polylogy reads the availability of a device from the hardware, the leases, and the processes.
+Section~\ref{ch:discovery-operation-set} defines the availability.
+
+\subsection{Cluster}
+A group of nodes that a container orchestrator manages through a cluster interface.
+A cluster stands in the foreign realm of the graph.
+A dotted member edge joins the cluster to each cluster node.
+
+\subsection{Cluster Node}
+A node that Polylogy knows through the interface of a cluster.
+Polylogy records a lease for each device of a cluster node, with zero hardware change.
+On a writable cluster, a holder container on the node takes the devices of the lease.
+
+\subsection{Control Action}
+An action that changes the hardware of a node.
+Binding a driver to a function forms a control action.
+Resetting a function, loading a module, and removing a module form control actions as well.
+Each control action reads the hardware, writes the target condition, and reads the result.
+Section~\ref{ch:control-operation-set} defines each control action.
+
+\subsection{Demand}
+A request for devices by condition.
+A demand names a device class, a count range, and the selectors of the devices.
+Each demand also carries a memory domain condition.
+The condition on a direct peer path completes the demand.
+Section~\ref{ch:placement-operation-set} defines the demand.
+
+\subsection{Device}
+A PCIe function or a cluster device that Polylogy grants to a holder.
+
+\subsection{Device Class}
+A description of a device kind, held as data.
+A device class names the vendor, the device identifiers, the class code, and the module.
+A device class also names the management device, the health attribute, and the external locks.
+
+\subsection{Dotted Line}
+The line of an edge with a physical link that Polylogy deduces from secondary readings.
+Cluster membership, a traced route, and an interface endpoint each yield a dotted line.
+
+\subsection{Edge}
+A relation of two vertices of the graph.
+Each edge carries a kind and a line.
+Section~\ref{ch:graph-operation-set} defines each edge kind.
+
+\subsection{Foreign Realm}
+The realm that holds each vertex outside the control of Polylogy.
+A cluster, a router, an internet region, and a cluster device each stand in the foreign realm.
+
+\subsection{Form}
+The shape that a granted group of devices takes on a node: physical, virtual, or container.
+The physical form loads the module of the device class on the node.
+The virtual form hands the devices to a virtual machine.
+The container form places the devices in a holder container on a writable cluster.
+
+\subsection{Fragment}
+A partial graph that a walk, a peer node, or a file produces.
+Merging joins fragments by discovered identity into the graph.
+
+\subsection{Gateway}
+The service of a node that answers the Polylogy operations over the web transfer protocol.
+The gateway takes leases, runs control actions, and launches programs on the node it serves.
+Section~\ref{ch:gateway-operation-set} defines the gateway.
+
+\subsection{Grant}
+The devices that Polylogy hands to a holder for a demand.
+A grant holds the devices in ring order, with the lease behind them.
+Dropping the grant returns the devices.
+Section~\ref{ch:namespace-operation-set} defines the grant.
+
+\subsection{Graph}
+The topology graph of Polylogy.
+The graph holds the vertices and the edges of every node.
+Polylogy merges the graph from the fragments of every topology source.
+
+\subsection{Holder}
+The entity that owns a grant.
+Each holder carries a holder name and a process identifier.
+
+\subsection{Lease}
+A record of a ledger that names the devices of a grant, the holder, and the form.
+A lease holds the devices for a lifetime that the holder renews.
+Section~\ref{ch:lease-operation-set} defines the lease.
+
+\subsection{Ledger}
+The record of the leases of a node, kept under a file lock.
+The ledger takes and renews each lease, then releases or reclaims that lease.
+
+\subsection{Line}
+The observation class of an edge: solid or dotted.
+
+\subsection{Local Node}
+The node that runs a holder.
+Polylogy controls the hardware of the local node through the ledger of that node.
+
+\subsection{Memory Domain}
+A set of processors and memory of a node with uniform access latency.
+
+\subsection{Node}
+A computer that the graph holds as a vertex, together with the devices of that computer.
+
+\subsection{Node Daemon}
+The service on a node that registers the node with the shim and runs the containers of each pod.
+The node daemon takes a lease for each device lease of a pod.
+Section~\ref{ch:node-agent-operation-set} defines the node daemon.
+
+\subsection{Offload Efficiency}
+The quotient of the processor seconds of a call over the device seconds of that call.
+The device seconds include the transfer seconds of the call.
+The launch seconds of the call count toward the device seconds as well.
+A quotient over 1 admits the offload of the call.
+
+\subsection{Owned Realm}
+The realm that holds each vertex that Polylogy walks and controls.
+
+\subsection{Path}
+The way across the traffic edges joining two vertices.
+A path takes the fewest dotted hops first, then the fewest hops.
+
+\subsection{Peer Node}
+A node that another gateway serves, with the graph of that node joined to the local graph.
+Polylogy leases the devices of a peer node through the gateway of the peer node.
+
+\subsection{Placement}
+The choice of devices for a demand.
+Polylogy groups the free devices of each node and ranks the ring orders of each group.
+Polylogy answers the devices of the first-ranked group in ring order.
+
+\subsection{Realm}
+The control class of a vertex: owned or foreign.
+
+\subsection{Ring Order}
+The sequence of granted devices for collective operations.
+Polylogy ranks the ring orders by the step seconds, the root complexes, and the tree hops.
+
+\subsection{Selector}
+A name that picks vertices of the graph.
+A selector names a vertex by the identifier, the computer name, or the cluster name.
+A PCIe address, a switch name, or a device name serves as a selector as well.
+
+\subsection{Shim}
+The cluster interface that Polylogy serves from a file store.
+The shim runs a control plane and a scheduler for the node daemons of the cluster.
+Section~\ref{ch:kubernetes-shim-operation-set} defines the shim.
+
+\subsection{Solid Line}
+The line of an edge with a physical link that a node observes.
+A PCIe link and containment within a node each yield a solid line.
+A cable that the Link Layer Discovery Protocol reports yields a solid line as well.
+
+\subsection{Topology Source}
+A source of graph facts.
+The PCIe tree, the memory domains, and the network interfaces each form a topology source.
+Each cluster interface forms a topology source as well.
+Each traced route forms a topology source likewise.
+The management protocol of the network switches forms a topology source for those switches.
+
+\subsection{Vertex}
+An element of the graph with an identifier, a realm, the availability, and a kind.
+
+\subsection{Walk}
+The discovery of a node that reads the hardware of the node and produces a fragment.
+Section~\ref{ch:discovery-operation-set} defines the walk.
+
+\subsection{Work}
+A function that the Polylogy image publishes for a caller to run with a request.
+Each work reads a single request and writes a single answer.
+The walk of a node and the availability of each device come from two works.
+Another work walks the network switches through the management protocol of those switches.
+For a demand, a work answers the count range, the free devices, and the ring order.
+Three works take a lease on the placed devices, renew that lease, and release that lease.
+Control actions run in order through a work, and the work reports the reading of each action.
+The calibration work records the link rate of each route class with the latency of that class.
+Programs start in a control group of the node through the launch work.
+Paths and drawings of the graph come from two more works.
+Polylogy also merges the graph of a node with the graph of every peer node through a work.
+Section~\ref{ch:namespace-operation-set} defines each work.
+
+\section{Device class specific definitions used in this specification}\label{sec:intro-class-definitions}
+Each device class specification defines the following terms used in this specification.
+This document uses these terms to describe the devices of a device class.
+A device class holds the values of these terms as data for Polylogy to read for each grant.
+A device class specification names the value of each term for the devices of that class.
+Polylogy uses these values for placement, for leases, and for control actions.
+
+\subsection{Device Bytes}
+The memory of a single device in bytes, as the device class reports.
+
+\subsection{External Lock}
+A lock that the software of a device vendor takes on a device.
+An external lock takes the form of a directory with an owner file or of a file lock.
+
+\subsection{Health Attribute}
+The attribute of a management device that reads a healthy value for a healthy device.
+
+\subsection{Management Device}
+The class device that manages a PCIe function of a device class.
+
+\subsection{Module}
+The kernel module that drives the devices of a device class.
+
+\subsection{Occupancy Attribute}
+The attribute of a device that reads the busy engines of the device.
+
+\subsection{Vendor Identifier}
+The identifier of the maker of a device, as the configuration space of the PCIe function reports.
+A device class matches each PCIe function by the vendor identifier and the device identifiers.
+A device class also matches a PCIe function by the class code under a class code mask.
+For a cluster device, the device class matches the extended resource names of the cluster.
+The device class also matches the dynamic resource drivers of the cluster.
+Each device class of the cluster matches likewise.
+Polylogy marks each matched PCIe function and each matched cluster device with the class name.
+A placement takes the marked devices of a device class alone.
+A device that matches zero device classes stays in the graph as a plain PCIe function.
+Polylogy reports such a device as held when a driver serves that device.
+The first double word of the configuration space holds both identifiers of a function.
+
+\section{PCIe specific definitions used in this specification}\label{sec:intro-pcie-definitions}
+The PCIe Base Specification defines the following terms used in this specification.
+This document uses these terms as examples for a specific topology source.
+Polylogy reads these structures from the configuration space of each PCIe function and port.
+The ring order of a grant and the form of a grant both follow these structures.
+A single switch, a root complex, or a memory domain bounds the peer traffic of a ring.
+Each term names a structure of the PCIe tree that Polylogy holds in the graph.
+The placement of devices and the control actions of a node read these structures.
+
+\subsection{Access Control Services}
+The PCIe capability that redirects the peer requests of a switch port to the root complex.
+
+\subsection{Root Complex}
+The PCIe entity that joins the memory of a node to the PCIe tree.
+
+\subsection{Root Port}
+A port of a root complex at the head of a PCIe link toward a switch or a function.
+
+\subsection{Switch}
+A PCIe component with a port toward the root complex and ports toward the devices.
+A switch turns peer traffic of two device ports within the switch.
+Access Control Services on the ingress device port move that turn to the root complex.
+A direct translated request keeps translated traffic within the switch.
+Polylogy classifies the turn of each route by the switch, the root complex, or the memory domain.
+A ring of devices loads every hop of every ring step with the bytes of each collective operation.
+A direct peer path keeps the rings with every hop turning within a single switch.
+Such a placement steps the count of devices down to the largest ring that meets that condition.
+Each link of a switch carries a rate, a width, and an encoding that fix the bandwidth of the link.
+Polylogy reads these values from the configuration space of each port.
+
+\section{References}\label{sec:intro-references}
+This section lists the documents that this specification names.
+Each entry names a document and the source of that document.
+The entries follow the alphabetical order of the document names.
+The specifications of the family carry the names that Figure~\ref{fig:intro-family} shows.
+The PCIe Base Specification defines the PCIe tree of each node.
+The Requests for Comments of network management define the walk of the network switches.
+Request for Comments 9110 defines the semantics of the requests of the gateway.
+The JavaScript Object Notation defines the encoding of each request and each answer.
+
+{\def\UrlFont{\rmfamily}%
+Linux Kernel Documentation.
+Available from \url{https://docs.kernel.org}.
+
+PCIe Base Specification.
+Available from \url{https://www.pcisig.com}.
+
+Polytime Base Specification.
+
+Request for Comments 2863, the Interfaces Group Management Information Base.
+Available from \url{https://www.rfc-editor.org/info/rfc2863}.
+
+Request for Comments 3416, Protocol Operations for Network Management.
+Available from \url{https://www.rfc-editor.org/info/rfc3416}.
+
+Request for Comments 3418, the Management Information Base for Network Management.
+Available from \url{https://www.rfc-editor.org/info/rfc3418}.
+
+Request for Comments 3629, the 8-bit Unicode Transformation Format.
+Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+
+Request for Comments 4188, Definitions of Managed Objects for Bridges.
+Available from \url{https://www.rfc-editor.org/info/rfc4188}.
+
+Request for Comments 4292, the Internet Protocol Forwarding Table Management Information Base.
+Available from \url{https://www.rfc-editor.org/info/rfc4292}.
+
+Request for Comments 4293, the Management Information Base for the Internet Protocol.
+Available from \url{https://www.rfc-editor.org/info/rfc4293}.
+
+Request for Comments 6933, the Entity Management Information Base.
+Available from \url{https://www.rfc-editor.org/info/rfc6933}.
+
+Request for Comments 8259, the JavaScript Object Notation Data Interchange Format.
+Available from \url{https://www.rfc-editor.org/info/rfc8259}.
+
+Request for Comments 9110, the semantics of the web transfer protocol.
+Available from \url{https://www.rfc-editor.org/info/rfc9110}.\par}

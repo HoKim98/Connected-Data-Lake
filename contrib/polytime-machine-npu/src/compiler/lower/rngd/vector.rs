@@ -3147,6 +3147,54 @@ fn wide_sum(
     Some((low, high))
 }
 
+/// `(low, high) · 2^s` of 64-bit words: the low words shift left, their top
+/// `s` bits join the high words shifted left.
+fn wide_shift_left(
+    k: &mut Kernel,
+    (low, high): (Run, Run),
+    s: u32,
+) -> Option<(Run, Run)> {
+    use Unit::{And, Lshift, Or, Rshift};
+    let logic = scalar_mode(code::LOGIC, STREAM_FIRST);
+    match s {
+        0 => Some((k.map(low, &[], Lane::I32)?, k.map(high, &[], Lane::I32)?)),
+        1..=31 => {
+            let shifted =
+                k.map(low, &[op(Lshift, logic, Scalar::Bits(s))], Lane::I32)?;
+            let spill = k.map(
+                low,
+                &[op(
+                    Rshift,
+                    scalar_mode(1, STREAM_FIRST),
+                    Scalar::Bits(32 - s),
+                )],
+                Lane::I32,
+            )?;
+            let raised =
+                k.map(high, &[op(Lshift, logic, Scalar::Bits(s))], Lane::I32)?;
+            let joined = k.runs(
+                spill,
+                raised,
+                Or,
+                &[paired(Or, code::LOGIC, STREAM_FIRST)],
+                Lane::I32,
+            )?;
+            Some((shifted, joined))
+        }
+        32..=63 => {
+            let cleared =
+                k.map(low, &[op(And, logic, Scalar::Bits(0))], Lane::I32)?;
+            let raised = k.map(
+                low,
+                &[op(Lshift, logic, Scalar::Bits(s - 32))],
+                Lane::I32,
+            )?;
+            Some((cleared, raised))
+        }
+        _ => None,
+    }
+}
+
 fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
     let mut kernel = Kernel::new(split.block);
     let count = walk.ports.len();
@@ -3420,6 +3468,27 @@ fn compute_row(
                     )
                 }
             };
+            // A product by a constant 2^s: the 64-bit left shift by s.
+            if binary == Binary::Mul {
+                let Value::WideScalar(
+                    Scalar::Bits(low_bits),
+                    Scalar::Bits(high_bits),
+                ) = b
+                else {
+                    return None;
+                };
+                let constant = u64::from(high_bits) << 32 | u64::from(low_bits);
+                if !constant.is_power_of_two() {
+                    return None;
+                }
+                let (low, high) = wide_shift_left(
+                    &mut k,
+                    (low, high),
+                    constant.trailing_zeros(),
+                )?;
+                *kernel = k;
+                return Some(vec![(low, Some(0)), (high, Some(1))]);
+            }
             let subtract = match binary {
                 Binary::Add => false,
                 Binary::Sub => true,

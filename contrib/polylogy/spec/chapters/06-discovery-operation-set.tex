@@ -1,2 +1,960 @@
-\chapter{Discovery Operation Set}
-\label{ch:discovery-operation-set}
+\chapter{Discovery Operation Set}\label{ch:discovery-operation-set}
+The Discovery Operation Set defines the operations that a caller submits to the walk of a node.
+Section~\ref{sec:dos-walk} describes the Walk operation with each part of the reach.
+The Observe operation follows in Section~\ref{sec:dos-observe}.
+Section~\ref{sec:dos-avail} describes the Availability operation.
+The Network Walk operation closes this section in Section~\ref{sec:dos-netwalk}.
+
+Section~\ref{ch:data-structures} defines the graph format with the vertex entry of each answer.
+The availability field of each vertex entry follows in Section~\ref{sec:pds-avail}.
+This section defines the request fields and the answer of each discovery operation.
+
+Each discovery operation reads the hardware, the network, and the clusters of a node.
+A discovery operation writes zero settings of that hardware.
+A discovery operation also proceeds with zero waits on the ledger lock of the node.
+For example, a grant that holds the ledger lock delays zero Availability operations.
+
+\newenvironment{dositems}{\itemize}{\enditemize}%
+\newenvironment{dossteps}{\steps}{\endsteps}%
+\newcommand{\dosnote}[1]{\textsuperscript{#1}}%
+Each discovery operation runs as a work of the Polylogy image.
+The same operation also runs as a call of the Polylogy library.
+A work reads a single request and writes a single answer, as Section~\ref{sec:intro-definitions} defines.
+Each request names the fields of the operation in the JavaScript Object Notation.
+The description of each field names the value for a request with zero text in that field.
+
+Figure~\ref{fig:dos-operations} defines all discovery operations.
+Figure~\ref{fig:pa-op-support} gives the required and optional operations of each node kind.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Discovery Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{201.41bp}|C{42.48bp}|}{\spechd{Reach}\dosnote{1} & \spechd{Data Transfer}\dosnote{2} & \spechd{Inputs}\dosnote{3} & \spechd{Answer} & \spechd{Operation} & \spechd{Reference}\dosnote{4}}\label{fig:dos-operations}
+
+Library and Work & 11b & 7 & Fragment & Walk: the fragment of this machine with each part of the reach. &\ref{sec:dos-walk}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 0 & Readings & Observe: the readings of this machine behind the fragment. &\ref{sec:dos-observe}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 3 & Availability Report & Availability: the availability of each function with the fragment. &\ref{sec:dos-avail}\tabularnewline\cline{1-6}
+
+Library and Work & 11b & 1 & Network Fragment & Network Walk: the walk of the network devices with the fragment of that walk. &\ref{sec:dos-netwalk}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Reach: the form of Polylogy carrying the operation, the library, the work, or the two forms.
+Every operation outside this figure stays reserved.
+\item 00b names zero data transfer, and 01b names a transfer from the caller to the node.
+10b names a transfer from the node to the caller.
+11b names a transfer in both directions.
+\item Inputs: the count of request fields of each operation.
+\item Section~\ref{sec:dos-walk} to Section~\ref{sec:dos-netwalk} hold the discovery operations.}
+\end{spectable}}
+
+The following sections define each of these operations.
+
+\section{Walk operation}\label{sec:dos-walk}
+The Walk operation reads the topology of this machine into a fragment of the graph.
+That operation covers the machine of the node and each part of the reach in the request.
+Each vertex of the fragment carries the discovered identity of that vertex.
+Section~\ref{sec:pds-vertex-id} defines that identity.
+Two Walk operations over the same hardware answer the same text.
+
+To read the availability of each function, the caller uses the Availability operation.
+Section~\ref{sec:dos-avail} defines that operation.
+To read the network devices alone, the caller uses the Network Walk operation.
+Section~\ref{sec:dos-netwalk} defines that operation.
+The walk changes zero registers, zero driver bindings, and zero modules of the machine.
+
+The Walk operation uses the seven fields of Figure~\ref{fig:dos-walk-fields}.
+All other operation specific fields stay reserved.
+
+\begin{spectable}{Walk \textendash{} Request Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-walk-fields}
+00 & \textbf{Runtime Directory:} the ledger directory.
+This field names the ledger directory of the node.
+The walk keeps the scratch files of each tool run under that directory.
+A request with zero text in this field takes the Runtime Directory setting.
+Figure~\ref{fig:pds-ctl} defines that setting.
+\tabularnewline\cline{1-2}
+01 & \textbf{Tool Directories:} this field lists the directories for the lookup of a tool name.
+The first match in the list wins.
+The cluster part runs the tools of these directories, as does the path part.
+A request with zero text in this field takes the Tool Directories setting.
+\tabularnewline\cline{1-2}
+02 & \textbf{Parts:} this field lists the parts of the reach that join the walk.
+\begin{specsubvalues}[Definition][70bp]
+Cluster & The cluster part of Section~\ref{sec:dos-part-cluster} joins the walk.
+\tabularnewline\cline{1-2}
+Path & The path part of Section~\ref{sec:dos-part-path} joins the walk.
+\tabularnewline\cline{1-2}
+Network & The network part of Section~\ref{sec:dos-part-network} joins the walk.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+A request with zero text in this field takes the walk part list of the settings file.
+With zero parts, the answer holds the fragment of this machine alone.
+\tabularnewline\cline{1-2}
+03 & \textbf{Report:} if this field holds true, then the answer holds the fragment with a report.
+That report names the readings of each part.
+If this field holds false, then the answer holds the fragment alone.
+A request with zero text in this field takes the value false.
+\tabularnewline\cline{1-2}
+04 & \textbf{Cluster Settings:} this field holds the settings of the cluster part.
+Figure~\ref{fig:pds-kube} defines those settings.
+A request with zero text in this field takes the cluster section of the settings file.
+\tabularnewline\cline{1-2}
+05 & \textbf{Route Trace Settings:} this field holds the settings of the path part.
+Figure~\ref{fig:pds-trace} defines those settings.
+A request with zero text in this field takes the route trace section of the settings file.
+\tabularnewline\cline{1-2}
+06 & \textbf{Network Walk Settings:} this field holds the settings of the network part.
+Figure~\ref{fig:pds-walk} defines those settings.
+A request with zero text in this field takes the network walk section of the settings file.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Walk Parts}\label{sec:dos-walk-parts}
+This section describes the parts of the reach that join the walk of this machine.
+The machine part runs in every Walk operation.
+Each other part joins the walk where the Parts field names that part.
+Figure~\ref{fig:dos-parts} shows the three parts that join the machine part.
+
+\def\dosdrawparts{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Machine Part};
+    \node at (81.90,86.05) {Cluster Part};
+    \node at (221.80,86.05) {Path Part};
+    \node at (371.20,86.05) {Network Part};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Walk Parts\label{fig:dos-parts}}
+\dosdrawparts%
+\end{specdrawing}
+
+The Walk operation runs the parts of the reach in the following steps:
+
+\begin{dossteps}
+\item The walk reads the machine part of Section~\ref{sec:dos-part-machine} into the fragment.
+\item If the Parts field names the network part, then the walk merges the network fragment.
+\item Next, the walk merges the fragment of each cluster context where the Parts field names the cluster part.
+\item For a Parts field naming the path part, the walk merges the fragment of the traced paths.
+\begin{dossteps}
+\item The walk joins each egress interface of this machine to a switch port.
+\item The forwarding table of that port holds the hardware address of the interface.
+\item A Learned edge from that switch port to the interface carries the join.
+\end{dossteps}
+\item The walk draws each traced hop solid where solid edges join both ends of that hop.
+\item The walk then sorts each vertex and each edge of the fragment.
+\end{dossteps}
+
+At the end of this procedure, the fragment holds this machine with each named part of the reach.
+Each merge joins two readings of a single vertex by the vertex identifier.
+Another identity of that vertex joins two readings as well.
+Section~\ref{ch:graph-operation-set} defines the merge of two fragments.
+A part with an error answer records the error in the report.
+The other parts of the walk proceed with that error on record.
+
+\subsubsection{Machine Part}\label{sec:dos-part-machine}
+The machine part reads the hardware of this machine through the kernel file trees.
+The machine part reads each function of the PCIe tree with zero register writes.
+That part reads the following:
+
+\begin{dositems}
+\item The identity of the machine, with the computer name.
+\item The memory domains, with the processors of each domain.
+\item The memory size of each domain, with the distance to each other domain.
+\item The memory tiers, with the expansion memory devices of the machine.
+\item The root complexes, with the configuration space of each PCIe function.
+\item The address translation groups of the machine.
+\item The loaded kernel modules, with the drivers of each module.
+\item The network interfaces, with the fabric ports of the machine.
+\item The route table of the machine, with the neighbor table.
+\end{dositems}
+
+The machine part builds the fragment from these readings in the following steps:
+
+\begin{dossteps}
+\item The machine vertex takes the machine identifier with the computer name.
+The architecture of the machine joins that vertex, with the release of the kernel.
+The count of processors joins that vertex as well.
+\item Each memory domain joins the machine through a Contains edge.
+\begin{dossteps}
+\item A domain with processors and memory holds the main memory tier.
+\item A domain with memory and zero processors holds a tier of a second kind.
+That tier forms the expansion memory tier on a machine with expansion memory devices.
+\item The distance from each domain to each other domain gives a Memory Distance edge.
+\end{dossteps}
+\item Each root complex joins the memory domain of that complex through a Contains edge.
+A root complex with zero domains joins the machine.
+\item Each PCIe function joins the port over that function through a PCIe Link edge.
+The PCIe Link edge carries the link fields of Figure~\ref{fig:pds-link}.
+\begin{dossteps}
+\item A switch port toward the devices joins the switch port toward the root complex.
+A Contains edge carries that join.
+\item A function on a root bus joins the root complex through a Contains edge.
+\item Every class device of a function joins that function through an Exposes edge.
+\end{dossteps}
+\item Each address translation group holds each member function of that group.
+A Contains edge carries each member.
+\item A loaded module joins the machine.
+A Holds edge joins the module to each function of each driver of that module.
+\item Each network interface joins the PCIe function behind that interface through an Exposes edge.
+An interface on zero functions joins the machine through a Contains edge.
+\begin{dossteps}
+\item Every interface carries each address of that interface as another identity.
+\item The owned hardware address of the interface adds another identity.
+\item An upper interface joins each lower interface through a Lower edge.
+A bond joins each member of the bond likewise.
+\end{dossteps}
+\item Last, each fabric port joins the PCIe function of that port through an Exposes edge.
+\end{dossteps}
+
+At the end of this procedure, the fragment holds every function of the PCIe tree.
+Each function sits under the root complex of that function.
+The permanent hardware address of a bond member names that member.
+A hardware address with two owners on the machine names zero interfaces.
+The product identifier of the firmware forms another identity of the machine vertex.
+Section~\ref{sec:pds-lease-id} describes that identifier for the guest of a virtual machine.
+
+\subsubsection{Cluster Part}\label{sec:dos-part-cluster}
+The cluster part reads each cluster context that the Cluster Settings field names.
+Each read of a cluster uses get calls and list calls alone.
+Section~\ref{sec:pl-rights} describes the reads of a cluster with read rights.
+The reading tool of the settings prints the configuration view of each context.
+That view names the interface address of the cluster with the credential of the authority.
+The credentials of the client follow in the same view.
+
+The cluster part then asks the interface of the cluster for the release, the nodes, and the pods.
+A cluster that serves the resource group answers two more lists.
+Those lists hold the resource slices of the cluster with the resource requests of the cluster.
+Each tool run and each call ends within the Cluster Bound setting of Figure~\ref{fig:pds-kube}.
+
+The cluster part builds the fragment of each context in the following steps:
+
+\begin{dossteps}
+\item The cluster becomes a cluster vertex in the foreign realm.
+The interface address of the cluster gives that vertex another identity.
+Each address of the interface server adds another identity as well.
+\item Each node of the cluster becomes a machine vertex with the cluster origin.
+That vertex carries the labels and the addresses of the node.
+The capacity of the node joins that vertex, with the assignable resources.
+\item A dotted Member edge joins the cluster to each node, with the roles of that node.
+\item Each unit of an extended resource becomes a cluster device within the node of that unit.
+An extended resource with units over the Unit Limit setting gives a single pooled device.
+\item Last, each device of a resource slice becomes a cluster device within the node of that slice.
+\end{dossteps}
+
+At the end of this procedure, the fragment holds each node of each context.
+Each node holds the devices of that node.
+A context with an error answer becomes a cluster vertex with the Faulted availability.
+The reason of that availability names the error of the context.
+A node with the machine identifier of a walked machine joins that machine vertex in the merge.
+
+The cluster part gives each cluster device the availability from the cluster.
+A running pod holds each unit of the request of that pod.
+A waiting pod holds the units of that pod as well.
+An allocated resource request holds each device of that request.
+Every other cluster device reads Free.
+Section~\ref{sec:pds-cluster-holder} defines the holders of a cluster device.
+
+\subsubsection{Path Part}\label{sec:dos-part-path}
+The path part traces the network path from this machine to each target address.
+The targets of the path part come from the following sources:
+
+\begin{dositems}
+\item The node addresses of each cluster, where the Nodes setting holds true.
+\item Every address of the interface server of each cluster.
+\item The addresses and the computer names of the Targets setting.
+\end{dositems}
+
+Figure~\ref{fig:pds-trace} defines the Nodes setting and the Targets setting.
+The path part takes the following steps for each target:
+
+\begin{dossteps}
+\item The route table of the machine names the egress interface of the target.
+The same route names the gateway of the target, with the longest prefix first.
+\item The trace tool names the answering address of each hop of the route.
+\begin{dossteps}
+\item The Hop Bound setting bounds a trace beyond the gateway.
+\item The On-Link Hop Bound setting bounds a trace to a target on the same link.
+\end{dossteps}
+\item The neighbor table names the hardware address of the gateway.
+That table also names the hardware address of each target on the same link.
+\item The path starts at the switch port on the far end of the cable of the egress interface.
+\begin{dossteps}
+\item With zero cables for that interface in the fragment, the path starts at the egress interface.
+\item The active member of an active backup bond stands for the bond.
+\item A target with zero routes starts the path at the machine vertex.
+\end{dossteps}
+\item The gateway becomes a router vertex.
+A Route edge joins the start of the path to that router.
+\item Each hop with a private address becomes a router vertex.
+A Route edge joins that router to the hop before.
+\item Each run of public hops or silent hops becomes a single vertex of an internet region.
+\item Last, a Route edge reaches the target vertex.
+\end{dossteps}
+
+At the end of this procedure, the fragment holds a path from this machine to each target.
+The target vertex names the cluster node of the target address.
+A target address outside every node names a router vertex.
+That router carries the computer name of the interface server.
+An Endpoint edge joins each cluster to the target vertex that serves the interface of that cluster.
+
+Every Route edge takes the dotted line, with the hop count of that edge.
+The echo delay of the hop in microseconds goes with that edge as well.
+A private address sits in a private range, a shared range, or a link-local range.
+The internal range of the machine counts toward the private ranges too.
+The traces run in parallel up to the Trace Concurrency setting.
+Each trace ends within the Trace Bound setting of Figure~\ref{fig:pds-trace}.
+
+The neighbor table also joins the path to the network part.
+The hardware address of a router becomes a network interface of that router.
+A solid Exposes edge joins the router to that interface.
+The hardware address of a cluster node becomes a network interface of that node.
+A dotted Exposes edge joins the node to that interface.
+A switch forwarding table with that hardware address on a known port joins the path to the network walk.
+Step~5 of the procedure in Section~\ref{sec:dos-walk-parts} then draws that hop solid.
+
+\subsubsection{Network Part}\label{sec:dos-part-network}
+The network part runs the walk of the network devices from this machine.
+Section~\ref{sec:dos-netwalk} defines that walk.
+The Network Walk Settings field gives the settings of that walk.
+The Walk operation merges the fragment of that walk into the fragment of this machine.
+
+The network part joins the walk ahead of the other two parts.
+The cables of the network walk name the switch port of each egress interface.
+The forwarding tables of that walk name the switch ports of each hop with a known hardware address.
+The path part starts each path at those switch ports.
+Step~5 of the procedure in Section~\ref{sec:dos-walk-parts} reads those forwarding tables as well.
+
+The network part reads each device within the scopes of the settings.
+The fragment holds the devices within the scopes alone.
+The network part writes zero settings of each device.
+An address with zero answers adds zero vertices to the fragment.
+
+\subsection{Operation Completion}\label{sec:dos-walk-completion}
+Upon completion of the Walk operation, the node posts an answer to the caller.
+The answer carries the status for the Walk operation.
+If the Report field holds false, then the answer holds the fragment alone.
+Figure~\ref{fig:dos-walk-answer} defines the answer for a Report field that holds true.
+
+\begin{spectable}{Walk \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:dos-walk-answer}
+1 & \textbf{Graph:} the fragment of the walk.
+Figure~\ref{fig:pds-gf} defines the graph format.
+\tabularnewline\cline{1-2}
+2 & \textbf{Report:} this part holds the readings of the cluster part.
+The traces of the path part follow in the same part.
+Figure~\ref{fig:dos-walk-report} defines the report.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Walk \textendash{} Report}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-walk-report}
+00 & \textbf{Clusters:} the cluster readings of the walk.
+This field lists a cluster reading for each context of the cluster part.
+Figure~\ref{fig:dos-cluster-reading} defines the cluster reading.
+\tabularnewline\cline{1-2}
+01 & \textbf{Traces:} this field lists a trace for each target of the path part.
+Figure~\ref{fig:dos-trace} defines the trace.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Walk \textendash{} Cluster Reading}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-cluster-reading}
+00 & \textbf{Context:} the context name of the settings.
+\tabularnewline\cline{1-2}
+01 & \textbf{Cluster:} this field names the vertex identifier of the cluster vertex.
+\tabularnewline\cline{1-2}
+02 & \textbf{Server:} this field names the interface address of the cluster, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Server Addresses:} this field lists the addresses of the interface server.
+\tabularnewline\cline{1-2}
+04 & \textbf{Nodes:} this field lists the vertex identifier of each node with the addresses.
+\tabularnewline\cline{1-2}
+05 & \textbf{Error:} this field names the error of the context, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Call Errors:} this field lists each call with an error answer.
+A cluster with answers to the other calls gives such errors.
+A resource group outside the service of the cluster gives such an error, for example.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Walk \textendash{} Trace}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-trace}
+00 & \textbf{Address:} the target address of the trace.
+\tabularnewline\cline{1-2}
+01 & \textbf{Vertex:} this field names the vertex at the end of the path.
+\tabularnewline\cline{1-2}
+02 & \textbf{Egress Interface:} this field names the egress interface of the route, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Source:} this field names the source address of the route, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Gateway:} this field names the gateway of the route, if present.
+\tabularnewline\cline{1-2}
+05 & \textbf{Hops:} this field lists each hop of the trace.
+Each hop names the hop count with the answering address.
+The delay of the echo goes with each hop.
+A silent hop carries zero answering addresses.
+\tabularnewline\cline{1-2}
+06 & \textbf{Reached:} if this field holds true, then the last hop answers from the target address.
+\tabularnewline\cline{1-2}
+07 & \textbf{Error:} this field names the reason for a trace with zero answers, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:dos-walk-status} defines the operation specific status values of the Walk operation.
+
+\begin{spectable}{Walk \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:dos-walk-status}
+Format Error & A request outside the notation.
+The text of the request holds bytes outside the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+Reading Error & The PCIe tree of the machine answers an error to the machine part.
+\tabularnewline\cline{1-2}
+Write Error & The answer channel of the work takes zero bytes of the answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+With any of these status values, the answer holds zero fragments.
+An error of the cluster part keeps the status of the Walk operation successful.
+The path part keeps that status successful likewise.
+The report names each such error in the cluster reading or in the trace of that error.
+
+\section{Observe operation}\label{sec:dos-observe}
+The Observe operation answers the readings of this machine behind the fragment of the Walk operation.
+A caller reads these readings to follow each vertex of a fragment to the kernel reading of that vertex.
+The Observe operation runs the readings of the machine part and builds zero fragments.
+The Observe operation runs zero network walks and zero cluster reads.
+
+The Observe operation uses zero request fields.
+All operation specific fields stay reserved.
+A request with text in a field gives the same answer as a request with zero text.
+The Observe operation reads the hardware of the machine with zero register writes.
+The answer of the Observe operation follows the layout of Figure~\ref{fig:dos-observe-answer}.
+A Walk operation over the same hardware builds the fragment from the same readings.
+
+\subsection{Machine Readings}\label{sec:dos-observe-readings}
+This section describes the sources of the readings of the Observe operation.
+The machine part of the Walk operation reads the same sources.
+The Observe operation reads the following sources:
+
+\begin{dositems}
+\item The machine identity file, with the product identifier of the firmware.
+\item The processor list of each memory domain, with the memory size of each domain.
+\item The distance table of the firmware, with the memory tier of each domain.
+\item The expansion memory bus of the machine.
+\item The device tree of the kernel, with the configuration space of each PCIe function.
+\item The address translation group directory of the kernel.
+\item The module list of the kernel, with the parameter names of each module.
+\item The network class directory, with the fabric class directory of the kernel.
+\item The route table of the kernel, with the neighbor table.
+\end{dositems}
+
+Each source holds text that the kernel writes for reading.
+The Observe operation opens each source for reading alone.
+Figure~\ref{fig:dos-observe-answer} groups these readings into the parts of the answer.
+The configuration space of a function answers through the device tree of the kernel.
+The capability list of each function follows from the bytes of that configuration space.
+
+\subsection{Operation Completion}\label{sec:dos-observe-completion}
+Upon completion of the Observe operation, the node posts an answer to the caller.
+The answer carries the status for the Observe operation.
+Figure~\ref{fig:dos-observe-answer} defines the parts of the answer.
+
+\begin{spectable}{Observe \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:dos-observe-answer}
+1 & \textbf{Architecture:} the processor architecture.
+This part names the architecture of the kernel, if present.
+\tabularnewline\cline{1-2}
+2 & \textbf{Machine:} this part holds the identity of the machine with the memory readings.
+The identity holds the machine identifier with the computer name.
+The release of the kernel joins the identity, with the product identifier.
+The memory readings name each memory domain with the processors of that domain.
+The memory tiers follow, with the expansion memory devices.
+\tabularnewline\cline{1-2}
+3 & \textbf{PCIe:} this part holds the root complexes with the functions of the machine.
+Each function names the PCIe address with the identifiers of the function.
+The class code, the link, and the driver of each function follow.
+The address translation groups close this part.
+\tabularnewline\cline{1-2}
+4 & \textbf{Network:} this part holds the network interfaces with the fabric devices.
+The routes of the machine follow, with the neighbors.
+\tabularnewline\cline{1-2}
+5 & \textbf{Modules:} this part lists each loaded kernel module with the reference count.
+The condition of each module follows, with the users of that module.
+\tabularnewline\cline{1-2}
+6 & \textbf{Module Parameters:} this part names the parameters of each module behind a PCIe driver.
+\tabularnewline\cline{1-2}
+7 & \textbf{Driver Modules:} this part names the module of each bound PCIe driver.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:dos-observe-status} defines the operation specific status values of the Observe operation.
+
+\begin{spectable}{Observe \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:dos-observe-status}
+Reading Error & An error of the PCIe tree.
+The PCIe tree of the machine answers an error to the machine part.
+\tabularnewline\cline{1-2}
+Write Error & The answer channel of the work takes zero bytes of the answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\section{Availability operation}\label{sec:dos-avail}
+The Availability operation reports the availability of each PCIe function of this machine.
+That operation also marks each vertex of the fragment with the availability of that vertex.
+The operation reads the leases of each function with the class records.
+The drivers of each function follow, with the open handles.
+The busy engines of each function close the list.
+The operation changes zero leases and zero driver bindings.
+
+The Availability operation uses the three fields of Figure~\ref{fig:dos-avail-fields}.
+All other operation specific fields stay reserved.
+
+\begin{spectable}{Availability \textendash{} Request Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-avail-fields}
+00 & \textbf{Runtime Directory:} the ledger directory.
+This field names the ledger directory of the node.
+The operation reads the lease records and the class records of that directory.
+A request with zero text in this field takes the Runtime Directory setting.
+Figure~\ref{fig:pds-ctl} defines that setting.
+\tabularnewline\cline{1-2}
+01 & \textbf{Classes:} this field lists the device class records that the caller adds.
+Each record on file keeps the class name of that record.
+A record of the caller joins the classes under a class name outside the directory.
+\tabularnewline\cline{1-2}
+02 & \textbf{Group Open Reading:} this field selects the reading of each address translation group.
+If this field holds true, then the operation opens the device file of each group.
+If this field holds false, then the operation reads the command lines of the processes alone.
+A request with zero text in this field takes the value true.
+Figure~\ref{fig:pds-ns} defines the setting of the same name.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Availability Readings}\label{sec:dos-avail-readings}
+This section describes the procedure for reading the availability of each PCIe function.
+The Availability operation takes the following steps for each function of the machine part:
+
+\begin{dossteps}
+\item The operation matches the function to a device class.
+The vendor identifier, the device identifiers, and the class code drive that match.
+A PCIe port outside every class takes zero availability readings.
+\item The operation reads the address translation group of the function.
+Figure~\ref{fig:dos-groups} defines the readings of a group.
+\item For a function of a class with an occupancy attribute, the operation reads the engines.
+Each line of that attribute stands for an engine.
+A line with a value over 0 marks a busy engine.
+\item The operation reads the faults of Figure~\ref{fig:dos-faults}.
+A function with a fault reads Faulted, and the reason names the fault.
+\item For a function with zero faults, the operation reads the holders of Figure~\ref{fig:dos-holders}.
+A function with a holder reads Held, and the Holders field lists each holder.
+\item With zero faults and zero holders, the operation reads the reductions of Figure~\ref{fig:dos-reductions}.
+A function with a reduction reads Reduced, and the reason names the reduction.
+\item A function with zero faults, zero holders, and zero reductions reads Free.
+\item Last, the count of the class of the function counts the reading of the function.
+\end{dossteps}
+
+At the end of this procedure, each function of a class holds a single availability reading.
+Every endpoint of the machine holds a single reading as well.
+The fault readings come first, and a function with a fault and a holder reads Faulted.
+Figure~\ref{fig:pds-avail} defines the values of the availability.
+
+\begin{spectable}{Address Translation Group Readings}{|L{70bp}|D{376.48bp}|}{\spechd{Reading} & \spechd{Description}}\label{fig:dos-groups}
+Zero Files & The group holds zero device files.
+Zero functions of the group sit on the pass-through driver.
+\tabularnewline\cline{1-2}
+Closed & The device file of the group opens and closes with zero busy answers.
+With the Group Open Reading field set to false, zero command lines name a member function.
+\tabularnewline\cline{1-2}
+Open & The open of the device file answers busy.
+A process holds that group, or a process holds a device file of that group.
+With the Group Open Reading field set to false, a command line names a member function.
+\tabularnewline\cline{1-2}
+Opaque & The open of the device file answers with another error, such as a permission error.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The operation reads the command lines of the processes of the machine on a single condition.
+A function of the machine sits on the pass-through driver.
+A process names a function where the command line of that process holds the PCIe address.
+
+\begin{spectable}{Availability \textendash{} Fault Readings}{|L{90bp}|D{356.48bp}|}{\spechd{Fault} & \spechd{Description}}\label{fig:dos-faults}
+Link Down & A link down over the function.
+The configuration space of the function answers all ones.
+The Data Link Layer Link Active bit of the parent port reads \textquoteleft0\textquoteright.
+The reason names the PCIe address of the parent port.
+\tabularnewline\cline{1-2}
+All Ones & The configuration space of the function answers all ones under a parent port with an active link.
+\tabularnewline\cline{1-2}
+Containment & The containment register of the parent port reports a triggered containment.
+The reason names the PCIe address of the parent port.
+\tabularnewline\cline{1-2}
+Fatal Error & The Advanced Error Reporting capability reports an error status bit set to \textquoteleft1\textquoteright.
+The mask bit of that error reads \textquoteleft0\textquoteright.
+The severity bit of that error reads \textquoteleft1\textquoteright.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Availability \textendash{} Holder Readings}{|L{90bp}|D{356.48bp}|}{\spechd{Holder Kind} & \spechd{Reading}}\label{fig:dos-holders}
+Lease & A lease on the function.
+A lease of this machine in the ledger names the PCIe address of the function.
+\tabularnewline\cline{1-2}
+Driver & A driver beside the class module and the pass-through driver serves a function of a class.
+The driver override of the function follows the same rule.
+For a function outside every class, each driver of the function holds the function.
+\tabularnewline\cline{1-2}
+Open Group & The address translation group of the function reads Open.
+Each process naming the function gives a holder with the process identifier.
+The command name of that process goes with the holder.
+An open group with zero naming processes gives a single holder.
+That holder carries 0 as the process identifier.
+\tabularnewline\cline{1-2}
+External Lock & A directory lock of the class sits at the expanded path of a per-device lock.
+The owner file of the lock names the owner, if present.
+\tabularnewline\cline{1-2}
+File Lock & A process holds a file lock on the expanded path of a per-device lock of the class.
+Each process with that lock makes a holder.
+\tabularnewline\cline{1-2}
+Engines & The occupancy attribute of the class reads a busy engine count over 0.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A per-device lock path carries markers for the PCIe address and the domain.
+The bus, the device number, and the function number take markers of the same kind.
+The operation expands each marker with the PCIe address of the function.
+A lock path with zero markers names a machine lock of the class.
+Figure~\ref{fig:pds-hk} defines the holder kinds.
+Section~\ref{sec:pds-process-holder} defines the fields of a process holder.
+
+\begin{spectable}{Availability \textendash{} Reduction Readings}{|L{90bp}|D{356.48bp}|}{\spechd{Reduction} & \spechd{Description}}\label{fig:dos-reductions}
+Link Rate & A link under the top rate.
+The link of the function trains under the top speed or under the top width of that link.
+\tabularnewline\cline{1-2}
+Class Link & The link of the function trains under the Healthy Link field of the class record.
+\tabularnewline\cline{1-2}
+Reported Error & The Advanced Error Reporting capability reports an error status bit set to \textquoteleft1\textquoteright.
+The mask bit of that error reads \textquoteleft0\textquoteright.
+The severity bit of that error reads \textquoteleft0\textquoteright.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Operation Completion}\label{sec:dos-avail-completion}
+Upon completion of the Availability operation, the node posts an answer to the caller.
+The answer carries the status for the Availability operation.
+Figure~\ref{fig:dos-avail-answer} defines the parts of the answer.
+
+\begin{spectable}{Availability \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:dos-avail-answer}
+1 & \textbf{Report:} the availability report.
+This part holds the availability report of the machine.
+Figure~\ref{fig:dos-avail-report} defines the report.
+\tabularnewline\cline{1-2}
+2 & \textbf{Graph:} this part holds the fragment of the machine part.
+That fragment carries the availability of each function.
+Each function vertex also carries the class name with the engine count.
+The busy engine count of the function follows.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Availability \textendash{} Report}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-avail-report}
+00 & \textbf{Machine:} the machine identifier of this machine.
+\tabularnewline\cline{1-2}
+01 & \textbf{Classes:} this field holds the counts of each class name on this machine.
+The counts name the Free functions with the Held functions.
+The Faulted functions follow, with the Reduced functions.
+\tabularnewline\cline{1-2}
+02 & \textbf{Functions:} this field lists a function entry for each function with a reading.
+Figure~\ref{fig:dos-avail-function} defines the function entry.
+\tabularnewline\cline{1-2}
+03 & \textbf{Machine Locks:} this field lists an entry for each machine lock of each class.
+Figure~\ref{fig:dos-avail-lock} defines the machine lock entry.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Availability \textendash{} Function Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-avail-function}
+00 & \textbf{Vertex:} the vertex identifier of the function.
+\tabularnewline\cline{1-2}
+01 & \textbf{PCIe Address:} this field names the PCIe address of the function.
+\tabularnewline\cline{1-2}
+02 & \textbf{Class:} this field names the device class of the function, if present.
+\tabularnewline\cline{1-2}
+03 & \textbf{Driver:} this field names the driver of the function, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Translation Group:} this field names the reading of the group, if present.
+Figure~\ref{fig:dos-groups} defines the readings of a group.
+\tabularnewline\cline{1-2}
+05 & \textbf{Engines:} this field holds the engine count of the function, if present.
+\tabularnewline\cline{1-2}
+06 & \textbf{Busy Engines:} this field holds the busy engine count of the function, if present.
+\tabularnewline\cline{1-2}
+07 & \textbf{Availability:} this field holds the availability of the function.
+Figure~\ref{fig:pds-avail} defines the availability.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Availability \textendash{} Machine Lock Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-avail-lock}
+00 & \textbf{Class:} the class name of the lock.
+\tabularnewline\cline{1-2}
+01 & \textbf{Path:} this field names the path of the lock.
+\tabularnewline\cline{1-2}
+02 & \textbf{Held:} if this field holds true, then a holder holds the lock.
+\tabularnewline\cline{1-2}
+03 & \textbf{Owner:} this field names the owner in the owner file of a directory lock, if present.
+\tabularnewline\cline{1-2}
+04 & \textbf{Processes:} this field lists the process identifier of each holder of a file lock.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:dos-avail-status} defines the operation specific status values of the Availability operation.
+
+\begin{spectable}{Availability \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:dos-avail-status}
+Format Error & A request outside the notation.
+The text of the request holds bytes outside the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+Reading Error & The PCIe tree of the machine answers an error to the machine part.
+\tabularnewline\cline{1-2}
+Write Error & The answer channel of the work takes zero bytes of the answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The readings take each lease record in the format of the ledger.
+Each class record in that format joins the readings as well.
+A record outside the ledger format keeps the status of the Availability operation successful.
+
+\section{Network Walk operation}\label{sec:dos-netwalk}
+The Network Walk operation walks the management tables of the network devices in reach.
+The scopes of the settings bound that reach.
+The walk reads each device through the management protocol that Request for Comments 3416 defines.
+Each device answers the tables of the management information bases.
+Section~\ref{sec:intro-references} names the documents of those bases.
+The Network Walk operation reads those tables and writes zero settings of each device.
+
+The Network Walk operation uses the field of Figure~\ref{fig:dos-netwalk-fields}.
+All other operation specific fields stay reserved.
+
+\begin{spectable}{Network Walk \textendash{} Request Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-netwalk-fields}
+00 & \textbf{Network Walk Settings:} the walk settings.
+This field holds the settings of the network walk.
+Figure~\ref{fig:pds-walk} defines those settings.
+A request with zero text in this field takes the network walk section of the settings file.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Network Walk Frontier}\label{sec:dos-netwalk-frontier}
+This section describes the procedure for walking the network devices from this machine.
+The walk takes the following steps:
+
+\begin{dossteps}
+\item The first frontier holds the seeds of the settings with the addresses of this machine.
+The gateways of the routes of this machine join the first frontier.
+The resolved neighbors of this machine join that frontier as well.
+\item The walk keeps each seed of the frontier with each address within the scopes of the settings.
+Each address enters the walk a single time.
+\item The walk sends the identity read to each kept address under each community in order.
+The first answer ends the identity read of that address.
+\begin{dossteps}
+\item The identity read asks for the object identifier with the name of the device.
+\item The same read asks for the chassis identifier with the bridge address of the device.
+\item An address with zero answers under every community joins the silent addresses.
+The reason of the last error goes with that address.
+\end{dossteps}
+\item Each answer names a device key of Figure~\ref{fig:dos-keys}.
+Addresses with a single device key make up a single device.
+\item A device with a key outside the walked keys takes a single full table walk.
+That walk runs under the community of the identity answer.
+\item The addresses and the neighbors of each table walk make up the following frontier.
+The cable neighbor addresses join that frontier, with the next hops of the routes.
+\item The walk repeats from step~2 for each following frontier, up to a frontier with zero addresses.
+\end{dossteps}
+
+At the end of this procedure, the walk holds a single table walk for each device within the scopes.
+The scopes default to the address prefixes of the interfaces of this machine.
+An address in the internal range of the machine stays within every scope.
+The walk sends the identity reads of a frontier in groups of the Concurrency setting.
+The table walks of a frontier run in groups of the same size.
+Figure~\ref{fig:dos-netwalk-flow} shows the exchange of the walk with a single device at two addresses.
+
+\def\dosdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {Single Device Key Joined};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Identity Read, First Address};
+    \node at (222.47,35.85) {Identity Answer};
+    \node at (222.47,64.72) {Identity Read, Second Address};
+    \node at (222.47,85.10) {Identity Answer};
+    \node at (222.47,145.86) {First Table Walk};
+    \node at (222.47,165.44) {Rows};
+    \node at (222.47,213.66) {Last Table Walk};
+    \node at (222.47,233.96) {Rows};
+  \end{scope}
+  \foreach \y in {186.80,192.50,198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Device Key and};
+    \node at (33.00,102.97) {Community returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {Node};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {Device};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {If Key $\notin$ Walked Keys};
+  \end{scope}
+  \begin{pgfscope}
+    \pgfsetlinewidth{0.75bp}%
+    \pgfsetstrokecolor{specbrace}%
+    \pgfpathmoveto{\pgfpoint{319.49bp}{-146.40bp}}%
+    \pgfpathcurveto{\pgfpoint{342bp}{-146.40bp}}{\pgfpoint{348.01bp}{-150bp}}{\pgfpoint{348.01bp}{-165bp}}%
+    \pgfpathlineto{\pgfpoint{348.01bp}{-236bp}}%
+    \pgfpathcurveto{\pgfpoint{348.01bp}{-250bp}}{\pgfpoint{342bp}{-254.36bp}}{\pgfpoint{319.49bp}{-254.36bp}}%
+    \pgfusepath{stroke}%
+  \end{pgfscope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Network Walk Flow\label{fig:dos-netwalk-flow}}
+\dosdrawflow%
+\end{specdrawing}
+
+\begin{spectable}{Network Walk \textendash{} Device Keys}{|L{70bp}|D{376.48bp}|}{\spechd{Key} & \spechd{Description}}\label{fig:dos-keys}
+Chassis & The chassis identifier.
+The device advertises that identifier through the Link Layer Discovery Protocol.
+\tabularnewline\cline{1-2}
+Bridge & The bridge address of the device, with six bytes.
+\tabularnewline\cline{1-2}
+Name & The name of the device, with the object identifier of the device.
+\tabularnewline\cline{1-2}
+Address & The address of the answer, for a device with zero keys of the other kinds.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The device keys of Figure~\ref{fig:dos-keys} apply in order.
+The first key in that order names the device.
+Each table walk reads the following tables:
+
+\begin{dositems}
+\item The device description group that Request for Comments 3418 defines.
+\item The interface table that Request for Comments 2863 defines.
+\item The local tables of the Link Layer Discovery Protocol, with the remote tables.
+\item The forwarding tables that Request for Comments 4188 defines, with the port tables.
+\item The virtual network tables of the bridge.
+\item The physical entity table that Request for Comments 6933 defines.
+\item The address table that Request for Comments 4293 defines, with the neighbor table.
+\item The route table that Request for Comments 4292 defines.
+\end{dositems}
+
+\subsection{Network Walk Fragment}\label{sec:dos-netwalk-fragment}
+This section describes the procedure for building the fragment of a network walk.
+The Network Walk operation takes the following steps for each walked device:
+
+\begin{dossteps}
+\item A device that answers on an address of this machine stands for this machine.
+Each cable neighbor of that device joins an interface of this machine through a Network Link edge.
+\item A device with a bridge address or a forwarding table becomes a network switch.
+\begin{dossteps}
+\item The switch holds a switch port for each interface of the device.
+\item Each cable neighbor of a port gives a Network Link edge with the speed of the port.
+\item Each learned hardware address of the forwarding table gives a Learned edge from the port.
+\end{dossteps}
+\item Every other device becomes a remote machine.
+Each cable neighbor of that machine joins an interface of the machine through a Network Link edge.
+\item An interface from the far end of a cable carries other identities for the merge.
+An interface from a forwarding table carries other identities likewise.
+Those identities name the hardware address with the chassis and port identity of the interface.
+\end{dossteps}
+
+At the end of this procedure, the fragment holds each walked device with the cables of that device.
+The learned addresses of each device join the fragment as well.
+Each Network Link edge takes the solid line.
+A Learned edge takes the solid line on an edge port.
+An edge port holds a single station in the forwarding table.
+The cable neighbor of an edge port names a machine or zero devices.
+A Learned edge on a port with two stations or more takes the dotted line.
+A Learned edge on a port with a cable to another switch takes the dotted line as well.
+
+The merge of this fragment with the fragment of a machine joins each interface by the hardware address.
+The chassis and port identity joins each interface as well.
+Section~\ref{sec:pl-realms} describes the realms of the network switches with the switch ports.
+
+\subsection{Operation Completion}\label{sec:dos-netwalk-completion}
+Upon completion of the Network Walk operation, the node posts an answer to the caller.
+The answer carries the status for the Network Walk operation.
+Figure~\ref{fig:dos-netwalk-answer} defines the parts of the answer.
+
+\begin{spectable}{Network Walk \textendash{} Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:dos-netwalk-answer}
+1 & \textbf{Walk:} the readings of the walk.
+This part holds the readings of the network walk.
+Figure~\ref{fig:dos-netwalk-walk} defines the readings.
+\tabularnewline\cline{1-2}
+2 & \textbf{Graph:} this part holds the fragment of the network walk.
+Figure~\ref{fig:pds-gf} defines the graph format.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Network Walk \textendash{} Readings}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-netwalk-walk}
+00 & \textbf{Scopes:} the address prefixes of the walk.
+\tabularnewline\cline{1-2}
+01 & \textbf{Devices:} this field lists a device entry for each walked device.
+Figure~\ref{fig:dos-netwalk-device} defines the device entry.
+\tabularnewline\cline{1-2}
+02 & \textbf{Device Addresses:} this field lists the addresses of each device by the device key.
+\tabularnewline\cline{1-2}
+03 & \textbf{Silent Addresses:} this field lists each address with zero answers under every community.
+The reason of each silent address goes with that address.
+\tabularnewline\cline{1-2}
+04 & \textbf{Totals:} this field holds the count of requests with the count of retransmissions.
+The bytes out of the walk follow, with the bytes in.
+\tabularnewline\cline{1-2}
+05 & \textbf{Frontiers:} this field holds the count of frontiers of the walk.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Network Walk \textendash{} Device Entry}{|C{35.4bp}|D{411.08bp}|}{\spechd{Fields} & \spechd{Description}}\label{fig:dos-netwalk-device}
+00 & \textbf{Address:} the address of the table walk of the device.
+\tabularnewline\cline{1-2}
+01 & \textbf{Community:} this field names the community of the identity answer.
+\tabularnewline\cline{1-2}
+02 & \textbf{Description Group:} this field holds the device description group of the device.
+\tabularnewline\cline{1-2}
+03 & \textbf{Interfaces:} this field lists the rows of the interface table.
+\tabularnewline\cline{1-2}
+04 & \textbf{Discovery Identity:} this field holds the chassis identifier with the name of the device.
+The local ports that the device advertises follow.
+\tabularnewline\cline{1-2}
+05 & \textbf{Cable Neighbors:} this field lists each neighbor on each local port.
+The management addresses of each neighbor go with that neighbor.
+\tabularnewline\cline{1-2}
+06 & \textbf{Bridge Address:} this field names the bridge address of the device, if present.
+\tabularnewline\cline{1-2}
+07 & \textbf{Forwarding Entries:} this field lists each forwarding entry with the bridge port.
+The interface behind that bridge port goes with the entry.
+\tabularnewline\cline{1-2}
+08 & \textbf{Virtual Networks:} this field holds the names of the virtual networks.
+The default network of each port follows.
+\tabularnewline\cline{1-2}
+09 & \textbf{Entities:} this field lists the rows of the physical entity table.
+\tabularnewline\cline{1-2}
+10 & \textbf{Addresses:} this field lists the addresses of the device with the prefix of each address.
+\tabularnewline\cline{1-2}
+11 & \textbf{Neighbors:} this field lists the resolved neighbors of the device.
+\tabularnewline\cline{1-2}
+12 & \textbf{Routes:} this field lists the routes of the device with a next hop.
+\tabularnewline\cline{1-2}
+13 & \textbf{Table Timing:} this field lists each walked table with the row count.
+The microseconds of the walk of each table go with that table.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:dos-netwalk-status} defines the operation specific status values of the Network Walk operation.
+
+\begin{spectable}{Network Walk \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:dos-netwalk-status}
+Format Error & A request outside the notation.
+The text of the request holds bytes outside the JavaScript Object Notation.
+\tabularnewline\cline{1-2}
+Write Error & The answer channel of the work takes zero bytes of the answer.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A silent address keeps the status of the Network Walk operation successful.
+The Silent Addresses field names each such address with the reason.

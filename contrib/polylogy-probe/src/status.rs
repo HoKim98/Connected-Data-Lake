@@ -4,12 +4,13 @@
 //! A function of an accelerator class is free on the class's own module or
 //! on vfio-pci with its group closed, and held by a lease, by another driver
 //! or override, by an open VFIO group, by a per-card external lock of the
-//! class, or by busy processing elements. A function outside every class is
-//! held by whatever driver serves it. Faults come from configuration space
-//! reading all ones, a link the port above reports down, DPC containment at
-//! the port above, and unmasked fatal AER errors; a link trained below its
-//! maximum or below the class's host link, and unmasked non-fatal AER
-//! errors, read as degraded.
+//! class, by the kernel through a block device of the function (a mount, a
+//! swap area or a stacked device), or by busy processing elements. A
+//! function outside every class is held by whatever driver serves it. Faults
+//! come from configuration space reading all ones, a link the port above
+//! reports down, DPC containment at the port above, and unmasked fatal AER
+//! errors; a link trained below its maximum or below the class's host link,
+//! and unmasked non-fatal AER errors, read as degraded.
 
 use alloc::{
     collections::BTreeMap,
@@ -27,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     discover::Observation,
     fragment,
-    kernel::{self, Lock, VfioGroup},
+    kernel::{self, BlockUse, Lock, VfioGroup},
     pci::Function,
     sysfs,
 };
@@ -256,6 +257,7 @@ struct Context<'a> {
     classes: &'a [AcceleratorClass],
     leases: &'a [Lease],
     locks: &'a [Lock],
+    blocks: &'a [BlockUse],
     processes: &'a [Process],
     by_bdf: BTreeMap<&'a str, &'a Function>,
 }
@@ -410,6 +412,14 @@ impl Context<'_> {
                 }
             }
         }
+        for block in
+            self.blocks.iter().filter(|block| block.bdf == function.bdf)
+        {
+            holders.push(Holder::Kernel {
+                device: block.device.clone(),
+                user: block.user.clone(),
+            });
+        }
         if let Some(busy) = busy.filter(|busy| *busy > 0) {
             holders.push(Holder::Engines { busy });
         }
@@ -431,6 +441,7 @@ pub async fn status(
 ) -> Status {
     let machine = observation.system.identity.machine_id.as_str();
     let locks = kernel::locks().await;
+    let blocks = kernel::block_uses().await;
     let vfio_bound = observation
         .pci
         .functions
@@ -446,6 +457,7 @@ pub async fn status(
         classes,
         leases,
         locks: &locks,
+        blocks: &blocks,
         processes: &processes,
         by_bdf: observation
             .pci
