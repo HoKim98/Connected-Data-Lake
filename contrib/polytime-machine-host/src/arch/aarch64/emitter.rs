@@ -49,6 +49,23 @@ struct Opened {
 /// One AArch64 native emission.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    /// The status a body answers when it ran to its end.
+    pub status_returned: u32,
+
+    /// The status a body answers when it reached a trap.
+    pub status_trapped: u32,
+
+    /// The status a resident offload entry answers when the call stays with
+    /// its source body.
+    #[cfg_attr(
+        not(target_arch = "aarch64"),
+        expect(
+            dead_code,
+            reason = "callers read it where this machine is the host's own"
+        )
+    )]
+    pub status_declined: u64,
+
     pub(super) private: crate::private::Layout,
     pub(super) freestanding: bool,
     /// Byte count from which a freestanding MemoryCopy first enters the
@@ -78,13 +95,16 @@ pub struct Emission<'lent> {
 impl<'lent> Emission<'lent> {
     /// Binds symbolic data ordinals to the guest image's actual placements.
     #[inline]
-    pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
+    pub(crate) fn bind_data(
+        &mut self,
+        binding: crate::NativeDataBindings<'lent>,
+    ) {
         self.data_placements = binding.placements;
     }
 
     /// Keeps function values in the PolyASM PC address space for a
     /// freestanding dispatcher whose table stores target text offsets.
-    pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
+    pub(crate) fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
         self.function_placements = placements;
     }
 
@@ -92,12 +112,12 @@ impl<'lent> Emission<'lent> {
     /// and hands every other status on to this record's caller: one `cbz`
     /// when the returned status is zero, a compare and `b.eq` otherwise.
     fn continue_when_returned(&mut self) -> Result<()> {
-        let returned = if self.options.status_returned == 0 {
+        let returned = if self.status_returned == 0 {
             self.assembler.pending_zero(super::Register::X0)?
         } else {
             self.assembler.immediate(Immediate {
                 destination: super::Register::X9,
-                value: u64::from(self.options.status_returned),
+                value: u64::from(self.status_returned),
             })?;
             self.assembler.word(0x6b09_001f)?; // cmp w0, w9
             self.assembler.pending_conditional(Condition::Equal)?
@@ -121,7 +141,7 @@ impl<'lent> Emission<'lent> {
                 source: scratch(),
                 width: Width::Doubleword,
             })?;
-            self.assembler.trap(self.options.status_trapped)
+            self.assembler.trap(self.status_trapped)
         } else {
             self.assembler.fault(reason)
         }
@@ -129,17 +149,19 @@ impl<'lent> Emission<'lent> {
 
     /// Creates one AArch64 native machine from named borrowed storage.
     #[inline]
-    pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
+    pub(crate) fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
         let NativeMachineInput {
             code,
+            data_placements,
+            function_placements,
             capabilities,
             landings,
             linear_memory,
-            options,
             pending_relocations,
             register_file,
             waiting_transfers,
         } = creating;
+        let options = NativeMachineOptions::default();
         let dispatch_slot = usize::try_from(options.indirect_dispatch_slot)
             .map_err(|_| {
                 error!(Unsupported, "the dispatch slot is too wide")
@@ -151,8 +173,8 @@ impl<'lent> Emission<'lent> {
                 error!(Unsupported, "the register file is too wide")
             })?;
         Ok(Self {
-            data_placements: &[],
-            function_placements: &[],
+            data_placements,
+            function_placements,
             private: crate::private::Layout::default(),
             freestanding: false,
             bulk_copy: None,
@@ -162,6 +184,9 @@ impl<'lent> Emission<'lent> {
                 written: 0,
                 page_log: false,
             },
+            status_returned: crate::consts::options::STATUS_RETURNED,
+            status_trapped: crate::consts::options::STATUS_TRAPPED,
+            status_declined: crate::consts::options::STATUS_DECLINED,
             options,
             capabilities,
             linear: linear_memory,
@@ -424,6 +449,17 @@ impl<'lent> Emission<'lent> {
     }
 }
 
+/// Builds one AArch64 native machine over the storage a caller lends, every
+/// setting at its default.
+impl<'lent> TryFrom<NativeMachineInput<'lent>> for Emission<'lent> {
+    type Error = ::wasm_direct_core::error::Error;
+
+    #[inline]
+    fn try_from(creating: NativeMachineInput<'lent>) -> Result<Self> {
+        Self::create(creating)
+    }
+}
+
 impl Environment for Emission<'_> {
     #[inline]
     fn capabilities(&self) -> Capabilities {
@@ -559,7 +595,7 @@ impl Emitter for Emission<'_> {
         let carried::Ret {} = *operands;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_returned),
+            value: u64::from(self.status_returned),
         })?;
         self.assembler.returns()
     }
@@ -5358,7 +5394,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5393,7 +5429,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5428,7 +5464,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5463,7 +5499,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5498,7 +5534,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5533,7 +5569,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5568,7 +5604,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5603,7 +5639,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5638,7 +5674,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5673,7 +5709,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -5715,7 +5751,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5762,7 +5798,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5809,7 +5845,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5856,7 +5892,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5903,7 +5939,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5950,7 +5986,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -5997,7 +6033,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6044,7 +6080,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6091,7 +6127,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6138,7 +6174,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6190,7 +6226,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6242,7 +6278,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6294,7 +6330,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6346,7 +6382,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6398,7 +6434,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6450,7 +6486,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6502,7 +6538,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6554,7 +6590,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6606,7 +6642,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -6658,7 +6694,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -7055,7 +7091,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let nonzero_landing = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7075,7 +7111,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0b_015f)?;
         let ordinary_rhs =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: ordinary_lhs,
@@ -7109,7 +7145,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let nonzero_landing = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7129,7 +7165,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0b_015f)?;
         let ordinary_rhs =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: ordinary_lhs,
@@ -7163,7 +7199,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let nonzero_landing = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7193,7 +7229,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let nonzero_landing = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7223,7 +7259,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7254,7 +7290,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7285,7 +7321,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -7316,7 +7352,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb1f_015f)?;
         let nonzero =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let divide = self.assembler.written;
         self.assembler.resolve(Resolved {
             transfer: nonzero,
@@ -8374,7 +8410,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x2b0a_0129)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.store_guest(GuestStore {
@@ -8403,7 +8439,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xab0a_0129)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.store_guest(GuestStore {
@@ -9128,7 +9164,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9165,7 +9201,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9202,7 +9238,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9239,7 +9275,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9283,7 +9319,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -9332,7 +9368,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -9381,7 +9417,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -9430,7 +9466,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -9534,7 +9570,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9571,7 +9607,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -9615,7 +9651,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -9664,7 +9700,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -10399,7 +10435,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10418,7 +10454,7 @@ impl Emitter for Emission<'_> {
             .pending_conditional(Condition::GreaterOrEqual)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10435,7 +10471,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10469,7 +10505,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10486,7 +10522,7 @@ impl Emitter for Emission<'_> {
         let lower = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10503,7 +10539,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10537,7 +10573,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10554,7 +10590,7 @@ impl Emitter for Emission<'_> {
         let lower = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10571,7 +10607,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10605,7 +10641,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10622,7 +10658,7 @@ impl Emitter for Emission<'_> {
         let lower = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10639,7 +10675,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10673,7 +10709,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10692,7 +10728,7 @@ impl Emitter for Emission<'_> {
             .pending_conditional(Condition::GreaterOrEqual)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10709,7 +10745,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10743,7 +10779,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10760,7 +10796,7 @@ impl Emitter for Emission<'_> {
         let lower = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10777,7 +10813,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10811,7 +10847,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10830,7 +10866,7 @@ impl Emitter for Emission<'_> {
             .pending_conditional(Condition::GreaterOrEqual)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10847,7 +10883,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -10881,7 +10917,7 @@ impl Emitter for Emission<'_> {
             self.assembler.pending_conditional(Condition::NoOverflow)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let number_landing = self.assembler.written;
@@ -10898,7 +10934,7 @@ impl Emitter for Emission<'_> {
         let lower = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let lower_landing = self.assembler.written;
@@ -10915,7 +10951,7 @@ impl Emitter for Emission<'_> {
         let upper = self.assembler.pending_conditional(Condition::Less)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         self.assembler.returns()?;
         let upper_landing = self.assembler.written;
@@ -11984,7 +12020,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -12022,7 +12058,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -12060,7 +12096,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -12098,7 +12134,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -12136,7 +12172,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -12174,7 +12210,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -21184,7 +21220,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21231,7 +21267,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21278,7 +21314,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21325,7 +21361,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21372,7 +21408,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21419,7 +21455,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21466,7 +21502,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21513,7 +21549,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21560,7 +21596,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21607,7 +21643,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21676,7 +21712,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b1f_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::NotEqual)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.word(0x8b09_0289)?;
@@ -21718,7 +21754,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x6b0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21770,7 +21806,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0xeb09_015f)?;
         let transfer = self.assembler.pending_conditional(Condition::Above)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {
@@ -21846,7 +21882,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
             self.assembler.pending_conditional(Condition::CarryClear)?;
-        self.assembler.trap(self.options.status_trapped)?;
+        self.assembler.trap(self.status_trapped)?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.load_guest(GuestLoad {

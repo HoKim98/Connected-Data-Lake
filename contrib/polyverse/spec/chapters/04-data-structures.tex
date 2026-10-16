@@ -1,2 +1,669 @@
-\chapter{Data Structures}
-\label{ch:data-structures}
+\chapter{Data Structures}\label{ch:data-structures}
+\newenvironment{pvdsbullets}{\itemize}{\enditemize}%
+\newenvironment{pvdsrules}{\enumerate}{\endenumerate}%
+This section describes data structures used by the Polyverse interface.
+
+Section~\ref{sec:ds-entry} describes the invocation entries of compute programs and fragment programs.
+The completion entries and the status values follow in Section~\ref{sec:ds-completion}.
+Section~\ref{sec:ds-layouts} describes the layout of a partition and the layout of a linear memory.
+The values of each program follow in Section~\ref{sec:ds-values}.
+Section~\ref{sec:ds-formats} gives informative examples of the value layouts.
+Section~\ref{sec:ds-strings} describes the processing of the strings of the interface.
+
+Every field of these data structures holds the least significant byte first.
+Each range of bytes or bits names the higher number first, as in bytes 07:04 of each register.
+Bit 0 names the least significant bit of a field.
+Every number in this section prints in decimal form.
+A caller, an engine, and the Shader Machine each read these data structures in the same layout.
+The Shader Machine writes each layout into the text of each program it builds.
+A native engine and a browser engine read each layout at the same byte offsets.
+Every graphics interface and every adapter keeps these layouts as this section defines them.
+
+\section{Invocation Entry}\label{sec:ds-entry}
+This section describes the invocation entries of compute programs and fragment programs.
+A compute program reads each invocation entry from a partition in the memory of the graphics processor.
+A fragment program reads the register entry of each fragment from the fragment stage.
+
+\subsection{Compute Invocation Entry}\label{sec:ds-compute-entry}
+Each Common Invocation Format invocation spans 388 bytes.
+The Integer Register fields, the Floating Register fields, and the Exit Status field hold common definitions.
+Every compute program of the Shader Machine uses these definitions.
+Figure~\ref{fig:ds-ir} defines an Integer Register field.
+
+\begin{specbytes}{Integer Register}\label{fig:ds-ir}
+03:00 & \textbf{Low Double Word:} this field specifies bits 31:00 of the value of the register.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{High Double Word:} this field specifies bits 63:32 of the value of the register.
+The result of a 32-bit operation clears this field to zero.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-cif} defines the Common Invocation Format.
+Each invocation reads and writes the entry of that invocation alone.
+
+\begin{specbytes}{Common Invocation Format}\label{fig:ds-cif}
+07:00 & \textbf{Integer Register 0:} this field holds the first integer register.
+Figure~\ref{fig:ds-ir} defines the format of this field.
+\tabularnewline\cline{1-2}
+15:08 & \textbf{Integer Register 1:} this field holds the second integer register.
+\tabularnewline\cline{1-2}
+247:16 & \textbf{Integer Registers 2 to 30:} these fields hold integer registers 2 to 30 in register order.
+Each field spans 8 bytes.
+\tabularnewline\cline{1-2}
+255:248 & \textbf{Integer Register 31:} this field holds the last integer register.
+\tabularnewline\cline{1-2}
+259:256 & \textbf{Floating Register 0:} this field holds the first floating register.
+The field holds the 32-bit binary format of Standard 754 for floating-point arithmetic.
+\tabularnewline\cline{1-2}
+263:260 & \textbf{Floating Register 1:} this field holds the second floating register.
+\tabularnewline\cline{1-2}
+379:264 & \textbf{Floating Registers 2 to 30:} these fields hold floating registers 2 to 30 in register order.
+Each field spans 4 bytes.
+\tabularnewline\cline{1-2}
+383:380 & \textbf{Floating Register 31:} this field holds the last floating register.
+\tabularnewline\cline{1-2}
+387:384 & \textbf{Exit Status:} this field reports the end of the invocation.
+Section~\ref{sec:ds-status} defines this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The compute program reads the registers of each invocation from this format at the entry of the invocation.
+The program reads and writes the registers of the records of the program.
+Each other register keeps the uploaded value.
+At the end of each invocation, the program writes the Exit Status field.
+If the Exit Status field holds 0, then the program writes each register it uses back to this format.
+For each other Exit Status value, each register keeps the value from the entry.
+
+\subsection{Fragment Invocation Entry}\label{sec:ds-fragment-entry}
+Figure~\ref{fig:ds-fragment-entry} shows the common register entry for fragment programs.
+A fragment invocation holds the registers of the fragment in the private memory of that fragment.
+The fragment stage starts a fragment invocation for each pixel of the render target.
+The fragment stage loads these registers at the entry of each fragment invocation.
+
+\begin{spectable}{Fragment Entry Format}{|C{100bp}|D{346.48bp}|}{\spechd{Register} & \spechd{Description}}\label{fig:ds-fragment-entry}
+Integer register 0 & \textbf{Horizontal Pixel Coordinate:} the fragment column.
+The column counts pixels from zero at the left edge of the render target.
+Bytes 07:04 of the register hold zero.
+\tabularnewline\cline{1-2}
+Integer register 1 & \textbf{Vertical Pixel Coordinate:} the fragment row.
+The row counts pixels from zero at the top edge of the render target.
+Bytes 07:04 of the register hold zero.
+\tabularnewline\cline{1-2}
+Floating register 0 & \textbf{Horizontal Normalized Coordinate:} the column of the pixel center.
+This register holds that column as a floating value.
+The fragment stage divides that column by the width of the render target.
+\tabularnewline\cline{1-2}
+Floating register 1 & \textbf{Vertical Normalized Coordinate:} the row of the pixel center.
+This register holds that row as a floating value.
+The fragment stage divides that row by the height of the render target.
+\tabularnewline\cline{1-2}
+Integer registers 2 to 31 & Every such register holds zero at the entry.
+\tabularnewline\cline{1-2}
+Floating registers 2 to 31 & Every such register holds zero at the entry.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The structure kind then loads the registers that the kind names.
+Section~\ref{sec:ds-values} defines those registers.
+The fragment program then calls the record of the program.
+
+\section{Completion Entry}\label{sec:ds-completion}
+This section describes the entries that report the end of each invocation and each fragment.
+A compute invocation ends with the Compute Completion Entry.
+A fragment invocation ends with the Fragment Completion Entry.
+
+\subsection{Compute Completion Entry}\label{sec:ds-compute-completion}
+The Compute Completion Entry spans 388 bytes.
+That entry holds the invocation entry after the dispatch, in the format of Figure~\ref{fig:ds-cif}.
+A download hands the caller each invocation of a partition in that format.
+The contents of the register fields stay program specific.
+For each register that a program writes, the definition of the program defines the value.
+Double word 96 of the entry holds the Exit Status field, and Figure~\ref{fig:ds-es-dword} defines it.
+
+\begin{specbits}{Completion Entry: DW 96}\label{fig:ds-es-dword}
+31:00 & \textbf{Exit Status:} this field reports the status for the invocation that ended.
+Section~\ref{sec:ds-status} defines the values of this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+A download reads the partition back after the queued dispatches complete.
+The download decodes each register with the least significant byte first.
+The download then hands the decoded invocations to a callback of the caller.
+A native event loop polls the device for that callback.
+A browser drives that callback through the event loop of the browser.
+If a download meets an Exit Status value outside the defined values, then the download ends with an error.
+That error carries the Extent value of Figure~\ref{fig:ds-engine-values}.
+The caller reads the Exit Status field of each invocation before the registers of that invocation.
+
+\subsection{Fragment Completion Entry}\label{sec:ds-fragment-completion}
+Figure~\ref{fig:ds-pixel-layout} shows the common completion entry for fragment programs.
+A fragment program completes each fragment with the value of that fragment.
+Each fragment program names a pixel value kind, and that kind names the returned values for the fragment.
+The structure kind reads a pixel structure of 16 bytes from the linear memory of the fragment.
+Figure~\ref{fig:ds-pixel-layout} describes the layout of the pixel structure.
+
+\def\pvdspixellayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 55.10);
+  \fill[specyellow] (15.86, 10.66) rectangle (51.14, 20.96);
+  \fill[specyellow] (15.86, 21.68) rectangle (51.14, 31.98);
+  \fill[specyellow] (15.86, 32.70) rectangle (51.14, 43.00);
+  \fill[specyellow] (15.86, 43.72) rectangle (51.14, 54.02);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (452.47, 10.30);
+  \draw[line width=0.72bp] (15.50, 21.32) -- (452.47, 21.32);
+  \draw[line width=0.72bp] (15.50, 32.34) -- (452.47, 32.34);
+  \draw[line width=0.72bp] (15.50, 43.36) -- (452.47, 43.36);
+  \draw[line width=0.72bp] (15.50, 54.38) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 54.38);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 54.38);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 54.38);
+  \draw[line width=0.72bp] (137.92, -0.36) -- (137.92, 10.30);
+  \draw[line width=0.72bp] (209.91, -0.36) -- (209.91, 10.30);
+  \draw[line width=0.72bp] (226.83, -0.36) -- (226.83, 10.30);
+  \draw[line width=0.72bp] (313.25, -0.36) -- (313.25, 10.30);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (94.71, 8.40) {31};
+    \node at (179.92, 8.40) {23};
+    \node at (270.04, 8.40) {15};
+    \node at (364.80, 8.40) {7};
+    \node at (400.84, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+  \end{scope}
+  \node at (251.99, 19.42) {Red Channel};
+  \node at (251.99, 30.44) {Green Channel};
+  \node at (251.99, 41.46) {Blue Channel};
+  \node at (251.99, 52.48) {Alpha Channel};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Pixel Structure Layout – Structure Kind\label{fig:ds-pixel-layout}}
+\pvdspixellayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-pixel-format} defines each double word of the pixel structure.
+
+\begin{specbytes}{Pixel Structure Format}\label{fig:ds-pixel-format}
+03:00 & \textbf{Red Channel:} this field specifies the red channel of the fragment.
+\tabularnewline\cline{1-2}
+07:04 & \textbf{Green Channel:} this field specifies the green channel of the fragment.
+\tabularnewline\cline{1-2}
+11:08 & \textbf{Blue Channel:} this field specifies the blue channel of the fragment.
+\tabularnewline\cline{1-2}
+15:12 & \textbf{Alpha Channel:} this field specifies the alpha channel of the fragment.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each field holds a floating value in the 32-bit binary format of Standard 754 for floating-point arithmetic.
+A channel value runs from 0 to 1 inclusive.
+The fragment stage discards each fragment ending with Address Beyond Memory or Restore Before Spill.
+That pixel of the render target keeps the clear value of the draw.
+
+\subsection{Status Field Definition}\label{sec:ds-status}
+The Exit Status field defines the status for the invocation of the completion entry.
+Figure~\ref{fig:ds-cif} defines the field.
+A value of 0 for the Exit Status field reports a return from the function, with zero error conditions.
+Each status of Polyverse belongs to a Status Code Group, and the group names the source of the status.
+Figure~\ref{fig:ds-groups} specifies the status code group values and descriptions.
+
+\begin{specvalues}{Status Code – Status Code Group Values}\label{fig:ds-groups}
+0 & \textbf{Exit Status:} the invocation of the completion entry has ended.
+These status values apply to compute programs and fragment programs alike.
+Section~\ref{sec:ds-exit-values} defines these values.
+\tabularnewline\cline{1-2}
+1 & \textbf{Engine Error:} an operation of the Engine Operation Set ended with an error.
+The Renderer Operation Set reports the errors of each preparation with this group.
+Section~\ref{sec:ds-engine-values} defines these values.
+\tabularnewline\cline{1-2}
+2 & \textbf{Window Error:} a window run ended with the Error status.
+Section~\ref{sec:ds-window-values} defines these values.
+\tabularnewline\cline{1-2}
+3 to 7 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Each error of the Engine Error group and of the Window Error group carries a message.
+The source of each error supplies that message as a Unicode string.
+The Extent value carries zero messages.
+If two error conditions or more apply, then the engine selects the status value.
+
+\subsubsection{Exit Status Definition}\label{sec:ds-exit-values}
+Completion entries with a Status Code Group of Exit Status carry the end of an invocation.
+Figure~\ref{fig:ds-exit-values} defines the Exit Status values.
+
+\begin{specvalues}{Status Code – Exit Status Values}[Description][75bp]\label{fig:ds-exit-values}
+0 & \textbf{Returned:} the function returned to the entry point.
+The function belongs to the record of the program.
+\tabularnewline\cline{1-2}
+1 & \textbf{Address Beyond Memory:} a memory instruction reached a byte beyond the linear memory.
+The address computation of that instruction overflowed or reached a byte beyond the last byte.
+\tabularnewline\cline{1-2}
+2 & \textbf{Restore Before Spill:} a restore of a private slot reached that slot ahead of each spill to it.
+The spill and the restore belong to the same call of the function.
+\tabularnewline\cline{1-2}
+3 to 4,294,967,295 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The first memory instruction beyond the memory ends the whole call of the invocation.
+A restore before a spill ends the call likewise.
+On the Exit Status values 1 and 2, the compute program keeps each register at the entry value.
+On those values, the fragment stage discards the fragment.
+Each private slot belongs to a single call of a function.
+A called function holds a separate set of slots.
+A slot number spans 16 bits of the instruction.
+
+\subsubsection{Engine Error Definition}\label{sec:ds-engine-values}
+Completions with a Status Code Group of Engine Error report an error of an engine operation.
+Figure~\ref{fig:ds-engine-values} defines the Engine Error values.
+
+\begin{specvalues}{Status Code – Engine Error Values}\label{fig:ds-engine-values}
+0 & \textbf{Adapter:} the adapter request ended with an error.
+The request names a standalone engine.
+\tabularnewline\cline{1-2}
+1 & \textbf{Device:} the adapter completed the device request of a standalone engine with an error.
+\tabularnewline\cline{1-2}
+2 & \textbf{Extent:} a partition, a dispatch, or a download exceeds the extent rules of the engine.
+The list after this figure names those rules.
+\tabularnewline\cline{1-2}
+3 & \textbf{Mapping:} the mapping of a partition for a download completed with an error.
+\tabularnewline\cline{1-2}
+4 & \textbf{Compilation:} the compilation of a shader program completed with an error.
+The list after this figure names the conditions of this error.
+\tabularnewline\cline{1-2}
+5 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+An engine completes an operation with the Extent value for the following conditions:
+
+\begin{pvdsbullets}
+\item An upload names zero invocations.
+\item An upload exceeds the largest storage binding of the device.
+\item An upload exceeds the largest buffer of the device.
+\item A dispatch names a partition whose byte count differs from 388 bytes for each invocation.
+\item A dispatch names a partition whose usage set holds zero storage usage.
+\item A dispatch needs a workgroup count beyond the device limit for a single dimension.
+\item A download returns a byte count that leaves bytes beyond the last whole invocation.
+\item A download meets an Exit Status value outside Figure~\ref{fig:ds-exit-values}.
+\end{pvdsbullets}
+
+An engine completes a compilation with the Compilation value for the following conditions:
+
+\begin{pvdsbullets}
+\item The parse of the program text ends with an error.
+\item The text of a compute program holds zero compute entry points.
+\item The workgroup width of the compute entry point differs from the width of the compute program.
+\item Binding 0 of a compute program differs from the Common Invocation Format.
+\item The device reports an error for the shader module or for the compiled program.
+\end{pvdsbullets}
+
+\subsubsection{Window Error Definition}\label{sec:ds-window-values}
+Completions with a Status Code Group of Window Error report the error that ended a window run.
+Figure~\ref{fig:ds-window-values} defines the Window Error values.
+
+\begin{specvalues}{Status Code – Window Error Values}\label{fig:ds-window-values}
+0 & \textbf{Adapter:} the adapter request ended with an error.
+The request names the surface of the window.
+\tabularnewline\cline{1-2}
+1 & \textbf{Device:} the adapter completed the device request of the window run with an error.
+\tabularnewline\cline{1-2}
+2 & \textbf{Event Loop:} the platform completed the creation of the event loop with an error.
+The same value reports an error in the run of the event loop.
+\tabularnewline\cline{1-2}
+3 & \textbf{Shader:} the preparation of the fragment program completed with an Engine Error.
+The message of this error carries that Engine Error.
+\tabularnewline\cline{1-2}
+4 & \textbf{Surface:} the creation of the surface completed with an error.
+The same value reports a surface texture request that completed with an error.
+The same value also reports an adapter with zero surface formats for the surface of the window.
+\tabularnewline\cline{1-2}
+5 & \textbf{Window:} the platform completed the creation of the window with an error.
+\tabularnewline\cline{1-2}
+6 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The Error status of a window run carries the Window Error that ended the run.
+Section~\ref{ch:window-operation-set} defines the run statuses.
+A window run reports each Window Error through the run status.
+A native window and a browser report each such error alike.
+The browser reports each error of the asynchronous initialization through the same run status.
+
+\section{Memory Layouts}\label{sec:ds-layouts}
+This section describes the memory layouts of partitions and linear memories.
+The engine and the caller both read these layouts.
+
+\subsection{Partition Entry and List}\label{sec:ds-partition}
+A partition holds the invocation entries of a compute dispatch in a storage buffer of the device.
+Partitions carry compute work from main memory to the graphics processor and back.
+To enable a dispatch over every invocation in a single pass, each invocation entry spans a fixed size.
+The caller sets the size of a partition through the invocation count of the upload.
+Figure~\ref{fig:ds-partition-layout} shows the layout of a partition.
+That partition consists of Invocation 0 and the invocations after it.
+
+\def\pvdspartitionlayout{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 19.39);
+  \fill[black!14.9] (64.58, 10.07) rectangle (293.95, 20.39);
+  \fill[black!25.1] (294.43, 10.07) rectangle (409.17, 20.39);
+  \draw (64.22, -0.85) -- (64.22, 20.63);
+  \draw (294.19, -0.85) -- (294.19, 20.63);
+  \draw (409.42, -0.85) -- (409.42, 20.63);
+  \draw (63.98, 9.83) -- (409.66, 9.83);
+  \draw (63.98, 20.63) -- (409.66, 20.63);
+  \node[anchor=base west] at (69.62, 7.55) {388\textit{N}−1};
+  \node[anchor=base east] at (288.87, 7.55) {388};
+  \node[anchor=base west] at (299.59, 7.55) {387};
+  \node[anchor=base east] at (403.98, 7.55) {0};
+  \node[anchor=base] at (179.15, 18.47) {Invocations 1 to \textit{N}−1};
+  \node[anchor=base] at (351.83, 18.47) {Invocation 0};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Partition Layout\label{fig:ds-partition-layout}}
+\pvdspartitionlayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-invocation-list} defines the format of a partition.
+A partition holds an Invocation List, an ordered list of invocation entries in a single storage buffer.
+The entries follow the ascending order of the invocation index.
+A partition of \textit{N} invocations spans 388 bytes for each invocation.
+Each field after Invocation 0 exists for a partition holding the invocation of that field.
+
+\begin{specbytes}{Invocation List Format}[80bp]\label{fig:ds-invocation-list}
+387:00 & \textbf{Invocation 0:} this field holds the first invocation.
+\tabularnewline\cline{1-2}
+775:388 & \textbf{Invocation 1:} this field holds the second invocation.
+\tabularnewline\cline{1-2}
+\textit{N}×388−389:776 & \textbf{Invocations 2 to \textit{N}−2:} these fields hold the third invocation to the invocation ahead of the last.
+\tabularnewline\cline{1-2}
+\textit{N}×388−1: \textit{N}×388−388 & \textbf{Invocation \textit{N}−1:} this field holds the last invocation.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The upload of a partition writes each register of each invocation with the least significant byte first.
+A partition holds 1 invocation or more.
+The size of a partition stays within the largest storage binding of the device.
+The same size stays within the largest buffer of the device.
+Each partition stays on the graphics processor from the upload to each download that the caller schedules.
+A dispatch launches a workgroup for each width of invocations, rounding the last group up.
+An invocation of the last workgroup with an index at the invocation count or beyond ends with zero work.
+A download hands the caller the invocations of a partition in list order.
+
+\subsection{Linear Memory}\label{sec:ds-linear-memory}
+A linear memory holds the private memory of a single invocation or a single fragment.
+The Shader Machine fixes the size of the linear memory in bytes, together with the initial bytes.
+Figure~\ref{fig:ds-memory-layout} shows the layout of a linear memory.
+That memory consists of the initial bytes and the zero bytes.
+The count of initial bytes sets the boundary of the two parts.
+
+\def\pvdsmemorylayout{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 19.39);
+  \fill[black!14.9] (64.58, 10.07) rectangle (293.95, 20.39);
+  \fill[black!25.1] (294.43, 10.07) rectangle (409.17, 20.39);
+  \draw (64.22, -0.85) -- (64.22, 20.63);
+  \draw (294.19, -0.85) -- (294.19, 20.63);
+  \draw (409.42, -0.85) -- (409.42, 20.63);
+  \draw (63.98, 9.83) -- (409.66, 9.83);
+  \draw (63.98, 20.63) -- (409.66, 20.63);
+  \node[anchor=base west] at (69.62, 7.55) {\textit{L}−1};
+  \node[anchor=base east] at (288.87, 7.55) {\textit{N}};
+  \node[anchor=base west] at (299.59, 7.55) {\textit{N}−1};
+  \node[anchor=base east] at (403.98, 7.55) {0};
+  \node[anchor=base] at (179.15, 18.47) {Zero Bytes};
+  \node[anchor=base] at (351.83, 18.47) {Initial Bytes};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Linear Memory Layout\label{fig:ds-memory-layout}}
+\pvdsmemorylayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-memory-format} defines the format of a linear memory.
+In that figure, \textit{L} names the size of the memory, and \textit{N} names the count of initial bytes.
+
+\begin{specbytes}{Linear Memory Format}[45bp]\label{fig:ds-memory-format}
+\textit{N}−1:00 & \textbf{Initial Bytes:} this field holds the initial bytes of the memory.
+The bytes follow the image that the Shader Machine holds for the program.
+For a memory with zero initial bytes, this field spans zero bytes.
+\tabularnewline\cline{1-2}
+\textit{L}−1:\textit{N} & \textbf{Zero Bytes:} this field holds 0 in each byte at the entry of the invocation.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Each address counts bytes from the start of the memory.
+Each invocation and each fragment starts with a separate copy of the linear memory.
+A memory instruction moves the bytes at the address in the byte order of the instruction.
+Each memory instruction starts at any byte address, with zero alignment rules.
+Every byte of a memory instruction stays within the size of the memory.
+A byte beyond the last byte ends the invocation with the Address Beyond Memory status.
+
+The Shader Machine stores the memory in cells of 16 bytes.
+The last cell holds padding up to the cell boundary.
+The access range equals the size of the memory, and the padding stays outside the range.
+The text of the program carries the initial bytes in full.
+A large initial image raises the cost of the compilation on the device.
+
+\section{Program Values}\label{sec:ds-values}
+The Shader Machine reads the program values of each compute program and each fragment program.
+The Shader Machine reads these values at the build of that program.
+The program kind groups and identifies the program values.
+A compute program takes the compute record, the workgroup width, and the linear memory.
+A fragment program takes the fragment record, the pixel value kind, and the linear memory.
+Each program kind holds a set of values that steer the behavior of the program.
+Figure~\ref{fig:ds-program-values} defines the program values.
+
+\begin{spectable}{Program Values}{|L{100bp}|D{346.48bp}|}{\spechd{Value} & \spechd{Description}}\label{fig:ds-program-values}
+Compute Record & The record of the compute entry point.
+The value holds the ordinal of that record.
+\tabularnewline\cline{1-2}
+Workgroup Width & The count of invocations in each workgroup of a compute program.
+The width runs from 1 to 256 inclusive.
+\tabularnewline\cline{1-2}
+Fragment Record & The record of the fragment entry point.
+The value holds the ordinal of that record.
+\tabularnewline\cline{1-2}
+Pixel Value Kind & The rule that names the returned values of each fragment.
+Figure~\ref{fig:ds-kind-values} defines the values.
+\tabularnewline\cline{1-2}
+Linear Memory & The size and the initial bytes of the linear memory of each program.
+Section~\ref{sec:ds-linear-memory} defines the linear memory.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Shader Machine completes the build of a program with an error for a value outside these rules.
+The Shader Machine emits the record of each program ahead of the build of that program.
+A built program carries each program value in the text of the program.
+Each kernel and each prepared program takes the values from that text.
+Figure~\ref{fig:ds-kind-values} defines the pixel value kinds of fragment programs.
+
+\begin{specvalues}{Pixel Value Kind Values}\label{fig:ds-kind-values}
+0 & \textbf{Scalar:} the fragment program reads floating register 0 as a single floating value.
+That value fills the red channel, the green channel, and the blue channel.
+The alpha channel holds the value 1 for every fragment.
+\tabularnewline\cline{1-2}
+1 & \textbf{Structure:} the fragment program reads a pixel structure from the linear memory.
+Figure~\ref{fig:ds-structure-fields} names the fields of this kind.
+\tabularnewline\cline{1-2}
+2 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The structure kind names the offset of the pixel structure together with three registers.
+Figure~\ref{fig:ds-structure-fields} defines those fields.
+
+\begin{spectable}{Structure Kind Fields}{|L{100bp}|D{346.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ds-structure-fields}
+Address Register & The integer register holding the structure address.
+The fragment entry point loads this register with the Structure Offset.
+\tabularnewline\cline{1-2}
+Structure Offset & The byte offset of the pixel structure within the linear memory.
+The offset plus 16 stays within the size of the linear memory.
+\tabularnewline\cline{1-2}
+Horizontal Register & The floating register that carries the horizontal normalized coordinate.
+\tabularnewline\cline{1-2}
+Vertical Register & The floating register that carries the vertical normalized coordinate.
+This register differs from the Horizontal Register.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each Frontend assigns the floating argument registers of a function by the rules of that Frontend.
+A function with a structure return also takes a hidden structure address.
+That address moves the floating argument registers of the function.
+The structure kind names each register, and every Frontend thus reaches the same kind.
+
+Figure~\ref{fig:ds-channel-values} shows the value of each channel of a fragment for each pixel value kind.
+
+\begin{spectable}{Fragment Value by Pixel Value Kind}{|C{90bp}|C{170bp}|C{175.68bp}|}{\spechd{Channel} & \spechd{Scalar Kind} & \spechd{Structure Kind}}\label{fig:ds-channel-values}
+Red & Floating register 0 & Bytes 03:00 of the structure.
+\tabularnewline\cline{1-3}
+Green & Floating register 0 & Bytes 07:04 of the structure.
+\tabularnewline\cline{1-3}
+Blue & Floating register 0 & Bytes 11:08 of the structure.
+\tabularnewline\cline{1-3}
+Alpha & The value 1 & Bytes 15:12 of the structure.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The render target stores each channel in the texture format of that render target.
+
+\section{Value Format and Layout}\label{sec:ds-formats}
+This section gives informative guidance for the values that an invocation entry holds.
+Each example names a field with the bytes of the field.
+The example then gives the value of those bytes.
+These layouts hold on every graphics interface and on every adapter.
+
+The Integer Register fields fill bytes 255:00 of the Common Invocation Format.
+Each register holds a 64-bit number with the least significant byte first.
+
+Example:
+
+\begin{pvdsbullets}
+\item Integer register 0 holds 21,542,142,465 as the value.
+\end{pvdsbullets}
+
+The low double word of that register holds 67,305,985.
+The high double word holds the value 5 in the low byte.
+
+{\setlength{\LTleft}{0pt plus 1fill}\setlength{\LTright}{0pt plus 1fill}%
+\begin{spectable}{Integer Register 0}{|C{40bp}|C{30bp}|C{30bp}|C{30bp}|C{30bp}|C{30bp}|C{40bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03} & \spechd{04} & \spechd{05 to 07}}\label{fig:ds-ir-example}
+\textbf{Value} & 1 & 2 & 3 & 4 & 5 & 0
+\tabularnewline\cline{1-7}
+\end{spectable}}
+
+The Floating Register fields fill bytes 383:256 of the Common Invocation Format.
+Each register holds a number in the 32-bit binary format of Standard 754 for floating-point arithmetic.
+The least significant byte of the number comes first.
+
+Example:
+
+\begin{pvdsbullets}
+\item Floating register 0 holds the nearest value to 1.1 in that format.
+\end{pvdsbullets}
+
+{\setlength{\LTleft}{0pt plus 1fill}\setlength{\LTright}{0pt plus 1fill}%
+\begin{spectable}{Floating Register 0}{|C{40bp}|C{40bp}|C{40bp}|C{40bp}|C{40bp}|}{\spechd{Bytes} & \spechd{256} & \spechd{257} & \spechd{258} & \spechd{259}}\label{fig:ds-fr-example}
+\textbf{Value} & 205 & 204 & 140 & 63
+\tabularnewline\cline{1-5}
+\end{spectable}}
+
+The Exit Status field fills bytes 387:384 of the Common Invocation Format.
+The field holds a 32-bit number with the least significant byte first.
+
+Example:
+
+\begin{pvdsbullets}
+\item The Exit Status field holds the Address Beyond Memory value.
+\end{pvdsbullets}
+
+{\setlength{\LTleft}{0pt plus 1fill}\setlength{\LTright}{0pt plus 1fill}%
+\begin{spectable}{Exit Status}{|C{40bp}|C{40bp}|C{60bp}|}{\spechd{Bytes} & \spechd{384} & \spechd{385 to 387}}\label{fig:ds-es-example}
+\textbf{Value} & 1 & 0
+\tabularnewline\cline{1-3}
+\end{spectable}}
+
+\section{Unicode String Processing}\label{sec:ds-strings}
+Each caller and each engine processes the Unicode strings of Polyverse as binary strings.
+Each window processes those strings likewise.
+Each such string holds text in the 8-bit Unicode Transformation Format.
+That processing uses zero text processing logic specific to Unicode or to a locale.
+The same rule covers text comparison logic.
+A scan for byte values outside the format gives an example of such logic.
+The normalization of Unicode text gives another example.
+A caller hands the window title to Polyverse as a Unicode string.
+The program text reaches Polyverse as a Unicode string as well.
+The messages of the errors make up the Unicode strings that Polyverse hands to a caller.
+Any such text processing follows two rules:
+
+\begin{pvdsrules}
+\item The processing occurs at the entry of each string into a caller or into a platform.
+Points 1 and 3 of Figure~\ref{fig:ds-utf8} show these entries.
+\item The receipt of each string through Polyverse involves zero text processing.
+Points 2 and 4 of Figure~\ref{fig:ds-utf8} show these receipts.
+\end{pvdsrules}
+
+Upon entry into the caller, the caller processes a Unicode string as the caller chooses.
+A configuration interface at point 1 gives an example of such an entry.
+Upon entry into the platform at point 3, the platform processes a Unicode string by the same rule.
+The caller receives each Unicode string from Polyverse at point 2 as the bytes of that string.
+The platform receives each Unicode string from Polyverse at point 4 as the bytes of that string.
+
+\def\pvdsunicode{%
+\begin{tikzpicture}[spec, line width=0.75bp, nodes={inner sep=0pt}]
+  \useasboundingbox (0, 0) rectangle (468, 236);
+  \draw (65.48, 8.82) rectangle (131.11, 35.96);
+  \draw (287.27, 7.09) rectangle (418.53, 34.23);
+  \draw (109.12, 67.79) rectangle (192.21, 131.25);
+  \draw (248.79, 68.07) rectangle (343.84, 131.54);
+  \draw (108.26, 145.03) rectangle (189.95, 207.99);
+  \draw (254.83, 145.69) rectangle (342.71, 208.64);
+  \draw[dash pattern=on 5.28bp off 3.77bp] (49.64, 140.22) -- (404.94, 140.22);
+  \foreach \x/\y in {67.37/100.64, 67.37/177.10, 386.36/101.51, 386.36/177.96}
+    \filldraw[fill=white, draw=black, line width=0.24bp] (\x, \y) circle[radius=17.8bp];
+  \begin{scope}[draw=specnavy, fill=specnavy]
+    \draw (96.12, 67.57) -- (96.12, 208.16);
+    \fill (105.93, 205.68) -- (96.12, 225.45) -- (86.32, 205.68) -- cycle;
+    \draw (353.11, 67.24) -- (353.11, 207.83);
+    \fill (362.92, 205.36) -- (353.11, 225.13) -- (343.31, 205.36) -- cycle;
+    \draw (114.03, 225.01) -- (335.69, 225.45);
+    \fill (116.46, 234.90) -- (96.86, 224.97) -- (116.50, 215.13) -- cycle;
+    \fill (333.22, 215.57) -- (352.82, 225.49) -- (333.18, 235.34) -- cycle;
+  \end{scope}
+  \fill[white] (195.84, 217.90) rectangle (253.84, 232.50);
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{16.2bp}{19.4bp}\selectfont}]
+    \node at (81.05, 27.62) {Caller};
+    \node at (293.28, 25.87) {Platform};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{8.8bp}{10.6bp}\selectfont}]
+    \node at (82.54, 57.42) {Unicode Entry};
+    \node at (327.85, 57.42) {Unicode Entry};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{12.8bp}{15.4bp}\selectfont}]
+    \node at (112.96, 78.13) {Text};
+    \node at (112.96, 95.21) {processed};
+    \node at (112.96, 112.29) {upon entry};
+    \node at (112.96, 129.37) {to Caller};
+    \node at (252.90, 78.45) {Text processed};
+    \node at (252.90, 95.53) {upon entry to};
+    \node at (252.90, 112.59) {Platform};
+    \node at (112.08, 163.90) {Zero text};
+    \node at (112.08, 180.98) {processing};
+    \node at (112.08, 198.06) {upon receipt};
+    \node at (258.93, 164.56) {Zero text};
+    \node at (258.93, 181.64) {processing};
+    \node at (258.93, 198.72) {upon receipt};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, font=\speccalibrifont\fontsize{12.8bp}{15.4bp}\selectfont}]
+    \node at (67.14, 104.89) {1};
+    \node at (67.14, 181.55) {2};
+    \node at (386.75, 105.73) {3};
+    \node at (386.75, 182.45) {4};
+  \end{scope}
+  \node[anchor=base, font=\speccalibrifont\fontsize{10.8bp}{13bp}\selectfont] at (224.84, 228.88) {Polyverse};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode Input Processing\label{fig:ds-utf8}}
+\pvdsunicode%
+\end{specdrawing}

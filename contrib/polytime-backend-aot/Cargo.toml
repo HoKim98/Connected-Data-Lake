@@ -21,13 +21,13 @@ default = []
 std = ["polytime-backend-jit/std", "polytime-core/std", "wasm-direct-core/std"]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
-# `clap` links `std`, which owns `panic_impl` and the global allocator in every
+# Linking one object out of target sections reads and writes files through
+# `std`, which owns `panic_impl` and the global allocator in every
 # configuration of this crate, so `foreign-lang-items` hands both over here;
-# `std` carries the I/O stops of linking one object out of target sections.
+# `std` carries the I/O stops of that link.
 wasm-direct-core = { workspace = true, features = [
     "foreign-lang-items",
     "std",

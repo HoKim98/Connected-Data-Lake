@@ -198,21 +198,7 @@ pub struct Stepped<'a, M, H> {
     /// The register file, which [`Memory`] leaves out and [`Environment`]
     /// must answer.
     registers: [u64; REGISTER_SET_WIDTH],
-
-    /// Host placement for a complete, independently proved callee.
-    offloader: Option<&'a mut Offloader<'a, M>>,
 }
-
-/// The host's placement decision for one record entry: the record, the
-/// source program counter, the invocation's memory and its register file,
-/// answering whether the host served the call.
-pub type Offloader<'a, M> = dyn FnMut(
-        u32,
-        u32,
-        &mut Memory<M>,
-        &mut [u64; REGISTER_SET_WIDTH],
-    ) -> Result<bool>
-    + 'a;
 
 impl<'a, M, H> Stepped<'a, M, H>
 where
@@ -249,18 +235,7 @@ where
             host,
             memory,
             registers: [0; REGISTER_SET_WIDTH],
-            offloader: None,
         }
-    }
-
-    /// Arms record entry with the host's placement decision.
-    #[inline]
-    pub fn with_offloader(
-        mut self,
-        offloader: &'a mut Offloader<'a, M>,
-    ) -> Self {
-        self.offloader = Some(offloader);
-        self
     }
 
     /// Lands one call's arguments in the registers the ABI names for them,
@@ -401,15 +376,6 @@ where
                     "`{opcode:?}` stops at the host: {failure:?}"
                 )
             })
-    }
-
-    fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
-        match self.offloader.as_mut() {
-            Some(offloader) => {
-                offloader(record, source_pc, self.memory, &mut self.registers)
-            }
-            None => Ok(false),
-        }
     }
 
     /// Answers the linear window the guest addresses from zero.

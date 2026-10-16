@@ -30,7 +30,7 @@ use ::wasm_direct_core::primitive::Primitive;
 use crate::{
     consts::{GUEST_RESULT, STOPPED_ANSWER},
     core_host::CoreAbi,
-    global::{guest_memory_bytes, machine_options},
+    global::{guest_memory_bytes, machine_statuses},
 };
 
 /// The fixed guest memory one emitted image runs in.
@@ -166,7 +166,7 @@ pub unsafe fn host_call<const NAMED: u8>(
     file: *mut u64,
     memory: *mut u8,
 ) -> u64 {
-    let options = machine_options();
+    let statuses = machine_statuses();
     let (Some(bytes), Some(id), Some(wanted), false, false) = (
         guest_memory_bytes(),
         Operation::<NAMED>::ID,
@@ -174,7 +174,7 @@ pub unsafe fn host_call<const NAMED: u8>(
         file.is_null(),
         memory.is_null(),
     ) else {
-        return u64::from(options.status_trapped);
+        return u64::from(statuses.status_trapped);
     };
     let mut window = FixedGuestMemory {
         base: memory,
@@ -220,12 +220,12 @@ pub unsafe fn host_call<const NAMED: u8>(
         None => Err(Error::in_module(ErrorKind::InvalidArgument)),
     };
     let Some(slot) = file.get_mut(usize::from(GUEST_RESULT)) else {
-        return u64::from(options.status_trapped);
+        return u64::from(statuses.status_trapped);
     };
     let Ok(answer) = served else {
         *slot = u64::from(STOPPED_ANSWER);
-        return u64::from(options.status_trapped);
+        return u64::from(statuses.status_trapped);
     };
     *slot = answer;
-    u64::from(options.status_returned)
+    u64::from(statuses.status_returned)
 }

@@ -554,20 +554,20 @@ unsafe extern "C" fn native_call(
     context: *const NativeContext,
     _stack: u64,
 ) -> u64 {
-    let options = crate::global::machine_options();
+    let statuses = crate::global::machine_statuses();
     if file.is_null() || memory.is_null() || context.is_null() {
-        return u64::from(options.status_trapped);
+        return u64::from(statuses.status_trapped);
     }
     let Some(capacity) = crate::global::guest_memory_bytes() else {
-        return u64::from(options.status_trapped);
+        return u64::from(statuses.status_trapped);
     };
     // SAFETY: the context outlives the emitted image that enters it, and the
     // emitted call site enters with the register file and the guest memory
     // it runs on.
     match unsafe { (*context).serve(file, memory, capacity.to_u64()) } {
-        None => polytime_machine_host::library::OFFLOAD_DECLINED,
-        Some(Ok(())) => u64::from(options.status_returned),
-        Some(Err(_)) => u64::from(options.status_trapped),
+        None => statuses.status_declined,
+        Some(Ok(())) => u64::from(statuses.status_returned),
+        Some(Err(_)) => u64::from(statuses.status_trapped),
     }
 }
 

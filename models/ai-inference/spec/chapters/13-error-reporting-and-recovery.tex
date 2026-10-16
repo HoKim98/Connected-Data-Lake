@@ -1,2 +1,461 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+
+\newenvironment{errbullets}{\itemize}{\enditemize}%
+\newenvironment{errletters}{\enumerate}{\endenumerate}%
+
+This section describes the error reporting and recovery mechanism of AI Inference Serving.
+It also describes how a model service reports an error and how a client recovers from the error.
+
+A model service answers each request with a response.
+An error response carries each error of a request to the client.
+For an event stream, a stream closing with zero closing events carries the error of the stream.
+An error arises at five points of AI Inference Serving:
+
+\begin{errbullets}
+\item The request, where a field of the request stays outside the rules of the model service.
+
+\item The snapshot, where the placement of the snapshot ends with an error.
+
+\item Resident memory, where the free memory of the node stays below the tensors of the snapshot.
+
+\item The generation, where a decode step completes with an error.
+
+\item The connection, where the client loses communication with the model service.
+\end{errbullets}
+
+Section~\ref{sec:err-request} describes the handling of request errors and connection errors.
+The handling of snapshot errors and data errors follows in Section~\ref{sec:err-data}.
+Section~\ref{sec:err-memory} describes the handling of memory errors.
+The handling of internal model service errors follows in Section~\ref{sec:err-internal}.
+Section~\ref{sec:err-fatal} describes the fatal status condition of a model service.
+The handling of a loss of communication with a model service follows in Section~\ref{sec:err-loss}.
+
+\section{Request and Connection Error Handling}\label{sec:err-request}
+
+For serious error conditions, such as a stream closing with zero closing events, the client holds a partial answer.
+For such a condition, the client closes the connection of the request.
+The close of a connection ends the pending request of that connection, as Section~\ref{sec:arch-pending} describes.
+The model service ends that request at the next write to the closed connection, together with the cache of the request.
+The client then opens another connection to continue with operation.
+
+For serious error conditions of the placement, a Model Service Level Reset resets the whole model service.
+The Snapshot Shape Difference condition marks such a condition, as Figure~\ref{fig:ds-specific} defines.
+A change of the deployment record of the model service starts that reset.
+Section~\ref{sec:arch-service-reset} describes the Model Service Level Reset.
+The start of the gateway also resets every model service of the gateway.
+
+Every other request error leaves the connection and the placement of the model service intact.
+The client and the model service thus continue to process requests.
+The client decides on a retry of a request with an error response.
+The status code of the error response names the change a retry of the request takes.
+
+Figure~\ref{fig:err-actions} defines the recovery action of the client for each error condition.
+The rows follow the sequence of the conditions in Figure~\ref{fig:ds-specific}.
+Each error response holds the error entry of Figure~\ref{fig:ds-error}, with the error class of the status code.
+Figure~\ref{fig:ds-classes} defines each error class.
+
+\begin{spectable}{Status Code \textendash{} Recovery Actions}{|C{35.4bp}|D{190bp}|D{210.28bp}|}{\spechd{Value} & \spechd{Error Condition} & \spechd{Recovery Action}}\label{fig:err-actions}
+
+413 & \textbf{Body Too Large:} a body over 65,536 bytes.
+& The client shortens the body to the bound of 65,536 bytes.
+The client then sends the request a second time.\tabularnewline\cline{1-3}
+
+400 & \textbf{Request Outside the Form:} a request body outside the request form.
+& The client brings each field of the request within the form of that field.
+The client then sends the request a second time.\tabularnewline\cline{1-3}
+
+404 & \textbf{Model Outside the Service:} a Model field naming a model outside the model service.
+& The client names the served model name in the Model field.
+Figure~\ref{fig:arch-model-field} defines the values of that field.\tabularnewline\cline{1-3}
+
+400 & \textbf{Token Count Beyond Capacity:} a token count field over 4,096 tokens.
+& The client names a token limit within the generation capacity of 4,096 tokens.\tabularnewline\cline{1-3}
+
+503 & \textbf{Snapshot Placement Pending:} a placement of the snapshot for another request.
+Free memory of the node below the snapshot gives the same condition.
+& The client sends the same request once the placement completes.
+After a Placement Level Reset, the next request starts another placement.
+Section~\ref{sec:err-memory} describes that placement.\tabularnewline\cline{1-3}
+
+503 & \textbf{Snapshot Shape Difference:} a snapshot outside the decoder shape of the configuration file.
+& The condition holds up to a Model Service Level Reset.
+Section~\ref{sec:err-fatal} describes that reset.\tabularnewline\cline{1-3}
+
+400 & \textbf{Message Order Outside the Template:} an instruction message after the first message.
+& The client places the instruction message as the first message of the conversation.\tabularnewline\cline{1-3}
+
+400 & \textbf{Prompt Outside the Vocabulary:} a prompt with text outside the vocabulary of the tokenizer.
+& The client replaces the text at the byte offset the Message field names.\tabularnewline\cline{1-3}
+
+400 & \textbf{Conversation With Zero Tokens:} a rendered prompt of zero tokens.
+& The client places a user message in the conversation.\tabularnewline\cline{1-3}
+
+400 & \textbf{Prompt With Zero Tokens:} a prompt of zero tokens.
+& The client places a prompt holding a token or more.\tabularnewline\cline{1-3}
+
+400 & \textbf{Token Identifier Beyond the Vocabulary:} a token identifier at or over the vocabulary size.
+& The client names each token identifier below the vocabulary size of the model.\tabularnewline\cline{1-3}
+
+413 & \textbf{Context Length Exceeded:} prompt tokens plus the token limit over 8,192 positions.
+& The client shortens the prompt or lowers the token limit of the request.\tabularnewline\cline{1-3}
+
+500 & \textbf{Decode Step Error:} a decode step that completed with an error.
+& The client sends the request a second time, or reports the error to the caller of the client.
+Section~\ref{sec:err-internal} describes that recovery.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The capacities of Section~\ref{sec:arch-capacity} answer through the conditions of this figure.
+The generation capacity answers through the Token Count Beyond Capacity condition.
+The served context answers through the Context Length Exceeded condition.
+The context length of the model answers through the Decode Step Error condition.
+The cache capacity answers through the same condition.
+
+A Decode Step Error ahead of the opening of an event stream answers with an error response.
+A Decode Step Error within an event stream closes the stream with zero closing events.
+Figure~\ref{fig:inf-stream-status} defines that status of the stream.
+
+\section{Snapshot and Data Error Handling}\label{sec:err-data}
+
+If the placement of the snapshot ends with an error, then the request of the placement completes with an error response.
+That response carries the status code 503 with the Snapshot Shape Difference condition.
+A snapshot file outside the format of that file gives an example of such an error.
+A tensor shape outside the decoder shape of the configuration file gives a second example.
+The Placement Status then holds the Error value, as Section~\ref{sec:err-fatal} describes.
+
+If a decode step error occurs during an event stream, then the model service stops the events of the stream at that step.
+The events ahead of the error carry the text of the decode steps ahead of the error.
+The client discards the text of each event stream closing with zero closing events.
+
+If writing to the connection ends with an error, then the model service stops the response with that error.
+The closed connection of a client gives an example of such an error.
+For an event stream, the generation of the request ends there, together with the cache of the request.
+For a whole response, the writing of the body comes after the end of the generation.
+
+If the tokenizer meets text outside the vocabulary, then the request ends with an error response.
+That response carries the status code 400 with the Prompt Outside the Vocabulary condition.
+The Message field of the error entry names the byte offset of the first such text.
+The same field quotes up to 32 letters of that text.
+
+A token identifier at or over the vocabulary size names zero tokens of the vocabulary.
+Figure~\ref{fig:arch-token-kinds} names such a token identifier.
+Such a prompt token identifier ends the request with the status code 400 of an error response.
+That response names the Token Identifier Beyond the Vocabulary condition.
+Text outside the 8-bit Unicode Transformation Format takes the Request Outside the Form condition.
+
+Each model specification describes the error handling specific to the snapshot of that model.
+
+\section{Memory Error Handling}\label{sec:err-memory}
+
+For the resident memory of the node, memory errors such as free memory below the snapshot stop the placement.
+An exhaustion of guest memory stops the processing of the request as well.
+Recovery from these serious errors takes the intervention of the client or of the node.
+
+A free memory error occurs when the free memory of the node stays below the tensors plus the margin.
+That margin holds 1,073,741,824 bytes, as Section~\ref{sec:arch-placement-initialization} describes.
+When this occurs, a Placement Level Reset ends the placement.
+Section~\ref{sec:arch-placement-reset} describes that reset.
+The request of the placement then receives the status code 503 in an error response.
+The Snapshot Placement Pending condition names that error.
+The Placement Status returns to Idle, and the next request reaching the snapshot starts another placement.
+
+An exhaustion of guest memory ahead of the response ends the handler with an error.
+When this occurs, the gateway answers the request with the status code 500 and zero error entries.
+
+The model creates the cache of a request up to the context length of the model alone.
+A request over the context length receives the status code 500 in an error response.
+The Decode Step Error condition names that error.
+The model service creates zero caches for such a request.
+
+\section{Internal Model Service Error Handling}\label{sec:err-internal}
+
+If a model service level error occurs during a generation, then the model service ends the request with an error.
+That error carries the status code 500 with the Decode Step Error condition.
+A model run returning zero scores for a step gives an example of such an error.
+Each event of a stream ahead of such an error holds partial text.
+The client reads that text for error reporting alone.
+The client sends the request a second time on another connection, or reports the error to the caller of the client.
+Section~\ref{sec:err-retry} describes the retry of a request.
+
+If a Machine level error occurs during a model call, then the model call returns to the Runtime.
+The call then runs on the Machine of the handler from the start of the call.
+The handler receives the answer of the call with zero changes to the guest.
+The Polytime Base Specification defines that recovery.
+
+A model call outside the portability of the adversarial walk runs on the Machine the Placement picks.
+Section~\ref{sec:arch-device-initialization} describes that walk.
+
+\section{Model Service Fatal Status Condition}\label{sec:err-fatal}
+
+If the placement holds a serious error condition, then the model service sets the Placement Status to Error.
+Figure~\ref{fig:arch-status} defines that value.
+This value reports a serious error condition of the model service to every request reaching the snapshot.
+Each such request receives an error response with the Snapshot Shape Difference condition.
+That condition carries the status code 503 to the client.
+When this condition occurs, a Model Service Level Reset resets the model service.
+The warm-up of that reset then starts another placement.
+
+The model service reports the Error value through error responses alone, and sends zero other messages to a client.
+Upon repeated error responses with the status code 503, the client reads the Message field of each error entry.
+That field names the condition of the response, as Figure~\ref{fig:ds-specific} defines.
+For the Snapshot Placement Pending condition, the client sends the request once the placement completes.
+For the Snapshot Shape Difference condition, the client reports a serious error condition of the model service.
+
+If the Placement Status of a model service holds the Error value, then a change of the deployment record follows.
+That change starts a Model Service Level Reset of that model service.
+Section~\ref{sec:arch-service-reset} describes that reset.
+
+If the Error value holds after that reset, then a gateway shutdown with the next start of the gateway follows.
+That start resets every model service of the gateway.
+Section~\ref{sec:arch-gateway-shutdown} describes the gateway shutdown.
+
+A gateway shutdown ends every model service of the gateway, together with every pending request of the gateway.
+That shutdown also returns every card of the gateway to the availability of the node.
+The gateway shutdown thus comes after the end of every pending request of the other model services.
+
+A card fault of a device Machine reaches the model service as a model call error, as Section~\ref{sec:err-internal} describes.
+Polylogy resets such a card through the lease of the card, as the Polylogy Base Specification describes.
+
+\section{Communication Loss Handling}\label{sec:err-loss}
+
+If a client loses communication with a model service, then the client receives zero responses.
+That loss covers each pending request of the client.
+Section~\ref{sec:arch-pending} defines a pending request.
+A client reaching the model service through another connection recovers from the loss.
+Every such recovery follows the procedures and requirements in this section.
+These procedures keep the placement of the model service and the answers of the client intact.
+
+Client recovery from a loss of communication with a model service consists of three functional components:
+
+\begin{errbullets}
+\item Section~\ref{sec:err-loss-detect} describes the client determination of the loss of communication.
+
+\item The client determination of the end of model service processing follows in Section~\ref{sec:err-loss-end}.
+
+\item Section~\ref{sec:err-retry} describes the client retry of pending requests after the loss.
+\end{errbullets}
+
+These functional components interact.
+The client detects the loss ahead of the determination of the end of model service processing.
+Each retry of a pending request changing the Placement Status waits for that end.
+Section~\ref{sec:err-loss-end} describes that end.
+A retry ahead of that end receives the status code 503 in an error response.
+
+\subsection{Client Communication Loss with a Model Service}\label{sec:err-loss-detect}
+
+This section describes how a client detects a loss of communication.
+A client determines a loss upon each of these events:
+
+\begin{errbullets}
+\item The time limit of the client on the response of the request expires.
+
+\item The client or the gateway closes the connection of the request ahead of the response.
+
+\item The transport notifies the client of a loss of the connection, such as a reset of the connection.
+\end{errbullets}
+
+A model service detects a loss of communication at a separate moment from the client.
+As Section~\ref{sec:err-loss-end} explains, the model service takes added time to end the generation of a request.
+
+\subsection{End of Model Service Processing of Pending Requests}\label{sec:err-loss-end}
+
+This section describes how a client determines the end of model service processing of a pending request.
+At the detection of the loss, the pending requests of the client hold zero complete responses.
+
+The first request reaching the snapshot starts the placement of the snapshot.
+That placement continues after a loss of communication with the client of that request.
+After such a loss, the client tracks the progress of the placement through another request.
+A request during the placement receives the status code 503 in an error response.
+A request after the placement reads the placed snapshot.
+
+A client losing communication with a model service takes these steps to determine the end of processing:
+
+\begin{steps}
+\item Close the connection of each pending request.
+
+\item Wait for the detection of the loss at the model service:
+
+\begin{steps}
+\item For an event stream, wait for the next decode step of the request.
+The model service detects the loss at the event of that step.
+
+\item For a whole response, wait for the generation up to the token limit of the request.
+The model service detects the loss at the response of that generation.
+\end{steps}
+
+\item Wait for the end of the handler:
+
+\begin{steps}
+\item If the client holds the longest response time of the model service, then wait for that span.
+That span starts at the sending of the request.
+
+\item If the client holds zero response times of the model service, then wait for an implementation specific span.
+A span of 10 seconds gives an example, and the settings of the client name that span.
+\end{steps}
+\end{steps}
+
+The model service detects the close at the next write to the connection.
+For an event stream, the generation ends at that write, together with the cache of the request.
+A response with a single body follows the end of the generation at a stop token or at the token limit.
+The wait of step 2 thus covers the run of the generation, together with the detection of the loss.
+Figure~\ref{fig:err-flow} shows a ladder diagram of the recovery of a client after a loss.
+
+\def\errdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {GENERATION AND CACHE END};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Chat Completion Request};
+    \node at (222.47,35.85) {Chunk with the Role Piece};
+    \node at (222.47,64.72) {Connection Close};
+    \node at (222.47,85.10) {Write of the Next Event};
+    \node at (222.47,145.86) {Retry on Another Connection};
+    \node at (222.47,165.44) {Event Stream};
+    \node at (222.47,213.66) {Retry on Another Connection};
+    \node at (222.47,233.96) {Event Stream};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Wait of};
+    \node at (45.89,102.97) {steps 2 and 3};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.00,270.61) {CLIENT};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MODEL SERVICE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each pending request};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Client Recovery Flow\label{fig:err-flow}}
+\errdrawflow%
+\end{specdrawing}
+
+\subsection{Request Retry After Communication Loss}\label{sec:err-retry}
+
+If a client loses communication with a model service, then the pending requests receive zero complete responses.
+The client reaches the model service through another connection.
+Through that connection, the client recovers from the loss by retrying pending requests.
+Every client retry of a pending request follows the procedures and requirements in this section.
+These procedures keep the placement of the model service intact.
+The procedures also keep the answers the client reports to the caller of the client.
+
+For request retry, every pending request takes a single request retry category of three.
+The three categories carry the names Immediate Retry, Delayed Retry, and Client-Decided Retry.
+The category follows from the repeat behavior of the request, as Section~\ref{sec:err-idempotent} defines.
+The category also follows from the changes of the request to the Placement Status of the model service.
+Section~\ref{sec:err-categories} defines these categories and the requirements on retries in each category.
+
+\subsubsection{Idempotent Requests}\label{sec:err-idempotent}
+
+Model service processing of an idempotent request produces the same end condition of the model service for each send.
+That request returns the same results for each send with zero intervening requests.
+Every request changes ancillary values of the response, such as the completion identifier.
+The creation second of the response gives a second example.
+These ancillary changes keep the request idempotent.
+The results of the request include the status code, the generated text, the finish reason, and the usage.
+The results also include every change of the request to the Placement Status of the model service.
+Transient status codes stay outside those results, such as the status codes of a loss of communication.
+The status code 503 of the Snapshot Placement Pending condition also stays outside those results.
+
+For example, a request with a temperature of zero makes up an idempotent request.
+That request selects the token of the highest score at each step and returns the same text for each send.
+Similarly, a request naming a seed draws the same tokens for each send.
+That request also makes up an idempotent request.
+
+A sampled request naming zero seeds makes up a repeat-sensitive request.
+Each send of that request takes a seed from the random bytes of the node, as Section~\ref{sec:arch-request-reset} describes.
+A repeat of that request thus returns another text.
+
+\subsubsection{Request Retry Categories and Requirements}\label{sec:err-categories}
+
+A pending request takes a single category of this list:
+
+\begin{errbullets}
+\item Immediate Retry: an idempotent request that the client retries with zero restrictions.
+That request reads the placement of the model service and changes ancillary values alone.
+Section~\ref{sec:err-immediate} defines this category.
+
+\item Delayed Retry: an idempotent request that changes the Placement Status.
+Each retry and each report of the result of a retry wait for the end of the placement.
+The first request reaching the snapshot gives an example.
+Section~\ref{sec:err-delayed} defines this category.
+
+\item Client-Decided Retry: a repeat-sensitive request.
+The recovery from such a request follows the text the client holds from the request ahead of the loss.
+Section~\ref{sec:err-client} defines this category.
+\end{errbullets}
+
+Sections~\ref{sec:err-immediate},~\ref{sec:err-delayed}, and~\ref{sec:err-client} define each request retry category.
+The same sections describe the client requirements on retries of pending requests.
+
+\paragraph{Immediate Retry Requests}\label{sec:err-immediate}
+
+A pending request takes this category if the request meets both conditions:
+
+\begin{errletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:err-idempotent} defines.
+
+\item The request changes ancillary values of the response alone, such as the completion identifier.
+\end{errletters}
+
+The model service creates another cache and another generation for each retry.
+Section~\ref{sec:arch-request-reset} describes that creation.
+The first request and the retry thus hold separate caches.
+Each request reads the positions of the cache of that request alone.
+
+At the choice of the client, the client retries an Immediate Retry request at the loss of communication.
+That retry comes ahead of the end of model service processing of the request.
+At the choice of the client, the rules of the two other categories also apply to such a request.
+
+\paragraph{Delayed Retry Requests}\label{sec:err-delayed}
+
+A pending request takes this category if the request meets both conditions:
+
+\begin{errletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:err-idempotent} defines.
+
+\item The request changes the Placement Status of the model service, such as the first request reaching the snapshot.
+\end{errletters}
+
+The client handles a Delayed Retry request as a request with ordering requirements toward other requests.
+The caller of the client sets those ordering requirements, such as a chat program.
+Section~\ref{sec:arch-ordering} describes the ordering of requests.
+For each such request, the client reports the outcome of the request to that caller at a fixed moment.
+That moment comes at the end of model service processing of the request and of each retry of the request.
+The rule covers the errors of a loss of communication as well.
+A retry ahead of the end of the placement receives the status code 503 in an error response.
+
+The client meets this reporting rule by delaying the sending of each retry of a Delayed Retry request.
+Each retry waits for the end of the placement that the first request started.
+A whole response or an event stream marks that end.
+The Snapshot Shape Difference condition marks that end as well.
+
+At the choice of the client, the Client-Decided Retry rules also apply to a Delayed Retry request.
+
+\paragraph{Client-Decided Retry Requests}\label{sec:err-client}
+
+The Client-Decided Retry category covers each pending request that makes up a repeat-sensitive request.
+A sampled request naming zero seeds gives an example, as Section~\ref{sec:err-idempotent} describes.
+
+The client retries such a request after the caller of the client picks a retry as the recovery action.
+Such a retry yields a text differing from the text of the first request.
+The events of the first request ahead of the loss carry text that the retry replaces.
+The caller of the client, such as a chat program, picks the recovery action.
+That caller holds the text of the events ahead of the loss and sets the ordering of requests.
+Section~\ref{sec:arch-ordering} describes the ordering of requests.
+
+For each such request, the client reports the outcome of the request to that caller at a fixed moment.
+That moment comes at the end of model service processing of the request and of each retry of the request.
+A client turns a repeat-sensitive request into an idempotent request by naming a seed in the request.
+The retry of such a request then takes the Immediate Retry category.

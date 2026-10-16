@@ -1,2 +1,1118 @@
-\chapter{Management Command Set}
-\label{ch:management-command-set}
+\chapter{Management Command Set}\label{ch:management-command-set}
+\def\mgmtnoteone{\textsuperscript{1}}%
+\def\mgmtnotetwo{\textsuperscript{2}}%
+\def\mgmtnotethree{\textsuperscript{3}}%
+
+The Management Command Set defines the commands that the driver submits to the management queue of a card.
+Section~\ref{sec:mgmt-common} describes the management commands common to every card.
+The management commands specific to the groups of processing elements follow in Section~\ref{sec:mgmt-group}.
+Section~\ref{sec:mgmt-peer} describes the management commands specific to the peer cards of a group of cards.
+The submission of each management command follows in Section~\ref{sec:mgmt-submission}.
+
+Section~\ref{sec:ds-mgmt-entry} defines the command entry with the fields common to all management commands.
+The completion entry with the fields common to all management commands follows in Section~\ref{sec:ds-mgmt-cqe}.
+This section defines the command specific fields of the command entry and of the completion entry.
+Those fields cover the payload and the response of each command.
+Every command of this set holds `0' in each Command Specific bit of the Command Word.
+
+Every management command completes at every fill level of the PE queues of the card.
+For example, a Stop Group command completes beside a full PE completion queue.
+
+The driver submits management commands once Polylogy grants the card.
+The first command follows the ready report of the management processor of the card.
+Figure~\ref{fig:mgmt-opcodes} defines all management commands.
+The following subsections provide the definition of each command.
+
+The Command Identifier column of Figure~\ref{fig:mgmt-opcodes} holds the identifier of each command in decimal form.
+The Data Transfer column names the direction of the payload words and of the response words.
+The Mask Field column names the commands with a Processing Element Mask in the payload.
+
+\begin{spectable}{Opcodes for Management Commands}{|C{52bp}|C{50bp}|C{56bp}|L{206.08bp}|C{50bp}|}{\spechd{Mask Field\mgmtnoteone} & \spechd{Data Transfer\mgmtnotetwo} & \spechd{Command Identifier\mgmtnotethree} & \spechd{Command} & \spechd{Reference}}\label{fig:mgmt-opcodes}
+
+Used & 01b & 0 & Set Element Window. &\ref{sec:mgmt-window}\tabularnewline\cline{1-5}
+
+Reserved & 01b & 1 & Register Completion Queue. &\ref{sec:mgmt-register}\tabularnewline\cline{1-5}
+
+Reserved & 01b & 5 & Set Peer Window. &\ref{sec:mgmt-peer-window}\tabularnewline\cline{1-5}
+
+Reserved & 01b & 6 & Set Default Window. &\ref{sec:mgmt-default}\tabularnewline\cline{1-5}
+
+Reserved & 11b & 100 & Read Word. &\ref{sec:mgmt-read}\tabularnewline\cline{1-5}
+
+Reserved & 01b & 101 & Write Word. &\ref{sec:mgmt-write}\tabularnewline\cline{1-5}
+
+Used & 01b & 102 & Start Group. &\ref{sec:mgmt-start}\tabularnewline\cline{1-5}
+
+Used & 01b & 103 & Stop Group. &\ref{sec:mgmt-stop}\tabularnewline\cline{1-5}
+
+Reserved & 10b & 108 & Get Card Health. &\ref{sec:mgmt-health}\tabularnewline\cline{1-5}
+
+Reserved & 10b & 112 & Identify Card. &\ref{sec:mgmt-identify}\tabularnewline\cline{1-5}
+
+Reserved & 10b & 113 & Identify Firmware Release. &\ref{sec:mgmt-release}\tabularnewline\cline{1-5}
+
+Reserved & 11b & 116 & Identify Card Number. &\ref{sec:mgmt-number}\tabularnewline\cline{1-5}
+
+Reserved & 10b & 120 & Get Element Configuration. &\ref{sec:mgmt-configuration}\tabularnewline\cline{1-5}
+
+Reserved & 11b & 128 & Get Shared Region. &\ref{sec:mgmt-region}\tabularnewline\cline{1-5}
+
+Reserved & 01b & 210 & Set Frequency Limit. &\ref{sec:mgmt-set-limit}\tabularnewline\cline{1-5}
+
+Reserved & 10b & 211 & Get Frequency Limit. &\ref{sec:mgmt-get-limit}\tabularnewline\cline{1-5}
+
+Reserved & 11b & 231 & Get Element Governor. &\ref{sec:mgmt-governor}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Used names a command with a Processing Element Mask in the payload, as Figure~\ref{fig:ds-pem} defines.
+\item 00b = zero data transfer, 01b = node to card, 10b = card to node, 11b = both ways.
+\item Command identifiers outside this figure stay reserved.}
+\end{spectable}
+
+Figure~\ref{fig:mgmt-restrictions} lists the management commands with restrictions for the processing elements of a running group.
+The same figure lists the restrictions for faulted processing elements.
+A processing element turns faulted once a group command for that element completes with an error status.
+The group commands consist of the Register Completion Queue, Start Group, and Stop Group commands.
+The firmware of the card then holds the completion queue address of that element.
+The driver keeps the node memory of that completion queue up to a Card Level Reset of the card.
+The element stays faulted up to that reset.
+
+Each management command outside Figure~\ref{fig:mgmt-restrictions} runs for every processing element.
+A Set Element Window command for an element of a running group completes with the Device Busy status.
+A Start Group command for a faulted element completes with the Input and Output Error status.
+Figure~\ref{fig:ds-sv} defines both status values.
+
+\begin{spectable}{Running Groups and Faulted Elements \textendash{} Management Command Restrictions}{|L{120bp}|D{157.84bp}|D{157.84bp}|}{\spechd{Management Command} & \spechd{Additional Restrictions for the Elements of a Running Group} & \spechd{Additional Restrictions for Faulted Elements}}\label{fig:mgmt-restrictions}
+
+Register Completion Queue & The driver registers the queue of a cluster ahead of the start of the group of the cluster. & The driver completes the open of the group with the Input and Output Error status.\tabularnewline\cline{1-3}
+
+Set Element Window & The command completes with the Device Busy status for a mask with an element of a running group. & With a faulted element on the card, the command completes with the Input and Output Error status.\tabularnewline\cline{1-3}
+
+Set Frequency Limit & The limit reaches the cores of every running group of the card. & The limit reaches the faulted elements as well.\tabularnewline\cline{1-3}
+
+Start Group & The command completes with the Device Busy status for a group that another owner started. & The command completes with the Input and Output Error status.\tabularnewline\cline{1-3}
+
+Stop Group & The driver stops a group after the completion of every stage task of the group. & A Stop Group command with an error status keeps the elements faulted.\tabularnewline\cline{1-3}
+
+Write Word & The driver writes the controls of the elements of a group ahead of the release of the cores. & The driver writes the controls of a faulted element after a Card Level Reset alone.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\section{Common Management Commands}\label{sec:mgmt-common}
+
+This section describes the management commands common to every card.
+These commands report the identity, the health, and the settings of the card.
+The Read Word and Write Word commands reach the address space of the management processor.
+The driver submits these commands at every point of a grant, with the groups of the card running or stopped.
+The subsections of this section follow the alphabetical order of the command names.
+Figure~\ref{fig:mgmt-common-words} lists the payload words with the response words of each common command.
+
+\begin{spectable}{Common Management Commands \textendash{} Payload Words and Response Words}{|C{56bp}|L{130bp}|C{50bp}|D{188.88bp}|}{\spechd{Command Identifier} & \spechd{Command} & \spechd{Payload Words} & \spechd{Response Words}}\label{fig:mgmt-common-words}
+
+100 & Read Word & 2 & The value of the double word.\tabularnewline\cline{1-4}
+
+101 & Write Word & 3 & Zero response words.\tabularnewline\cline{1-4}
+
+108 & Get Card Health & 0 & A health word.\tabularnewline\cline{1-4}
+
+112 & Identify Card & 0 & The identifier of the card in four or more words.\tabularnewline\cline{1-4}
+
+113 & Identify Firmware Release & 0 & The text of the release name in three or more words.\tabularnewline\cline{1-4}
+
+116 & Identify Card Number & 1 & The text of the serial number or of the part number.\tabularnewline\cline{1-4}
+
+120 & Get Element Configuration & 0 & A configuration word for each endpoint in eight or more words.\tabularnewline\cline{1-4}
+
+128 & Get Shared Region & 1 & The offset and the length of the region in three words.\tabularnewline\cline{1-4}
+
+210 & Set Frequency Limit & 1 & Zero response words.\tabularnewline\cline{1-4}
+
+211 & Get Frequency Limit & 0 & The frequency limit in hertz.\tabularnewline\cline{1-4}
+
+231 & Get Element Governor & 2 & The text of the governor name in up to four words.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\subsection{Get Card Health command}\label{sec:mgmt-health}
+
+The Get Card Health command returns the health of the card from the management processor.
+The driver reads that health for the health text of the management device of the card.
+The management device publishes the digit 0 for a ready card and the digit 1 for each other card.
+The heartbeat word of the doorbell memory carries the health of the card as well.
+The hardware error word of the same memory carries the faults of the card.
+Section~\ref{sec:mgmt-locations} defines both words.
+
+The Get Card Health command uses zero payload words.
+All command specific fields stay reserved.
+Figure~\ref{fig:mgmt-health-entry} defines the command entry.
+
+\begin{specbytes}{Get Card Health \textendash{} Command Entry}\label{fig:mgmt-health-entry}
+03:00 & \textbf{Command Word:} the command identifier 108 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Get Card Health command, the card posts a completion entry.
+The entry carries 1 or more response words.
+Response Word 0 of the completion entry holds the health of the card, as Figure~\ref{fig:mgmt-health-answer} defines.
+A completion entry with zero response words ends the read with the Input and Output Error status.
+
+\begin{specbits}{Get Card Health \textendash{} Response Word 0}\label{fig:mgmt-health-answer}
+31:00 & \textbf{Card Health:} this field indicates the health of the card.
+\begin{specsubvalues}
+1 & \textbf{Ready:} the management processor reports the card ready.\tabularnewline\cline{1-2}
+
+Every other value & \textbf{Fault:} the card holds a fault.
+Section~\ref{sec:arch-card-reset} describes the recovery of such a card.\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+% ---------------------------------------------------------------------------
+\subsection{Get Element Configuration command}\label{sec:mgmt-configuration}
+
+The Get Element Configuration command returns the configuration words of the processing elements of the card.
+Each configuration word holds the bin value of a processing element in bits 09:00 of the word.
+At the release of a processing element, the driver writes the bin value into the clock control of the element.
+Section~\ref{sec:arch-card-initialization} describes that release.
+
+Response Word N of the completion entry holds the configuration word of endpoint N of the card.
+The endpoint of a processing element follows the bank of the card.
+On a card of bank 0, the endpoint equals the place of the processing element.
+On a card of bank 1, the endpoint equals the sum of 4 and the place of the processing element.
+A word of the firmware image of the management processor names the bank of the card.
+The driver reads that word through a Read Word command.
+
+The Get Element Configuration command uses zero payload words.
+All command specific fields stay reserved.
+Figure~\ref{fig:mgmt-configuration-entry} defines the command entry.
+
+\begin{specbytes}{Get Element Configuration \textendash{} Command Entry}\label{fig:mgmt-configuration-entry}
+03:00 & \textbf{Command Word:} the command identifier 120 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Get Element Configuration command, the card posts a completion entry.
+The entry carries 8 or more response words.
+Each response word holds a configuration word, as Figure~\ref{fig:mgmt-configuration-word} defines.
+A Payload Count under 8 ends the release of the group.
+
+\begin{specbits}{Get Element Configuration \textendash{} Configuration Word}\label{fig:mgmt-configuration-word}
+31:10 & Reserved\tabularnewline\cline{1-2}
+
+09:00 & \textbf{Bin Value:} this field indicates the bin value of the processing element of the endpoint.
+The driver writes this value into the clock control of the processing element.
+A bin value of 0 ends the release of the element with the Argument Outside Encoding status.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+% ---------------------------------------------------------------------------
+\subsection{Get Element Governor command}\label{sec:mgmt-governor}
+
+The Get Element Governor command returns the name of the frequency governor of a processing element.
+The governor sets the clock of the processing element within the frequency limit of the card.
+Section~\ref{sec:mgmt-set-limit} defines the frequency limit.
+The management device of the card publishes the governor of each processing element as a line of text.
+That line opens with the cluster and the place of the element, then names the governor.
+
+The Get Element Governor command uses the Payload Word 0 and Payload Word 1 fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-governor-entry} defines the command entry.
+
+\begin{specbytes}{Get Element Governor \textendash{} Command Entry}\label{fig:mgmt-governor-entry}
+03:00 & \textbf{Command Word:} the command identifier 231 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 2.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Cluster:} this field specifies the cluster of the processing element, from 0 to 1.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Element:} this field specifies the place of the processing element within the cluster, from 0 to 3.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Get Element Governor command, the card posts a completion entry.
+The entry carries 1 or more response words.
+The response words hold the name of the governor, as Figure~\ref{fig:mgmt-governor-answer} defines.
+A completion entry with zero response words ends the read with the Input and Output Error status.
+
+\begin{specbytes}{Get Element Governor \textendash{} Response Words}\label{fig:mgmt-governor-answer}
+15:00 & \textbf{Governor Name:} this field indicates the name of the governor as text.
+A byte of value 0 ends the text.
+The driver reads up to 16 bytes of the text, from Response Word 0 to Response Word 3.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+% ---------------------------------------------------------------------------
+\subsection{Get Frequency Limit command}\label{sec:mgmt-get-limit}
+
+The Get Frequency Limit command returns the frequency limit of the processing elements of the card.
+The limit holds for every processing element of the card.
+The governor of each processing element sets the clock of the element within that limit.
+Section~\ref{sec:mgmt-set-limit} defines the limit.
+
+The driver reads the operating limit through this command ahead of the release of a group.
+After the release, the driver sets that operating limit for the card a second time.
+Section~\ref{sec:mgmt-set-limit} describes the release frequency of a group.
+
+The Get Frequency Limit command uses zero payload words.
+All command specific fields stay reserved.
+Figure~\ref{fig:mgmt-get-limit-entry} defines the command entry.
+
+\begin{specbytes}{Get Frequency Limit \textendash{} Command Entry}\label{fig:mgmt-get-limit-entry}
+03:00 & \textbf{Command Word:} the command identifier 211 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Get Frequency Limit command, the card posts a completion entry.
+The entry carries 1 response word.
+Response Word 0 holds the frequency limit, as Figure~\ref{fig:mgmt-get-limit-answer} defines.
+The driver takes the limit from a successful completion with 1 or more response words.
+
+\begin{specbits}{Get Frequency Limit \textendash{} Response Word 0}\label{fig:mgmt-get-limit-answer}
+31:00 & \textbf{Frequency Limit:} the limit of the processing elements in hertz.
+The limit covers every processing element of the card.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+% ---------------------------------------------------------------------------
+\subsection{Get Shared Region command}\label{sec:mgmt-region}
+
+The Get Shared Region command returns the place of a shared region of the card.
+A shared region holds memory of the card for the management processor, the node, and the processing elements.
+The Region Kind field of Payload Word 0 names the region.
+Section~\ref{sec:mgmt-text} describes the regions of the text channel of the management processor.
+
+The boot image region sits within the firmware reserve at the base of card memory.
+The region spans up to 16,777,216 bytes.
+The length of the region counts whole units of 8 bytes.
+The region divides into eight equal parts, a part for each processing element of the card.
+The boot image of a group sits in the part of the first processing element of the group.
+For an error status, the driver takes a region of 16,777,216 bytes.
+That region starts at the offset 242,221,056 of card memory.
+The channel commands of Section~\ref{ch:channel-command-set} place each boot image in the region.
+
+The Get Shared Region command uses the Payload Word 0 field.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-region-entry} defines the command entry.
+
+\begin{specbytes}{Get Shared Region \textendash{} Command Entry}\label{fig:mgmt-region-entry}
+03:00 & \textbf{Command Word:} the command identifier 128 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 1.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Region Kind:} this field specifies the shared region of the command.
+\begin{specsubvalues}[Definition][62bp]
+0 to 3 & Reserved\tabularnewline\cline{1-2}
+
+4 & \textbf{Text Channel Control:} the control area of the text channel of the management processor.\tabularnewline\cline{1-2}
+
+5 & \textbf{Text Channel Data:} the data area of the text channel of the management processor.\tabularnewline\cline{1-2}
+
+6 & Reserved\tabularnewline\cline{1-2}
+
+7 & \textbf{Element Boot Images:} the region of the boot images of the processing elements.\tabularnewline\cline{1-2}
+
+8 to 4,294,967,295 & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Get Shared Region command, the card posts a completion entry.
+The entry carries 3 response words.
+The response words hold the place of the region, as Figure~\ref{fig:mgmt-region-answer} defines.
+
+\begin{specbytes}{Get Shared Region \textendash{} Response Words}\label{fig:mgmt-region-answer}
+07:00 & \textbf{Region Offset:} this field indicates the offset of the region in bytes.
+Response Word 0 holds bits 31:00 of the offset, and Response Word 1 holds bits 63:32.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Region Length:} this field indicates the length of the region in bytes.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+% ---------------------------------------------------------------------------
+\subsection{Identify Card command}\label{sec:mgmt-identify}
+
+The Identify Card command returns the identifier of the card.
+The identifier holds 16 bytes.
+The driver publishes the identifier as text of the management device of the card.
+Section~\ref{sec:ds-sn} defines the text form of the identifier.
+Polylogy names each card of the availability through the identifiers of the card.
+
+The Identify Card command uses zero payload words.
+All command specific fields stay reserved.
+Figure~\ref{fig:mgmt-identify-entry} defines the command entry.
+
+\begin{specbytes}{Identify Card \textendash{} Command Entry}\label{fig:mgmt-identify-entry}
+03:00 & \textbf{Command Word:} the command identifier 112 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Identify Card command, the card posts a completion entry.
+The entry carries 4 or more response words.
+The first 16 bytes of the response words hold the identifier, as Figure~\ref{fig:mgmt-identify-answer} defines.
+A Payload Count under 4 ends the read with the Input and Output Error status.
+
+\begin{specbytes}{Identify Card \textendash{} Response Words}\label{fig:mgmt-identify-answer}
+15:00 & \textbf{Card Identifier:} this field indicates the 16 bytes of the identifier of the card.
+Bits 07:00 of Response Word 0 hold the first byte of the identifier.
+Bits 31:24 of Response Word 3 hold the last byte of the identifier.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+% ---------------------------------------------------------------------------
+\subsection{Identify Card Number command}\label{sec:mgmt-number}
+
+The Identify Card Number command returns the serial number or the part number for the card.
+The Number Select field of Payload Word 0 names the number.
+The driver publishes each number as text of the management device of the card.
+Section~\ref{sec:ds-sn} defines both numbers.
+
+The Identify Card Number command uses the Payload Word 0 field.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-number-entry} defines the command entry.
+
+\begin{specbytes}{Identify Card Number \textendash{} Command Entry}\label{fig:mgmt-number-entry}
+03:00 & \textbf{Command Word:} the command identifier 116 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 1.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Number Select:} this field specifies the number of the command.
+\begin{specsubvalues}[Definition][62bp]
+0 & \textbf{Serial Number:} the command returns the serial number for the card.\tabularnewline\cline{1-2}
+
+1 & \textbf{Part Number:} the command returns the part number for the card.\tabularnewline\cline{1-2}
+
+2 to 4,294,967,295 & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Identify Card Number command, the card posts a completion entry.
+The response words of the entry carry the text of the number.
+Figure~\ref{fig:mgmt-number-answer} defines the response words.
+
+\begin{specbytes}{Identify Card Number \textendash{} Response Words}\label{fig:mgmt-number-answer}
+\dots & \textbf{Number Text:} this field indicates the text of the number.
+A byte of value 0 ends the text.
+The text spans up to 116 bytes, the bytes of 29 response words.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+% ---------------------------------------------------------------------------
+\subsection{Identify Firmware Release command}\label{sec:mgmt-release}
+
+The Identify Firmware Release command returns the release name of the firmware of the card.
+The driver publishes the release name as text of the management device of the card.
+Section~\ref{sec:ds-release} defines the release name with the firmware cells of each release.
+
+The release name selects the boot layout of the processing elements of the card.
+The boot layout names the places of the clock controls, the reset controls, and the cores.
+The driver matches the first 12 bytes of the release name with the boot layout of each known release.
+A release name with zero matching boot layouts ends the release of the group.
+The driver reads every other part of the boot layout through Read Word commands.
+
+The Identify Firmware Release command uses zero payload words.
+All command specific fields stay reserved.
+Figure~\ref{fig:mgmt-release-entry} defines the command entry.
+
+\begin{specbytes}{Identify Firmware Release \textendash{} Command Entry}\label{fig:mgmt-release-entry}
+03:00 & \textbf{Command Word:} the command identifier 113 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Identify Firmware Release command, the card posts a completion entry.
+The entry carries 3 or more response words.
+Figure~\ref{fig:mgmt-release-answer} defines the response words.
+
+\begin{specbytes}{Identify Firmware Release \textendash{} Response Words}\label{fig:mgmt-release-answer}
+\dots & \textbf{Release Name:} this field indicates the release name of the firmware as text.
+A byte of value 0 ends the text.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+% ---------------------------------------------------------------------------
+\subsection{Read Word command}\label{sec:mgmt-read}
+
+The Read Word command returns the value of a double word in the address space of the management processor.
+The fields of the Read Word command follow in Figure~\ref{fig:mgmt-read-entry}.
+The address of the word sits at a boundary of 4 bytes.
+The address sits in the upper 549,755,813,888 bytes of the address space of 64 bits.
+The last 4,096 bytes of that space stay outside the reach of the command.
+
+The driver reads the pointers of the firmware image of the management processor through this command.
+The same command reads the clock and reset controls of each processing element.
+The Read Word command uses the Payload Word 0 and Payload Word 1 fields.
+All other command specific fields stay reserved.
+
+\begin{specbytes}{Read Word \textendash{} Command Entry}\label{fig:mgmt-read-entry}
+03:00 & \textbf{Command Word:} the command identifier 100 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 2.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Address Low:} this field specifies bits 31:00 of the address of the word.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Address High:} this field specifies bits 63:32 of the address of the word.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Read Word command, the card posts a completion entry.
+The entry carries 1 response word.
+Response Word 0 holds the value of the word, as Figure~\ref{fig:mgmt-read-answer} defines.
+The Runtime takes the value from a completion entry with a Payload Count of 1 alone.
+
+\begin{specbits}{Read Word \textendash{} Response Word 0}\label{fig:mgmt-read-answer}
+31:00 & \textbf{Value:} this field indicates the value of the word at the address of the command.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+% ---------------------------------------------------------------------------
+\subsection{Set Frequency Limit command}\label{sec:mgmt-set-limit}
+
+The Set Frequency Limit command specifies the frequency limit of the processing elements of the card.
+The limit holds for every processing element of the card.
+The limit stays on the card across the grants of the card.
+The management device of the card publishes the clock of each processing element in hertz.
+
+The clocks and the resets of the processing elements of a group take the release under a low limit.
+That limit holds 500,000,000 hertz.
+The driver releases the processing elements of each group through the following steps:
+
+\begin{steps}
+\item The driver reads the operating limit through a Get Frequency Limit command.
+
+\item The driver sets a limit of 500,000,000 hertz through a Set Frequency Limit command.
+
+\item The driver releases the clocks and the resets of each processing element of the group.
+
+\item The driver sets the operating limit through a Set Frequency Limit command.
+\end{steps}
+
+The cores of the group then start at the operating limit.
+The firmware of the card takes the same order within the Start Group command.
+Section~\ref{sec:arch-card-initialization} describes the release of each processing element.
+
+The Set Frequency Limit command uses the Payload Word 0 field.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-set-limit-entry} defines the command entry.
+
+\begin{specbytes}{Set Frequency Limit \textendash{} Command Entry}\label{fig:mgmt-set-limit-entry}
+03:00 & \textbf{Command Word:} the command identifier 210 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 1.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Frequency Limit:} this field specifies the frequency limit in hertz.
+A value of 0 selects the default limit of the firmware, 2,147,483,000 hertz.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Set Frequency Limit command, the card posts a completion entry.
+The entry carries zero response words.
+The processing elements of the card then run within the limit of the command.
+
+% ---------------------------------------------------------------------------
+\subsection{Write Word command}\label{sec:mgmt-write}
+
+The Write Word command sets the value of a double word in the address space of the management processor.
+The fields of the Write Word command follow in Figure~\ref{fig:mgmt-write-entry}.
+The address of the word follows the address rules of the Read Word command in Section~\ref{sec:mgmt-read}.
+
+Through this command, the driver prepares the clocks, the resets, and the controllers of each processing element.
+The driver also places the boot image of each processing element into local memory through this command.
+Section~\ref{sec:arch-card-initialization} describes both actions.
+The Write Word command uses the Payload Word 0 to Payload Word 2 fields.
+All other command specific fields stay reserved.
+
+\begin{specbytes}{Write Word \textendash{} Command Entry}\label{fig:mgmt-write-entry}
+03:00 & \textbf{Command Word:} the command identifier 101 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 3.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Address Low:} this field specifies bits 31:00 of the address of the word.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Address High:} this field specifies bits 63:32 of the address of the word.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Value:} this field specifies the value of the word.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Write Word command, the card posts a completion entry.
+The entry carries zero response words.
+The word at the address of the command then holds the value of the command.
+A completion entry with 1 or more response words ends the Write Word command with the Input and Output Error status.
+
+% ---------------------------------------------------------------------------
+\section{Group Management Commands}\label{sec:mgmt-group}
+
+This section describes the management commands specific to the groups of processing elements.
+A group holds the processing elements that the driver starts together through the management queue.
+Section~\ref{sec:arch-fused} describes the groups of a card.
+
+Figure~\ref{fig:mgmt-flow} shows a ladder diagram of the start of the groups of a card.
+The driver first reads the boot image region and sets the element window of the groups.
+For each cluster, the driver then registers a completion queue and starts the group of the cluster.
+
+\def\mgmtdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {ELEMENT WINDOW SET};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Get Shared Region Command};
+    \node at (222.47,35.85) {Boot Image Region};
+    \node at (222.47,64.72) {Set Element Window Command};
+    \node at (222.47,85.10) {Completion};
+    \node at (222.47,145.86) {Register Completion Queue Command};
+    \node at (222.47,165.44) {Completion};
+    \node at (222.47,213.66) {Start Group Command};
+    \node at (222.47,233.96) {Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Boot images in};
+    \node at (45.89,102.97) {the region parts};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {DRIVER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MANAGEMENT PROCESSOR};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each cluster};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Group Start Flow\label{fig:mgmt-flow}}
+\mgmtdrawflow%
+\end{specdrawing}
+
+Once the Start Group command of a cluster completes, the PE queue of the cluster accepts stage tasks.
+The first core of the group then reads the PE queue of the cluster.
+Section~\ref{ch:pe-queue-command-set} defines the PE queue commands.
+A group of another owner on the same processing elements answers the Start Group command with the Device Busy status.
+The driver then submits a Stop Group command for the mask, followed by a second Start Group command.
+The subsections of this section follow the alphabetical order of the command names.
+
+% ---------------------------------------------------------------------------
+\subsection{Register Completion Queue command}\label{sec:mgmt-register}
+
+The Register Completion Queue command registers the completion queue of a cluster with the management processor.
+The completion queue of a cluster sits in node memory and spans 4,096 bytes.
+The driver keeps that node memory in place up to the completion of the Stop Group command of the group.
+A Card Level Reset of the card releases that node memory as well.
+The first core of the cluster posts the completion of each stage task to that queue.
+The management processor posts the Element Transfer entries of the group to the same queue.
+Section~\ref{sec:ds-pe-cqe} defines the entries of the queue.
+
+The Register Completion Queue command uses the Payload Word 0 to Payload Word 3 fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-register-entry} defines the command entry.
+
+\begin{specbytes}{Register Completion Queue \textendash{} Command Entry}\label{fig:mgmt-register-entry}
+03:00 & \textbf{Command Word:} the command identifier 1 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 4.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Processing Element:} this field specifies the place of the first processing element of the cluster.\tabularnewline\cline{1-2}
+
+19:12 & \textbf{Queue Address:} this field specifies the bus address of the completion queue in node memory.
+Bits 63:47 of the address hold `0'.
+Bytes 15:12 hold the low half of the address, and bytes 19:16 hold the high half.\tabularnewline\cline{1-2}
+
+23:20 & \textbf{Function Identifier:} this field specifies the identifier of the PCIe function of the card.
+The driver reads that identifier from the doorbell memory, as Figure~\ref{fig:mgmt-locations} defines.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Register Completion Queue command, the card posts a completion entry.
+The entry carries zero response words.
+The management processor then posts the entries of the group to the registered queue.
+An error status of the command turns the processing elements of the cluster faulted.
+
+% ---------------------------------------------------------------------------
+\subsection{Set Element Window command}\label{sec:mgmt-window}
+
+The Set Element Window command provides a window of card memory to the processing elements of a mask.
+Each processing element of the mask reaches card memory through that window.
+The window of each other processing element of the card stays in place.
+A group on another mask thus keeps running through the command.
+
+The processing elements address card memory from the address 824,633,720,832 upward.
+The window sits within that card memory beyond the firmware reserve of 536,870,912 bytes.
+The window ends at or below 51,539,607,552 bytes from the start of card memory.
+The Window Base sits at a boundary of 4,096 bytes.
+The Window Size counts whole units of 4,096 bytes.
+The Window Size holds 4,096 or greater.
+The driver completes a command beyond these bounds with the Argument Outside Encoding status.
+
+The Set Element Window command uses the Payload Word 0 to Payload Word 2 fields.
+The three payload words carry a window descriptor of 12 bytes.
+Figure~\ref{fig:mgmt-window-entry} defines the command entry.
+
+\begin{specbytes}{Set Element Window \textendash{} Command Entry}\label{fig:mgmt-window-entry}
+03:00 & \textbf{Command Word:} the command identifier 0 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 3.\tabularnewline\cline{1-2}
+
+08 & \textbf{Window Kind:} this field specifies the value 0.\tabularnewline\cline{1-2}
+
+09 & \textbf{Processing Element Mask:} this field specifies bits 07:00 of the mask of the command.
+Figure~\ref{fig:ds-pem} defines the mask.\tabularnewline\cline{1-2}
+
+14:10 & \textbf{Window Base:} this field specifies the base of the window, a value of 40 bits.\tabularnewline\cline{1-2}
+
+19:15 & \textbf{Window Size:} this field specifies the size of the window in bytes, a value of 40 bits.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Set Element Window command, the card posts a completion entry.
+The entry carries zero response words.
+Each processing element of the mask then reaches card memory through the window of the command.
+The Device Busy status names processing elements of a group of another owner.
+For that status, the driver submits a Stop Group command for the mask of the command.
+The driver then submits the Set Element Window command a second time.
+
+% ---------------------------------------------------------------------------
+\subsection{Start Group command}\label{sec:mgmt-start}
+
+The Start Group command starts the processing elements of a mask as a group.
+The management processor places the boot image in the local memory of each processing element of the group.
+The management processor then releases the core of each processing element of the group.
+The image stays in the boot image region up to the completion of the Stop Group command of the group.
+Section~\ref{sec:mgmt-region} defines that region.
+
+The driver starts a group through the following steps:
+
+\begin{steps}
+\item The driver reads the function words of the doorbell memory.
+
+\begin{steps}
+\item The Virtual Function Count holds 0 for the function of the group.
+
+\item The Element Bitmap holds every processing element of the mask.
+\end{steps}
+
+\item The driver registers the completion queue of the cluster through a Register Completion Queue command.
+
+\item The driver starts the worker of the completion queue of the cluster.
+
+\item The driver submits the Start Group command.
+\end{steps}
+
+The management processor requests transfers of node memory within the Start Group command.
+The worker of the completion queue serves those requests through the Element Transfer entries of the queue.
+The driver thus starts the worker ahead of the Start Group command.
+A group from Write Word commands follows the steps of Section~\ref{sec:arch-card-initialization} alone.
+
+The Start Group command uses the Payload Word 0 to Payload Word 4 fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-start-entry} defines the command entry.
+
+\begin{specbytes}{Start Group \textendash{} Command Entry}\label{fig:mgmt-start-entry}
+03:00 & \textbf{Command Word:} the command identifier 102 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 5.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Processing Element Mask:} this field specifies the processing elements of the group.
+Figure~\ref{fig:ds-pem} defines the mask.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Virtual Card Identifier:} this field specifies the identifier of the card within the peer group of the card.
+A card outside every peer group holds the identifier 0.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Image Size:} this field specifies the size of the boot image in bytes.\tabularnewline\cline{1-2}
+
+27:20 & \textbf{Image Address:} this field specifies the address of the boot image for the processing elements.
+Bytes 23:20 hold bits 31:00 of the address, and bytes 27:24 hold bits 63:32.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Start Group command, the card posts a completion entry.
+The entry carries zero response words.
+An error status of the command turns the processing elements of the mask faulted.
+Command specific status values associated with the Start Group command follow in Figure~\ref{fig:mgmt-start-status}.
+
+\begin{specvalues}{Start Group \textendash{} Command Specific Status Values}\label{fig:mgmt-start-status}
+16 & \textbf{Device Busy:} another owner holds a group on the elements of the mask.
+The driver submits a Stop Group command for the mask, followed by a second Start Group command.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\subsection{Stop Group command}\label{sec:mgmt-stop}
+
+The Stop Group command stops the group of the processing elements of a mask.
+Ahead of the command, the driver waits for the completion of every stage task of the group.
+The driver then stops the worker of the group, together with the transfers in flight.
+After the command, the PE queue of the cluster takes zero stage tasks.
+The resident stages of the group end with the group.
+Section~\ref{sec:arch-group-shutdown} describes the shutdown of a group.
+
+A group from Write Word commands stops through Write Word commands on the controls of the cores.
+The Stop Group command uses the Payload Word 0 field.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-stop-entry} defines the command entry.
+
+\begin{specbytes}{Stop Group \textendash{} Command Entry}\label{fig:mgmt-stop-entry}
+03:00 & \textbf{Command Word:} the command identifier 103 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 1.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Processing Element Mask:} this field specifies the processing elements of the group to stop.
+Figure~\ref{fig:ds-pem} defines the mask.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Once every processing element of the mask stops, the card posts a completion entry.
+The entry carries zero response words.
+The driver then releases the mask with the node memory of the completion queue of the cluster.
+An error status of the command turns the processing elements of the mask faulted.
+The node memory of the completion queue of such elements stays in place up to a Card Level Reset.
+
+% ---------------------------------------------------------------------------
+\section{Peer Management Commands}\label{sec:mgmt-peer}
+
+This section describes the management commands specific to the peer cards of a group of cards.
+A group of cards joins up to eight cards, each card under a virtual card identifier.
+Each card of the group reaches the card memory of each peer card through a peer window.
+Polylogy names the cards of each group from the availability of the node.
+
+A member card presents two windows to the group.
+The register window covers 4,294,967,296 bytes of the third Base Address Register of the member.
+The memory window covers the card memory of the member through the fifth Base Address Register.
+That window starts 268,435,456 bytes into the fifth Base Address Register.
+The memory window spans 51,002,736,640 bytes from that start.
+
+The driver submits a Set Peer Window command for each member of the group.
+The card itself takes a Set Peer Window command under the virtual card identifier of the card.
+Each command carries the same Group Size and the same Translation Mode.
+A Set Default Window command then names the default target of the card.
+The subsections of this section follow the alphabetical order of the command names.
+
+% ---------------------------------------------------------------------------
+\subsection{Set Default Window command}\label{sec:mgmt-default}
+
+The Set Default Window command provides the default target of the outbound accesses of the card.
+Each outbound access outside every peer window reaches the default target.
+The default target holds 64 bytes of node memory.
+The driver allocates that target at the first group of cards of the function.
+The driver keeps the target for the life of the function.
+
+The Set Default Window command uses the Payload Word 0 to Payload Word 2 fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:mgmt-default-entry} defines the command entry.
+
+\begin{specbytes}{Set Default Window \textendash{} Command Entry}\label{fig:mgmt-default-entry}
+03:00 & \textbf{Command Word:} the command identifier 6 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 3.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Function Identifier:} this field specifies the identifier of the PCIe function of the card.\tabularnewline\cline{1-2}
+
+19:12 & \textbf{Target Address:} this field specifies the bus address of the default target in node memory.
+Bytes 15:12 hold bits 31:00 of the address, and bytes 19:16 hold bits 63:32.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Set Default Window command, the card posts a completion entry.
+The entry carries zero response words.
+The driver submits the command after the Set Peer Window command for the card itself.
+The device lookup of the card and the default target then name the group of the card.
+
+% ---------------------------------------------------------------------------
+\subsection{Set Peer Window command}\label{sec:mgmt-peer-window}
+
+The Set Peer Window command installs the windows of a member card of a group in the outbound map of the card.
+The card then reaches both windows of the member.
+The driver keeps both windows of each member mapped up to the end of the group of cards.
+
+The Set Peer Window command uses the Payload Word 0 to Payload Word 6 fields.
+Figure~\ref{fig:mgmt-peer-window-entry} defines the command entry.
+
+\begin{specbytes}{Set Peer Window \textendash{} Command Entry}\label{fig:mgmt-peer-window-entry}
+03:00 & \textbf{Command Word:} the command identifier 5 in bits 15:00 of the word.
+Figure~\ref{fig:ds-mce} defines this field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Payload Count:} this field specifies the value 7.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Virtual Card Identifier:} this field specifies the identifier of the member card within the group.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Group Size:} this field specifies the count of cards of the group.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Translation Mode:} this field specifies the form of the window addresses.
+\begin{specsubvalues}[Definition][62bp]
+0 & \textbf{Bus Addresses:} the window addresses hold bus addresses of the node.\tabularnewline\cline{1-2}
+
+1 & Reserved\tabularnewline\cline{1-2}
+
+2 & \textbf{Translated Addresses:} the PCIe link translates the window addresses through the translation services of the link.\tabularnewline\cline{1-2}
+
+3 to 4,294,967,295 & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+27:20 & \textbf{Register Window Address:} this field specifies the address of the register window of the member.
+Bytes 23:20 hold bits 31:00 of the address, and bytes 27:24 hold bits 63:32.\tabularnewline\cline{1-2}
+
+35:28 & \textbf{Memory Window Address:} this field specifies the address of the memory window of the member.
+Bytes 31:28 hold bits 31:00 of the address, and bytes 35:32 hold bits 63:32.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Set Peer Window command, the card posts a completion entry.
+The entry carries zero response words.
+The card then reaches the windows of the member through the outbound map.
+For an error status, the driver keeps the windows of the group mapped up to a reset of the card.
+
+% ---------------------------------------------------------------------------
+\section{Management Command Submission}\label{sec:mgmt-submission}
+
+This section describes the procedure for submitting a management command.
+The driver runs this procedure for each management command of a card.
+A lock of the driver serves the management queue of each card.
+The management queue thus holds a single command at a time.
+The locations of the queue follow in Section~\ref{sec:mgmt-locations}.
+Section~\ref{sec:mgmt-procedure} defines the steps of each submission.
+The text channel of the management processor follows in Section~\ref{sec:mgmt-text}.
+Section~\ref{sec:mgmt-node-access} describes the access of the Runtime to the queue.
+
+At the bind of the card, the driver takes the management queue once both submission indices match.
+If the completion indices differ at that bind, then the driver writes 0 into both completion indices.
+The driver then accepts commands for the card up to the release of the card.
+At the release, the driver waits for every command in flight and then releases the doorbell memory.
+A management command in wait on the firmware leaves the channel transfers of the card in motion.
+
+% ---------------------------------------------------------------------------
+\subsection{Management Queue Locations}\label{sec:mgmt-locations}
+
+The management queue sits in the doorbell memory of the card.
+The doorbell memory starts 1,048,576 bytes into the window of the first Base Address Register.
+Figure~\ref{fig:mgmt-locations} defines each location of the doorbell memory for this command set.
+Each offset of the figure counts bytes from the start of the doorbell memory.
+
+\begin{spectable}{Doorbell Memory Locations}{|C{50bp}|C{50bp}|C{60bp}|D{266.48bp}|}{\spechd{Offset} & \spechd{Writer} & \spechd{Size (in bytes)} & \spechd{Name}}\label{fig:mgmt-locations}
+
+0 & Card & 4 & \textbf{Virtual Function Count:} the count of virtual functions of the function.\tabularnewline\cline{1-4}
+
+4 & Card & 4 & \textbf{Element Bitmap:} the processing elements of the function, as a Processing Element Mask.\tabularnewline\cline{1-4}
+
+16 & Card & 4 & \textbf{Function Identifier:} the identifier of the PCIe function of the card.\tabularnewline\cline{1-4}
+
+64 & Card & 4 & \textbf{Memory Size:} the size of card memory in units of 1,048,576 bytes.\tabularnewline\cline{1-4}
+
+356 & Card & 4 & \textbf{Completion Tail:} the index after the last completion word of the queue.\tabularnewline\cline{1-4}
+
+360 & Driver & 4 & \textbf{Completion Head:} the index of the next completion word to read.\tabularnewline\cline{1-4}
+
+364 & Driver & 128 & \textbf{Submission Entry:} the command entry of the queue.\tabularnewline\cline{1-4}
+
+492 & Card & 128 & \textbf{Completion Entry:} the completion entry of the queue.\tabularnewline\cline{1-4}
+
+624 & Card & 4 & \textbf{Heartbeat:} a count that the management processor advances.\tabularnewline\cline{1-4}
+
+752 & Card & 16 & \textbf{Cluster 0 Clocks:} the clocks of processing elements 0 to 3 in hertz.\tabularnewline\cline{1-4}
+
+772 & Card & 16 & \textbf{Cluster 1 Clocks:} the clocks of processing elements 4 to 7 in hertz.\tabularnewline\cline{1-4}
+
+1,020 & Card & 4 & \textbf{Hardware Error:} the hardware error word of the card.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The submission control of the queue starts 1,024 bytes beyond the start of the doorbell memory.
+Figure~\ref{fig:mgmt-control} defines the submission control.
+Each index of the queue counts double words from 0 to 31 and wraps to 0.
+
+\begin{spectable}{Submission Control Locations}{|C{50bp}|C{50bp}|C{60bp}|D{266.48bp}|}{\spechd{Offset} & \spechd{Writer} & \spechd{Size (in bytes)} & \spechd{Name}}\label{fig:mgmt-control}
+
+0 & Driver & 4 & \textbf{Submission Tail:} the index after the last command word of the queue.\tabularnewline\cline{1-4}
+
+8 & Card & 4 & \textbf{Submission Head:} the index of the next command word to read.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Figure~\ref{fig:mgmt-hardware-error} defines the hardware error word.
+The driver reads that word at the bind of the card and with each Timed Out status of the queue.
+
+\begin{specbits}{Hardware Error Word}\label{fig:mgmt-hardware-error}
+31:03 & Reserved\tabularnewline\cline{1-2}
+
+02 & \textbf{Power Sense:} if this bit holds 1, then the power sense of the card reports a fault.
+The card keeps the management queue in service, and the firmware runs the processing elements at a lower clock.\tabularnewline\cline{1-2}
+
+01 & \textbf{Memory Training:} if this bit holds 1, then the training of card memory reports a fault.
+The driver completes the bind of the card with the Input and Output Error status.\tabularnewline\cline{1-2}
+
+00 & \textbf{Clock Lock:} if this bit holds 1, then the clock of the card reports a lock fault.
+The driver completes the bind of the card with the Input and Output Error status.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+% ---------------------------------------------------------------------------
+\subsection{Submission Procedure}\label{sec:mgmt-procedure}
+
+The driver submits each management command through the following steps:
+
+\begin{steps}
+\item The driver waits for an idle management queue.
+
+\begin{steps}
+\item The driver reads the four indices of the queue.
+
+\item The queue stands idle with equal submission indices below 32 and equal completion indices.
+
+\item The driver bounds that wait at 1,000 sleeps of a millisecond each.
+\end{steps}
+
+\item The driver writes the Command Word into the first double word of the Submission Entry.
+
+\item The driver writes the Payload Count into the second double word, followed by the payload words.
+
+\item The driver issues a memory barrier.
+
+\item The driver advances the Submission Tail by 2 plus the Payload Count, modulo 32.
+
+\item The driver polls the Completion Tail until the two completion indices differ.
+
+\begin{steps}
+\item The first 256 polls run back to back.
+
+\item A sleep of 10 to 20 microseconds stands ahead of each poll beyond those 256 polls.
+
+\item The driver bounds that wait at 5 seconds of monotonic time.
+\end{steps}
+
+\item The driver reads the completion word, the Payload Count, and the response words of the Completion Entry.
+
+\item The driver advances the Completion Head by 2 plus the Payload Count, modulo 32.
+
+\item The driver matches the Command Identifier of the completion with the identifier of the command.
+\end{steps}
+
+At the end of this procedure, the management queue stands idle for the next command.
+The Status field of the completion entry completes the command, as Section~\ref{sec:ds-status} defines.
+
+A queue that stays occupied through the wait of step 1 completes the command with the Device Busy status.
+If the wait of step 6 ends, then the driver holds the management queue of the card faulted.
+The command then completes with the Timed Out status.
+With that status, the driver reports the four indices of the queue beside the hardware error word.
+
+A completion entry with a Payload Count of 30 or greater faults the queue as well.
+That command completes with the Argument Outside Encoding status.
+A completion entry with a different Command Identifier faults the queue.
+That command completes with the Input and Output Error status.
+In a faulted queue, every management command completes with the Input and Output Error status.
+The queue stays faulted up to a reset of the card.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery of a card with a faulted queue.
+
+% ---------------------------------------------------------------------------
+\subsection{Text Channel}\label{sec:mgmt-text}
+
+The text channel runs a line of text on the management processor and returns the output text of the line.
+The Runtime programs the secure address windows of the processing elements through this channel.
+The run gate of the processing elements takes the same channel.
+A Get Shared Region command names the control area and the data area of the channel.
+The control area spans 401,408 bytes or more, and the data area spans 4,096 bytes or more.
+The Runtime reaches both areas through Read Word commands and Write Word commands.
+The address of each area equals the shared base of the management processor plus the region offset.
+Figure~\ref{fig:mgmt-text-control} defines the control area.
+
+\begin{specbytes}{Text Channel \textendash{} Control Area}[72bp]\label{fig:mgmt-text-control}
+03:00 & \textbf{Submission Head:} the management processor writes the index of the next line.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Submission Tail:} the Runtime writes the index after the last posted line.\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Completion Head:} the Runtime writes the index of the next completion to read.\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Completion Tail:} the management processor writes the index after the last posted completion.\tabularnewline\cline{1-2}
+
+4,358:4,096 & \textbf{Line Entry:} the entry of the line, as Figure~\ref{fig:mgmt-text-entry} defines.\tabularnewline\cline{1-2}
+
+397,323:397,320 & \textbf{Line Status:} the status of the line, as a signed number.
+A value of 0 names a line with a successful run.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Each index of the control area counts from 0 to 1,023 and then wraps to the first index.
+Figure~\ref{fig:mgmt-text-entry} defines the line entry.
+
+\begin{specbytes}{Text Channel \textendash{} Line Entry}[52bp]\label{fig:mgmt-text-entry}
+03:00 & \textbf{Entry Kind:} the Runtime writes the value 12.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Text Length:} the Runtime writes the count of bytes of the line, up to 255 bytes.\tabularnewline\cline{1-2}
+
+262:08 & \textbf{Line Text:} the Runtime writes the bytes of the line.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+The data area opens with a signature word of value 4,065,599,522 at byte 0 of the area.
+The word at byte 4 of the data area holds the output size, from 320 bytes to 4,096 bytes.
+The output text of the line runs from byte 320 of the data area up to the output size.
+The Runtime runs each line through the following steps:
+
+\begin{steps}
+\item The Runtime waits for equal submission indices and equal completion indices.
+
+\item The Runtime writes the Entry Kind, the Text Length, and the Line Text of the line.
+
+\item The Runtime advances the Submission Tail by 1, modulo 1,024.
+
+\item The Runtime waits for a move of the Completion Tail.
+
+\item The Runtime reads the Line Status and advances the Completion Head by 1, modulo 1,024.
+
+\item For a Line Status of 0, the Runtime reads the output text from the data area.
+\end{steps}
+
+The Runtime bounds each wait of these steps at 15 seconds.
+At the end of these steps, the channel stands idle for the next line.
+
+% ---------------------------------------------------------------------------
+\subsection{Node Access}\label{sec:mgmt-node-access}
+
+The Runtime reaches the management queue through the management device of the card.
+A control request of the management device carries a command entry of 124 bytes.
+The completion entry of 124 bytes follows that command entry in the same request.
+The driver submits the command entry through the procedure of Section~\ref{sec:mgmt-procedure}.
+The driver then writes the completion entry into the request.
+The Runtime reads the Status field of that completion entry for each command.
+
+A second control request of the management device carries a window descriptor of 18 bytes.
+That descriptor holds the Window Kind, the Processing Element Mask, the Window Base, and the Window Size.
+The Window Base takes 8 bytes of the descriptor, as the Window Size does.
+The driver packs that descriptor into the three payload words of a Set Element Window command.
+A third control request returns the Function Identifier of the card.
+Section~\ref{sec:ds-address} describes the search of the driver for the management device of a granted card.

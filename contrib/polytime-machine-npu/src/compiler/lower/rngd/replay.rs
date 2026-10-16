@@ -262,7 +262,7 @@ fn count_at(parts: &[Value], scale: i64) -> Result<Count, String> {
         .get(3)
         .and_then(Value::as_u64)
         .and_then(|bytes| u8::try_from(bytes).ok())
-        .filter(|bytes| matches!(bytes, 4 | 8))
+        .filter(|bytes| matches!(bytes, 1 | 2 | 4 | 8))
         .ok_or("replay integer bytes")?;
     let signed = parts
         .get(4)
@@ -3327,7 +3327,25 @@ impl Planned {
         let [writer] = writers.as_slice() else {
             return None;
         };
-        let writer = *writer;
+        self.written(*writer, Some((reader, slot)), columns, shift, chain)
+    }
+
+    /// The step of [`Planned::scores`] at the row `writer`: its output read
+    /// by `fed` (the reader and its operand), or one part of a
+    /// concatenation [`Planned::concatenated`] places (`None`).
+    fn written(
+        &self,
+        writer: usize,
+        fed: Option<(usize, usize)>,
+        columns: u64,
+        shift: bool,
+        mut chain: Chain,
+    ) -> Option<Chain> {
+        let feeds = |out| {
+            fed.is_none_or(|(reader, slot)| {
+                self.feeds(writer, out, reader, slot, None)
+            })
+        };
         let (row, words, _) = self.row(writer)?;
         match *row {
             Opcode::Gemm => {
@@ -3336,7 +3354,7 @@ impl Planned {
                     operand(words, 1)?,
                     operand(words, 2)?,
                 );
-                if !self.feeds(writer, 2, reader, slot, None)
+                if !feeds(2)
                     || operand(words, 3).is_some()
                     || attribute(words, 1) != 0
                     || a.encoding & 0xff != BF16
@@ -3359,7 +3377,7 @@ impl Planned {
             }
             Opcode::Convert => {
                 let (x, y) = (operand(words, 0)?, operand(words, 1)?);
-                if !self.feeds(writer, 1, reader, slot, None)
+                if !feeds(1)
                     || !floating(x.encoding)
                     || !floating(y.encoding)
                     || x.rank != y.rank
@@ -3372,7 +3390,7 @@ impl Planned {
             }
             Opcode::MapBinary => {
                 let y = operand(words, 2)?;
-                if !self.feeds(writer, 2, reader, slot, None)
+                if !feeds(2)
                     || !unit(attribute(words, 2))
                     || y.rank == 0
                     || y.extents[y.rank - 1] != columns
@@ -3467,12 +3485,15 @@ impl Planned {
         let bytes = element(whole.encoding)?;
         let mut parts = Vec::with_capacity(2);
         for writer in writers {
-            let (Opcode::Convert, words, _) = self.row(writer)? else {
-                return None;
+            let (row, words, _) = self.row(writer)?;
+            let out = match row {
+                Opcode::Convert => 1,
+                Opcode::MapBinary => 2,
+                _ => return None,
             };
-            let (x, y) = (operand(words, 0)?, operand(words, 1)?);
+            let (x, y) = (operand(words, 0)?, operand(words, out)?);
             let (x_at, y_at) =
-                (self.address(writer, 0)?, self.address(writer, 1)?);
+                (self.address(writer, 0)?, self.address(writer, out)?);
             if !floating(x.encoding)
                 || y.encoding & 0xff != whole.encoding & 0xff
                 || x.rank != y.rank
@@ -3497,12 +3518,16 @@ impl Planned {
         else {
             return None;
         };
-        if *after != *scored || scored + 1 != columns || chain.sinks.is_some() {
+        if *after != *scored
+            || scored + 1 != columns
+            || chain.sinks.is_some()
+            || self.row(*sunk)?.0 != &Opcode::Convert
+        {
             return None;
         }
         chain.sinks = Some((*sinks, *sinks_at));
-        chain.rows.extend([*scores, *sunk]);
-        self.scores(*scores, 0, None, *scored, false, chain)
+        chain.rows.push(*sunk);
+        self.written(*scores, None, *scored, false, chain)
     }
 
     /// The `Attend` row of the attention chain whose probabilities matrix
@@ -7955,6 +7980,13 @@ impl Planned {
         let address = |at: At| -> Result<rows::Address, String> {
             let mut resolved = placed(at.place, at.offset)?;
             if let Some(count) = at.index {
+                // A late field reads an integer of 4 or 8 bytes.
+                if !matches!(count.bytes, 4 | 8) {
+                    return Err(format!(
+                        "an address counts an integer of {} bytes",
+                        count.bytes
+                    ));
+                }
                 let integer = placed(count.place, count.offset)?;
                 // An arena allocation or a stage constant holds every
                 // address it indexes.
@@ -8198,6 +8230,7 @@ impl Planned {
                     steps.push(rows::Step::Guard(rows::Guard {
                         at: placed(at.place, at.offset)?,
                         bytes: at.bytes,
+                        signed: at.signed,
                         low: *low,
                         high: *high,
                         except: except.clone(),
@@ -8213,6 +8246,7 @@ impl Planned {
                     guard: rows::Guard {
                         at: placed(at.place, at.offset)?,
                         bytes: at.bytes,
+                        signed: at.signed,
                         low: *low,
                         high: *high,
                         except: except.clone(),
@@ -8233,6 +8267,7 @@ impl Planned {
                     guard: rows::Guard {
                         at: placed(at.place, at.offset)?,
                         bytes: at.bytes,
+                        signed: at.signed,
                         low: *low,
                         high: *high,
                         except: except.clone(),
@@ -8336,6 +8371,12 @@ impl Planned {
                 if written {
                     return Err(String::from(
                         "a pass writes an integer whose place moves with the pass",
+                    ));
+                }
+                if !matches!(count.bytes, 4 | 8) {
+                    return Err(format!(
+                        "a pass moves an integer of {} bytes",
+                        count.bytes
                     ));
                 }
                 let slot = planned.arena(8);

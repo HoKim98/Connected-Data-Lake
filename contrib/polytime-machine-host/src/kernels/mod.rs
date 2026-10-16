@@ -65,7 +65,7 @@ mod view;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-pub use ::wasm_direct_core::math::kernel::OPERANDS;
+pub(crate) use ::wasm_direct_core::math::kernel::OPERANDS;
 use ::wasm_direct_core::math::kernel::row;
 
 /// Answers the descriptor `words` over operand bases the caller resolved,
@@ -93,23 +93,11 @@ pub unsafe fn execute(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
 /// # Safety
 ///
 /// As [`execute`].
-pub unsafe fn reference(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
+pub(crate) unsafe fn reference(
+    words: &[u64],
+    bases: &[*mut u8; OPERANDS],
+) -> u64 {
     unsafe { ::wasm_direct_core::math::kernel::execute(words, bases) }
-}
-
-/// Fixes how many threads one row spreads over, ahead of the first row.
-///
-/// The runner's clap struct holds the count and hands it here; without it,
-/// every row spreads over every hardware thread of the host. Answers whether
-/// the count took hold.
-pub fn set_threads(count: ::core::num::NonZeroUsize) -> bool {
-    pool::set_threads(count)
-}
-
-/// How many threads one row spreads over.
-#[must_use]
-pub fn threads() -> usize {
-    pool::threads()
 }
 
 unsafe fn answer(

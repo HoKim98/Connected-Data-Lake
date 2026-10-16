@@ -101,9 +101,18 @@ pub struct LlvmFrontend {
     #[command(flatten)]
     options: LlvmFrontendOptions,
 
+    /// Target triple PolyASM IR is carried on into, absent where the
+    /// translation ends at PolyASM IR.
+    #[arg(
+        id = "llvm-target",
+        long = "llvm-target",
+        env = "POLYTIME_LLVM_TARGET"
+    )]
+    pub target: Option<String>,
+
     /// How PolyASM IR is carried on into target code.
     #[command(flatten)]
-    target: TargetOptions,
+    targeting: TargetOptions,
 
     /// LLVM modules, textual or bitcode, linked into the source module in
     /// this order before it is lowered.
@@ -824,7 +833,7 @@ impl Frontend for LlvmFrontend {
             } else {
                 self.image(&emit::merged(source, &self.link)?)?
             };
-        let bytes = match &self.target.target {
+        let bytes = match &self.target {
             Some(triple) => self.targeted(bytes, triple)?,
             None => bytes,
         };
@@ -878,7 +887,7 @@ impl LlvmFrontend {
                  and {triple} names another architecture"
             ),
         };
-        let tuning = target::tune::Tuning::read(&self.target, triple);
+        let tuning = target::tune::Tuning::read(&self.targeting, triple);
         let objects = target::translate(&target::Translating {
             container: &bytes,
             tuning: &tuning,

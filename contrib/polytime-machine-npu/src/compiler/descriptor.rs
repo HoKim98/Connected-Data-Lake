@@ -1743,27 +1743,15 @@ impl DeviceLowering for DescriptorLowering {
                     scheduled.end
                 };
                 let mut texts = Vec::with_capacity(lists.len());
-                // The bytes each cluster's steps read: the other clusters
-                // keep them written.
-                let reads = lists
-                    .iter()
-                    .map(|steps| {
-                        steps
-                            .iter()
-                            .flat_map(crate::compiler::lower::rngd::rows::read)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
                 for (cluster, steps) in lists.iter().enumerate() {
-                    let kept = reads
-                        .iter()
-                        .enumerate()
-                        .filter(|&(other, _)| other != cluster)
-                        .flat_map(|(_, spans)| spans.iter().copied())
-                        .collect::<Vec<_>>();
+                    // The bytes the other clusters' steps read and write, by
+                    // barrier epoch: they keep what they read written.
+                    let others = crate::compiler::lower::rngd::rows::Others::of(
+                        &lists, cluster,
+                    );
                     let compiled =
                         crate::compiler::lower::rngd::rows::compile_kept(
-                            steps, fused, &kept,
+                            steps, fused, &others,
                         )
                         .map_err(|(step, error)| {
                             format!(

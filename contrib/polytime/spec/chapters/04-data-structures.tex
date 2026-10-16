@@ -34,7 +34,7 @@ A Machine reads the step entries of a record in program counter order.
 A Plugin reads and rewrites a record a step entry at a time.
 
 PolyASM IR serves as a complex instruction set.
-An operation in frequent use with device support holds a dedicated opcode.
+An operation with device support holds a dedicated opcode.
 A Machine finds that operation by the opcode alone, with zero pattern search.
 Each opcode matches a single emission operation of the Machine.
 A specialized opcode carries a default emission, and each Machine specializes that default for the device.
@@ -1179,7 +1179,7 @@ A data object carries the Local, Hidden, Preemptive, or Export linkage.
 \end{specsubbits}
 \tabularnewline\cline{1-2}
 07:04 & \textbf{Alignment:} this field specifies the power of 2 the placement aligns to.
-The value 0 names zero alignment, as for a boundary address.
+The value 0 names zero alignment, the alignment of a boundary address.
 \tabularnewline\cline{1-2}
 11:08 & \textbf{Byte Length:} this field specifies the count of initial bytes.
 \tabularnewline\cline{1-2}

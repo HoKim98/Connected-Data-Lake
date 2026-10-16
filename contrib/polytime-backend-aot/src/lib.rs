@@ -12,14 +12,19 @@
 //! reaches a callee once that callee is compiled, so it leaves a trampoline at
 //! every call site; here every callee stands in the image, so a call naming a
 //! record in this image binds straight to it and the trampoline goes away.
-//! [`object`] is where that is written down, so a reader reads back what is
-//! eliminated.
+//! The object this backend writes is where that is written down, so a reader
+//! reads back what is eliminated.
 //!
-//! [`lay`] is the walk itself, and every caller that compiles a whole program
-//! reaches it: one shape, every record it names directed into one machine
-//! under the [`options::Stopping`] policy, a throwaway [`lay::Trial`] machine
-//! where a caller lends one, and a [`lay::Keeping`] the caller reads where the
-//! machine put each record through.
+//! [`AotBackend::lay`] is the walk itself, and every caller that compiles a
+//! whole program reaches it: one shape, every record it names directed into
+//! one machine under the [`AotBackend::strict`] setting, a throwaway [`Trial`]
+//! machine where a caller lends one, and a [`Keeping`] the caller reads where
+//! the machine put each record through.
+//!
+//! [`AotBackend`] is the one item this crate is reached through: every setting
+//! is a field of it, built through [`From`] over the just-in-time backend or
+//! through [`Default`]. The items beside it are the ones
+//! `polytime::Runtime` names when it composes this form.
 //!
 //! It is **hardware-neutral**. The walk is this backend's and the object is
 //! the machine's: every instruction and every byte a record becomes is
@@ -33,12 +38,17 @@ extern crate alloc;
 
 mod consts;
 mod global;
-pub mod lay;
+mod lay;
 mod link;
-pub mod object;
-pub mod options;
+mod object;
 
-use ::alloc::{vec, vec::Vec};
+use ::alloc::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use ::core::time::Duration;
+use ::std::path::PathBuf;
 
 use ::polyasm_format::{
     Header, SectionKind,
@@ -72,8 +82,8 @@ use ::wasm_direct_core::{
 pub use self::lay::{Keeping, Laid, Laying, Reaching, Records, Trial};
 use self::{
     lay::{Keep, Measuring},
+    link::Compiled,
     object::{Edge, Placed},
-    options::AotBackendOptions,
 };
 
 /// The ahead-of-time backend over the generator it is built on.
@@ -85,32 +95,103 @@ pub type AheadOfTime = AotBackend<JitBackend>;
 /// The ahead-of-time form a target takes: every record of a program stands
 /// runnable before any is entered.
 ///
-/// `J` is the just-in-time backend every record's body comes from.
-#[derive(Clone, Debug, Default)]
+/// `J` is the just-in-time backend every record's body comes from, and every
+/// other field is a setting. [`From`] opens the form over a just-in-time
+/// backend a caller composed, with every setting at the constant
+/// `crate::consts` declares for it, and [`Default`] does the same over the
+/// just-in-time backend's own default.
+#[derive(Clone, Debug)]
 pub struct AotBackend<J> {
-    jit: J,
-    options: AotBackendOptions,
+    /// The just-in-time backend every record's body comes from.
+    pub jit: J,
+
+    /// The most records one image carries.
+    pub record_capacity: u32,
+
+    /// Bytes of scratch one record's just-in-time compilation is given.
+    pub record_scratch: usize,
+
+    /// Byte alignment each record's compiled body is placed at.
+    pub code_align: u32,
+
+    /// Whether a call naming a record in this image is bound directly.
+    ///
+    /// An ahead-of-time image holds every callee compiled beside its caller,
+    /// so a call binds straight to its callee and skips the trampoline a lazy
+    /// backend leaves at each call site. Turning it off trampolines every
+    /// call site, which is the just-in-time shape.
+    pub bind_direct_calls: bool,
+
+    /// Version stamped into the emitted object.
+    pub object_version: u16,
+
+    /// Names how this backend reaches a body.
+    ///
+    /// A backend is hardware-neutral, so the name states the policy (every
+    /// record before any is entered) and the target stays with the machine.
+    pub name: String,
+
+    /// Whether the first record a walk stops ends the compilation.
+    ///
+    /// The first stop a walk reports is the answer either way, and this names
+    /// what that answer ends. Set, the first stop ends the compilation,
+    /// naming the record, the program counter, the step spelled there and the
+    /// stop. Clear, the record stays out of the image, its first stop counts
+    /// as its cause, and the compilation lays down every other record: each
+    /// record walks first against a counter, which spells zero instructions
+    /// and admits every directive, and then against a throwaway machine where
+    /// the caller lends one, so the kept machine receives the records that
+    /// walk to their end.
+    pub strict: bool,
+
+    /// Whether a lay reports how far it has got.
+    pub progress: bool,
+
+    /// The compiler driver that links every part a frontend translated into
+    /// target code into one shared object.
+    pub linker: String,
+
+    /// The directory every linked object is kept in, under the stamp of its
+    /// parts.
+    pub directory: PathBuf,
+
+    /// How long an entry of [`Self::directory`] stands unread before a link
+    /// removes it, so the directory keeps the objects compilations open.
+    pub kept_for: Duration,
 }
 
-/// What one ahead-of-time compilation answers.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Compiled {
-    /// The object: its index names every record a machine takes whole, its
-    /// call graph names every call site, and the bytes those records become
-    /// follow.
-    pub object: Vec<u8>,
-    /// Every record directed step by step, and every cause a record is left
-    /// out for.
-    pub laid: Laid,
+impl<J> From<J> for AotBackend<J> {
+    /// Opens the ahead-of-time form over `jit`, every setting at the
+    /// constant declared for it.
+    #[inline]
+    fn from(jit: J) -> Self {
+        Self {
+            jit,
+            record_capacity: consts::RECORD_CAPACITY,
+            record_scratch: consts::RECORD_SCRATCH,
+            code_align: consts::CODE_ALIGN,
+            bind_direct_calls: consts::BIND_DIRECT_CALLS,
+            object_version: consts::OBJECT_VERSION,
+            name: consts::NAME.to_string(),
+            strict: consts::STRICT,
+            progress: consts::PROGRESS,
+            linker: consts::LINKER.to_string(),
+            directory: PathBuf::from(consts::DIRECTORY),
+            kept_for: consts::KEPT_FOR,
+        }
+    }
+}
+
+impl<J: Default> Default for AotBackend<J> {
+    /// Opens the ahead-of-time form over the just-in-time backend's own
+    /// default, every setting at the constant declared for it.
+    #[inline]
+    fn default() -> Self {
+        Self::from(J::default())
+    }
 }
 
 impl<J> AotBackend<J> {
-    /// Opens an ahead-of-time backend over one just-in-time backend.
-    #[inline]
-    pub const fn new(jit: J, options: AotBackendOptions) -> Self {
-        Self { jit, options }
-    }
-
     /// Answers the just-in-time backend every record is compiled through.
     #[inline]
     pub const fn jit(&self) -> &J {
@@ -139,9 +220,7 @@ impl<J> AotBackend<J> {
             };
             for relocation in function.relocations() {
                 let callee = match relocation.target {
-                    RelocationTarget::Function
-                        if self.options.bind_direct_calls =>
-                    {
+                    RelocationTarget::Function if self.bind_direct_calls => {
                         Some(relocation.target_index)
                     }
                     RelocationTarget::Function | RelocationTarget::Syscall => {
@@ -183,7 +262,7 @@ impl<J> AotBackend<J> {
                 };
                 edges.push(Edge {
                     caller: record,
-                    callee: self.options.bind_direct_calls.then_some(callee),
+                    callee: self.bind_direct_calls.then_some(callee),
                     site: program.counter(site).unwrap_or(index),
                 });
             }
@@ -241,7 +320,7 @@ impl<M, L> Reacher for AotBackend<JitBackend<M, L>> {
     /// Names how this backend reaches a body.
     #[inline]
     fn name(&self) -> &str {
-        self.options.name.as_str()
+        self.name.as_str()
     }
 
     /// Answers exactly what [`Self::reach`] would ask of a machine.
@@ -339,14 +418,12 @@ where
     /// over, and that reach lays it.
     ///
     /// A member that takes a record whole is handed it as one region and lent
-    /// [`options::AotBackendOptions::record_scratch`] bytes for it, and the
-    /// bytes it writes are laid into the object at
-    /// [`options::AotBackendOptions::code_align`]. Every other member is
-    /// directed step by step under the [`options::Stopping`] policy, and its
-    /// bytes stay in the machine that wrote them. A whole record its member
-    /// stops stands under the same policy: [`options::Stopping::Fallback`]
-    /// leaves it out under its cause, and [`options::Stopping::Strict`] ends
-    /// the compilation there.
+    /// [`AotBackend::record_scratch`] bytes for it, and the bytes it writes
+    /// are laid into the object at [`AotBackend::code_align`]. Every other
+    /// member is directed step by step under the [`AotBackend::strict`]
+    /// setting, and its bytes stay in the machine that wrote them. A whole
+    /// record its member stops stands under the same setting: clear, it is
+    /// left out under its cause, and set, it ends the compilation there.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_compile",
         level = Level::INFO,
@@ -368,17 +445,19 @@ where
         if let Some(compiled) = link::linked(link::Linking {
             program,
             machines: &*machines,
-            options: &self.options,
+            linker: &self.linker,
+            directory: &self.directory,
+            kept_for: self.kept_for,
         })? {
             return Ok(compiled);
         }
         let bodies = self.jit.shape_ir(program)?;
         let count = bodies.bodies().len();
-        if count > self.options.record_capacity.to_usize() {
+        if count > self.record_capacity.to_usize() {
             bail!(
                 StorageFull,
                 "the program names {count} records and {} are allowed",
-                self.options.record_capacity
+                self.record_capacity
             );
         }
         let mut placed =
@@ -394,8 +473,8 @@ where
         let mut whole = Whole {
             code: Vec::new(),
             index: Vec::new(),
-            align: self.options.code_align.to_usize().max(1),
-            scratch: vec![0_u8; self.options.record_scratch],
+            align: self.code_align.to_usize().max(1),
+            scratch: vec![0_u8; self.record_scratch],
         };
         let mut scratch = Vec::new();
         let mut laid = Laid::default();
@@ -442,9 +521,9 @@ where
         *settled = placed;
         let object = whole.object(&Objecting {
             edges: &self.edges_ir(program)?,
-            version: self.options.object_version,
+            version: self.object_version,
         })?;
-        ::wasm_direct_core::tracing::debug!(
+        ::wasm_direct_core::tracing::info!(
             records = program.records(),
             directed = laid.kept.len(),
             whole = whole.index.len(),
@@ -663,14 +742,7 @@ where
                 record: body.record,
             }) {
                 Ok(written) => whole.push(body.record, written),
-                Err(fault)
-                    if matches!(
-                        backend.options.stopping,
-                        options::Stopping::Strict
-                    ) =>
-                {
-                    Err(fault)
-                }
+                Err(fault) if backend.strict => Err(fault),
                 Err(fault) => {
                     laid.tally(format!(
                         "the machine stops {} while lowering this body whole",

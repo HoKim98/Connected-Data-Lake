@@ -6,10 +6,17 @@
 //! serving does. A stage whose device calls complete serves; a device error
 //! or a declined call removes that bucket or class, so its calls keep their
 //! CPU body. The device answers alone decide: the bits a stage computes are
-//! held against the official serve's, apart from any CPU result.
+//! held against the official serve's, apart from any CPU result. A callee's
+//! captures replay after those of every callee whose calls held them, and a
+//! capture taken inside a call of a callee whose every capture runs on the
+//! device stays off the card: that callee's stage answers the call it lies
+//! in.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 use wasm_direct_core::primitive::{
     ShortPrimitive, SignedPrimitive, U64Primitive,
@@ -344,56 +351,119 @@ pub(super) fn admit(
             .map(|selected| (callee, selected.key)))
     };
     let mut verdicts = BTreeMap::<(u32, Vec<u64>), Verdicts>::new();
-    for (callee, observation) in &captures {
-        let Some(key) =
-            entry(*callee, observation.variant, &observation.bucket.words)?
-        else {
-            continue;
-        };
-        let verdict = if observation.capture.complete {
-            let begun = Instant::now();
-            replay(execution, deployed, *callee, observation)
-                .and_then(|device| {
-                    replay(execution, deployed, *callee, observation)
-                        .map(|resident| device.min(resident))
-                })
-                .map(|device| (device, begun.elapsed().as_secs_f64()))
+    // A callee's captures replay after the captures of every callee whose
+    // calls held them, and a capture taken inside a call of a callee whose
+    // every capture runs on the device stays off the card: that callee's
+    // stage answers the call it lies in.
+    let mut pending = captures
+        .iter()
+        .map(|&(callee, _)| callee)
+        .collect::<BTreeSet<_>>();
+    let mut order = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .copied()
+            .filter(|&callee| {
+                captures
+                    .iter()
+                    .filter(|&&(owner, _)| owner == callee)
+                    .flat_map(|(_, observation)| &observation.within)
+                    .all(|outer| *outer == callee || !pending.contains(outer))
+            })
+            .collect::<Vec<_>>();
+        let ready = if ready.is_empty() {
+            pending.iter().copied().collect()
         } else {
-            Err(String::from(
-                "warm-up left no complete capture of this bucket",
-            ))
+            ready
         };
-        let record = verdicts.entry(key).or_default();
-        match verdict {
-            Ok((device, seconds)) => {
-                record.passed += 1;
-                record.real += 1;
-                record.device =
-                    Some(record.device.map_or(device, |held| held.min(device)));
+        for callee in ready {
+            pending.remove(&callee);
+            order.push(callee);
+        }
+    }
+    let mut whole = BTreeSet::new();
+    for current in order {
+        let (mut served, mut ran) = (true, 0usize);
+        for (callee, observation) in
+            captures.iter().filter(|&&(owner, _)| owner == current)
+        {
+            let Some(key) =
+                entry(*callee, observation.variant, &observation.bucket.words)?
+            else {
+                continue;
+            };
+            if let Some(outer) = observation
+                .within
+                .iter()
+                .find(|outer| whole.contains(*outer))
+            {
+                let reason = format!(
+                    "it runs inside callee {outer}, whose captured calls all \
+                     run on the device"
+                );
                 ::wasm_direct_core::tracing::info!(
-                    "Polytime admission: callee {callee} bucket {:?} runs on \
-                     the device, device call {device:.4} s, {seconds:.2} s",
+                    "Polytime admission: callee {callee} bucket {:?} stays \
+                     off the card: {reason}",
                     observation.key
                 );
+                verdicts.entry(key).or_default().failed.push(reason);
+                served = false;
+                continue;
             }
-            Err(reason) => {
-                ::wasm_direct_core::tracing::warn!(
-                    "Polytime admission: callee {callee} bucket {:?} leaves \
-                     the device: {reason}",
-                    observation.key
-                );
-                // A stopped PE queue holds the card for every later replay:
-                // the cards open again, and the next captured call meets a
-                // running card.
-                if reason.contains(STOPPED_QUEUE)
-                    && let Err(error) = reopen(execution, deployed)
-                {
-                    ::wasm_direct_core::tracing::warn!(
-                        "Polytime admission: the cards stay stopped: {error}"
+            let verdict = if observation.capture.complete {
+                let begun = Instant::now();
+                replay(execution, deployed, *callee, observation)
+                    .and_then(|device| {
+                        replay(execution, deployed, *callee, observation)
+                            .map(|resident| device.min(resident))
+                    })
+                    .map(|device| (device, begun.elapsed().as_secs_f64()))
+            } else {
+                Err(String::from(
+                    "warm-up left no complete capture of this bucket",
+                ))
+            };
+            let record = verdicts.entry(key).or_default();
+            match verdict {
+                Ok((device, seconds)) => {
+                    record.passed += 1;
+                    record.real += 1;
+                    ran += 1;
+                    record.device = Some(
+                        record.device.map_or(device, |held| held.min(device)),
+                    );
+                    ::wasm_direct_core::tracing::info!(
+                        "Polytime admission: callee {callee} bucket {:?} runs \
+                         on the device, device call {device:.4} s, {seconds:.2} \
+                         s",
+                        observation.key
                     );
                 }
-                record.failed.push(reason);
+                Err(reason) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "Polytime admission: callee {callee} bucket {:?} \
+                         leaves the device: {reason}",
+                        observation.key
+                    );
+                    // A stopped PE queue holds the card for every later
+                    // replay: the cards open again, and the next captured
+                    // call meets a running card.
+                    if reason.contains(STOPPED_QUEUE)
+                        && let Err(error) = reopen(execution, deployed)
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "Polytime admission: the cards stay stopped: \
+                             {error}"
+                        );
+                    }
+                    record.failed.push(reason);
+                    served = false;
+                }
             }
+        }
+        if served && ran > 0 {
+            whole.insert(current);
         }
     }
     let mut table = deployed.plans.write().map_err(|_| "plan lock")?;

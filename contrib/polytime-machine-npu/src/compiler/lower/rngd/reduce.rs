@@ -32,7 +32,7 @@
 //! | Row | Mains |
 //! |---|---|
 //! | `Softmax` | maximum (`Mul0` scale), exponential total (`FMA` x − max, `Exp`), probabilities (`FPU` ÷ total, BF16 cast); masks add by the alternating run (a Bool8 mask converts to FP32 `0`/`-3.4e38` by `Int8` fetch and `FXP` add and product); a sink adds `exp(sink − max)` to each total; the soft-cap runs `2cap·(σ(2x/cap) − ½)` first |
-//! | `Normalize` | the widest group: RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum; `FPU` √, `Div` 1/x into the register file; `Mul0` × gain, `Mul1` × inverse; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
+//! | `Normalize` | the widest group: RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum, an 8-byte cell a row into SRAM; `FPU` √, `Div` 1/x of the cells into the register file, a row a statistic; `Mul0` × inverse, `Mul1` × gain; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
 //! | `Reduce` | Sum, Mean, Max, Min, sum of squares; Any and All of Bool8 (`IntMax`, `IntMin`); ArgMax and ArgMin: the extreme, the Branch unit's sentinel where `d > 0`, column labels ORed in, `IntMin` |
 //! | `TopK` | k rounds of the maximum, its first column and that cell's removal |
 //! | `Scan` | log-step prefixes: rows in slots behind (ahead of) an identity span, each slot within one 2 KiB block; pass `s` copies every row from `s` elements back (ahead) by DMA and combines the two runs by the alternating run; longer rows move into lanes (column `j` flit `j`) by one-word fragments |
@@ -847,9 +847,10 @@ impl Plan {
         if row + rows > FILE_ROWS {
             return Err(format!("register-file rows {row}+{rows}"));
         }
-        // A flit a row: the concat layer joins both 16-byte halves.
+        // A flit a row: the concat layer joins both 16-byte halves; a flit
+        // of one 8-byte cell keeps lanes 0..3, as the supplied RMS inverse.
         let mut main = main.clone();
-        if main.0.bytes()[0x3b0] == 0 {
+        if main.0.bytes()[0x3b0] == 0 && main.0.bytes()[0x1c] >= 16 {
             main.0.set_u8(0x3f3, 1)?;
         }
         let main = &main;
@@ -1890,19 +1891,20 @@ fn statistics(
     Ok(main)
 }
 
-/// The Main that writes `1 / sqrt(statistic + ε)` of `units` row
-/// statistics at register-file row `from` into rows at `to`: `eps` the run
-/// of ε flits.
-fn inverse(eps: u64, from: u64, units: u64) -> Result<Main, String> {
-    let flits = file_rows(units);
+/// The Main that writes `1 / sqrt(statistic)` of `units` row statistics
+/// into register-file rows, one row a statistic: the 8-byte cell of each,
+/// 32 bytes apart from `cells`, one word a flit through `FPU` √ and `Div`
+/// 1/x, as the supplied RMS Main at SPM `0x9468` reads the cells the
+/// statistic Main `0x8e40` commits.
+fn inverse(cells: u64, units: u64) -> Result<Main, String> {
     let mut main = Main::new(2)?;
-    main.fetch_run(eps, Load::F32, flits)?;
-    main.chain(&[FMA, FPU])?;
-    main.mode(AT_FMA, file(ADD))?;
-    main.per_lane(0, READ_FMA, 32 * from, flits)?;
+    main.fetch(cells, Load::F32, &[(1, 8), (units, 32)])?;
+    main.0.set_u8(0x1c, 8)?;
+    main.0.set_u16(0x54, 1)?;
+    main.0.set_u8(0x3f2, 0)?;
+    main.chain(&[FPU])?;
     main.unit(AT_FPU, scalar(SQRT, 0), 0)?;
     main.unit(AT_DIV, scalar(DIV, 2), 1.0_f32.to_bits())?;
-    main.0.set_u8(0x3f3, 1)?;
     Ok(main)
 }
 
@@ -2852,15 +2854,18 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
             let units = per * (segment / span);
             let stats = file_rows(units);
             let layer = kind != 0;
-            if (if layer { 3 } else { 2 }) * stats > FILE_ROWS
-                || (rows.group > 1 && parts > 1)
-            {
+            // The inverses: one register-file row a statistic, past the
+            // means of layer statistics (the supplied RMS Main `0x9990`
+            // reads row r's inverse at 32·r).
+            let at = if layer { stats } else { 0 };
+            if at + units > FILE_ROWS || (rows.group > 1 && parts > 1) {
                 return Err(String::from("register file"));
             }
             let mut plan = Plan::new("vector-normalize");
             let mut sram = Sram { next: 0 };
             let xr = sram.chunks(flits, xload.flit())?;
-            let er = sram.take(stats * 32)?;
+            // Each row's statistic: one 8-byte cell, 32 bytes apart.
+            let cells = sram.take(units * 32)?;
             let mut inward = rows.transfers(
                 At::Address(x.at),
                 &walks[0],
@@ -2870,17 +2875,10 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 segment * xb,
                 true,
             )?;
-            // The inverse's stream: zeros, the statistic carrying ε.
-            inward.extend(rows.fill(
-                &mut plan,
-                &0.0_f32.to_bits().to_le_bytes(),
-                stats * 32,
-                er,
-            )?);
             // A gain and a shift every row shares go to the register file when
             // they fit: one segment a slice, read by flit in the product.
             let segment_rows = segment / 8;
-            let file_base = (if layer { 3 } else { 2 }) * stats;
+            let file_base = at + units;
             let in_file = !parameters.is_empty()
                 && file_base + parameters.len() as u64 * segment_rows
                     <= FILE_ROWS
@@ -2986,7 +2984,7 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
             let group_flits = span / 8;
             // The run the scale reads: X, or the centred run for layer
             // statistics.
-            let (scaled, scaled_load, at) = if layer {
+            let (scaled, scaled_load) = if layer {
                 let mut mean = Main::new(2)?;
                 mean.fetch_run(source, xload, flits)?;
                 mean.reduce(FLOAT_ADD, accesses, units, 0)?;
@@ -3001,11 +2999,11 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 subtract.per_row(0, READ_FMA, 0, group_flits, units)?;
                 subtract.commit_run(centred, Store::F32, flits)?;
                 plan.run(&subtract, VECTOR);
-                (centred, Load::F32, stats)
+                (centred, Load::F32)
             } else {
-                (source, xload, 0)
+                (source, xload)
             };
-            let mut spread = Main::new(2)?;
+            let mut spread = Main::new(10)?;
             spread.fetch_run(scaled, scaled_load, flits)?;
             spread.chain(&[MUL0])?;
             spread.unit(AT_MUL0, scalar(MUL, 1), 0)?;
@@ -3020,12 +3018,20 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                 0x408,
                 (epsilon / f32::from(1_u16 << rows.log())).to_bits(),
             )?;
-            plan.run_file(&spread, at, stats)?;
-            plan.run_file(&inverse(er, at, units)?, at + stats, stats)?;
+            // Each row's statistic leaves as an 8-byte cell into SRAM, 32
+            // bytes apart, with no compaction (EXEC `0x2b`), as the supplied
+            // RMS Main 0x8e40 commits it.
+            spread.0.set_u16(0x1c0, 0)?;
+            spread.0.set_u8(0x3f3, 0)?;
+            spread.commit(cells, Store::F32, &[(units, 32)])?;
+            spread.0.set_u8(0x10c, 8)?;
+            spread.0.set_u8(0x10d, 8)?;
+            plan.run(&spread, VECTOR);
+            plan.run_file(&inverse(cells, units)?, at, units)?;
             if in_file {
-                // Gain and shift into register-file rows, then x · γ · inverse
-                // + β: the supplied RMS Main 0x9990's Mul0 reads the gain by
-                // flit and its Mul1 the inverse by row.
+                // Gain and shift into register-file rows, then x · inverse ·
+                // γ + β: the supplied RMS Main 0x9990's Mul0 reads the inverse
+                // by row and its Mul1 the gain by flit.
                 let mut row = file_base;
                 let mut readers = Vec::new();
                 for &(slot, raw, load) in &shared {
@@ -3056,33 +3062,28 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
                         .find(|&&(slot, _)| slot == wanted)
                         .map(|&(_, row)| row)
                 };
-                let mut chain = Vec::new();
+                let mut chain = vec![MUL0];
+                product.mode(AT_MUL0, file(MUL))?;
+                product.reader(
+                    0,
+                    READ_MUL0,
+                    BROADCAST,
+                    32 * at,
+                    &[2, group_flits, units],
+                    &[0, 0, 32],
+                )?;
                 if let Some(row) = at_row(1) {
-                    chain.push(MUL0);
-                    product.mode(AT_MUL0, file(MUL))?;
+                    chain.push(MUL1);
+                    product.mode(AT_MUL1, file(MUL))?;
                     product.reader(
-                        0,
-                        READ_MUL0,
+                        1,
+                        READ_MUL1,
                         CONTIGUOUS,
                         32 * row,
                         &[2, segment_rows, per],
                         &[16, 32, 0],
                     )?;
                 }
-                let (unit, at_unit, module, reader) = if chain.is_empty() {
-                    (MUL0, AT_MUL0, READ_MUL0, 0)
-                } else {
-                    (MUL1, AT_MUL1, READ_MUL1, 1)
-                };
-                chain.push(unit);
-                product.mode(at_unit, file(MUL))?;
-                product.per_row(
-                    reader,
-                    module,
-                    32 * (at + stats),
-                    group_flits,
-                    units,
-                )?;
                 if let Some(row) = at_row(2) {
                     chain.push(FMA);
                     product.mode(AT_FMA, file(ADD))?;
@@ -3120,12 +3121,13 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
             product.fetch_run(scaled, scaled_load, flits)?;
             product.chain(&[MUL0])?;
             product.mode(AT_MUL0, file(MUL))?;
-            product.per_row(
+            product.reader(
                 0,
                 READ_MUL0,
-                32 * (at + stats),
-                group_flits,
-                units,
+                BROADCAST,
+                32 * at,
+                &[2, group_flits, units],
+                &[0, 0, 32],
             )?;
             product.commit_run(
                 target,

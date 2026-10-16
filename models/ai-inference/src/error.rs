@@ -1,3 +1,8 @@
+//! Source coordinates of the line notes: APP = furiosa-llm 2026.3.0
+//! `furiosa_llm/server/app.py` and PROTOCOL = `furiosa_llm/server/protocol.py`.
+//! The second line of each note names where the call runs: `CPU` is the
+//! host, which writes every error body.
+
 //! JSON errors for unsuccessful inference requests.
 
 use core::fmt::{self, Write};
@@ -22,19 +27,39 @@ pub struct Error<'a> {
 impl Error<'_> {
     /// Writes the `{"error": …}` body.
     pub fn write_json(&self, output: &mut impl Write) -> fmt::Result {
+        // APP:205-207 content={"error": {"message": …
+        // CPU: the body's opening and message key into the text.
         output.write_str("{\"error\":{\"message\":")?;
+        // APP:207 "message": f"The model '{model_id}' …"
+        // CPU: the message as a JSON string.
         text(output, self.message)?;
+        // APP:208 "type": "invalid_request_error"
+        // CPU: the type key.
         output.write_str(",\"type\":")?;
+        // APP:208 "type": "invalid_request_error"
+        // CPU: the error type as a JSON string.
         text(output, self.kind)?;
         for (field, value) in [("param", self.parameter), ("code", self.code)] {
+            // APP:209-210 "param": "model", "code": "model_not_found"
+            // CPU: the separator.
             output.write_char(',')?;
+            // APP:209-210 "param", "code"
+            // CPU: the key as a JSON string.
             text(output, field)?;
+            // APP:209-210 "param": …
+            // CPU: the key's colon.
             output.write_char(':')?;
             match value {
+                // APP:209 "param": "model"
+                // CPU: the value as a JSON string.
                 Some(value) => text(output, value)?,
+                // PROTOCOL:996 param: str | None = None
+                // CPU: JSON null.
                 None => output.write_str(VALUE_NULL)?,
             }
         }
+        // APP:211-212 }}
+        // CPU: the closing braces.
         output.write_str("}}")
     }
 }

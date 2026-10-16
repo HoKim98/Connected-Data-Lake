@@ -2,9 +2,10 @@
 //!
 //! A lay is the walk an ahead-of-time compilation is made of: one shape, then
 //! every record it names directed into the machine in turn, under the
-//! backend's [`Stopping`] policy. It is what every caller that compiles a
-//! whole program reaches, whatever it does with the bytes afterwards: a shared
-//! object, a standalone executable, a module, or a device image.
+//! backend's [`AotBackend::strict`] setting. It is what every caller that
+//! compiles a whole program reaches, whatever it does with the bytes
+//! afterwards: a shared object, a standalone executable, a module, or a
+//! device image.
 //!
 //! What a caller adds around it is stated as exactly two traits. [`Trial`]
 //! lends a throwaway machine a record is tried against before the kept
@@ -43,7 +44,7 @@ use ::wasm_direct_core::{
     primitive::ShortPrimitive,
 };
 
-use crate::{AotBackend, consts::PROGRESS_EVERY, options::Stopping};
+use crate::{AotBackend, consts::PROGRESS_EVERY};
 
 /// A throwaway machine a record is tried against before it is kept.
 ///
@@ -198,7 +199,7 @@ where
 ///
 /// Every question is the plugin's own and is answered by it. What this adds is
 /// the walk's own first stop of one record, which is that record's cause, and
-/// under [`Stopping::Strict`] the end of the compilation at that stop.
+/// under [`AotBackend::strict`] the end of the compilation at that stop.
 struct Watched<'a, G: ?Sized> {
     /// The plugin every question goes to.
     plugin: &'a G,
@@ -274,7 +275,7 @@ impl<G: Guard + ?Sized> Guard for Watched<'_, G> {
     }
 
     /// Keeps the first stop of the record being walked, tells the plugin,
-    /// and under [`Stopping::Strict`] ends the compilation there.
+    /// and under [`AotBackend::strict`] ends the compilation there.
     ///
     /// The first, because a walk stops at the first step it fails to direct
     /// and ends there.
@@ -421,14 +422,14 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             here,
         } = laying;
         let count = bodies.bodies().len();
-        if count > self.options.record_capacity.to_usize() {
+        if count > self.record_capacity.to_usize() {
             bail!(
                 StorageFull,
                 "the program names {count} records and {} are allowed",
-                self.options.record_capacity
+                self.record_capacity
             );
         }
-        let progress = self.options.progress;
+        let progress = self.progress;
         if progress {
             ::wasm_direct_core::tracing::info!(
                 "Polytime AOT shaped records={count}"
@@ -472,7 +473,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
     /// Each record is walked once, against a counter of its own, which is the
     /// walk [`Self::keep`] tries a record against first: a record that walk
     /// stops is left out of the count the way a lay leaves it out of the
-    /// machine, and under [`Stopping::Strict`] the stop ends the count as it
+    /// machine, and under [`AotBackend::strict`] the stop ends the count as it
     /// ends the lay. So [`Extent::widest`] is the widest record
     /// the kept machine is handed, and a caller sizing a throwaway machine for
     /// a [`Trial`] reads it here, over the shape it lays.
@@ -490,7 +491,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
         } = measuring;
         let placed = self.jit().placed()?;
         let here = ::polytime_core::consts::DEFAULT_MACHINE.to_usize();
-        let strict = matches!(self.options.stopping, Stopping::Strict);
+        let strict = self.strict;
         let mut scratch = Vec::new();
         let mut extent = Extent::default();
         for body in bodies.bodies() {
@@ -623,7 +624,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             .collect()
     }
 
-    /// Lays one record under this backend's [`Stopping`] policy.
+    /// Lays one record under this backend's [`AotBackend::strict`] setting.
     ///
     /// A record the kept machine takes is written down beside how many
     /// directives it took, and the plugin is told the record is settled, as
@@ -659,7 +660,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             plugin,
             bodies,
             record,
-            strict: matches!(self.options.stopping, Stopping::Strict),
+            strict: self.strict,
             first: Cell::new(None),
         };
         if !plugin.admits_record(record) {

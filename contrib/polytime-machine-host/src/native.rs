@@ -8,7 +8,8 @@
 //! back after every record is written, because that is the first point at
 //! which they are acted on.
 //!
-//! [`Placed`] is the first answer and [`Pending`] the second. [`Entered`] is
+//! The first answer is what the caller reads off the machine's `output` as
+//! each record closes, and [`Pending`] is the second. [`Entered`] is
 //! what a [`Pending`] names, and it is an enum rather than a number because
 //! the two things a call enters are bound by different roads: a record
 //! becomes a symbol this image defines, and a host operation becomes a symbol
@@ -19,10 +20,10 @@
 //! A machine allocates nothing, so the room for both of these is lent by the
 //! caller, and lent room exists before anything is recorded into it. What a
 //! cell holds before its record is written is *absence*, and absence is
-//! [`None`]. A filler value would have to be some [`Placed`] with a zero in
-//! every field, and a record genuinely placed at offset zero with no map
-//! entries is indistinguishable from it — the reader would be deciding, out
-//! of a number, a question the number leaves open.
+//! [`None`]. A filler value would have to be some [`Pending`] with a zero in
+//! every field, and a call site genuinely left at offset zero is
+//! indistinguishable from it — the reader would be deciding, out of a number,
+//! a question the number leaves open.
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
@@ -31,16 +32,14 @@ use ::polyasm_format::{
 };
 use ::polytime_core::capability::Capabilities;
 
-use crate::{
-    options::NativeMachineOptions,
-    record::{Transfer, Waiting},
-};
+use crate::record::{Transfer, Waiting};
 
 /// The linker-owned data placements used while emitting symbolic addresses.
 #[derive(Copy, Clone, Debug)]
-pub struct NativeDataBindings<'lent> {
+pub(crate) struct NativeDataBindings<'lent> {
     /// Guest offsets indexed by original data record identity.
-    pub placements: &'lent [::polytime_core::portable::link::DataPlacement],
+    pub(crate) placements:
+        &'lent [::polytime_core::portable::link::DataPlacement],
 }
 
 /// Everything the native machine borrows while emitting an image.
@@ -48,6 +47,13 @@ pub struct NativeDataBindings<'lent> {
 pub struct NativeMachineInput<'lent> {
     /// The instruction bytes the machine fills.
     pub code: &'lent mut [u8],
+    /// Guest offsets indexed by original data record identity, the
+    /// placements the linker gave every data record.
+    pub data_placements:
+        &'lent [::polytime_core::portable::link::DataPlacement],
+    /// Every function ordinal beside the guest program counter an indirect
+    /// call names it by.
+    pub function_placements: &'lent [(u32, u32)],
     /// The capabilities the surrounding machine set promises.
     pub capabilities: Capabilities,
     /// The guest register file shared by every bank and native ABI pointer.
@@ -56,8 +62,6 @@ pub struct NativeMachineInput<'lent> {
     pub landings: &'lent mut [Option<usize>],
     /// The guest's linear memory.
     pub linear_memory: &'lent mut [u8],
-    /// The native spelling decisions for this image.
-    pub options: NativeMachineOptions,
     /// Room for calls whose targets are bound after emission.
     pub pending_relocations: &'lent mut [Option<Pending>],
     /// Room for branches whose landings occur later in the record.
@@ -158,8 +162,8 @@ pub struct NativeTrapStub {}
 
 /// A resident accelerator call reached through the ordinary record ABI.
 ///
-/// An entry that answers [`crate::library::OFFLOAD_DECLINED`] leaves the
-/// call to `record`, the callee body, which the stub then enters in place.
+/// An entry that answers the machine's declined status leaves the call to
+/// `record`, the callee body, which the stub then enters in place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeOffloadStub {
     pub entry: u64,
@@ -331,27 +335,40 @@ pub struct Pending {
     pub source_pc: Option<u32>,
 }
 
-/// Where one record ended up, in both of the things this machine writes.
-///
-/// A record occupies a stretch of the code and a stretch of the map, and the
-/// two stretches differ in length and in units: the first is bytes and the
-/// second is instructions. Both are recorded, because a reader holding only
-/// the first walks none of the record's instructions and a reader holding
-/// only the second names no size for its symbol.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Placed {
-    /// The record this placement is of, as the program numbers its bodies.
-    pub record: u32,
-
-    /// The byte this record's code begins at.
-    pub code: u32,
-
-    /// How many bytes of code this record occupies.
-    pub code_len: u32,
-
-    /// The map entry this record's instructions begin at.
-    pub map: u32,
-
-    /// How many map entries this record's instructions occupy.
-    pub map_len: u32,
+cfg_select! {
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64",
+    ) => {
+        /// The machine of this host with zero room lent and every setting at
+        /// its default.
+        ///
+        /// It is the target a lane names where a frontend carries a program
+        /// all the way into this host's code, so it writes zero directives,
+        /// and a caller reads every setting of this machine off it.
+        impl Default for crate::NativeMachine<'static> {
+            #[inline]
+            fn default() -> Self {
+                match Self::create(NativeMachineInput {
+                    code: &mut [],
+                    data_placements: &[],
+                    function_placements: &[],
+                    capabilities: Capabilities::NATIVE,
+                    register_file: &mut [],
+                    landings: &mut [],
+                    linear_memory: &mut [],
+                    pending_relocations: &mut [],
+                    waiting_transfers: &mut [],
+                }) {
+                    Ok(machine) => machine,
+                    Err(fault) => panic!(
+                        "the host machine stops at its default settings: \
+                         {fault}"
+                    ),
+                }
+            }
+        }
+    }
+    _ => {}
 }

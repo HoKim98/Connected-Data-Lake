@@ -114,6 +114,15 @@ impl Product {
     fn staged(&self) -> bool {
         self.post.iter().any(Option::is_some)
     }
+
+    /// Whether the product's one step is a channel bias: the K-group walk
+    /// takes it past the group accumulator on its route-11 pass.
+    pub(crate) fn lone_step(&self) -> bool {
+        matches!(
+            self.post.iter().flatten().collect::<Vec<_>>().as_slice(),
+            [Post::Add(Run::Channels { .. })]
+        )
+    }
 }
 
 /// One elementwise step over a product's FP32 sums.
@@ -830,9 +839,7 @@ fn epilogue_rows(
             Post::Add(run) => (crate::compiler::native_stream::Pair::Add, run),
             Post::Mul(run) => (crate::compiler::native_stream::Pair::Mul, run),
             Post::Silu => {
-                return Err(String::from(
-                    "a SiLU step rides the stationary DPE pass alone",
-                ));
+                return Err(String::from("a SiLU step stays its own row"));
             }
         };
         let mut slots = [None; MAX_PES];
@@ -1374,15 +1381,16 @@ pub(crate) fn stationary(
         ));
     }
     // A leading constant product rides the DPE pass through the reduce
-    // unit's multiplier, and a lone SiLU step or a lone channel bias through
-    // the arithmetic unit; the steps past them stay epilogue steps.
+    // unit's multiplier; a channel bias and the steps past it stay epilogue
+    // steps, and a SiLU step stays its own row, as the K-group walk carries
+    // both past its group accumulator ([`groups`]): on the card, a route-11
+    // pass whose group accumulator takes a group of one slice (VRU `0x0143`
+    // or `0x3145`, `+0x165 = 0`) holds the TUC at the WAIT behind its EXEC
+    // with status 37 (the PE reports of the plain, q/k/v and bias
+    // projection admissions).
     let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
     let (fused, rest) = match steps.as_slice() {
         [step @ Post::Mul(Run::Constant(_)), rest @ ..] => (Some(*step), rest),
-        [step @ Post::Silu] => (Some(*step), &[][..]),
-        [step @ Post::Add(Run::Channels { .. })] if n.is_multiple_of(16) => {
-            (Some(*step), &[][..])
-        }
         _ => (None, steps.as_slice()),
     };
     let biased = matches!(fused, Some(Post::Add(_)));
@@ -1901,10 +1909,24 @@ pub(crate) fn stationary(
 /// The entry count and K chunks [`groups`] takes for `product`, or `None`
 /// outside the form.
 fn group_plan(product: &Product, pes: usize) -> Option<(Chunks, u64)> {
-    let chunks = Chunks::of_tail(product.columns)?;
-    if !cross_slice::admits(product.columns, 0) {
-        return None;
-    }
+    // A square product takes the supplied square projections' leaves (eight
+    // slices of K/8 columns); a lone channel bias or SiLU takes the K
+    // groups at the narrow widths too (K of whole 128-column units from 256
+    // on).
+    let chunks = match Chunks::of_tail(product.columns) {
+        Some(chunks) if cross_slice::admits(product.columns, 0) => chunks,
+        _ if product.lone_step() => {
+            Chunks::of(product.columns, true).filter(|chunks| {
+                Shape::with_entries(chunks.columns(), 2).is_some()
+            })?
+        }
+        _ => return None,
+    };
+    let chunks = (product.channels == product.columns)
+        .then(|| Chunks::leaf(product.columns))
+        .flatten()
+        .filter(|leaf| Shape::with_entries(leaf.columns(), 2).is_some())
+        .unwrap_or(chunks);
     let entries = chunks.entry_counts().into_iter().find(|&entries| {
         product.channels.is_multiple_of(8 * entries * pes as u64)
     })?;
@@ -1937,6 +1959,25 @@ pub(crate) fn groups(
             product.columns, product.channels
         )
     })?;
+    // A lone channel bias or SiLU step rides the DPE pass on the arithmetic
+    // unit past the group accumulator (VRU `0x3145`), as the supplied
+    // projection Mains `0xabb8`, `0x13790` and MLP Main `0xfb50` carry them.
+    let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
+    // A lone SiLU stays its own row: on the card the pass that carries it
+    // past the group accumulator answers other first tokens than the
+    // official serve, where its own row answers the official ones.
+    let (biased, activated) = match steps.as_slice() {
+        [step @ Post::Add(Run::Channels { .. })] => (Some(*step), false),
+        _ => (None, false),
+    };
+    let product = &if biased.is_some() || activated {
+        Product {
+            post: [None; 3],
+            ..*product
+        }
+    } else {
+        *product
+    };
     let pes64 = pes as u64;
     // Fused PEs part the rows where every channel fits one PE's K groups:
     // each PE holds every channel in the most groups the channels fill, and
@@ -1974,8 +2015,7 @@ pub(crate) fn groups(
     let (group, log) = (chunks.group, chunks.log);
     let row = chunks.row_bytes();
     let groups_per_pe = chunks.groups();
-    let (hi, lo, units, short) =
-        (chunks.hi, chunks.lo(), chunks.units, 2 * chunks.short);
+    let (hi, lo, short) = (chunks.hi, chunks.lo(), 2 * chunks.short);
     let gs = chunks.group_stride();
     let flits_per_entry = chunks.columns() / 16;
     let slice_channels = 8 * entries;
@@ -2000,9 +2040,9 @@ pub(crate) fn groups(
         Some(_) => {
             let short_at = hi * chunks.row_bytes();
             (
-                run_fragment(product.input.align | xs, units * 256)?,
+                run_fragment(product.input.align | xs, row)?,
                 run_fragment(product.input.align | xs | short_at, short)?,
-                run_fragment(product.weights.align | ws, units * 256)?,
+                run_fragment(product.weights.align | ws, row)?,
                 run_fragment(product.weights.align | ws | short_at, short)?,
             )
         }
@@ -2017,7 +2057,45 @@ pub(crate) fn groups(
         stationary::trf_image_at(shape, stationary::WEIGHTS_B)?,
     ]
     .map(|image| schedule.place(&image, 256));
-    let template = cross_slice::main_template(shape, commit, chunks, 0)?;
+    let template = if biased.is_some() {
+        cross_slice::biased_template(shape, commit, chunks, 0)?
+    } else if activated {
+        cross_slice::activated_template(shape, commit, chunks)?
+    } else {
+        cross_slice::main_template(shape, commit, chunks, 0)?
+    };
+    // The bias fill: a BF16 run by the Sub image that loads it into
+    // register-file rows 0.. of the entries (EXEC `0x241`), as the supplied
+    // projections load their bias; an FP32 run by the Sub piece naming
+    // those rows and the route-2 Main that writes the run into them.
+    let bias_fill = match biased {
+        Some(Post::Add(Run::Channels { wide: false, .. })) => Some((
+            schedule.place(
+                &stationary::vrf_image_at(
+                    u32::try_from(EPILOGUE_RUN).map_err(|_| "bias run")?,
+                    entries,
+                )?,
+                256,
+            ),
+            None,
+        )),
+        Some(Post::Add(Run::Channels { wide, .. })) => {
+            let mut piece = [0_u8; 64];
+            piece[0x12..0x14].copy_from_slice(
+                &u16::try_from(entries)
+                    .map_err(|_| "bias entries")?
+                    .to_le_bytes(),
+            );
+            Some((
+                schedule.place(&piece, 64),
+                Some(schedule.place(
+                    bias_main(EPILOGUE_RUN, entries, wide)?.bytes(),
+                    256,
+                )),
+            ))
+        }
+        _ => None,
+    };
     let buffers = [
         u64::from(stationary::WEIGHTS),
         u64::from(stationary::WEIGHTS_B),
@@ -2066,7 +2144,7 @@ pub(crate) fn groups(
                 .offset(((first + channel_of(pe, per)) * ws) as i64);
             let transfer =
                 Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
-                    .fragments(whole_w, units * 256)
+                    .fragments(whole_w, row)
                     .axis(2, slice_channels, ws, row)
                     .axis(3, hi, row, SLICE_STRIDE)
                     .axis(4, pgroups, slice_channels * ws, gs);
@@ -2140,7 +2218,7 @@ pub(crate) fn groups(
         }
         Ok(())
     };
-    let input_end = if staged {
+    let input_end = if staged || biased.is_some() {
         EPILOGUE_INPUT_END
     } else {
         stationary::SRAM_END
@@ -2195,7 +2273,7 @@ pub(crate) fn groups(
                 source,
                 Address::zero(SLICE_WINDOW + u64::from(stationary::INPUT)),
             )
-            .fragments(whole_x, units * 256)
+            .fragments(whole_x, row)
             .axis(2, rows, xs, row)
             .axis(3, hi, row, SLICE_STRIDE)
             .axis(4, input_groups, 0, gs);
@@ -2244,6 +2322,51 @@ pub(crate) fn groups(
         }
         Ok(())
     };
+    // The panel's bias: each K group's channels into the epilogue run area of
+    // every slice of the group (tag 12), then into the register file.
+    let bias = |schedule: &mut Schedule,
+                shared: &mut BTreeMap<Vec<u8>, BlockId>,
+                first: u64,
+                per: u64,
+                pgroups: u64|
+     -> Result<(), String> {
+        let (Some(Post::Add(Run::Channels { at, wide })), Some((piece, fill))) =
+            (biased, bias_fill)
+        else {
+            return Ok(());
+        };
+        let bytes = if wide { 4 } else { 2 };
+        let run = slice_channels * bytes;
+        let mut slots = [None; MAX_PES];
+        for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+            let channel = first + channel_of(pe, per);
+            let transfer = Transfer::new(
+                at.offset((channel * bytes) as i64),
+                Address::zero(SLICE_WINDOW + EPILOGUE_RUN),
+            )
+            .fragments(
+                run_fragment(at.align() | (channel * bytes) | run, run)?,
+                run,
+            )
+            .axis(2, group, 0, SLICE_STRIDE)
+            .axis(3, pgroups, run, gs);
+            *slot = Some(schedule.descriptor(&transfer, pe, shared)?);
+        }
+        schedule.dma(slots, 12)?;
+        schedule.wait_dma(12);
+        match fill {
+            Some(fill) => {
+                schedule.load_sfr(0xff_0180, piece, 0, 64)?;
+                schedule.load_main_into(1, fill)?;
+                schedule.exec_main(1, 0x20b);
+            }
+            None => {
+                schedule.load_trf(piece)?;
+                schedule.exec(true, 0x241);
+            }
+        }
+        Ok(())
+    };
     // One panel without vector steps keeps its weights in SRAM and its
     // channel rows in the TRF over every row block; block b + 1's rows
     // enter once block b's DPE pass leaves the input buffer, and block b's
@@ -2277,7 +2400,7 @@ pub(crate) fn groups(
         && blocks[0].1 < group
     {
         let (row0, rows) = blocks[0];
-        let ring_end = if staged {
+        let ring_end = if staged || biased.is_some() {
             EPILOGUE_RUN
         } else {
             stationary::SRAM_END
@@ -2310,7 +2433,7 @@ pub(crate) fn groups(
                     .offset(((first + channel_of(pe, per)) * ws) as i64);
                 let transfer =
                     Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
-                        .fragments(whole_w, units * 256)
+                        .fragments(whole_w, row)
                         .axis(2, slice_channels, ws, row)
                         .axis(3, hi, row, SLICE_STRIDE)
                         .axis(4, pgroups, slice_channels * ws, gs);
@@ -2405,6 +2528,10 @@ pub(crate) fn groups(
         let mut main = template.clone();
         main.set_u16(stationary::COMMIT_ROWS as usize, row_groups as u16)?;
         main.set_u16(cross_slice::ROUTE_ROWS as usize, row_groups as u16)?;
+        if biased.is_some() {
+            // Reader 0 takes the bias rows anew for every row a slice takes.
+            main.set_u16(0x46a, row_groups as u16)?;
+        }
         main.set_u16(stationary::FETCH_ROWS as usize, padded as u16)?;
         main.set_u16(stationary::ITER_ROWS as usize, padded as u16)?;
         main.set_u32(
@@ -2451,6 +2578,7 @@ pub(crate) fn groups(
                     schedule.wait_dma(2);
                 }
             }
+            bias(schedule, &mut shared, first, per, pgroups)?;
             schedule.load_main(main)?;
             if deferred {
                 schedule.set_sfr(
@@ -2669,6 +2797,10 @@ pub(crate) fn groups(
         let mut main = template.clone();
         main.set_u16(stationary::COMMIT_ROWS as usize, row_groups as u16)?;
         main.set_u16(cross_slice::ROUTE_ROWS as usize, row_groups as u16)?;
+        if biased.is_some() {
+            // Reader 0 takes the bias rows anew for every row a slice takes.
+            main.set_u16(0x46a, row_groups as u16)?;
+        }
         main.set_u16(stationary::FETCH_ROWS as usize, padded as u16)?;
         main.set_u16(stationary::ITER_ROWS as usize, padded as u16)?;
         main.set_u32(
@@ -2722,6 +2854,9 @@ pub(crate) fn groups(
             }
             if zero_chunks {
                 schedule.wait_dma(2);
+            }
+            if !resident || block == 0 {
+                bias(schedule, &mut shared, first, per, pgroups)?;
             }
             schedule.load_main(main)?;
             schedule.exec(false, 0x2f);
@@ -3570,14 +3705,8 @@ pub(crate) fn mxfp4_gemv(
                     4,
                     G_COMMIT_SRAM + pair * 8,
                 )?;
-                schedule.push(
-                    TucCommand::execute(false, context as u8, 0x27),
-                    Vec::new(),
-                );
-                schedule.push(
-                    TucCommand::wait(false, 0, context as u16),
-                    Vec::new(),
-                );
+                // Every supplied task waits on EXEC ID 0 after both Mains.
+                schedule.exec_main(context as u8, 0x27);
             }
             block_row += 2 * G_PAIRS;
         }

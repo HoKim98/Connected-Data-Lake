@@ -1,2 +1,1048 @@
-\chapter{File Operation Set}
-\label{ch:file-operation-set}
+\chapter{File Operation Set}\label{ch:file-operation-set}
+
+The File Operation Set defines the operations that a program submits to a file descriptor or a directory descriptor.
+The same set defines the operations that name a Python path.
+Section~\ref{sec:file-common} describes File operations common to all file descriptors and directory descriptors.
+File operations specific to Python paths follow in Section~\ref{sec:file-path}.
+Section~\ref{sec:file-directory} describes File operations that change the directories of the guest tree.
+
+The data structures of Section~\ref{ch:data-structures} hold the call entry of each ring call.
+The same section defines the completion slot of each ring call.
+The status data structure of the Status operation follows in Section~\ref{sec:pyds-desc}.
+Section~\ref{ch:error-reporting-and-recovery} defines the status values common to all File operations.
+Each section below defines the parameters and the outcome of a single File operation.
+
+File operations proceed for every condition of the pipe ring and of the socket ring.
+For example, a pipe with zero ready bytes delays zero Read operations on a file descriptor.
+
+Figure~\ref{fig:file-ops} defines all File operations.
+Figure~\ref{fig:arch-support} defines the descriptor kinds that serve each descriptor operation.
+
+\begin{spectable}{File Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common File Operations}\label{fig:file-ops}}\tabularnewline\cline{1-4}
+
+Close & Buffer to Store & The descriptor turns free, and the store holds the bytes of the buffer. &\ref{sec:file-close}\tabularnewline\cline{1-4}
+
+Read & Buffer to Program & The count of bytes read. &\ref{sec:file-read}\tabularnewline\cline{1-4}
+
+Seek & Zero Transfers & The position of the open file buffer. &\ref{sec:file-seek}\tabularnewline\cline{1-4}
+
+Status & Store to Program & The status data structure of the descriptor. &\ref{sec:file-status}\tabularnewline\cline{1-4}
+
+Sync & Buffer to Store & The store holds each changed buffer of the store name. &\ref{sec:file-sync}\tabularnewline\cline{1-4}
+
+Truncate & Zero Transfers & The length of the open file buffer. &\ref{sec:file-truncate}\tabularnewline\cline{1-4}
+
+Write & Program to Buffer & The count of bytes written. &\ref{sec:file-write}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Path File Operations}}\tabularnewline\cline{1-4}
+
+Open & Store to Buffer & A file descriptor or a directory descriptor for the path. &\ref{sec:file-open}\tabularnewline\cline{1-4}
+
+Path Status & Store to Program & The status data structure of the path. &\ref{sec:file-path-status}\tabularnewline\cline{1-4}
+
+Rename & Zero Transfers & The entry of the source path takes the target store name. &\ref{sec:file-rename}\tabularnewline\cline{1-4}
+
+Unlink & Zero Transfers & The store holds zero stored objects under the store name. &\ref{sec:file-unlink}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Directory File Operations}}\tabularnewline\cline{1-4}
+
+List Directory & Guest Tree to Program & The names of the directory, in byte order. &\ref{sec:file-list}\tabularnewline\cline{1-4}
+
+Make Directory & Zero Transfers & The guest tree holds the directory of the path. &\ref{sec:file-mkdir}\tabularnewline\cline{1-4}
+
+Remove Directory & Zero Transfers & The guest tree holds zero entries under the store name. &\ref{sec:file-rmdir}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Each operation outside this figure forms a reserved operation.
+\item Zero Transfers: the operation moves zero bytes of data.
+\item Each path operation writes back the changed buffers of Figure~\ref{fig:arch-write-back} first.}
+\end{spectable}
+
+A program reaches each File operation through a Python construct on the guest thread.
+The guest serves those operations in program order.
+Each operation completes before the next operation of the program starts.
+A program names each file by a descriptor or by a Python path and names zero store names.
+
+Figure~\ref{fig:file-python} lists the Python construct that reaches each File operation.
+The interpreter maps each construct to the operation upon each call of the construct.
+The interpreter imports each module file of the module search path through the same operations.
+
+\begin{spectable}{File Operations and Python Constructs}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Python Construct}}\label{fig:file-python}
+
+Close & The close method of a file object, with the function that closes a descriptor.{} \tabularnewline\cline{1-2}
+
+Read & Each method of a file object that reads bytes or text, with the function that reads a descriptor.{} \tabularnewline\cline{1-2}
+
+Seek & The seek method of a file object, with the function that moves the position of a descriptor.{} \tabularnewline\cline{1-2}
+
+Status & The function that answers the status of a descriptor.{} \tabularnewline\cline{1-2}
+
+Sync & The function that syncs a descriptor.{} \tabularnewline\cline{1-2}
+
+Truncate & The truncate method of a file object, with the function that truncates a descriptor.{} \tabularnewline\cline{1-2}
+
+Write & Each method of a file object that writes bytes or text, with the function that writes a descriptor.{} \tabularnewline\cline{1-2}
+
+Open & The built-in open function, with the function that opens a descriptor for a path.{} \tabularnewline\cline{1-2}
+
+Path Status & The function that answers the status of a path, with each function that answers true for a path with an entry.{} \tabularnewline\cline{1-2}
+
+Rename & The functions that rename and replace an entry.{} \tabularnewline\cline{1-2}
+
+Unlink & The functions that remove and unlink a file.{} \tabularnewline\cline{1-2}
+
+List Directory & The functions that list and scan the entries of a directory.{} \tabularnewline\cline{1-2}
+
+Make Directory & The function that makes a directory, with each step of the function that makes a chain of directories.{} \tabularnewline\cline{1-2}
+
+Remove Directory & The function that removes a directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each file object of the program pairs a file descriptor of the guest with a Python buffer.
+The flush method of a file object moves the bytes of the Python buffer through the Write operation.
+The close method of a file object flushes the Python buffer first and then submits the Close operation.
+Under the 8-bit Unicode Transformation Format mode of Figure~\ref{fig:work-start-settings}, each text file object encodes text in that format.
+The Sync operation reaches the store for the bytes of the open file buffer alone.
+A program thus flushes a file object before the Sync operation on the descriptor of the object.
+
+\section{Common File Operations}\label{sec:file-common}
+
+This section describes File operations common to all file descriptors and directory descriptors.
+A file descriptor and a directory descriptor serve each operation of this section.
+The guest reads the entry of the descriptor before each operation.
+The status value 9 completes each operation on a free descriptor.
+Three operations of this section reach the store ring:
+
+\begin{itemize}
+\item Close.
+\item Status.
+\item Sync.
+\end{itemize}
+
+The Close operation and the Sync operation write back changed buffers.
+The Status operation reads the store record of the stored object.
+Every other operation of this section completes in guest memory with zero ring calls.
+Figure~\ref{fig:pyds-ofbf} defines the fields of the open file buffer that these operations read and set.
+On a directory descriptor, the operations of this section complete as Figure~\ref{fig:file-directory-outcomes} defines.
+
+\begin{spectable}{Common File Operations – Directory Descriptor Outcomes}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Outcome on a Directory Descriptor}}\label{fig:file-directory-outcomes}
+
+Close & The descriptor turns free, with zero ring calls.{} \tabularnewline\cline{1-2}
+
+Read & The status value 21.{} \tabularnewline\cline{1-2}
+
+Seek & The offset zero, with zero changes to the entry.{} \tabularnewline\cline{1-2}
+
+Status & The directory status of Figure~\ref{fig:pyds-sk}, with zero ring calls.{} \tabularnewline\cline{1-2}
+
+Sync & The status value 22.{} \tabularnewline\cline{1-2}
+
+Truncate & The status value 22.{} \tabularnewline\cline{1-2}
+
+Write & The status value 21.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Reads and writes of a stream descriptor follow Section~\ref{ch:stream-operation-set}.
+Reads and writes of a socket descriptor follow Section~\ref{ch:socket-operation-set}.
+The Set Blocking operation on a file descriptor or a directory descriptor completes with success and zero changes.
+A poll of a file descriptor or a directory descriptor reports each requested readable or writable event at every visit.
+Figure~\ref{fig:file-flow} gives a ladder diagram of the life of an open file buffer.
+
+\def\pyfileflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {READS AND WRITES IN GUEST MEMORY};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Store Status Read};
+    \node at (222.47, 35.85) {Status Completion};
+    \node at (222.47, 64.72) {Store Read};
+    \node at (222.47, 85.10) {Read Completion};
+    \node at (222.47, 145.86) {Sync Write};
+    \node at (222.47, 165.44) {Write Completion};
+    \node at (222.47, 213.66) {Close Write};
+    \node at (222.47, 233.96) {Write Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Bytes held in the};
+    \node at (45.89, 102.97) {open file buffer};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If Changed};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40) to[controls={(342, 146.40) and (348.01, 150)}] (348.01, 165)
+    -- (348.01, 236) to[controls={(348.01, 250) and (342, 254.36)}] (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Open File Buffer Flow\label{fig:file-flow}}
+\pyfileflow%
+\end{specdrawing}
+
+The Open operation of a file reads the store record of the stored object through a store status read.
+The guest then reads the stored object into the open file buffer through a store read.
+In the figure, the gray band marks the reads and writes of the program on the buffer.
+Each such read and each such write completes in guest memory with zero ring calls.
+The Sync operation writes a changed buffer back to the store through a single store write.
+The Close operation on the descriptor writes the changed buffer back through a single store write as well.
+For a Changed field of 0, either operation takes zero store writes.
+
+\subsection{Close operation}\label{sec:file-close}
+
+The Close operation ends the open file buffer of a descriptor and frees the descriptor.
+The guest removes the entry of the descriptor first, and that removal frees the descriptor.
+For a file descriptor, the guest then writes the buffer back to the store, as Section~\ref{sec:arch-write-back} describes.
+For a Changed field of 1, that write-back takes a single store write.
+The write-back adds the store name to the guest tree, with every parent directory of the name.
+For a Changed field of 0, the write-back takes zero store writes.
+The buffer of a removed name takes zero store writes for each value of the Changed field.
+
+The Close operation writes back the buffer of the descriptor alone.
+Each other open file buffer of the store name keeps the bytes and the Changed field of that buffer.
+For a directory descriptor, the close completes in guest memory with zero ring calls.
+The Close operation on a stream descriptor keeps the stream open, as Section~\ref{sec:arch-stream} describes.
+Section~\ref{sec:sock-close} defines the Close operation on a socket descriptor.
+
+The Close operation uses the parameter of Figure~\ref{fig:file-close-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Close – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-close-par}
+
+Descriptor & Specifies the file descriptor or the directory descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Close operation, the guest presents the status to the program.
+The descriptor stays free for every status of the operation.
+An error of the store write completes the Close operation with the Python error number for that ring status.
+Figure~\ref{fig:pyds-rs} defines each ring status with the Python error number.
+The bytes of the buffer go away with the entry, and the stored object keeps the bytes of the last write-back.
+The next operation that opens an entry takes the lowest free descriptor.
+Figure~\ref{fig:file-close-status} defines the status values of the Close operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Close – Operation Specific Status Values}\label{fig:file-close-status}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names zero entries of the descriptor table.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Read operation}\label{sec:file-read}
+
+Each Read operation moves bytes of an open file buffer into a buffer of the program.
+The copy starts at the position of the open file buffer.
+The guest copies up to the count of the operation, and the end of the open file buffer bounds the copy.
+The position then advances by the count of copied bytes.
+A position at or beyond the end of the open file buffer answers zero bytes.
+The operation completes in guest memory with zero ring calls.
+
+The open file buffer holds the bytes of every Write operation on the same descriptor.
+A second descriptor of the same store name holds a second buffer.
+Each Read operation on that second descriptor reads the bytes of the Open operation of that descriptor.
+Section~\ref{sec:arch-ordering} defines the call ordering requirements for those reads.
+
+For example, the position of an open file buffer of 10 bytes holds 8 before a Read operation.
+That Read operation names the count 4, answers 2 bytes, and moves the position to the end of the buffer.
+The next Read operation on the descriptor answers zero bytes.
+
+The Read operation uses the parameters of Figure~\ref{fig:file-read-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Read – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-read-par}
+
+Descriptor & Specifies the file descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that receives the bytes.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the length of the buffer as a count of bytes, from zero upward.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of a Read operation, the guest presents the count of bytes read to the program.
+The buffer of the program holds those bytes from the first byte of the buffer.
+For a count of 1 or more, the answer zero marks the end of the file.
+Figure~\ref{fig:file-read-status} defines the status values of the Read operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Read – Operation Specific Status Values}\label{fig:file-read-status}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names a file opened for writing alone.
+A free descriptor meets the same status.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{File Required:} the descriptor names a directory.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Seek operation}\label{sec:file-seek}
+
+The Seek operation sets the position of an open file buffer.
+The operation adds the offset to the base of the origin, as Figure~\ref{fig:file-seek-origin} defines.
+The sum becomes the position, for each sum from zero upward.
+The position takes values beyond the end of the open file buffer as well.
+The next Write operation at such a position fills the gap with zero bytes, as Figure~\ref{fig:file-write-gap} shows.
+The next Read operation at such a position answers zero bytes.
+
+On a directory descriptor, the operation answers the offset zero.
+The operation completes in guest memory with zero ring calls and keeps the length of the buffer.
+A Seek operation on a stream descriptor or on a socket descriptor completes with the status value 29.
+
+\begin{specvalues}{Seek – Origin Values}\label{fig:file-seek-origin}
+
+0 & \textbf{Start:} the base holds zero.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Position:} the base holds the position of the open file buffer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{End:} the base holds the length of the open file buffer.
+\tabularnewline\cline{1-2}
+
+3 to 255 & Reserved.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The Seek operation uses the parameters of Figure~\ref{fig:file-seek-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Seek – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-seek-par}
+
+Descriptor & Specifies the file descriptor or the directory descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Offset & Specifies the offset from the base as a signed 64-bit integer.{} \tabularnewline\cline{1-2}
+
+Origin & Specifies the base of the offset, as Figure~\ref{fig:file-seek-origin} defines.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Seek operation, the guest presents the position to the program.
+The answer holds the position as a 64-bit integer of zero or more.
+Figure~\ref{fig:file-seek-status} defines the status values of the Seek operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Seek – Operation Specific Status Values}\label{fig:file-seek-status}
+
+22 & \textbf{Out-of-Range Parameter:} the origin holds a reserved value.
+A sum below zero meets the same status.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Fixed Position:} the descriptor names a stream or a socket.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Status operation}\label{sec:file-status}
+
+The Status operation answers the status data structure of a descriptor.
+Section~\ref{sec:pyds-desc} defines the status data structure.
+For a file descriptor, the guest reads the store record of the stored object through a single store status read.
+The Size field takes the length of the open file buffer, and the store record gives the three times.
+The operation writes back zero buffers, and the Size field covers the bytes of every Write operation on the descriptor.
+Figure~\ref{fig:file-status-values} defines each field of the answer for a file descriptor.
+
+\begin{spectable}{Status – Values for a File Descriptor}{|L{120bp}|D{326.48bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:file-status-values}
+
+Mode & The value 33,188, the File kind with the File Mode.{} \tabularnewline\cline{1-2}
+
+Size & The length of the open file buffer in bytes.{} \tabularnewline\cline{1-2}
+
+Access Time & The modification time of the store record, in nanoseconds.{} \tabularnewline\cline{1-2}
+
+Modification Time & The modification time of the store record, in nanoseconds.{} \tabularnewline\cline{1-2}
+
+Change Time & The greater of the creation time and the modification time of the store record, in nanoseconds.{} \tabularnewline\cline{1-2}
+
+Serial Number & The fold of the store name of the buffer, as Section~\ref{sec:pyds-ino} defines.{} \tabularnewline\cline{1-2}
+
+Device Number & The Device Number from Figure~\ref{fig:arch-properties}.{} \tabularnewline\cline{1-2}
+
+Link Count & The value 1.{} \tabularnewline\cline{1-2}
+
+User Identifier & The value zero.{} \tabularnewline\cline{1-2}
+
+Group Identifier & The value zero.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A buffer of a removed name reads zero store records.
+That buffer answers zero in the three time fields, in the Serial Number, and in the Link Count.
+A created file holds zero store records up to the first write-back of the buffer.
+Such a file answers zero in the three time fields, and the Serial Number follows the store name.
+For a directory descriptor, a stream descriptor, or a socket descriptor, the guest answers the values of Figure~\ref{fig:pyds-sk}.
+Those answers complete with zero ring calls.
+
+The Status operation uses the parameter of Figure~\ref{fig:file-status-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Status – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-status-par}
+
+Descriptor & Specifies the descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Status operation, the guest presents the status data structure to the program.
+The interpreter presents the structure as a status result object of Python.
+A store status read with the ring status Zero Matching Entries answers zero store records.
+The operation then completes with success.
+Each other ring status of the store status read completes the operation with the Python error number for that status.
+The Status operation completes with success for every open descriptor and every store status read with success.
+
+\subsection{Sync operation}\label{sec:file-sync}
+
+The Sync operation writes back each changed open file buffer of the store name of a descriptor.
+The scope covers every descriptor of that store name, as Figure~\ref{fig:arch-write-back} defines.
+Each changed buffer takes a single store write, and that write-back clears the Changed field of the buffer.
+The write-back adds the store name to the guest tree, with every parent directory of the name.
+The guest writes back the buffers of the scope in ascending descriptor order.
+The operation flushes the store zero times.
+
+A buffer of a removed name completes the operation with success and zero store writes.
+Each stored object of the operation stays whole across a fault of the guest, as Section~\ref{sec:arch-abrupt-shutdown} describes.
+The next run reads each synced file from the store.
+
+If a write-back completes with an error, then the guest continues with each write-back after it.
+The operation then completes with the first error.
+Each buffer written back with success keeps the written bytes in the store.
+
+For example, the store name “data/log” holds two changed buffers, on descriptor 3 and on descriptor 4 of the program.
+A Sync operation on descriptor 4 writes back both buffers in descriptor order, descriptor 3 first.
+The stored object then holds the bytes of the buffer of descriptor 4.
+
+The Sync operation uses the parameter of Figure~\ref{fig:file-sync-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Sync – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-sync-par}
+
+Descriptor & Specifies the file descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Sync operation, the guest presents the status to the program.
+Upon success, the store holds the bytes of every buffer of the scope.
+Figure~\ref{fig:file-sync-status} defines the status values of the Sync operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Sync – Operation Specific Status Values}\label{fig:file-sync-status}
+
+22 & \textbf{Out-of-Range Parameter:} the descriptor names an entry outside the file descriptors.
+A directory descriptor meets the same status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Truncate operation}\label{sec:file-truncate}
+
+The Truncate operation sets the length of an open file buffer.
+A length below the length of the buffer drops the bytes from that length to the end.
+A greater length fills the added bytes with zero bytes.
+The operation sets the Changed field to 1 for every length, the length of the buffer as well.
+The position of the buffer keeps the value from the start of the operation.
+The operation completes in guest memory with zero ring calls, and the store holds the length upon the next write-back.
+
+The Truncate operation uses the parameters of Figure~\ref{fig:file-truncate-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Truncate – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-truncate-par}
+
+Descriptor & Specifies the file descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Length & Specifies the length of the buffer as a 64-bit count of bytes, from zero upward.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Truncate operation, the guest presents the status to the program.
+Upon success, the open file buffer holds the length of the operation.
+Figure~\ref{fig:file-truncate-status} defines the status values of the Truncate operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Truncate – Operation Specific Status Values}\label{fig:file-truncate-status}
+
+22 & \textbf{Out-of-Range Parameter:} the descriptor names an entry outside the files open for writing.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{File Too Large:} the length exceeds the guest address range.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Write operation}\label{sec:file-write}
+
+Each Write operation moves the bytes of a buffer of the program into an open file buffer.
+With the Append field at 1, the position moves to the end of the open file buffer first.
+The guest copies every byte of the operation into the buffer, starting at the position.
+For a position beyond the end of the buffer, the guest fills the gap with zero bytes first.
+The open file buffer grows to the end of the copied bytes.
+The position advances by the count of the operation.
+The operation marks the buffer as changed through the Changed field.
+The operation completes in guest memory with zero ring calls, and the store holds the bytes upon the next write-back.
+Figure~\ref{fig:file-write-gap} shows the layout of an open file buffer after a Write operation beyond the end.
+
+\def\pyfilegap{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (290.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (291.11, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Bytes Held};
+    \node[anchor=base, text=white] at (226.70, 44.73) {Zero Bytes};
+    \node[anchor=base, text=white] at (365.95, 44.73) {Bytes of the Write};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (140.63, 13.89) {\textit{L}-1};
+    \node at (166.48, 13.89) {\textit{L}};
+    \node at (268.00, 13.89) {\textit{P}-1};
+    \node at (294.19, 13.89) {\textit{P}};
+    \node at (409.59, 14.16) {\textit{P}+\textit{C}-1};
+    \node at (168.29, 89.12) {Open File Buffer of Size \textit{P}+\textit{C} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Open File Buffer Layout after a Write Operation beyond the End\label{fig:file-write-gap}}
+\pyfilegap%
+\end{specdrawing}
+
+Before the Write operation, the buffer holds \textit{L} bytes, and the position holds the offset \textit{P} beyond the end.
+The Write operation names a count of \textit{C} bytes.
+The guest fills bytes \textit{L} through \textit{P}-1 with zero bytes.
+The guest then copies the bytes of the operation into the bytes from \textit{P} through \textit{P}+\textit{C}-1 of the buffer.
+After the Write operation, the position holds the sum of \textit{P} and \textit{C}, at the end of the buffer.
+A Truncate operation to a greater length fills the added bytes with zero bytes as well.
+
+The Write operation uses the parameters of Figure~\ref{fig:file-write-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Write – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-write-par}
+
+Descriptor & Specifies the file descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that holds the bytes to write.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the count of bytes to write, from zero upward.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Write operation, the guest presents the count of bytes written to the program.
+For every Write operation on a file, that count equals the count of the operation.
+Figure~\ref{fig:file-write-status} defines the status values of the Write operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Write – Operation Specific Status Values}\label{fig:file-write-status}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names a file opened for reading alone.
+A free descriptor meets the same status.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{File Required:} the descriptor names a directory.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Path File Operations}\label{sec:file-path}
+
+This section describes File operations specific to Python paths.
+Each operation of this section names a Python path.
+The guest maps that path to a store name through the steps of Section~\ref{sec:arch-tree}.
+The status value 22 completes each operation for a path outside the 8-bit Unicode Transformation Format.
+Each operation writes back the changed buffers of Figure~\ref{fig:arch-write-back} before the store call of the operation.
+Section~\ref{sec:arch-write-back} defines the requirements of that write-back.
+Figure~\ref{fig:file-path-calls} lists the store calls of each operation, with the change of the guest tree.
+
+\begin{spectable}{Path File Operations – Store Calls}{|L{80bp}|D{180bp}|D{175.68bp}|}{\spechd{Operation} & \spechd{Store Calls} & \spechd{Guest Tree Change}}\label{fig:file-path-calls}
+
+Open & For a file of the guest tree, a store status read followed by a store read. & Zero changes.{} \tabularnewline\cline{1-3}
+
+Path Status & A store status read, for a file of the guest tree. & Zero changes.{} \tabularnewline\cline{1-3}
+
+Rename & A store rename for each file of the source. & The source names move to the target store name.{} \tabularnewline\cline{1-3}
+
+Unlink & A store delete. & The store name of the file leaves the guest tree.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+An error of a store call completes the operation with the Python error number for the ring status.
+Figure~\ref{fig:pyds-rs} defines that number for each ring status.
+A store status read with the ring status Zero Matching Entries names a file with zero store records.
+The guest then reads the store name as a name with zero files.
+
+\subsection{Open operation}\label{sec:file-open}
+
+The Open operation opens a file descriptor or a directory descriptor for a Python path.
+The operation names the path, the access mode, and the flags of Figure~\ref{fig:file-open-par}.
+The guest maps the path to a store name and takes the following actions in sequence.
+
+\begin{steps}
+\item For the Directory Flag or for the root directory, the guest opens a directory descriptor.
+
+\begin{steps}
+\item A directory of the guest tree with read access alone takes a directory descriptor.
+\item With write access, the status value 21 completes the operation for a directory.
+\item The status value 20 completes the operation for a store name outside the directories.
+\end{steps}
+\item The guest writes back each changed buffer of the store name.
+\item For a file of the guest tree, the guest reads the store record through a store status read.
+\item The guest fills the open file buffer, as Figure~\ref{fig:file-open-outcomes} defines.
+\item The entry takes the lowest free descriptor from 3 upward, with the position zero.
+\end{steps}
+
+The access mode sets the Readable field together with the Writable field, as Figure~\ref{fig:file-open-access} defines.
+The Append Flag sets the Append field of the buffer.
+A directory takes zero bits from the Creation Flag, the Exclusive Flag, and the Truncation Flag.
+The Exclusive Flag acts together with the Creation Flag alone.
+The Truncation Flag acts together with write access alone.
+
+\begin{spectable}{Open – Outcomes by Store Name}{|L{110bp}|L{110bp}|D{215.68bp}|}{\spechd{Store Name} & \spechd{Flags and Access} & \spechd{Outcome}}\label{fig:file-open-outcomes}
+
+A file & The Creation Flag and the Exclusive Flag & The status value 17.{} \tabularnewline\cline{1-3}
+
+A file & The Truncation Flag, with write access & Zero bytes in the buffer, with the Changed field at 1.{} \tabularnewline\cline{1-3}
+
+A file & Each other set of flags & A store read fills the buffer, with the Changed field at 0.{} \tabularnewline\cline{1-3}
+
+A directory & Read access alone & A directory descriptor.{} \tabularnewline\cline{1-3}
+
+A directory & Write access & The status value 21.{} \tabularnewline\cline{1-3}
+
+A name with zero entries & A Creation Flag of 0 & The status value 2.{} \tabularnewline\cline{1-3}
+
+A name with zero entries & A parent outside the directories & The status value 2.{} \tabularnewline\cline{1-3}
+
+A name with zero entries & The Creation Flag & Zero bytes in the buffer, with the Changed field at 1.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A created file enters the guest tree upon the first write-back of the buffer.
+Each path call of Figure~\ref{fig:arch-write-back} performs that write-back first.
+The path call then reads the created file.
+For example, a program opens the path “/log” with the Creation Flag and writes 3 bytes.
+A Path Status operation on that path then writes back the buffer and answers a Size of 3 bytes.
+
+\begin{specvalues}{Open – Access Mode Values}\label{fig:file-open-access}
+
+0 & \textbf{Read Access Alone:} the Readable field holds 1, and the Writable field holds 0.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Write Access Alone:} the Readable field holds 0, and the Writable field holds 1.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Read and Write Access:} the Readable field holds 1, and the Writable field holds 1.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Read and Write Access:} the fields hold the values of the access mode 2.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The mode of each call of the built-in open function of Python names the access mode together with the flags.
+Figure~\ref{fig:file-open-letters} lists the access mode and the flags of each Python mode.
+The binary mode and the text mode of a call add zero flags.
+
+\begin{spectable}{Open – Python Modes}{|L{110bp}|D{206.88bp}|L{118.8bp}|}{\spechd{Python Mode} & \spechd{Flags} & \spechd{Access Mode}}\label{fig:file-open-letters}
+
+Reading & Zero flags. & Read Access Alone.{} \tabularnewline\cline{1-3}
+
+Writing & The Creation Flag and the Truncation Flag. & Write Access Alone.{} \tabularnewline\cline{1-3}
+
+Appending & The Creation Flag and the Append Flag. & Write Access Alone.{} \tabularnewline\cline{1-3}
+
+Exclusive Creation & The Creation Flag and the Exclusive Flag. & Write Access Alone.{} \tabularnewline\cline{1-3}
+
+Reading and Writing & Zero flags. & Read and Write Access.{} \tabularnewline\cline{1-3}
+
+Writing and Reading & The Creation Flag and the Truncation Flag. & Read and Write Access.{} \tabularnewline\cline{1-3}
+
+Appending and Reading & The Creation Flag and the Append Flag. & Read and Write Access.{} \tabularnewline\cline{1-3}
+
+Exclusive Creation and Reading & The Creation Flag and the Exclusive Flag. & Read and Write Access.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Open operation uses the parameters of Figure~\ref{fig:file-open-par}.
+The operation reserves all other operation specific fields.
+The guest reads the flags of Figure~\ref{fig:file-open-par} alone.
+
+\begin{spectable}{Open – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-open-par}
+
+Path & Specifies the Python path of the entry as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+Access Mode & Specifies the access of the descriptor, as Figure~\ref{fig:file-open-access} defines.{} \tabularnewline\cline{1-2}
+
+Creation Flag & If this flag holds 1, then a store name with zero entries takes a created file.
+If this flag holds 0, then a store name with zero entries completes the operation with the status value 2.{} \tabularnewline\cline{1-2}
+
+Exclusive Flag & If this flag holds 1 with the Creation Flag, then a file of the store name meets the Name Exists status.
+If this flag holds 0, then the Creation Flag acts alone.{} \tabularnewline\cline{1-2}
+
+Truncation Flag & If this flag holds 1 for a descriptor with write access, then the buffer of a file starts with zero bytes.
+If this flag holds 0, then a store read fills the buffer.{} \tabularnewline\cline{1-2}
+
+Append Flag & If this flag holds 1, then each Write operation moves the position to the end of the buffer first.
+If this flag holds 0, then each Write operation starts at the position.{} \tabularnewline\cline{1-2}
+
+Directory Flag & If this flag holds 1, then the operation opens a directory descriptor alone.
+If this flag holds 0, then the store name selects the descriptor kind.{} \tabularnewline\cline{1-2}
+
+Mode & Specifies the permission bits of a created file.
+Every file reports the File Mode for every value of this parameter.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Open operation, the guest presents the descriptor to the program.
+The built-in open function wraps a file descriptor in a file object of Python.
+Figure~\ref{fig:file-open-status} defines the status values of the Open operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Open – Operation Specific Status Values}\label{fig:file-open-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the path, and the Creation Flag holds zero.
+With the Creation Flag set, a parent outside the directories of the guest tree meets the same status.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Name Exists:} the Creation Flag and the Exclusive Flag hold 1, and the store name names a file.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Directory Required:} the Directory Flag holds 1, and the store name names an entry outside the directories.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{File Required:} the store name names a directory, and the access mode names write access.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Path Status operation}\label{sec:file-path-status}
+
+The Path Status operation answers the status data structure of the entry of a Python path.
+The guest writes back each changed buffer of the store name first.
+For a file of the guest tree, the guest then reads the store record through a single store status read.
+The Size field takes the size of the stored object from the store record.
+The Link Count holds 1, and the other fields follow Figure~\ref{fig:file-status-values}.
+
+For a directory of the guest tree, the guest answers the directory status of Figure~\ref{fig:pyds-sk}.
+That answer completes with zero ring calls.
+The root directory answers the directory status as every other directory does.
+Each answer carries the Serial Number for the store name of the path.
+Two paths of a single store name thus answer the same Serial Number.
+
+The Path Status operation uses the parameter of Figure~\ref{fig:file-path-status-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Path Status – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-path-status-par}
+
+Path & Specifies the Python path of the entry as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Path Status operation, the guest presents the status data structure.
+Each function that answers true for a path with an entry answers false for the status value 2 of this operation.
+Figure~\ref{fig:file-path-status-status} defines the status values of the Path Status operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Path Status – Operation Specific Status Values}\label{fig:file-path-status-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the path.
+A file with zero store records meets the same status.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Rename operation}\label{sec:file-rename}
+
+The Rename operation moves the entry of a source path to a target path.
+The guest writes back every changed buffer of the guest first, as Figure~\ref{fig:arch-write-back} defines.
+The guest then maps both paths to store names.
+The status value 16 completes the operation for the root directory as the source or as the target.
+The target store name names an entry of a directory of the guest tree.
+The status value 2 completes the operation for a target whose parent stands outside the directories.
+Figure~\ref{fig:file-rename-outcomes} defines the outcome of each pair of a source and a target.
+
+\begin{spectable}{Rename – Outcomes by Source and Target}{|L{80bp}|L{110bp}|D{245.68bp}|}{\spechd{Source} & \spechd{Target} & \spechd{Outcome}}\label{fig:file-rename-outcomes}
+
+A file & Another file, or zero entries & A single store rename moves the stored object to the target store name.
+The guest tree moves the name of the file.{} \tabularnewline\cline{1-3}
+
+A file & A directory & The status value 21.{} \tabularnewline\cline{1-3}
+
+A directory & Another directory, or zero entries & A store rename for each file beneath the source.
+The guest tree then moves the directory with every name beneath it.{} \tabularnewline\cline{1-3}
+
+A directory & A file & The status value 22.{} \tabularnewline\cline{1-3}
+
+A directory & The source, or a name beneath the source & The status value 22.{} \tabularnewline\cline{1-3}
+
+Zero entries & Each target & The status value 2.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The store specification defines the outcome of a store rename onto a stored object of the target store name.
+A directory target keeps each entry of the target beside the moved entries.
+The working directory keeps the store name from the Change Working Directory operation, as Section~\ref{sec:work-chdir} describes.
+Section~\ref{sec:arch-atomic} defines the atomicity of each store rename.
+If a store rename of a directory completes with an error, then the guest tree keeps the source names.
+The files that the store renames moved up to that error hold the target names in the store.
+
+Each open file buffer keeps the store name from the Open operation of the buffer.
+After the rename, a write-back of each such open file buffer goes to the source store name.
+A program closes each descriptor of the source before the rename.
+Figure~\ref{fig:file-rename-example} shows the rename of a directory with two files.
+
+\begin{spectable}{Rename – Directory Example}{|C{40bp}|D{200bp}|D{195.68bp}|}{\spechd{Step} & \spechd{Action} & \spechd{Store Names of the Guest Tree}}\label{fig:file-rename-example}
+
+0 & The program renames the path “/music” to the path “/songs” in a single call. & The directories “music” and “music/jazz” together with the files “music/jazz/blue” and “music/rock” in the tree.{} \tabularnewline\cline{1-3}
+
+1 & The store moves the file “music/jazz/blue” to the name “songs/jazz/blue” in the store. & The names of step 0.{} \tabularnewline\cline{1-3}
+
+2 & The store moves the file “music/rock” to the name “songs/rock” in the store. & The names of step 0.{} \tabularnewline\cline{1-3}
+
+3 & The guest tree moves the directory “music” to the name “songs” with every name beneath it. & The directories “songs” and “songs/jazz” together with the files “songs/jazz/blue” and “songs/rock” in the tree.{} \tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The Step column gives the position of a row in the sequence of actions.}
+\end{spectable}
+
+At step 0, the guest tree holds the directory “music” with two files.
+The file “music/jazz/blue” comes before the file “music/rock” in ascending byte order.
+At steps 1 and 2, the store moves the files in that order.
+At step 3, the guest tree moves every name beneath the directory “music” to the directory “songs” in a single step.
+
+The Rename operation uses the parameters of Figure~\ref{fig:file-rename-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Rename – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-rename-par}
+
+Source Path & Specifies the Python path of the entry to move as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+Target Path & Specifies the Python path that the entry takes, in the format of the Source Path.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Rename operation, the guest presents the status to the program.
+Upon success, the guest tree holds the entry under the target store name.
+Figure~\ref{fig:file-rename-status} defines the status values of the Rename operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Rename – Operation Specific Status Values}\label{fig:file-rename-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the source path.
+A parent of the target outside the directories of the guest tree meets the same status.
+\tabularnewline\cline{1-2}
+
+16 & \textbf{Resource Busy:} the operation names the root directory as the source or as the target.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{File Required:} the source names a file, and the target names a directory.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the source names a directory, and the target names a file.
+A target equal to a directory source meets the same status.
+The same status follows from a target beneath a directory source.
+A path with bytes outside the 8-bit Unicode Transformation Format meets this status as well.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Unlink operation}\label{sec:file-unlink}
+
+The Unlink operation removes the file of a Python path from the store.
+The guest writes back each changed buffer of the store name first.
+A single store delete then removes the stored object.
+The guest removes the store name from the guest tree.
+The parent directories of the file stay in the guest tree.
+
+Each open file buffer of the store name then detaches from the store name, as Section~\ref{sec:arch-file} describes.
+A detached buffer keeps the bytes for the descriptor.
+The Read, Write, Seek, and Truncate operations act on those bytes.
+The Close operation and the Sync operation on that descriptor write zero bytes to the store.
+The Status operation on that descriptor answers the values of a removed name, as Section~\ref{sec:file-status} defines.
+
+The Unlink operation uses the parameter of Figure~\ref{fig:file-unlink-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Unlink – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-unlink-par}
+
+Path & Specifies the Python path of the file as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Unlink operation, the guest presents the status to the program.
+Upon success, the store holds zero stored objects under the store name.
+Figure~\ref{fig:file-unlink-status} defines the status values of the Unlink operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Unlink – Operation Specific Status Values}\label{fig:file-unlink-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the path.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{File Required:} the path names a directory.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Directory File Operations}\label{sec:file-directory}
+
+This section describes File operations that act on the directories of the guest tree.
+Each operation of this section names a Python path and maps the path to a store name.
+The operations change the guest tree alone.
+Each operation reaches the store ring for the write-backs of Figure~\ref{fig:arch-write-back} alone.
+The status value 22 completes each operation for a path outside the 8-bit Unicode Transformation Format.
+
+The store holds each directory through the store names of the files beneath the directory.
+A directory of the guest tree with zero files beneath it stands in the guest tree for the length of the run.
+The List Store operation of each run lists the directories of the store, as Section~\ref{sec:work-list} defines.
+
+\subsection{List Directory operation}\label{sec:file-list}
+
+The List Directory operation answers the names of the entries of a directory.
+The guest writes back every changed buffer of the guest first.
+The guest then reads the names beneath the directory from the guest tree.
+Each name of the answer names a single entry within the directory, with zero slashes.
+The answer follows the ascending byte order of the names, as Section~\ref{sec:pyds-dl} defines.
+The answer holds zero names of a single dot and zero names of two dots.
+A directory with zero entries answers a Directory List of zero names.
+The operation reads the guest tree with zero store calls beyond the write-backs.
+
+The List Directory operation uses the parameter of Figure~\ref{fig:file-list-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{List Directory – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-list-par}
+
+Path & Specifies the Python path of the directory as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the List Directory operation, the guest presents the Directory List to the program.
+The interpreter presents each name as text for a path of text and as bytes for a path of bytes.
+Figure~\ref{fig:file-list-status} defines the status values of the List Directory operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{List Directory – Operation Specific Status Values}\label{fig:file-list-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the path.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Directory Required:} the path names a file.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Make Directory operation}\label{sec:file-mkdir}
+
+The Make Directory operation adds a directory to the guest tree.
+The parent directory of the store name stands in the guest tree.
+The operation adds the store name and completes with zero ring calls.
+The store holds the directory once a file beneath the directory reaches the store.
+
+The function that makes a chain of directories reads each directory of the chain through the Path Status operation.
+The function then submits a Make Directory operation for each directory of the chain outside the guest tree.
+Those operations run from the root downward.
+
+The Make Directory operation uses the parameters of Figure~\ref{fig:file-mkdir-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Make Directory – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-mkdir-par}
+
+Path & Specifies the Python path of the directory as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+Mode & Specifies the permission bits of the directory.
+Every directory reports the Directory Mode for every value of this parameter.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Make Directory operation, the guest presents the status to the program.
+Upon success, the guest tree holds the directory, and the List Directory operation on the parent answers the name.
+Figure~\ref{fig:file-mkdir-status} defines the status values of the Make Directory operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Make Directory – Operation Specific Status Values}\label{fig:file-mkdir-status}
+
+2 & \textbf{Zero Matching Entries:} the parent of the store name stands outside the directories of the guest tree.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Name Exists:} the store name names a file or a directory of the guest tree.
+The root directory meets the same status.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Remove Directory operation}\label{sec:file-rmdir}
+
+The Remove Directory operation removes a directory with zero entries from the guest tree.
+The guest writes back every changed buffer of the guest first.
+The guest then reads the names beneath the directory from the guest tree.
+For a directory with zero entries, the guest removes the store name from the guest tree.
+The operation completes with zero store calls beyond the write-backs.
+Before the removal of a directory, the program removes each entry beneath it.
+Files take the Unlink operation, and directories take the Remove Directory operation.
+
+The Remove Directory operation uses the parameter of Figure~\ref{fig:file-rmdir-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Remove Directory – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:file-rmdir-par}
+
+Path & Specifies the Python path of the directory as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Remove Directory operation, the guest presents the status to the program.
+Upon success, the guest tree holds zero entries under the store name.
+Figure~\ref{fig:file-rmdir-status} defines the status values of the Remove Directory operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Remove Directory – Operation Specific Status Values}\label{fig:file-rmdir-status}
+
+2 & \textbf{Zero Matching Entries:} the guest tree holds zero entries for the path.
+\tabularnewline\cline{1-2}
+
+16 & \textbf{Resource Busy:} the path names the root directory.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Directory Required:} the path names a file.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Out-of-Range Parameter:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+39 & \textbf{Directory Holds Entries:} the directory holds 1 entry or more.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}

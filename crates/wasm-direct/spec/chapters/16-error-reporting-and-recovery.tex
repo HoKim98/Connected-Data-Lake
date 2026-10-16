@@ -209,7 +209,7 @@ The Encoding Error kind gives an example of such an error.
 The guest discards the buffer bytes of each request completing with such an error.
 
 If a write error occurs during the processing of a request, then the runtime stops the transfer.
-At the choice of the runtime, the runtime completes the transfer in place of that stop.
+At the choice of the runtime, the runtime carries the transfer through to the end.
 The Storage Full error kind gives an example of such an error.
 The Zero-Byte Write error kind gives a second example.
 The file region of such a request holds partial contents.

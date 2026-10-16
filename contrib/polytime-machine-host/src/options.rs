@@ -11,7 +11,7 @@ use ::clap::Parser;
 /// What the host machine is told about the geometry it runs under.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime host machine")]
-pub struct HostMachineOptions {
+pub(crate) struct HostMachineOptions {
     /// The number this machine answers when a guest asks which one it is.
     #[arg(
         long = "machine-host-identity",
@@ -51,7 +51,7 @@ impl Default for HostMachineOptions {
 /// build measures both of its answers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "Polytime native machine")]
-pub struct NativeMachineOptions {
+pub(crate) struct NativeMachineOptions {
     /// Which slot of the guest register file carries the indirect dispatcher.
     ///
     /// A call the guest computed names a program counter of the guest's own
@@ -68,22 +68,6 @@ pub struct NativeMachineOptions {
         default_value_t = crate::consts::options::INDIRECT_DISPATCH_SLOT,
     )]
     pub indirect_dispatch_slot: u32,
-
-    /// The status a body answers when it ran to its end.
-    #[arg(
-        long = "machine-native-status-returned",
-        env = "POLYTIME_MACHINE_NATIVE_STATUS_RETURNED",
-        default_value_t = crate::consts::options::STATUS_RETURNED
-    )]
-    pub status_returned: u32,
-
-    /// The status a body answers when it reached a trap.
-    #[arg(
-        long = "machine-native-status-trapped",
-        env = "POLYTIME_MACHINE_NATIVE_STATUS_TRAPPED",
-        default_value_t = crate::consts::options::STATUS_TRAPPED
-    )]
-    pub status_trapped: u32,
 
     /// Whether a held guest register survives the branch it is written back
     /// at.
@@ -393,8 +377,6 @@ impl Default for NativeMachineOptions {
         Self {
             indirect_dispatch_slot:
                 crate::consts::options::INDIRECT_DISPATCH_SLOT,
-            status_returned: crate::consts::options::STATUS_RETURNED,
-            status_trapped: crate::consts::options::STATUS_TRAPPED,
             hold_across_branch: crate::consts::options::HOLD_ACROSS_BRANCH,
             indexed_add: crate::consts::options::INDEXED_ADD,
             counted_extension: crate::consts::options::COUNTED_EXTENSION,

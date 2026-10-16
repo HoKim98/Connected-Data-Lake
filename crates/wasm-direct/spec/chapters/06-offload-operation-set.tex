@@ -21,25 +21,25 @@ Figure~\ref{fig:off-ops} defines all offload operations.
 
 \begin{spectable}{Offload Operations}{|L{78bp}|L{88bp}|L{132bp}|L{60bp}|C{56.08bp}|}{\spechd{Operation} & \spechd{Role} & \spechd{Arguments} & \spechd{Data Transfer} & \spechd{Reference}}\label{fig:off-ops}
 
-Role & Runtime of Polytime & Machine Index, Required Roles & Zero Bytes &\ref{sec:off-require}\tabularnewline\cline{1-5}
+Role & Runtime of Polytime & Machine Index, Required Roles. & Zero Bytes &\ref{sec:off-require}\tabularnewline\cline{1-5}
 
-Admit & Plugin & Record, Requested Properties, Requested Architecture & Zero Bytes &\ref{sec:off-admit}\tabularnewline\cline{1-5}
+Admit & Plugin & Record, Requested Properties, Requested Architecture. & Zero Bytes &\ref{sec:off-admit}\tabularnewline\cline{1-5}
 
-Place & Placement & Record, From Machine & Zero Bytes &\ref{sec:off-place}\tabularnewline\cline{1-5}
+Place & Placement & Record, From Machine. & Zero Bytes &\ref{sec:off-place}\tabularnewline\cline{1-5}
 
-Compile & Frontend and Backend & Entry Record, Compile Options & Runtime to Machine &\ref{sec:off-compile}\tabularnewline\cline{1-5}
+Compile & Frontend and Backend & Entry Record, Compile Options. & Runtime to Machine &\ref{sec:off-compile}\tabularnewline\cline{1-5}
 
-Bind & Machine & Caller Record and Call Step, Called Record, Resident Entry and Resident Context, Bind Options & Zero Bytes &\ref{sec:off-bind}\tabularnewline\cline{1-5}
+Bind & Machine & Caller Record and Call Step, Called Record, Resident Entry and Resident Context, Bind Options. & Zero Bytes &\ref{sec:off-bind}\tabularnewline\cline{1-5}
 
-Call & Machine & Record, Call Step & Both Directions &\ref{sec:off-call}\tabularnewline\cline{1-5}
+Call & Machine & Record, Call Step. & Both Directions &\ref{sec:off-call}\tabularnewline\cline{1-5}
 
-Write Back & Machine & Guest Address, Length & Machine to Runtime &\ref{sec:off-write-back}\tabularnewline\cline{1-5}
+Write Back & Machine & Guest Address, Length. & Machine to Runtime &\ref{sec:off-write-back}\tabularnewline\cline{1-5}
 
-Release & Machine & Capacity, Release Options & Machine to Runtime &\ref{sec:off-release}\tabularnewline\cline{1-5}
+Release & Machine & Capacity, Release Options. & Machine to Runtime &\ref{sec:off-release}\tabularnewline\cline{1-5}
 
-Warm & Machine & Record, Register Count, Guest Stack Pointer, Registers & Runtime to Machine &\ref{sec:off-warm-op}\tabularnewline\cline{1-5}
+Warm & Machine & Record, Register Count, Guest Stack Pointer, Registers. & Runtime to Machine &\ref{sec:off-warm-op}\tabularnewline\cline{1-5}
 
-Work Answered & Machine & Zero arguments & Zero Bytes &\ref{sec:off-answered}\tabularnewline\cline{1-5}
+Work Answered & Machine & Zero arguments. & Zero Bytes &\ref{sec:off-answered}\tabularnewline\cline{1-5}
 
 \end{spectable}
 
@@ -185,7 +185,7 @@ A record with zero hints carries a request of zero properties and zero targets.
 Such a request keeps the record local, or hands the choice to the Placement.
 
 The offload request carries zero trust.
-The producer of an image writes the request, and each holder of the image file rewrites the request freely.
+The producer of an image writes the request, and any holder of the image file rewrites the request.
 The Placement reads the request to order the Machines the Placement weighs.
 The established properties of the walk decide the Machine of the record.
 Where the requested properties and the established properties differ, the established properties decide.
@@ -371,7 +371,7 @@ At run time, the runtime compares the answers of the Machine with the answers of
 Each comparison runs on a separate copy of the guest memory.
 Each comparison keeps the guest memory as the guest writes it.
 
-For a record naming the central processor, the runtime runs sample calls on two sides.
+For a record naming the central processor, the runtime runs the same calls on two sides.
 The first side runs the stepping form, and the second side runs a native kernel of the runtime.
 The runtime admits the record for a kernel when the results of both sides match in every byte.
 Until the comparison ends, each bound call runs the record on the Machine of the caller.
@@ -387,7 +387,7 @@ A device error keeps the record on the Machine of the caller as well.
 
 \subsection{Place operation}\label{sec:off-place}
 The Place operation asks the Placement of Polytime for the Machine of a record.
-The Placement weighs the record against what each Machine says of the Machine itself.
+The Placement compares the record with what each Machine says of the Machine itself.
 The Placement also weighs the Machine where the caller of the record runs.
 A cost model reads the cost of the crossing to the Machine, with the cost of the body on that Machine.
 Polylogy reports the topology of the node, the links of each device, and the availability of each device.
@@ -747,7 +747,7 @@ Upon completion of the Warm operation, the runtime posts the completion into the
 The Warm operation returns zero bytes, and the return slot spans 2 bytes.
 
 \subsection{Work Answered operation}\label{sec:off-answered}
-The Work Answered operation tells each Machine of a module that the guest answered a single work.
+The Work Answered operation indicates to each Machine of a module that the guest answered a single work.
 The runtime submits the operation after each work of the guest the module answers.
 The Machine reads the operation to mark the end of the work.
 The Machine then reports the residency of the module.

@@ -294,14 +294,9 @@ impl VfioDevice {
 
         #[inline]
         fn default_iova() -> usize {
-            cfg_select! {
-                feature = "rand" => {
-                    use rand::rand_core::Rng;
-                    let mut rng = ::rand::rng();
-                    0x100000 + Rng::next_u64(&mut rng).to_usize()
-                }
-                _ => 0x1000,
-            }
+            // Every container owns its address space. Start on a page boundary
+            // within the device address width and advance by mapped pages.
+            0x100000
         }
 
         Ok(Self {

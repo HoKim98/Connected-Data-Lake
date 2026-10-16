@@ -1,0 +1,467 @@
+//! Selects inspection images from a CNV1 namespace and prepares model inputs
+//! through a WebAssembly image-processing guest.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use clap::Parser;
+use wasm_direct_core::{
+    RuntimeBuilder,
+    dylib::{
+        handle::{GuestWorkHandleExt, TypedGuestWork},
+        wasmtime::{WasmWorkTemplate, WasmtimeEngineBuilder},
+    },
+    primitive::U64Primitive,
+    runtime::LocalRuntime,
+};
+use wasm_direct_example_web::{
+    demo::NvmeDemo,
+    json::{self, Value, json},
+    workspace::Workspace,
+};
+use wasm_direct_example_web_converged_nvme_websocket::{
+    Namespace, protocol::*,
+};
+
+/// Selects a dataset and the image-processing module applied to it.
+#[derive(Parser)]
+struct Args {
+    /// Dataset category directory containing train, test, and ground_truth.
+    #[arg(long)]
+    dataset: PathBuf,
+    /// Fresh directory receiving tensors, masks, previews, and the manifest.
+    #[arg(long)]
+    output: PathBuf,
+    /// Dataset split to select.
+    #[arg(long, default_value = "all", value_parser = ["all", "train", "test"])]
+    split: String,
+    /// Select one category such as good, broken_large, or contamination.
+    #[arg(long)]
+    class: Option<String>,
+    /// Select at most this many images in each split and category.
+    #[arg(long)]
+    limit_per_class: Option<usize>,
+    /// Width of each model input.
+    #[arg(long, default_value_t = 224, value_parser = clap::value_parser!(u32).range(1..=2048))]
+    width: u32,
+    /// Height of each model input.
+    #[arg(long, default_value_t = 224, value_parser = clap::value_parser!(u32).range(1..=2048))]
+    height: u32,
+    /// CNV1 backend executable.
+    #[arg(long, env = "EXAMPLE_CNV1_RUNNER")]
+    runner: Option<PathBuf>,
+    /// WebAssembly module implementing CNV1.
+    #[arg(long, env = "EXAMPLE_CNV1_MODULE")]
+    module: Option<PathBuf>,
+    /// WebAssembly module implementing PNG image preparation.
+    #[arg(long, env = "EXAMPLE_IMAGE_MODULE")]
+    image_module: Option<PathBuf>,
+    /// Cargo executable used for required release builds.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: PathBuf,
+    /// Directory of shared Cargo output.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
+    target_dir: PathBuf,
+    /// Directory receiving temporary example inputs.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT")]
+    data_root: Option<PathBuf>,
+    /// Retain the populated storage namespace with the output.
+    #[arg(long)]
+    keep_namespace: bool,
+    /// Runtime driving guest socket access.
+    #[command(flatten)]
+    runtime: RuntimeBuilder,
+    /// Engine executing the image preparation module.
+    #[command(flatten)]
+    engine: WasmtimeEngineBuilder,
+}
+
+/// A selected product image and its annotation.
+struct Selected {
+    id: String,
+    path: PathBuf,
+    split: String,
+    class: String,
+    mask: Option<PathBuf>,
+}
+
+/// One PNG stored in aligned CNV1 blocks.
+struct Stored {
+    lba: u64,
+    blocks: u32,
+    bytes: usize,
+}
+
+/// Reads stable image ordering within the requested dataset selection.
+fn selected(args: &Args) -> io::Result<Vec<Selected>> {
+    let mut images = Vec::new();
+    for split in ["train", "test"] {
+        if args.split != "all" && args.split != split {
+            continue;
+        }
+        let mut classes = fs::read_dir(args.dataset.join(split))?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        classes.sort();
+        for directory in classes.into_iter().filter(|path| path.is_dir()) {
+            let class = directory
+                .file_name()
+                .ok_or_else(|| io::Error::other("category name"))?
+                .to_string_lossy()
+                .into_owned();
+            if args.class.as_ref().is_some_and(|value| value != &class) {
+                continue;
+            }
+            let mut paths = fs::read_dir(&directory)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            paths.retain(|path| {
+                path.extension().is_some_and(|value| value == "png")
+            });
+            paths.sort();
+            if let Some(limit) = args.limit_per_class {
+                paths.truncate(limit);
+            }
+            for path in paths {
+                let stem = path
+                    .file_stem()
+                    .ok_or_else(|| io::Error::other("image name"))?
+                    .to_string_lossy()
+                    .into_owned();
+                let mask = args
+                    .dataset
+                    .join("ground_truth")
+                    .join(&class)
+                    .join(format!("{stem}_mask.png"));
+                images.push(Selected {
+                    id: format!("{split}_{class}_{stem}"),
+                    path,
+                    split: split.into(),
+                    class: class.clone(),
+                    mask: mask.is_file().then_some(mask),
+                });
+            }
+        }
+    }
+    if images.is_empty() {
+        return Err(io::Error::other("selection contains zero PNG images"));
+    }
+    Ok(images)
+}
+
+/// Imports original PNG bytes into a fresh storage namespace.
+fn store(ns: &mut Namespace, path: &Path, lba: &mut u64) -> io::Result<Stored> {
+    let mut data = fs::read(path)?;
+    let bytes = data.len();
+    data.resize(bytes.div_ceil(4096) * 4096, 0);
+    let blocks = u32::try_from(data.len() / 4096).map_err(io::Error::other)?;
+    let start = *lba;
+    for chunk in data.chunks(MAX_DATA) {
+        let count =
+            u32::try_from(chunk.len() / 4096).map_err(io::Error::other)?;
+        ns.exchange(WRITE, *lba, count, chunk)?;
+        *lba += u64::from(count);
+    }
+    Ok(Stored {
+        lba: start,
+        blocks,
+        bytes,
+    })
+}
+
+/// Fetches original image bytes using CNV1 READ completions.
+fn read(ns: &mut Namespace, stored: &Stored) -> io::Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(stored.blocks as usize * 4096);
+    for offset in (0..stored.blocks).step_by(MAX_DATA / 4096) {
+        let blocks = (stored.blocks - offset).min((MAX_DATA / 4096) as u32);
+        let payload =
+            ns.exchange(READ, stored.lba + u64::from(offset), blocks, &[])?;
+        if payload.len() != blocks as usize * 4096 {
+            return Err(io::Error::other(
+                "CNV1 READ completion length differs from its request",
+            ));
+        }
+        output.extend(payload);
+    }
+    output.truncate(stored.bytes);
+    Ok(output)
+}
+
+/// Runs one image preparation call inside a fresh WebAssembly instance.
+fn preprocess(
+    template: &WasmWorkTemplate<u32>,
+    runtime: &LocalRuntime,
+    input: &[u8],
+    width: u32,
+    height: u32,
+    mode: u32,
+) -> io::Result<(Vec<u8>, Value)> {
+    let (guest_side, mut host_side) = UnixStream::pair()?;
+    let length = u32::try_from(input.len()).map_err(io::Error::other)?;
+    std::thread::scope(|scope| {
+        let transfer = scope.spawn(move || -> io::Result<Vec<u8>> {
+            host_side.write_all(input)?;
+            host_side.shutdown(Shutdown::Write)?;
+            let mut output = Vec::new();
+            host_side.read_to_end(&mut output)?;
+            Ok(output)
+        });
+        let outcome: wasm_direct_core::result::Result<(u32, u128, u128)> =
+            runtime.block_on(async {
+                let start = Instant::now();
+                let mut guest: TypedGuestWork<
+                    (i32, u32, u32, u32, u32),
+                    u32,
+                    _,
+                > = template.instantiate()?.typed()?;
+                let instance_ns = start.elapsed().as_nanos();
+                let start = Instant::now();
+                let bytes =
+                    guest(guest_side.as_raw_fd(), length, width, height, mode)
+                        .await?;
+                Ok((bytes, instance_ns, start.elapsed().as_nanos()))
+            });
+        let _ = guest_side.shutdown(Shutdown::Both);
+        let (bytes, instance_ns, guest_ns) =
+            outcome.map_err(io::Error::other)?;
+        let output = transfer
+            .join()
+            .map_err(|_| io::Error::other("image transfer thread ended"))??;
+        if output.len().to_u64() != u64::from(bytes)
+            || output.get(..4) != Some(b"CIMG")
+        {
+            return Err(io::Error::other(
+                "guest output header or completion length differs",
+            ));
+        }
+        Ok((
+            output,
+            json!({"guestInstantiationNs":instance_ns,"guestExecutionNs":guest_ns}),
+        ))
+    })
+}
+
+/// Writes a contiguous little-endian NumPy array with the guest's payload.
+fn numpy(
+    path: &Path,
+    shape: &str,
+    dtype: &str,
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut header = format!(
+        "{{'descr': '{dtype}', 'fortran_order': False, 'shape': {shape}, }}"
+    );
+    let padding = (64 - (10 + header.len() + 1) % 64) % 64;
+    header.extend(std::iter::repeat_n(' ', padding));
+    header.push('\n');
+    let length = u16::try_from(header.len()).map_err(io::Error::other)?;
+    let mut file = fs::File::create(path)?;
+    file.write_all(b"\x93NUMPY\x01\x00")?;
+    file.write_all(&length.to_le_bytes())?;
+    file.write_all(header.as_bytes())?;
+    file.write_all(payload)
+}
+
+/// Imports the selection, executes its guest, and exports model-ready arrays.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    #[cfg(feature = "tracing")]
+    wasm_direct_core::edma::EDMABuilder::observe(
+        args.runtime.edma.openark.clone(),
+    );
+    let images = selected(&args)?;
+    let workspace = Workspace::new(
+        args.cargo.clone(),
+        &args.target_dir,
+        args.data_root.clone(),
+    );
+    let image_module = match args.image_module.as_ref() {
+        Some(path) => path.clone(),
+        None => workspace.wasm(
+            "web/converged-image",
+            "wasm_direct_example_web_converged_image_guest",
+        )?,
+    };
+    let storage_module = match args.module.as_ref() {
+        Some(path) => path.clone(),
+        None => NvmeDemo::module(&workspace)?,
+    };
+    let runner = match args.runner.as_ref() {
+        Some(path) => path.clone(),
+        None => NvmeDemo::runner(&workspace)?,
+    };
+    println!(
+        "{}",
+        json!({
+            "event":"preparation-start","dataset":args.dataset,"output":args.output,
+            "processingRuntime":"Wasmtime","processingEdma":args.runtime.edma.edma_kind.to_string(),
+            "processingModule":image_module,"storageModule":storage_module,
+            "imageCount":images.len(),"width":args.width,"height":args.height,
+        })
+    );
+    fs::create_dir(&args.output)?;
+    for directory in ["tensors", "masks", "previews"] {
+        fs::create_dir(args.output.join(directory))?;
+    }
+    let capacity = images
+        .iter()
+        .flat_map(|image| std::iter::once(&image.path).chain(image.mask.iter()))
+        .try_fold(0u64, |sum, path| -> io::Result<u64> {
+            Ok(sum + fs::metadata(path)?.len().div_ceil(4096) * 4096)
+        })?
+        .max(16 * 1024 * 1024);
+    let namespace_path = args.output.join("namespace.bin");
+    let backend = NvmeDemo::spawn_sized(
+        &runner,
+        &storage_module,
+        &namespace_path,
+        1,
+        Some(capacity),
+    )?;
+    let storage_runtime: Value = json::from_slice(&fs::read(
+        namespace_path.with_extension("listening.json"),
+    )?)?;
+    println!(
+        "{}",
+        json!({"event":"storage-ready","runtime":storage_runtime})
+    );
+    let mut ns =
+        Namespace::connect(&backend.address, backend.nsid, backend.block_size)?;
+    let import_start = Instant::now();
+    let mut lba = 0;
+    let mut stored = Vec::new();
+    for image in &images {
+        let picture = store(&mut ns, &image.path, &mut lba)?;
+        let annotation = image
+            .mask
+            .as_ref()
+            .map(|path| store(&mut ns, path, &mut lba))
+            .transpose()?;
+        stored.push((picture, annotation));
+    }
+    ns.exchange(FLUSH, 0, 0, &[])?;
+    let import_ns = import_start.elapsed().as_nanos();
+    let preparation = Instant::now();
+    let engine = args.engine.build().map_err(io::Error::other)?;
+    let module = engine
+        .load_bytes::<u32>(&fs::read(&image_module)?)
+        .map_err(io::Error::other)?;
+    let template = module
+        .get("converged-image".into(), "preprocess".into())
+        .map_err(io::Error::other)?;
+    let preparation_ns = preparation.elapsed().as_nanos();
+    let runtime = args
+        .runtime
+        .clone()
+        .build_local()
+        .map_err(io::Error::other)?;
+    let mut records = Vec::new();
+    let pixels = args.width as usize * args.height as usize;
+    for (image, (picture, annotation)) in images.iter().zip(&stored) {
+        let start = Instant::now();
+        let input = read(&mut ns, picture)?;
+        let storage_read_ns = start.elapsed().as_nanos();
+        let (output, stages) = preprocess(
+            &template,
+            &runtime,
+            &input,
+            args.width,
+            args.height,
+            0,
+        )?;
+        if output.len() != 24 + pixels * 15 {
+            return Err("image tensor has an unexpected payload length".into());
+        }
+        let source_width = u32::from_le_bytes(output[4..8].try_into()?);
+        let source_height = u32::from_le_bytes(output[8..12].try_into()?);
+        let tensor_path = format!("tensors/{}.npy", image.id);
+        numpy(
+            &args.output.join(&tensor_path),
+            &format!("(3, {}, {})", args.height, args.width),
+            "<f4",
+            &output[24 + pixels * 3..],
+        )?;
+        let preview_path = format!("previews/{}.ppm", image.id);
+        let mut preview = fs::File::create(args.output.join(&preview_path))?;
+        write!(preview, "P6\n{} {}\n255\n", args.width, args.height)?;
+        preview.write_all(&output[24..24 + pixels * 3])?;
+        let mut mask_path = Value::Null;
+        let mut mask_stages = Value::Null;
+        if let Some(annotation) = annotation {
+            let start = Instant::now();
+            let input = read(&mut ns, annotation)?;
+            let read_ns = start.elapsed().as_nanos();
+            let (output, mut stages) = preprocess(
+                &template,
+                &runtime,
+                &input,
+                args.width,
+                args.height,
+                1,
+            )?;
+            if output.len() != 24 + pixels {
+                return Err(
+                    "annotation mask has an unexpected payload length".into()
+                );
+            }
+            let path = format!("masks/{}.npy", image.id);
+            numpy(
+                &args.output.join(&path),
+                &format!("({}, {})", args.height, args.width),
+                "|u1",
+                &output[24..],
+            )?;
+            stages["storageReadNs"] = json!(read_ns);
+            mask_stages = stages;
+            mask_path = json!(path);
+        }
+        let record = json!({
+            "id":image.id,"split":image.split,"class":image.class,
+            "anomalous":image.class != "good","source":image.path,
+            "sourceMask":image.mask,"sourceBytes":picture.bytes,
+            "sourceWidth":source_width,"sourceHeight":source_height,
+            "tensor":tensor_path,"preview":preview_path,"mask":mask_path,
+            "storageLba":picture.lba,"storageBlocks":picture.blocks,
+            "storageReadNs":storage_read_ns,"stages":stages,"maskStages":mask_stages,
+        });
+        println!(
+            "{}",
+            json!({"event":"image-ready","id":image.id,"tensor":tensor_path,"sourceBytes":picture.bytes})
+        );
+        records.push(record);
+    }
+    let manifest = json!({
+        "dataset":args.dataset,"selection":{"split":args.split,"class":args.class,"limitPerClass":args.limit_per_class},
+        "images":records,"imageCount":records.len(),
+        "shape":[3,args.height,args.width],"dtype":"float32","layout":"CHW",
+        "normalization":"bilinear RGB values divided by 255; range [0,1]",
+        "resize":"half-pixel centers, bilinear interpolation, clamped source coordinates",
+        "annotationResize":"nearest neighbor, binary uint8 values 0 and 1",
+        "processingRuntime":"Wasmtime","processingTarget":"wasm32-unknown-unknown",
+        "processingModule":image_module,"processingEdma":args.runtime.edma.edma_kind.to_string(),
+        "storageTransport":"CNV1 over WebSocket","storageBackend":"dedicated buffered file",
+        "storageAddress":backend.address,"storageCapacity":capacity,
+        "storageRuntime":storage_runtime,
+        "storageImportNs":import_ns,"modulePreparationNs":preparation_ns,
+    });
+    fs::write(
+        args.output.join("manifest.json"),
+        json::to_vec_pretty(&manifest)?,
+    )?;
+    drop(ns);
+    drop(backend);
+    if !args.keep_namespace {
+        fs::remove_file(&namespace_path)?;
+    }
+    println!(
+        "{}",
+        json!({"event":"dataset-ready","images":records.len(),"manifest":args.output.join("manifest.json")})
+    );
+    Ok(())
+}

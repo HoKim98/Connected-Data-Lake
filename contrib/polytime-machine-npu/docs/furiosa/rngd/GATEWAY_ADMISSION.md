@@ -44,6 +44,15 @@ compile 전에 `offload.rs`가 stage plan마다 `replay::schedulable`을 부른�
 
 official arm은 SDK 2026.3.0이 읽는 `Llama-3.1-8B-Instruct-v2026.3` artifact를 `--reference-model`로 받는다.
 
+| Qwen2.5-0.5B-Instruct, prompt 128, decode 16, 한 card(gateway npu:0:0-7 기본 배치, official npu:0:0-3) | 결과                                                                                                                   |
+| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 적재                                                                                              | 38 stage 모두 적재: Qwen2Model::forward 전체 stage가 decode 5.9 ms, 128-token prefill 14.8 ms, LM head 0.5 ms의 장치 호출 |
+| 서빙                                                                                              | 요청 하나에 장치 호출 32번(prefill 1, decode 15, LM head 16); token id official과 4/4 일치                             |
+| gateway / official(중앙값)                                                                        | e2e 143.5 / 132.5 ms(같음, 95% CI 0.99-1.12), ITL 7.40 / 7.59 ms(0.973배, 우위), TTFT 33.6 / 18.6 ms(1.55배)          |
+| 같은 stage를 한 cluster(npu:0:0-3)에 둔 배치                                                       | decode 10.2 ms, prefill 58.9 ms의 장치 호출; e2e 243.5 ms, TTFT 77.2 ms, ITL 10.96 ms                                   |
+
+`benchmarks/rngd-qwen-gateway-*`, `benchmarks/rngd-qwen-profile-*`.
+
 `benchmarks/rngd-schedule-gateway-*`, `benchmarks/rngd-integrate-gateway-*`.
 
 ## 상주와 FXB 캐시

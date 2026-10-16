@@ -1,2 +1,833 @@
-\chapter{Tokenizer Operation Set}
-\label{ch:tokenizer-operation-set}
+\chapter{Tokenizer Operation Set}\label{ch:tokenizer-operation-set}
+
+The Tokenizer Operation Set defines the operations the serving library issues to a tokenizer.
+Section~\ref{sec:tok-common} describes the tokenizer operations common to all request forms.
+The tokenizer operations specific to the generated tokens follow in Section~\ref{sec:tok-decoding}.
+
+Section~\ref{ch:data-structures} defines the request entry together with the token identifier list.
+The tokenizer file of the snapshot follows in Section~\ref{ch:checkpoint-operation-set}.
+This section defines the fields, the answer, and the status values of each tokenizer operation.
+
+Each tokenizer operation answers alike for every condition of the other requests.
+For example, a request encodes a prompt with zero waits on the tokens of another request.
+
+\newenvironment{tokletters}{\enumerate}{\endenumerate}%
+\newcommand{\toknote}[1]{\textsuperscript{#1}}%
+\newcommand{\tokreference}{\cellcolor{specshade}\textbf{Reference}\newline\toknote{4}}%
+Four parties issue the tokenizer operations:
+
+\begin{tokletters}
+\item The placement, at the placement of the snapshot.
+\item The handler, at each request reaching the placement.
+\item The chat template, at the placement and at each generated token of chat completion requests.
+\item The generation loop and the response writer, at each generated token of a request.
+\end{tokletters}
+
+The central processing unit of the node runs each tokenizer operation in both models.
+Figure~\ref{fig:tok-operations} defines all tokenizer operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Tokenizer Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\toknote{3} & \spechd{Inputs}\toknote{1} & \spechd{Answer}\toknote{2} & \spechd{Operation} & \tokreference}
+\multicolumn{6}{|c|}{\textbf{Common Tokenizer Operations}\label{fig:tok-operations}}\tabularnewline\cline{1-6}
+
+Placement & To the Tokenizer & 1 & Tables & Tokenizer Read: reads the tokenizer file of a snapshot. &\ref{sec:tok-read}\tabularnewline\cline{1-6}
+
+Handler & Both Directions & 1 & Token Identifiers & Encode: encodes text into tokens. &\ref{sec:tok-encode}\tabularnewline\cline{1-6}
+
+Chat template & Both Directions & 1 & Token Identifier & Added Token Lookup: answers the token of an added spelling. &\ref{sec:tok-lookup}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Decoding Tokenizer Operations}}\tabularnewline\cline{1-6}
+
+Generation loop & Both Directions & 3 & Text & Token Decode: answers the text a token completes. &\ref{sec:tok-push}\tabularnewline\cline{1-6}
+
+Response writer & Both Directions & 1 & Byte Sequence and Class & Token Entry: answers the bytes and the class of a token. &\ref{sec:tok-entry}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Tokenizer: the party moves data to the tokenizer.
+Both Directions: the party moves data to the tokenizer, and the answer moves back.
+\item Section~\ref{sec:tok-common} holds the operations common to all request forms.
+Section~\ref{sec:tok-decoding} holds the operations specific to the generated tokens.}
+\end{spectable}}
+
+\section{Common Tokenizer Operations}\label{sec:tok-common}
+
+This section describes the tokenizer operations common to all request forms.
+
+A tokenizer holds the vocabulary, the merges, and the split expression of a snapshot.
+The serving library defines the tokenizer once for every model service.
+Each tokenizer holds the following properties:
+
+\begin{tokletters}
+\item The tokenizer encodes text through the byte-pair encoding of the reference tokenizer.
+\item Each ordinary token stands for a sequence of bytes, spelled in the byte-level alphabet.
+\item Each added token stands for the bytes of the spelling of that token.
+\item The tokenizer matches the spelling of each added token whole, ahead of the merges.
+\item The merges rank each pair of tokens by the place of the merge in the tokenizer file.
+\item The tokenizer names zero devices, zero placements, and zero device commands.
+\end{tokletters}
+
+The placement issues the Tokenizer Read operation once for each placement.
+The handler issues the Encode operation for the prompt of each request.
+The generation loop issues a Token Decode operation for each generated token.
+The response writer issues a Token Entry operation for each token of a log probability report.
+Figure~\ref{fig:tok-flow} shows the tokenizer operations of a request, from the serving library to the tokenizer.
+
+\def\tokdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PROMPT ENCODED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Tokenizer Read};
+    \node at (222.47,35.85) {Tokenizer Tables};
+    \node at (222.47,64.72) {Encode};
+    \node at (222.47,85.10) {Token Identifiers};
+    \node at (222.47,145.86) {Token Decode};
+    \node at (222.47,165.44) {Text};
+    \node at (222.47,213.66) {Token Decode};
+    \node at (222.47,233.96) {Text};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Model runs the};
+    \node at (45.89,102.97) {prompt step};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (34.00,270.61) {SERVING LIBRARY};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {TOKENIZER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each generated token};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Tokenizer Operations of a Request\label{fig:tok-flow}}
+\tokdrawflow%
+\end{specdrawing}
+
+The Encode operation runs ahead of the prompt step of the model.
+Each Token Decode operation runs upon the decode step selecting the token.
+The tokenizer of a placement serves every request of the placement.
+Each request holds separate held bytes, as Section~\ref{sec:tok-push} describes.
+
+In both models, the central processing unit of the node runs the tokenizer.
+The official program runs the reference tokenizer on the central processing unit as well.
+The tokenizer operations thus carry zero device commands in both programs.
+The device commands of each model call follow Section~\ref{sec:model-calls}.
+For the same text, the Encode operation yields the tokens of the reference tokenizer.
+That match keeps the input tokens of each model call equal to those of the official program.
+
+\subsection{Tokenizer Read operation}\label{sec:tok-read}
+
+The Tokenizer Read operation returns the tables of the tokenizer from the tokenizer file.
+The Snapshot Placement operation issues this operation upon the last Header Read operation.
+Each placement takes a single Tokenizer Read operation.
+The Tokenizer Read operation uses the Snapshot Directory field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tok-read-fields} defines that field.
+
+\begin{spectable}{Tokenizer Read \textendash{} Snapshot Directory}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tok-read-fields}
+
+1 & \textbf{Snapshot Directory:} this field specifies the directory holding the tokenizer file.
+The registration of the model service supplies the value.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The tokenizer file names the ordinary tokens, the merges, and the added tokens of the vocabulary.
+The same file also names the split stage of the reference tokenizer.
+The operation builds the tables of the tokenizer from those fields.
+Each model service reads the tokenizer file a single time for each placement.
+Every request of the placement then reads the tokenizer in resident memory.
+
+\subsubsection{Tokenizer File requirements}\label{sec:tok-read-file}
+
+This section describes the reading of the tokenizer file.
+The operation reads the tokenizer file in these steps:
+
+\begin{steps}
+\item The operation opens the tokenizer file of the snapshot directory for reads alone.
+\item The operation compares the file size with the read bound of 33,554,432 bytes.
+\item The operation reads the whole tokenizer file through a positioned read from the first byte.
+\item The operation closes the tokenizer file.
+\item The operation decodes the text as JavaScript Object Notation.
+\item The operation reads each field of Figure~\ref{fig:tok-read-file} from the decoded text.
+\item The operation builds each table of Figure~\ref{fig:tok-read-tables} from those fields.
+\end{steps}
+
+A status at step 2 or at step 3 also closes the tokenizer file.
+A file with zero copies of the Vocabulary First field holds false in that field.
+
+\begin{spectable}{Tokenizer Read \textendash{} Tokenizer File Fields}{|L{100bp}|C{60bp}|D{275.68bp}|}{\spechd{Field} & \spechd{Form} & \spechd{Description}}\label{fig:tok-read-file}
+
+Model & Text & The name of the tokenizer model.
+The operation reads the byte-pair encoding model alone.
+\tabularnewline\cline{1-3}
+
+Vocabulary & Object & The spelling of each ordinary token, with the token identifier of the token.
+\tabularnewline\cline{1-3}
+
+Merges & Array & The merges of the vocabulary, by rank.
+Each merge names a pair of spellings in an array of two entries.
+A text holding both spellings, joined by a single space, also names a merge.
+\tabularnewline\cline{1-3}
+
+Vocabulary First & Truth value & With true, a piece the vocabulary spells whole takes that token ahead of the merges.
+\tabularnewline\cline{1-3}
+
+Added Tokens & Array & The spelling of each added token, with the token identifier of the token.
+\tabularnewline\cline{1-3}
+
+Split Stage & Object & The split stage of the reference tokenizer.
+The field holds a single stage, or a sequence of stages.
+Section~\ref{sec:tok-read-split} defines the reading of this field.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:tok-read-tables} defines the tables the operation builds from those fields.
+
+\begin{spectable}{Tokenizer Read \textendash{} Tokenizer Tables}{|L{110bp}|D{336.48bp}|}{\spechd{Table} & \spechd{Description}}\label{fig:tok-read-tables}
+
+Byte Table & The byte sequence of each token, ordinary and added, in token identifier order.
+\tabularnewline\cline{1-2}
+
+Spelling Map & The token identifier of the byte sequence of each ordinary token.
+\tabularnewline\cline{1-2}
+
+Single Byte Table & The token identifier of each byte value the vocabulary spells as a single byte.
+\tabularnewline\cline{1-2}
+
+Merge Table & The rank and the merged token of each pair of tokens.
+\tabularnewline\cline{1-2}
+
+Added Token List & The spelling of each added token, with the token identifier of the token.
+The list keeps the token identifier order.
+\tabularnewline\cline{1-2}
+
+Split Expression & The expression splitting plain text into pieces.
+The entry also holds the digit bound together with the space rule.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For each merge, the operation reads the token of the spelling of each half of the pair.
+The operation then reads the token of both halves joined, as the merged token.
+The rank of a merge equals the place of the merge in the Merges array, counting from zero.
+The merge table keeps the lowest rank of each pair, together with the merged token of that rank.
+
+\subsubsection{Byte-Level Alphabet requirements}\label{sec:tok-read-alphabet}
+
+This section describes the byte-level alphabet of the ordinary tokens.
+The vocabulary spells each ordinary token in the byte-level alphabet of the reference tokenizer.
+That alphabet maps each byte value to a single printable code point.
+Figure~\ref{fig:tok-alphabet} defines the map.
+The operation maps each code point of the spelling of a token back to a byte value.
+The byte sequence of the ordinary token holds those byte values in spelling order.
+
+\begin{specvalues}{Tokenizer Read \textendash{} Byte-Level Alphabet}[Code Point][120bp]\label{fig:tok-alphabet}
+33 to 126 & The code point equal to the byte value.\tabularnewline\cline{1-2}
+
+161 to 172 & The code point equal to the byte value.\tabularnewline\cline{1-2}
+
+174 to 255 & The code point equal to the byte value.\tabularnewline\cline{1-2}
+
+0 to 32, 127 to 160, and 173 & The code points from 256 upward, in byte value order.
+The first byte of the run takes the code point 256, at the start of the run.
+Byte 173 takes the code point 323, at the end of the run.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The space of byte 32 takes the code point 288, the spelling of a leading space in the vocabulary.
+The map covers all 256 byte values, and every byte sequence reads back with every byte intact.
+The single byte table takes the token of each byte value from the spelling map.
+With a token for each byte value, the vocabulary thus encodes every piece of plain text.
+Added tokens stay outside the byte-level alphabet.
+The byte sequence of an added token holds the bytes of the spelling of that token.
+Those bytes follow the 8-bit Unicode Transformation Format.
+
+\subsubsection{Split Expression requirements}\label{sec:tok-read-split}
+
+This section describes the reading of the split expression.
+The Split Stage field names the split expression in a form of Figure~\ref{fig:tok-split-forms}.
+For a sequence, the operation reads the first stage holding a split expression.
+
+\begin{specvalues}{Tokenizer Read \textendash{} Split Stage Forms}[Definition][120bp]\label{fig:tok-split-forms}
+Split & The pattern field of the stage names the split expression.\tabularnewline\cline{1-2}
+
+Byte level & A byte-level stage with a set expression switch names the byte-level expression.
+Figure~\ref{fig:tok-byte-level} defines the branches of that expression.\tabularnewline\cline{1-2}
+
+Sequence & The stage holds a list of stages.
+The first stage of the list with a split expression names the split expression.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\begin{spectable}{Tokenizer Read \textendash{} Byte-Level Expression Branches}{|C{50bp}|D{396.48bp}|}{\spechd{Branch} & \spechd{Match}}\label{fig:tok-byte-level}
+
+1 & An apostrophe followed by a contraction ending of English.
+The branch holds seven endings, as the byte-level expression of the reference tokenizer names them.
+\tabularnewline\cline{1-2}
+
+2 & An optional space followed by a run of letters.
+\tabularnewline\cline{1-2}
+
+3 & An optional space followed by a run of numbers.
+\tabularnewline\cline{1-2}
+
+4 & An optional space followed by a run of code points of the other classes.
+Those classes cover every code point outside the letters and the numbers.
+The run holds zero space code points.
+\tabularnewline\cline{1-2}
+
+5 & A run of space code points ahead of other text, minus the last code point of the run.
+\tabularnewline\cline{1-2}
+
+6 & A run of space code points.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The engine of the split expression reads the text up to the end of each match alone.
+The operation takes the branch of space code points ahead of other text out of each expression.
+The space rule of Section~\ref{sec:tok-encode-split} then gives the pieces of that branch.
+A bounded digit branch of the expression matches a run of numbers up to a limit.
+That limit sets the digit bound of the tokenizer.
+A digit branch of a single number sets a digit bound of 1 for each piece.
+For an expression with zero digit branches, the digit bound equals zero.
+The Encode operation splits each run of the digits from 0 to 9 through the digit bound.
+The split expression splits each other number.
+The scan of the digits keeps the digit pieces equal to the pieces of the reference tokenizer.
+
+\subsubsection{Vocabulary Size requirements}\label{sec:tok-read-size}
+
+This section describes the vocabulary size of the tokenizer.
+The vocabulary size equals 1 plus the largest token identifier of the ordinary and added tokens.
+The byte table holds an entry for each token identifier below the vocabulary size.
+An identifier below the vocabulary size outside both token lists holds a byte sequence of zero bytes.
+The handler reads the vocabulary size from the tables of the tokenizer for each request.
+The vocabulary size sets three bounds of a request:
+
+\begin{tokletters}
+\item The width of the selection of the generation loop over the scores.
+\item The bound of each entry of a Token Identifier List in text completion requests.
+\item The bound of each token identifier the decoding operations read.
+\end{tokletters}
+
+The output head of a model holds the vocabulary size of the configuration in rows.
+That count equals the vocabulary size of the tokenizer or exceeds it.
+The generation loop reads the scores below the lower of both sizes alone.
+The reference program cuts the scores to the same width.
+An entry of a Token Identifier List at or over the vocabulary size ends the request.
+That request completes with the status Token Identifier Beyond the Vocabulary.
+The model service answers with the status code 400 in an error response.
+Section~\ref{sec:arch-token-identifiers} describes the token identifier kinds of the vocabulary.
+
+\subsubsection{Operation Completion}\label{sec:tok-read-completion}
+
+Upon completion of the Tokenizer Read operation, the placement holds the tokenizer of the snapshot.
+The tokenizer stays in the placement for the life of the guest.
+Every request of the placement reads the same tokenizer.
+The operation reads the tokenizer file and writes zero bytes to the snapshot.
+A second placement of the same snapshot directory thus reads the same tokenizer.
+The Memory Budget operation follows, as Section~\ref{sec:ckpt-budget} describes.
+Figure~\ref{fig:tok-read-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Tokenizer Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tok-read-status}
+
+Tokenizer File Read Error & The open, a read, or the close of the tokenizer file completes with an error.
+A snapshot directory with zero tokenizer files takes this status as well.
+\tabularnewline\cline{1-2}
+
+Tokenizer File Beyond the Bound & The tokenizer file holds over 33,554,432 bytes.
+\tabularnewline\cline{1-2}
+
+Tokenizer File Outside the Form & The tokenizer file holds text outside JavaScript Object Notation.
+A tokenizer model of another name takes this status as well.
+A split stage with zero split expressions takes the same status.
+An expression outside the syntax of the expressions takes this status too.
+A digit bound outside the integers also takes this status.
+An ordinary token spelled with a code point outside the byte-level alphabet takes the same status.
+A merge naming text outside the vocabulary takes this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Snapshot Placement operation ends with the status Snapshot Placement Error.
+The Placement Status of the model service then moves to Error, as Section~\ref{sec:arch-status} describes.
+Each request reaching the snapshot then receives the status code 503 in an error response.
+The error response carries the status Snapshot Shape Difference of Figure~\ref{fig:ds-specific}.
+A Model Service Level Reset returns the Placement Status to Idle.
+
+\subsection{Encode operation}\label{sec:tok-encode}
+
+The Encode operation returns the token identifiers of a text.
+The handler issues the Encode operation for each request with a prompt of text.
+For chat completion requests, the text holds the prompt the chat template renders.
+For text completion requests, the text holds the Prompt Text of Figure~\ref{fig:ds-prompt}.
+Text completion requests with a Token Identifier List take zero Encode operations.
+At the placement, the chat template also issues this operation for each word of the grammar.
+The Encode operation uses the Text field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tok-encode-fields} defines that field.
+
+\begin{spectable}{Encode \textendash{} Text}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tok-encode-fields}
+
+1 & \textbf{Text:} this field specifies the text to encode.
+The text follows the 8-bit Unicode Transformation Format.
+The handler supplies the prompt of the request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The operation reads the text as a sequence of spans.
+Each span holds an added spelling, or the plain text up to the next added spelling.
+The added spellings carry the control tokens of the chat templates.
+The plain text carries the messages of the conversation.
+The tokenizer splits each span of plain text into pieces and merges each piece into tokens.
+Figure~\ref{fig:tok-text} shows the format of a text with an added spelling at byte 0.
+
+\def\tokdrawtext{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Added Spelling};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Plain Text up to the Next Added Spelling};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (131.20, 13.89) {(\textit{A}-1)};
+    \node at (166.48, 13.89) {\textit{A}};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Text of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Encode Text Format\label{fig:tok-text}}
+\tokdrawtext%
+\end{specdrawing}
+
+\subsubsection{Added Token Match requirements}\label{sec:tok-encode-added}
+
+This section describes the match of the added tokens within a text.
+The operation reads the text from byte 0 in these steps:
+
+\begin{steps}
+\item At the offset of the read, the operation compares each added spelling with the text.
+\item For added spellings starting at the offset, the operation takes the longest such spelling.
+\begin{steps}
+\item The operation appends the token of that spelling to the answer.
+\item The offset moves beyond the spelling.
+\end{steps}
+\item For zero added spellings at the offset, the operation finds the nearest added spelling ahead.
+\begin{steps}
+\item The plain text from the offset up to that added spelling forms a span.
+For zero added spellings ahead, the span runs to the end of the text.
+\item The operation splits the span into pieces, as Section~\ref{sec:tok-encode-split} describes.
+\item The offset moves to the end of the span.
+\end{steps}
+\item The operation repeats from step 1 up to the end of the text.
+\end{steps}
+
+At the end of these steps, the answer holds the tokens of each span, in text order.
+An added spelling thus takes the token of that spelling whole, ahead of the merges.
+For two added spellings at a single offset, the answer takes the token of the longer spelling.
+The match compares bytes, and a match covers every byte of the added spelling.
+The plain text of a span thus holds zero added spellings.
+The reference tokenizer matches the added tokens through a prefix tree, with the longest spelling first.
+
+\subsubsection{Piece Split requirements}\label{sec:tok-encode-split}
+
+This section describes the split of a span of plain text into pieces.
+The operation takes each piece from the start of the span in these steps:
+
+\begin{steps}
+\item For a digit bound over zero, a digit at the offset opens a run of digits.
+That run forms the piece, up to the digit bound.
+\item For every other byte at the offset, the operation runs the split expression from the offset.
+\begin{steps}
+\item A match starting at the offset, with a length over 0, forms the piece.
+\item A match beyond the offset ends the operation with the status Piece Outside the Vocabulary.
+A match of zero length takes the same status, as does a span with zero matches from the offset.
+\end{steps}
+\item The operation applies the space rule to the piece.
+\item The operation merges the piece into tokens, as Section~\ref{sec:tok-encode-merge} describes.
+\item The offset moves to the end of the piece.
+\end{steps}
+
+The space rule covers a piece holding a run of 2 or more space code points.
+For such a run with zero line breaks, the rule moves the last code point to the next piece.
+That move applies to a run with other text after the run.
+The rule thus yields the pieces of the space branch of the reference expression.
+A run of space code points at the end of the span keeps every code point.
+Carriage returns and line feeds form the line breaks.
+Figure~\ref{fig:tok-split-example} shows the pieces of the words get up, with two spaces ahead of up.
+
+\begin{spectable}{Encode \textendash{} Piece Split Example}{|C{50bp}|D{396.48bp}|}{\spechd{Piece} & \spechd{Text of the Piece}}\label{fig:tok-split-example}
+
+1 & The word get, through the branch of letters.
+\tabularnewline\cline{1-2}
+
+2 & A single space, through the space rule.
+The second space opens the next piece.
+\tabularnewline\cline{1-2}
+
+3 & A space followed by the word up, through the branch of letters with an optional space.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With a digit bound of 3, the digits 12345 form the pieces 123 and 45.
+
+\subsubsection{Merge requirements}\label{sec:tok-encode-merge}
+
+This section describes the merge of a piece into tokens.
+The operation merges each piece in these steps:
+
+\begin{steps}
+\item With true in the Vocabulary First field, the operation looks up the piece in the spelling map.
+A piece the spelling map holds takes that token, and the merge of the piece ends.
+\item The operation maps each byte of the piece to a token through the single byte table.
+The sequence of those tokens forms the symbols of the piece.
+\item With two or more symbols, the operation finds the adjacent pair with the lowest rank.
+\begin{steps}
+\item The operation replaces that pair with the merged token of the pair.
+\item The operation repeats this step up to a single symbol, or up to zero pairs of the merge table.
+\end{steps}
+\item The operation appends the symbols to the answer, in piece order.
+\end{steps}
+
+For adjacent pairs of equal rank, the leftmost pair merges first.
+A byte with zero entries in the single byte table ends the operation.
+That operation then completes with the status Piece Outside the Vocabulary.
+Figure~\ref{fig:tok-merge-example} shows the merge of the piece hen, for a merge table with three ranks.
+The figure lists each symbol by the byte values of the symbol.
+The pair of bytes 104 and 101 holds the lowest rank of the merge table.
+The pair of that merged token with byte 110 holds the next rank.
+The pair of bytes 101 and 110 holds the highest rank of the three.
+
+\begin{spectable}{Encode \textendash{} Merge Example}{|C{50bp}|L{180bp}|D{205.68bp}|}{\spechd{Step} & \spechd{Symbols} & \spechd{Merged Pair}}\label{fig:tok-merge-example}
+
+0 & Byte 104, byte 101, and byte 110 & The token of each byte, through the single byte table.
+\tabularnewline\cline{1-3}
+
+1 & Bytes 104 and 101 merged, then byte 110 & The pair of the first two symbols, with the lowest rank.
+The pair of the last two symbols holds a higher rank and waits.
+\tabularnewline\cline{1-3}
+
+2 & Bytes 104, 101, and 110 merged & The pair of both symbols, with the next rank.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+At step 2, the piece holds a single symbol, and the piece takes a single token.
+
+\subsubsection{Operation Completion}\label{sec:tok-encode-completion}
+
+Upon completion of the Encode operation, the handler holds the token identifiers of the text.
+Each token identifier names a defined token identifier of the vocabulary.
+The same text yields the same token identifiers for every request of the placement.
+The handler then compares the count of prompt tokens with zero.
+For chat completion requests, zero prompt tokens give the status Conversation With Zero Tokens.
+For text completion requests, zero prompt tokens give the status Prompt With Zero Tokens.
+The handler also compares the prompt tokens plus the token limit with the served context.
+Section~\ref{sec:arch-capacity-reporting} describes that comparison.
+The Cache Creation operation follows, as Section~\ref{sec:model-cache} describes.
+Figure~\ref{fig:tok-encode-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Encode \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tok-encode-status}
+
+Piece Outside the Vocabulary & A piece holds a byte with zero entries in the single byte table.
+A span with text outside the matches of the split expression takes this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the request completes with the status Prompt Outside the Vocabulary.
+Figure~\ref{fig:ds-specific} defines that status, together with the status code of the status.
+For chat completion requests, the error message names the byte offset of the piece in the prompt.
+The same message quotes the text of that piece.
+For a span outside the matches, the quote holds up to 32 code points from that offset.
+Text completion requests receive the message of the status itself.
+The placement and the other requests stay intact.
+
+\subsection{Added Token Lookup operation}\label{sec:tok-lookup}
+
+The Added Token Lookup operation returns the token identifier of an added spelling.
+The chat template issues this operation for each control token of the template.
+At the placement, the chat template issues the operation for the grammar start.
+At each request, the chat template issues the operation for the reply reader.
+Section~\ref{ch:template-operation-set} defines those control tokens.
+The Added Token Lookup operation uses the Spelling field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tok-lookup-fields} defines that field.
+
+\begin{spectable}{Added Token Lookup \textendash{} Spelling}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tok-lookup-fields}
+
+1 & \textbf{Spelling:} this field specifies the spelling of the added token.
+The field holds text in the 8-bit Unicode Transformation Format.
+The chat template supplies the spelling of each control token.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A control token marks a turn, a channel, or a message of the conversation.
+The chat template names each control token by the spelling of the token.
+The tokenizer file names the token identifier of that spelling.
+The token identifiers of the control tokens thus follow the snapshot of each model.
+Each model service reads the token identifiers of the control tokens through this operation alone.
+
+\subsubsection{Spelling Match requirements}\label{sec:tok-lookup-match}
+
+This section describes the match of the Spelling field in the added token list.
+The operation compares the Spelling field with the spelling of each entry of the added token list.
+The comparison covers every byte of both spellings.
+The answer holds the token identifier of the first entry with an equal spelling.
+The added token list holds the entries in token identifier order.
+An equal spelling at two entries thus yields the lower token identifier.
+The match reads the added token list alone.
+The ordinary tokens of the vocabulary stay outside the match.
+An ordinary token with the same bytes thus yields zero matches.
+For example, a template with a reasoning channel reads the start token of each message.
+That template also reads the end token, the channel token, and the message token.
+Each of those control tokens takes a separate Added Token Lookup operation.
+
+\subsubsection{Operation Completion}\label{sec:tok-lookup-completion}
+
+Upon completion of the Added Token Lookup operation, the chat template holds the token identifier.
+The grammar start holds the token identifiers of the control tokens for every request.
+The reply reader of each request reads each control token of the reply by that token identifier.
+The operation reads the tables of the tokenizer and writes zero bytes to those tables.
+Figure~\ref{fig:tok-lookup-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Added Token Lookup \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tok-lookup-status}
+
+Spelling Outside the Added Tokens & The added token list holds zero entries equal to the Spelling field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+This status marks a registration whose chat template differs from the tokenizer file of the snapshot.
+With this status at the placement, the read of the grammar start completes with an error.
+The Snapshot Placement operation then completes with the status Snapshot Placement Error.
+With this status at a request, the request completes with the status Snapshot Shape Difference.
+The model service answers the client with the status code 503 in an error response.
+
+\section{Decoding Tokenizer Operations}\label{sec:tok-decoding}
+
+This section describes the tokenizer operations specific to the decoding of the generated tokens.
+
+A generated token stands for a sequence of bytes.
+A code point of the 8-bit Unicode Transformation Format holds 1 to 4 bytes.
+The bytes of a single code point reach two or more tokens for a code point the merges split.
+The decoding operations hold the bytes of such a code point up to the arrival of the last byte.
+Each generated token thus answers the code points that token completes.
+For each request, the decoding operations run in this order:
+
+\begin{tokletters}
+\item A Token Decode operation for each generated token, in generation order.
+\item A Token Decode operation with the End of Text field set, upon the last generated token.
+\end{tokletters}
+
+The response writer issues a Token Entry operation for each token of a log probability report.
+The reply reader of a chat template issues a Token Entry operation for each generated token.
+Section~\ref{sec:ds-strings} describes the bytes of the generated text.
+The decoding operations run on the central processing unit of the node in both models.
+Each decode step of the model thus hands a single token identifier to the decoding operations.
+The decoding operations read the byte table and write zero bytes to that table.
+Two requests of a placement thus decode tokens with zero waits on each other.
+
+\subsection{Token Decode operation}\label{sec:tok-push}
+
+The Token Decode operation returns the text a generated token completes.
+The generation loop issues this operation for each generated token, in generation order.
+The reply reader of a chat template issues it for each token of a channel of the reply.
+The Token Decode operation uses the Held Bytes field, the Token field, and the End of Text field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tok-push-fields} defines each field.
+
+\begin{spectable}{Token Decode \textendash{} Decode Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tok-push-fields}
+
+1 & \textbf{Held Bytes:} this field specifies the bytes of the open code point of the text.
+Each text of a request starts with zero held bytes.
+Each Token Decode operation hands the held bytes to the next operation on that text.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Token:} this field specifies the token identifier of the generated token.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{End of Text:} this field selects the end of the text.
+A set value decodes the held bytes and clears those bytes.
+The generation loop sets this field upon the last generated token.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The generation loop keeps a separate set of held bytes for each text of each request.
+A reply with two channels thus holds two sets of held bytes.
+
+\subsubsection{Code Point Reassembly requirements}\label{sec:tok-push-reassembly}
+
+This section describes the reassembly of the code points of each token.
+The operation reassembles the code points in these steps:
+
+\begin{steps}
+\item The operation reads the byte sequence of the token from the byte table.
+\item The operation appends those bytes to the held bytes.
+\item The operation finds the longest prefix of the held bytes holding whole code points.
+\item The answer takes the text of that prefix.
+\item The bytes beyond the prefix stay in the held bytes for the next token.
+\end{steps}
+
+At the end of these steps, the answer holds each code point the token completes, in byte order.
+A token completing zero code points answers text of zero bytes.
+The bytes of that token stay in the held bytes up to the token completing the code point.
+At step 1, the Drop Control Tokens field of the request selects the bytes of each added token.
+With true, an added token supplies zero bytes.
+With false, an added token supplies the bytes of the spelling of that token.
+Figure~\ref{fig:tok-push-example} shows the decoding of three tokens ending in the euro sign.
+The euro sign holds the code point 8,364 and the bytes 226, 130, and 172.
+
+\begin{spectable}{Token Decode \textendash{} Code Point Reassembly Example}{|C{50bp}|C{80bp}|C{80bp}|D{205.68bp}|}{\spechd{Token} & \spechd{Token Bytes} & \spechd{Held Bytes} & \spechd{Answer}}\label{fig:tok-push-example}
+
+First & 72, 105 & Zero bytes & The text Hi, with the two code points of the token.
+\tabularnewline\cline{1-4}
+
+Second & 226, 130 & The bytes 226 and 130 & Text of zero bytes.
+The two bytes open the euro sign.
+\tabularnewline\cline{1-4}
+
+Third & 172 & Zero bytes & The euro sign, with the third byte of the code point.
+\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsubsection{End of Text requirements}\label{sec:tok-push-end}
+
+This section describes the end of the text of a request.
+With a set End of Text field, the operation decodes the held bytes of the text.
+The operation decodes those bytes with the replacement code point of the Unicode Standard.
+That code point, 65,533, stands for each byte sequence outside the format.
+The operation appends that text to the text of the last generated token.
+The operation then clears the held bytes.
+A request whose tokens close every code point holds zero held bytes at the end of the text.
+For such a request, the end of the text adds zero bytes.
+The text of the choice thus holds every byte of the generated tokens.
+For text completion requests, the text offsets keep the offset of each generated token.
+In an event stream, the text of the held bytes enters the closing event of the stream.
+That closing event also carries the finish reason of the choice.
+The end of the text runs once for each text of each request.
+
+\subsubsection{Operation Completion}\label{sec:tok-push-completion}
+
+Upon completion of the Token Decode operation, the generation loop holds the text of the token.
+In the response of a single body, the generation loop appends that text to the text of the choice.
+The text offset of each token counts the bytes of the choice text ahead of that token.
+In an event stream, the text enters the event of the token, as Section~\ref{sec:arch-stream-model} describes.
+The held bytes of each request belong to that request alone.
+The other requests of the placement keep decoding with the same tokenizer.
+Figure~\ref{fig:tok-push-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Token Decode \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tok-push-status}
+
+Token Beyond the Vocabulary & The Token field names a token identifier at or over the vocabulary size.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the generation of the request ends.
+The request then completes with the status Decode Step Error.
+A whole response then carries the status code 500 in an error response.
+An event stream then ends ahead of the done marker.
+That event stream carries zero error entries.
+
+\subsection{Token Entry operation}\label{sec:tok-entry}
+
+The Token Entry operation returns the byte sequence and the class of a single token.
+The class holds true for an added token and false for an ordinary token.
+The response writer issues this operation for each token entry of a log probability report.
+That issue covers each candidate token of the entry as well.
+The reply reader of a chat template issues this operation for each generated token.
+The Token Entry operation uses the Token field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tok-entry-fields} defines that field.
+
+\begin{spectable}{Token Entry \textendash{} Token}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tok-entry-fields}
+
+1 & \textbf{Token:} this field specifies the token identifier of the token.
+The response writer supplies the token of each report entry.
+The reply reader supplies each generated token.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The operation reads the byte table and the added token list of the tokenizer.
+The operation keeps the held bytes of the request intact.
+A Token Entry operation thus leaves the text of the request intact.
+Each answer covers the bytes of that token alone.
+
+\subsubsection{Report Text requirements}\label{sec:tok-entry-report}
+
+This section describes the text of each token of a log probability report.
+The Token field of a report entry holds the bytes of the token as text.
+The response writer decodes those bytes as text.
+The replacement code point 65,533 stands for each byte sequence outside the format.
+The Bytes field of the entry holds the byte values of the token as an array of integers.
+Figure~\ref{fig:ds-report-entry} defines those fields.
+A token holding part of a code point thus shows the replacement code point in the report.
+The Bytes field keeps every byte of that token.
+A client joins the Bytes fields of the entries to read the generated bytes in order.
+For text completion requests, the Tokens field of the report takes the same text.
+The candidate tokens of each entry take the same text form.
+Section~\ref{ch:generation-operation-set} defines the log probability of each token.
+
+\subsubsection{Control Token requirements}\label{sec:tok-entry-control}
+
+This section describes the reading of the control tokens of a reply.
+The reply reader of a chat template issues a Token Entry operation for each generated token.
+With true in the class, the reply reader reads the token as a control token of the template.
+The control token then opens or closes a channel or a message of the reply.
+With false in the class, the reply reader issues a Token Decode operation for the token.
+The Token Decode operation of that token writes into the text of the open channel.
+The reply text of each channel thus holds the bytes of ordinary tokens alone.
+Section~\ref{ch:template-operation-set} defines the channels of a reply.
+For text completion requests, the Drop Control Tokens field selects the bytes of each added token.
+Section~\ref{sec:tok-push-reassembly} describes that selection.
+The class reads the added token list, with the token identifier as the key.
+
+\subsubsection{Operation Completion}\label{sec:tok-entry-completion}
+
+Upon completion of the Token Entry operation, the party holds the answer for the token.
+The answer holds the bytes of the token together with the class of the token.
+The response writer writes the report entry of the token from those bytes.
+The reply reader follows the channels of the reply through the class of the token.
+The Token Entry operation reads the tables of the tokenizer and writes zero bytes to those tables.
+The answer for a token stays the same for every request of the placement.
+Figure~\ref{fig:tok-entry-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Token Entry \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tok-entry-status}
+
+Token Beyond the Vocabulary & The Token field names a token identifier at or over the vocabulary size.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the writing of the response ends.
+The request then completes with the status Decode Step Error.
+For the reply reader, the generation of the request ends with the same status.
+The tables of the tokenizer stay resident for the life of the guest.
+Each report entry thus shows the same text for the same token.

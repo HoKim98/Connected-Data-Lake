@@ -710,6 +710,10 @@ pub(crate) mod compiler {
                 /// Bytes one whole step weighs beside the bytes its operands
                 /// span, when a cluster takes it (`clusters::split`).
                 pub(crate) const STEP_WEIGHT: u64 = 1 << 14;
+
+                /// Written operands of parted rows an elementwise row follows
+                /// (`clusters::follow`), latest first.
+                pub(crate) const PARTED_KEPT: usize = 16;
             }
 
             pub(crate) mod dma {
@@ -4164,8 +4168,9 @@ pub(crate) mod machine {
     /// subdirectory per record, a deployment names no other.
     pub(crate) const DIRECTORY: &str = "stages";
 
-    /// The PEs each device stage spans, a deployment names no other.
-    pub(crate) const PES: u32 = 1;
+    /// The PEs each device stage spans, a deployment names no other: the
+    /// eight PEs of one card, both fused clusters.
+    pub(crate) const PES: u32 = 8;
 
     /// The share of the outer time a stored profile ranks a candidate by:
     /// a candidate whose inclusive time reaches one part in this many.
@@ -4180,6 +4185,10 @@ pub(crate) mod machine {
 pub(crate) mod offload {
     /// Bytes of one guest page the host protects and opens as a unit.
     pub(crate) const PAGE: u64 = 4096;
+    /// Bytes of the guest allocator's chunk header beside each allocation:
+    /// the boundary words a free reads and writes below the allocation it
+    /// takes back and at the start of the chunk after it.
+    pub(crate) const ALLOCATOR_HEADER: u64 = 16;
     /// Bytes each of the start, middle and end probes of a file-backed
     /// region compares with the file.
     pub(crate) const FILE_PROBE_BYTES: u64 = 64;
@@ -4199,6 +4208,11 @@ pub(crate) mod offload {
 
     /// Answered works the observation spans at most.
     pub(crate) const OBSERVE_WORKS: usize = 8;
+
+    /// Served works from which the phase record follows at every
+    /// power-of-two answer: the record writes through the fs root on the
+    /// serving thread, so the first works of a deployment answer without it.
+    pub(crate) const SERVED_RECORD_ANSWERS: u64 = 64;
 
     /// Amounts the changed value words of a bucket move by from every held
     /// bucket of its variant once its key carries call data: a class reads

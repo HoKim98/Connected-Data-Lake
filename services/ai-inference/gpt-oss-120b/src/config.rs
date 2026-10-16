@@ -67,11 +67,19 @@ impl Config for GptOssConfig {
         let sliding = match strings(value, "layer_types") {
             // HFC:94 self.layer_types = layer_types · GPT:302 == "sliding_…"
             Some(types) => types
+                // HFC:94 self.layer_types = layer_types
+                // CPU: layer 종류 목록.
                 .into_iter()
+                // GPT:302 == "sliding_attention"
+                // CPU: 층마다 sliding 여부.
                 .map(|kind| kind == SLIDING_ATTENTION)
+                // HFC:94 self.layer_types = layer_types
+                // CPU: Vec으로 수집.
                 .collect(),
             // HFC:95-98 layer_types의 기본 목록 · GPT:302
             None => {
+                // HFC:96-98 bool((i + 1) % 2) for i in range(…)
+                // CPU: 짝수 층이 sliding.
                 (0..num_hidden_layers).map(|layer| layer % 2 == 0).collect()
             }
         };

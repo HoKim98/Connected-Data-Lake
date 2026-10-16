@@ -4,7 +4,7 @@ It also defines the conventions of this specification and each term of this spec
 Section~\ref{sec:intro-overview} describes the interface, the family of specifications, and the layering.
 The scope of this specification follows in Section~\ref{sec:intro-scope}.
 Section~\ref{sec:intro-outside-scope} names the subjects that the other specifications of the family define.
-The keywords, the numerical descriptions, and the units of data follow in Section~\ref{sec:intro-conventions}.
+The keywords, the numeric descriptions, and the units of data follow in Section~\ref{sec:intro-conventions}.
 Section~\ref{sec:intro-definitions} defines each term of this specification in alphabetical order.
 The terms of the runtime specification follow in Section~\ref{sec:intro-runtime-definitions}.
 Section~\ref{sec:intro-placement-definitions} lists the terms of Polylogy and Polytime.
@@ -81,10 +81,10 @@ That binding covers the eDMA rings of each guest.
 The Polytime Base Specification defines constructs and guidelines for offloading file store work.
 
 \subsection{File Store Layering}\label{sec:intro-layering}
-The file store stands above the runtime and below the guest.
+The file store stands over the runtime and under the guest.
 A guest names a file, and the file store maps that name onto the areas of a root.
 The table area holds a row for each file.
-Each content above 4,096 bytes takes a single place in the object area.
+Each content exceeding 4,096 bytes takes a single place in the object area.
 The statistics area records every command of the file store.
 Section~\ref{ch:data-structures} defines each area.
 
@@ -110,8 +110,8 @@ This specification also defines the common aspects of the guest specifications s
 
 A file store provides three command sets:
 \begin{enumerate}
-\item File commands;
-\item Work commands; and
+\item File commands.
+\item Work commands.
 \item Store commands.
 \end{enumerate}
 
@@ -132,7 +132,7 @@ Each implementation gives these requirements and behaviors the form of that impl
 For example, a file store under this specification runs as a PolyASM guest on the runtime.
 Another file store runs within a process of the node, outside the runtime.
 
-This interface stands above the management of each storage device, such as wear leveling.
+This interface stands over the management of each storage device, such as wear leveling.
 The kernel and each storage device abstract the erasure of blocks and every other management task.
 
 The kernel and each storage device keep the caching algorithms and techniques of each.
@@ -155,7 +155,7 @@ The description of the field follows the colon.
 Each bit range runs from the high bit to the low bit, as in 31:16.
 
 Section~\ref{sec:intro-keywords} defines the keywords of this specification.
-The numerical descriptions follow in Section~\ref{sec:intro-numerical}.
+The numeric descriptions follow in Section~\ref{sec:intro-numerical}.
 Section~\ref{sec:intro-byte-word} defines the units of data up to the double word.
 
 \subsection{Keywords}\label{sec:intro-keywords}
@@ -182,7 +182,7 @@ Designers provide every required item for each implementation to work with the o
 \subsubsection{Reserved}
 A keyword for the bits, the bytes, the fields, and the coded values held for extension.
 Extensions to this specification or to other specifications define the use of reserved values.
-Each implementation writes 0h to each reserved bit, each reserved byte, and each reserved field.
+Each implementation writes zero to each reserved bit, each reserved byte, and each reserved field.
 The recipient of a command reads the defined fields of that command alone.
 A recipient reports a reserved coded value in a defined field as an error.
 A reserved coded value in a column of a row yields results specific to the implementation.
@@ -196,11 +196,11 @@ A request of a Work command names the defined fields of that command alone.
 The file store completes a command carrying a reserved coded value with an error.
 Each eDMA kind serves the same defined values and reports the same reserved coded values.
 
-\subsection{Numerical Descriptions}\label{sec:intro-numerical}
-A zero-based value uses a numbering scheme where the number 0h represents a count of 1 item.
-In that scheme, the number 1h represents 2 items, and the number 2h represents 3 items.
+\subsection{Numeric Descriptions}\label{sec:intro-numerical}
+A zero-based value uses a numbering scheme where the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
 This numbering scheme represents every count from 1 item upward.
-Each value in this specification counts from 1, and the number 1h represents 1 item.
+Each value in this specification counts from 1, and the number 1 represents 1 item.
 A field that holds a zero-based value names that scheme in the description of the field.
 
 Size values take binary units or decimal units.
@@ -346,7 +346,7 @@ Section~\ref{ch:data-structures} defines each area.
 \subsection{Bucket}
 A directory named by a single letter or digit, grouping the name segments of a table directory.
 The low five bits of a 32-bit value of the segment bytes select the bucket of a segment.
-Each table directory holds up to 32 buckets, and a listing reads the buckets side by side.
+Each table directory holds up to 32 buckets, and a List command reads the buckets side by side.
 
 \subsection{Caller}
 An entity reaching a file store through a command set.
@@ -384,7 +384,7 @@ The rename of the row file forms the commit point of a write command.
 The open of the row file forms the commit point of a read command.
 
 \subsection{Contents}
-The bytes of a file, stored by a guest and read back by a guest.
+The bytes of a file that a guest stores and reads back.
 
 \subsection{Directory}
 A name grouping files and other directories of the table.
@@ -399,8 +399,8 @@ The interface of a guest to the files under a root.
 
 A file store provides three command sets:
 \begin{enumerate}
-\item File commands;
-\item Work commands; and
+\item File commands.
+\item Work commands.
 \item Store commands.
 \end{enumerate}
 
@@ -430,7 +430,7 @@ An import copies a node file into the table.
 An export copies a file of the table to a path of the node.
 
 \subsection{Object}
-A location in the object area, storing the contents of a file above 4,096 bytes.
+A location in the object area, storing the contents of a file exceeding 4,096 bytes.
 The object area stores each distinct content once, under the object key of that content.
 A published object keeps the same bytes for the life of the object.
 
@@ -469,7 +469,7 @@ The row of a file of up to 4,096 bytes carries the contents as well.
 
 \subsection{Staged File}
 A file written by a command under a name starting with a dot, before the commit point.
-A listing answers the names of published files alone.
+A List command answers the names of published files alone.
 
 \subsection{Statistics Area}
 The area of a root recording every command of the file store.
@@ -488,8 +488,8 @@ The table area holds the table.
 Each name segment of a file maps to a bucket directory, then to a directory named by the segment.
 The row of the file stands in the bucket directory of the last segment.
 The row file takes the name of the last segment, followed by the Parquet suffix.
-Listing a directory reads the buckets of the directory side by side.
-That listing answers each file and each child directory in byte order.
+A List command of a directory reads the buckets of the directory side by side.
+That List command answers each file and each child directory in byte order.
 A write command stages the row, takes the lock of the table directory, and publishes the row.
 A rename command of a file moves the row file with a single atomic rename.
 A rename command of a directory moves the whole directory with a single atomic rename.
@@ -512,7 +512,7 @@ A finished container of PolyASM bytecode.
 The image of the file store carries the Work commands as works.
 
 \subsection{Ring}
-A queue of entries in the linear memory of a guest, shared by the guest and the runtime.
+A queue of entries that the guest and the runtime share in the linear memory of the guest.
 The guest places each request on a submission ring.
 The runtime posts each completion on the paired completion ring.
 Every kernel call of the file store travels over these rings.
@@ -532,7 +532,7 @@ A function that an image publishes for a caller to call.
 Each work of the file store reads a single request from standard input.
 That work runs a single command on the file store of the root named in the request.
 The work then publishes the statistics rows of the command.
-The work writes the answer to standard output, holding the result or the error kind.
+The work writes the answer to standard output, and that answer holds the result or the error kind.
 The JavaScript Object Notation encodes each request and each answer.
 The image of the file store publishes ten works.
 The put work writes a file, and the read work reads a whole file.

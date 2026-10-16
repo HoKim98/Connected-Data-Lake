@@ -1,2 +1,1139 @@
-\chapter{AI Inference Serving Architecture}
-\label{ch:architecture}
+\chapter{AI Inference Serving Architecture}\label{ch:architecture}
+
+\def\archnoteone{\textsuperscript{1}}%
+\def\archnotetwo{\textsuperscript{2}}%
+\newenvironment{archbullets}{\itemize}{\enditemize}%
+\newenvironment{archletters}{\enumerate}{\endenumerate}%
+
+This section describes the architecture of AI Inference Serving.
+It also describes how a client builds requests and how a model service completes them.
+
+AI Inference Serving runs each model service as a guest on the Machines of a Runtime.
+A model service holds the translated code of a single model, together with a single registration.
+The serving library defines every part the translation repeats across models.
+The request and response forms carry every message from a client to a model service and back.
+The gateway enters the handler of the model service for each request.
+Each model call of the handler runs on the Machine the Placement picks.
+
+Section~\ref{sec:arch-service} describes the two model service models, together with the interface parts.
+Section~\ref{sec:arch-entities} describes the entities a model service works on.
+The request models follow in Section~\ref{sec:arch-request-models}.
+Section~\ref{sec:arch-processing} describes request processing, chained steps, and the placement of model calls.
+The initialization of a model service follows in Section~\ref{sec:arch-initialization}.
+Section~\ref{sec:arch-shutdown} describes shutdown processing, and Section~\ref{sec:arch-resets} describes resets.
+The capacity model of a model service follows in Section~\ref{sec:arch-capacity}.
+
+\section{Model Service Architecture}\label{sec:arch-service}
+
+A model service serves as the interface from a client to a model.
+This specification defines two model service models: the processor model plus the offload model.
+Every model service supports both models with the same guest source.
+
+In both models, the following parts of a model service persist across requests:
+
+\begin{archbullets}
+\item The registration fields of the model service.
+
+\item The placement of the snapshot in resident memory.
+
+\item The device programs of the model calls, in the offload model.
+\end{archbullets}
+
+In both models, the model service creates the cache of each request on demand.
+The model service also creates the generation of each request on demand.
+The cache of a request carries zero data of other requests.
+The generation of a request carries zero data of other requests as well.
+
+\subsection{Processor Model Service Architecture}\label{sec:arch-processor}
+
+In the processor model, the handler and every model call run on the central processing unit.
+The Placement picks the Machine of the central processing unit for each model call.
+That Machine runs each model call through the instructions of the central processing unit.
+
+\subsection{Offload Model Service Architecture}\label{sec:arch-offload}
+
+In the offload model, the handler runs on the central processing unit.
+The model calls run on a device Machine.
+The tokenizer, the chat template, and the sampler run on the central processing unit in both models.
+In the stage subtype, each model call runs as a stage, a static schedule of device commands.
+In the kernel subtype, each model call runs as kernels of a graphics processing unit.
+
+Under both models, the first request reaching the snapshot establishes a placement for the model service.
+The placement joins the model service to the Machines of the Runtime.
+Within the placement, the model service holds the tensors of the snapshot, the tokenizer, and the configuration.
+The placement also holds the stop tokens of the model.
+A model service holds a single placement at a time.
+During a placement, every request of the model service reads that placement.
+
+The placement of a model service ends upon each of these events:
+
+\begin{archbullets}
+\item The gateway removes the deployment of the model service, as Section~\ref{sec:arch-shutdown} describes.
+
+\item The guest of the model service ends.
+
+\item A Model Service Level Reset occurs, as Section~\ref{sec:arch-service-reset} describes.
+\end{archbullets}
+
+In the offload model, the Runtime compiles each model call into a device program a single time.
+That compilation runs within the warm-up.
+Each device program then stays resident on the device for every request of the placement.
+Each model call on a device runs through the commands of that device.
+The device commands of each model call match the commands of the official program for that operation.
+For a Neural Processing Unit Machine, that match covers the units plus the opcodes of each command.
+The match also covers the start words, the register field values, and the tensor program.
+The direct memory access descriptors complete the match.
+Each model call the official program runs on the device also runs on the device in the offload model.
+
+\subsection{Interface Parts}\label{sec:arch-parts}
+
+Figure~\ref{fig:arch-parts} shows the three parts of the interface.
+A model service holds the translated code of a single model, as Section~\ref{sec:arch-part-service} describes.
+The serving library defines every part the translation repeats, as Section~\ref{sec:arch-part-library} describes.
+The request and response forms define the messages, as Section~\ref{sec:arch-part-forms} describes.
+
+\def\archdrawparts{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10,12.95) {Interface};
+    \node at (81.90,86.05) {Model Service};
+    \node at (221.80,86.05) {Serving Library};
+    \node at (371.20,86.05) {Request and Response Forms};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10,23.75) -- (222.10,68.75);
+    \draw (210.60,23.75) -- (85.70,68.75);
+    \draw (235.80,23.75) -- (370.80,68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Interface Parts\label{fig:arch-parts}}
+\archdrawparts%
+\end{specdrawing}
+
+The registration of a model service names the model, the chat template, and the served model name.
+The registration also names the snapshot directory.
+For every model, each model service publishes a single handler on a single route.
+
+A client submits each request to a model service through the gateway.
+The gateway alerts the model service to the request by entering the handler with that request.
+The route of the handler selects the model service by the path and the method of the request.
+
+The handler reads the body of each request and processes the request.
+The model service processes the requests of separate connections in any order.
+The generation of a request runs over the cache of that request alone.
+The model service runs concurrent requests side by side, with zero locks across requests.
+
+Upon completion of the generation, the model service presents the response to the client.
+The connection of the request carries that response.
+Each response carries the completion identifier of that response, together with the served model name.
+The client relates each response to the request on the same connection.
+
+\subsubsection{Model Service}\label{sec:arch-part-service}
+
+A model service serves as a guest serving a single model through the Inference Operation Set.
+The model service holds the translated code of that model, together with a single registration.
+
+The translated code follows the reference model of the model in structure.
+Each module of the translated code mirrors a module of the reference model.
+Beside the registration, the translated code holds three modules:
+
+\begin{archletters}
+\item The configuration module: the reader of the fields of the configuration file of the snapshot.
+
+\item The model module: the run of the model over the tokens of a step.
+
+\item The fixed value module: every fixed value the other two modules read.
+\end{archletters}
+
+The model module takes three operations from the generation loop:
+
+\begin{archbullets}
+\item The binding of the published tensors of the snapshot to the decoder of the configuration.
+
+\item The creation of a cache for a count of positions.
+
+\item The run of the model over the tokens of a step, at the next positions of the cache.
+\end{archbullets}
+
+The run answers the scores for the last position of the step.
+The model creates a cache up to the context length of the released weights alone.
+Section~\ref{ch:model-operation-set} defines these operations.
+
+The registration writes the handler of the model service.
+The handler stands as the single published work of the model service.
+An offload marker on the handler hands the handler to the Runtime.
+The offload marker names the route, the request method, and the protocol of the handler.
+The route covers the path of chat completion requests plus the path of text completion requests.
+The handler takes the request method of a web request carrying a body.
+Section~\ref{ch:registration-operation-set} defines the registration.
+
+The translation of a reference model into a model service runs as a program, with zero manual steps.
+The translated code carries zero optimization specific to a model.
+Two model services differ in the values each model takes from the reference model of that model.
+
+\subsubsection{Serving Library}\label{sec:arch-part-library}
+
+The serving library serves as a library defining every part the machine translation repeats.
+A model service holds the parts of a single model.
+The serving library holds the parts every model shares.
+Examples of the parts the serving library defines include the following:
+
+\begin{archbullets}
+\item The decoding of chat completion requests and text completion requests.
+
+\item The encoding of whole responses, event streams, and error responses.
+
+\item The reader of the tokenizer file of a snapshot, with the encoder of text into tokens.
+
+\item The decoder of tokens into text.
+
+\item The chat templates of the model families, each with the grammar of the generated text.
+
+\item The sampler, together with the report of log probabilities.
+
+\item The placement of the snapshot in resident memory.
+
+\item The generation loop over the prompt step plus the decode steps.
+
+\item The building blocks of the decoder layers.
+
+\item The registration writing the handler of a model service.
+\end{archbullets}
+
+The serving library publishes zero works.
+Each model service publishes the single handler the registration of that model service writes.
+The serving library also defines the model interface plus the configuration interface.
+The translated code of each model implements both interfaces.
+
+\subsubsection{Request and Response Forms}\label{sec:arch-part-forms}
+
+The request and response forms define the messages a client exchanges with a model service.
+The gateway carries those messages.
+The OpenAI platform documentation defines the request forms this specification serves.
+The request forms consist of chat completion requests and text completion requests.
+The response forms consist of the whole response, the event stream, and the error response.
+
+The body of each request holds the fields of the request in JavaScript Object Notation.
+The model field of each request names the served model name.
+Section~\ref{sec:arch-served-name} defines the values of the model field.
+The model service names every response with the served model name in full.
+Section~\ref{ch:data-structures} defines each request form and each response form.
+
+\subsubsection{Operation Set Support Requirements}\label{sec:arch-support}
+
+Figure~\ref{fig:arch-support} defines the operation sets of each part of the interface.
+The model specifications describe the operations specific to each model within each operation set.
+
+\begin{spectable}{Operation Set Support Requirements}{|L{88bp}|C{40bp}|C{60bp}|D{182.08bp}|C{44bp}|}{\spechd{Operation Set} & \spechd{Support\archnoteone} & \spechd{Owning Part} & \spechd{Description} & \spechd{Reference}}\label{fig:arch-support}
+
+Registration & M & Serving Library & Writes the handler of a model service from the registration fields. &\ref{ch:registration-operation-set}\tabularnewline\cline{1-5}
+
+Snapshot Placement & M & Serving Library & Places the snapshot of a model in resident memory. &\ref{ch:checkpoint-operation-set}\tabularnewline\cline{1-5}
+
+Model & M & Model Service & Runs the translated model over the tokens of a step. &\ref{ch:model-operation-set}\tabularnewline\cline{1-5}
+
+Building Blocks & O & Serving Library & Defines the layer computations the decoders of the model families repeat. &\ref{ch:building-block-operation-set}\tabularnewline\cline{1-5}
+
+Token Encoding & M & Serving Library & Encodes text into tokens, and decodes tokens into text. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-5}
+
+Chat Templates & M & Serving Library & Renders the prompts of chat completion requests, and reads each reply. &\ref{ch:template-operation-set}\tabularnewline\cline{1-5}
+
+Generation & M & Serving Library & Runs the generation loop with the sampler. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-5}
+
+Inference & M & Model Service & Answers the requests of clients through the handler. &\ref{ch:inference-operation-set}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required. Each operation set belongs to the owning part.}
+\end{spectable}
+
+A model service implements the model operations through the translated code of that model service.
+A model service uses the building blocks of the serving library by choice.
+
+\subsubsection{Request Feature Support Requirements}\label{sec:arch-feature-support}
+
+Figure~\ref{fig:arch-feature-support} defines the request features of each request form.
+A request with a feature value outside the defined values receives an error response.
+That error response carries the status code 400 to the client.
+
+\begin{spectable}{Request Feature Support Requirements}{|L{88bp}|C{64bp}|C{40bp}|D{178.08bp}|C{44bp}|}{\spechd{Feature} & \spechd{Request Forms} & \spechd{Support\archnoteone} & \spechd{Description} & \spechd{Reference}}\label{fig:arch-feature-support}
+
+Served Model Name & Both request forms & M & Names the model service of the request. &\ref{sec:arch-served-name}\tabularnewline\cline{1-5}
+
+Conversation & Chat completion & M & Carries the messages of the conversation. Each message carries a role with a content. &\ref{ch:template-operation-set}\tabularnewline\cline{1-5}
+
+Prompt & Text completion & M & Carries the prompt as text or as token identifiers. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-5}
+
+Token Limit & Both request forms & O & Bounds the count of generated tokens. &\ref{sec:arch-capacity}\tabularnewline\cline{1-5}
+
+Event Stream & Both request forms & O & Selects the event stream model for the response. &\ref{sec:arch-stream-model}\tabularnewline\cline{1-5}
+
+Sampling Parameters & Both request forms & O & Steer the sampler of the generation loop. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-5}
+
+Seed & Both request forms & O & Fixes the draws of the sampler for the request. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-5}
+
+Stop Token Handling & Both request forms & O & Keeps the generation running across stop tokens. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-5}
+
+Completion Count & Both request forms & O & Names the count of choices of the response, with the value 1 alone. &\ref{sec:arch-request-attributes}\tabularnewline\cline{1-5}
+
+Log Probabilities & Both request forms & O & Reports the log probability of each selected token, with the top candidates. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-5}
+
+Token Identifiers & Both request forms & O & Carries the identifiers of the prompt tokens plus the generated tokens. &\ref{ch:inference-operation-set}\tabularnewline\cline{1-5}
+
+Control Tokens & Both request forms & O & Selects the text of the control tokens in the generated text. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-5}
+
+Generation Prompt & Chat completion & O & Selects the opening of the reply turn, or the continuation of the last message. &\ref{ch:template-operation-set}\tabularnewline\cline{1-5}
+
+Reasoning Depth & Chat completion & O\archnotetwo{} & Names the depth of the reasoning channel of the reply. &\ref{ch:template-operation-set}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required.
+\item Reserved for every chat template with zero reasoning channels.}
+\end{spectable}
+
+\subsection{Model Service Properties}\label{sec:arch-properties}
+
+A property serves as an attribute of a model service.
+The registration sets each Setting property at the build of the guest.
+The serving library fixes each other property for every model service.
+The handler reads every property.
+The client learns each Reported property through the responses.
+Figure~\ref{fig:arch-property-map} describes the property map of a model service.
+
+\begin{spectable}{Model Service Property Definition}{|L{88bp}|C{40bp}|C{60bp}|D{182.08bp}|C{44bp}|}{\spechd{Property} & \spechd{Support\archnoteone} & \spechd{Owning Part} & \spechd{Description} & \spechd{Term\archnotetwo}}\label{fig:arch-property-map}
+
+Translated Model & M & Model Service & The model the handler serves. & Setting\tabularnewline\cline{1-5}
+
+Chat Template & M & Model Service & The chat template of chat completion requests, with the fields of that template. & Setting\tabularnewline\cline{1-5}
+
+Served Model Name & M & Model Service & The name the model field of each request names. & Setting\tabularnewline\cline{1-5}
+
+Snapshot Directory & M & Model Service & The directory the placement reads the snapshot from. & Setting\tabularnewline\cline{1-5}
+
+Route & M & Serving Library & The paths of chat completion requests plus text completion requests. & Fixed\tabularnewline\cline{1-5}
+
+Request Method & M & Serving Library & The method of every request of the handler. & Fixed\tabularnewline\cline{1-5}
+
+Protocol & M & Serving Library & The web protocol the gateway carries to the handler. & Fixed\tabularnewline\cline{1-5}
+
+Placement Status & M & Serving Library & The progress of the placement of the snapshot. & Reported\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M definition: O = Optional, M = Required.
+\item Figure~\ref{fig:arch-property-terms} defines each term.}
+\end{spectable}
+
+Figure~\ref{fig:arch-property-terms} defines the terms of the property map.
+
+\begin{spectable}{Model Service Property Terms}{|C{60bp}|D{386.48bp}|}{\spechd{Term} & \spechd{Description}}\label{fig:arch-property-terms}
+
+Fixed & The serving library fixes the property for every model service.{} \tabularnewline\cline{1-2}
+
+Reported & The model service reports the property through the status code of each response.{} \tabularnewline\cline{1-2}
+
+Setting & The registration sets the property at the build of the guest.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The registration sets each Setting property in the single registration of the model service.
+A change of a Setting property takes another build of the guest.
+The text names a property of a model service by the property name followed by the model service.
+For example, the text names the snapshot directory as the Snapshot Directory of the model service.
+
+\subsubsection{Placement Status}\label{sec:arch-status}
+
+This property indicates the progress of the placement of the snapshot.
+The handler reads this property at each request reaching the snapshot.
+Figure~\ref{fig:arch-status} defines the values of this property.
+
+\begin{specvalues}{Placement Status Values}[Description][44bp]\label{fig:arch-status}
+0 & \textbf{Idle:} the model service holds zero placements.
+The next request reaching the snapshot starts the placement.\tabularnewline\cline{1-2}
+
+1 & \textbf{Loading:} the first request places the snapshot.
+Every other request reaching the snapshot receives an error response with the status code 503.\tabularnewline\cline{1-2}
+
+2 & \textbf{Ready:} the model service holds the placement for the life of the guest.
+Every request reads that placement.\tabularnewline\cline{1-2}
+
+3 & \textbf{Error:} the placement completed with an error.
+Every request reaching the snapshot receives an error response with the status code 503.\tabularnewline\cline{1-2}
+
+All others & Reserved\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The guest starts with the Placement Status at Idle.
+A single request moves the Placement Status from Idle to Loading.
+A placement beyond the free memory of the node returns the Placement Status to Idle.
+The next request reaching the snapshot then starts another placement.
+An error of the placement moves the Placement Status to Error.
+The Error value holds until a Model Service Level Reset, as Section~\ref{sec:arch-service-reset} describes.
+
+\subsubsection{Served Model Name}\label{sec:arch-served-name}
+
+This property indicates the name each request names in the model field.
+A served model name holds an organization part, a slash, and a model part.
+The registration sets this property at the build of the guest.
+The route selects the handler by the path of the request.
+The handler then compares the model field of the request with this property.
+Figure~\ref{fig:arch-model-field} defines the answer of the model service to each value of the model field.
+
+\begin{specvalues}{Model Field Values}[Definition][120bp]\label{fig:arch-model-field}
+Served model name & The model service serves the request.\tabularnewline\cline{1-2}
+
+Model part of the served model name & The model service serves the request.\tabularnewline\cline{1-2}
+
+All other values & The model service answers with an error response with the status code 404.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The model service names every response with the served model name in full.
+Each chunk of an event stream also carries the served model name in full.
+A client thus reads the served model name of each response, for each value of the model field.
+
+\section{Model Service Entities}\label{sec:arch-entities}
+
+This section describes the entities a model service works on.
+The model service model includes the following entities:
+
+\begin{archbullets}
+\item Snapshots: a snapshot holds the released weights, the configuration, and the tokenizer of a model.
+
+\item Tokens: a token holds a unit of text, and a token identifier names the token in the vocabulary.
+
+\item Decoder layers: a decoder layer holds the building blocks of a repeated block of the model.
+
+\item Caches: a cache holds the key and value tensors of a request for each decoder layer.
+\end{archbullets}
+
+Figure~\ref{fig:arch-entities} shows the nesting of these entities within a placement holding a single decoder layer.
+The gateway reaches the handler from the top of the drawing through the route.
+The handler drives the model, and the model runs the building blocks of each decoder layer.
+
+\def\archdrawentities{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,288.05);
+  \filldraw[specnest, fill=specouter] (143.10,0.62) rectangle (328.35,294.88);
+  \filldraw[specnest, fill=specdomain] (161.56,37.40) rectangle (309.76,271.89);
+  \draw[specnest] (235.70,28.21) -- (235.70,54.87);
+  \filldraw[specnest, fill=specrose] (180.15,46.60) rectangle (291.30,74.18);
+  \filldraw[specnest, fill=specgroup] (180.15,96.25) rectangle (291.30,248.90);
+  \filldraw[specnest, fill=specset] (190.68,103.15) rectangle (280.77,230.51);
+  \filldraw[specnest, fill=white] (198.74,121.25) rectangle (272.71,212.12);
+  \draw[specnest] (235.73,74.18) -- (235.73,121.26);
+  \filldraw[specnest, fill=specset] (216.93,0.62) rectangle (254.52,28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,17.50) {Route};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72,63.53) {Handler};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,169.61) {Building Block 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72,223.89) {Decoder Layer 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,242.31) {Model};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72,265.32) {Placement};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72,287.42) {Model Service};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Placement with a Single Decoder Layer\label{fig:arch-entities}}
+\archdrawentities%
+\end{specdrawing}
+
+\subsection{Snapshots}\label{sec:arch-snapshots}
+
+A snapshot serves as a released quantity of weights a model service places in resident memory.
+A tensor name serves as the identifier the model uses to reach a tensor of the snapshot.
+The snapshot directory holds the files of a snapshot.
+
+\subsubsection{Snapshot Files}\label{sec:arch-snapshot-files}
+
+The placement reads the files of the snapshot directory, as Figure~\ref{fig:arch-snapshot-files} summarizes.
+The weight files hold the weights of a snapshot.
+For a snapshot with two or more weight files, an index file names the weight file of each tensor.
+A snapshot with a single weight file holds zero index files.
+An official artifact carries a description file naming the parameter files of that artifact.
+The placement reads those parameter files as the weight files, with zero index files.
+
+\begin{spectable}{Snapshot Files and Relationship to the Placement}{|L{110bp}|D{271.68bp}|C{54bp}|}{\spechd{File} & \spechd{File relationship to the placement} & \spechd{Reference}}\label{fig:arch-snapshot-files}
+
+Configuration file & The configuration module reads the decoder shape of the model from this file. &\ref{ch:model-operation-set}\tabularnewline\cline{1-3}
+
+Generation configuration file & The placement reads the stop tokens of the model from this file.
+The configuration file supplies the stop tokens where this file holds zero stop tokens. &\ref{ch:checkpoint-operation-set}\tabularnewline\cline{1-3}
+
+The tokenizer file & The reader of the tokenizer takes the vocabulary plus the merges from this file.
+The split expression also comes from this file. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-3}
+
+Index file & The placement reads the weight file of each tensor from this file. &\ref{ch:checkpoint-operation-set}\tabularnewline\cline{1-3}
+
+Weight file & The placement reads the header plus the tensors of this file. &\ref{ch:checkpoint-operation-set}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The header of each weight file names the numeric format, the shape, and the byte range of each tensor.
+The placement reads each tensor whole into resident memory.
+The placement reaches each tensor through positioned reads over the byte range of that tensor.
+The placement stays resident for the life of the guest.
+
+\subsubsection{Token Identifiers}\label{sec:arch-token-identifiers}
+
+A token identifier from 0 to the vocabulary size minus 1 serves as a defined token identifier.
+Every other token identifier falls beyond the vocabulary.
+The defined token identifiers form two groups:
+
+\begin{archletters}
+\item Ordinary tokens or added tokens, by the tokenizer file.
+
+\item Stop tokens or prompt tokens, by the use within a request.
+\end{archletters}
+
+The tokenizer file defines the ordinary tokens plus the added tokens.
+The added tokens carry the control spellings of the chat templates.
+The snapshot names the stop tokens of the model.
+A stop token ends the generated text of a request.
+Figure~\ref{fig:arch-token-kinds} summarizes the token identifier kinds.
+
+\begin{spectable}{Token Identifier Kinds and Relationship to the Vocabulary}{|L{110bp}|D{271.68bp}|C{54bp}|}{\spechd{Token Identifier Kind} & \spechd{Token identifier relationship to the vocabulary} & \spechd{Reference}}\label{fig:arch-token-kinds}
+
+Ordinary & Names a token the merges of the tokenizer file build. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-3}
+
+Added & Names a token the tokenizer matches whole in the text, ahead of the merges. &\ref{ch:tokenizer-operation-set}\tabularnewline\cline{1-3}
+
+Stop & Names a token ending the generated text of a request. &\ref{ch:generation-operation-set}\tabularnewline\cline{1-3}
+
+Beyond the vocabulary & Names zero tokens of the vocabulary. &\ref{ch:error-reporting-and-recovery}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A prompt beyond the vocabulary receives an error response.
+That error response carries the status code 400 to the client.
+A prompt holding text outside the vocabulary receives the same status code.
+The generation loop selects each generated token from the defined token identifiers alone.
+
+\subsection{Decoder Layers}\label{sec:arch-decoder-layers}
+
+A decoder layer serves as a collection of building blocks, separate from the blocks of other layers.
+Each decoder layer runs an attention stage before a projection stage.
+Each stage carries a normalization of the input of that stage.
+The decoder layers of a model run in sequence, from the first decoder layer to the last decoder layer.
+
+The serving library defines the building blocks the decoder layers of the model families repeat.
+Figure~\ref{fig:arch-blocks} describes each building block.
+Each building block runs as a single operation of the reference operator.
+Each building block keeps the order plus the data types of the reference model.
+
+\begin{spectable}{Building Blocks of the Serving Library}{|L{110bp}|D{336.48bp}|}{\spechd{Building Block} & \spechd{Details}}\label{fig:arch-blocks}
+
+Linear Projection & The product of an input with a weight matrix, with an optional bias.
+The dynamic 8-bit floating-point projection carries the scales of the weights plus the input.\tabularnewline\cline{1-2}
+
+Embedding & The table mapping each token identifier to a vector of the hidden size.\tabularnewline\cline{1-2}
+
+Normalization & The scaling of a vector by the root-mean-square of the elements, with a learned weight.\tabularnewline\cline{1-2}
+
+Rotary Embedding & The rotation of the query and key vectors through the rotation matrices of the step positions.
+The snapshot publishes the rotation matrix of each position for each frequency.\tabularnewline\cline{1-2}
+
+Key and Value Repetition & The repetition of each key and value head for the attention heads of the group of that head.\tabularnewline\cline{1-2}
+
+Attention & The scaled products of the queries with the keys, with the normalized exponential function.
+The products with the values follow.\tabularnewline\cline{1-2}
+
+Cache & The static key and value cache of each decoder layer.\tabularnewline\cline{1-2}
+
+Masks & The causal mask plus the sliding-window mask of the attention.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A mixture of experts layer holds a router beside the experts.
+The router selects the experts of each token.
+The layer sums the expert outputs by weight.
+Section~\ref{ch:building-block-operation-set} defines each building block.
+
+\subsection{Caches}\label{sec:arch-caches}
+
+A cache holds the key and value tensors of a single request.
+The cache holds those tensors for each decoder layer at each position.
+The model service creates the cache of a request for the prompt plus the token limit of that request.
+The prompt step writes every position of the prompt into the cache.
+Each decode step writes a single position into the cache.
+The model reads the positions of the cache in order, from the first position to the position of the step.
+Figure~\ref{fig:arch-cache-steps} shows the positions each step writes and reads, for a prompt of $P$ tokens.
+
+\begin{spectable}{Cache Positions of a Generation}{|L{110bp}|C{120bp}|D{205.68bp}|}{\spechd{Step} & \spechd{Written Positions} & \spechd{Read Positions}}\label{fig:arch-cache-steps}
+
+Prompt step & Positions 0 to $P-1$ & Every position the prompt step writes.\tabularnewline\cline{1-3}
+
+Decode step $k$ & Position $P+k-1$ & Positions 0 to $P+k-1$, with the position the decode step writes.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Each request holds a single cache.
+The cache of a request ends with the request.
+Section~\ref{ch:model-operation-set} defines the cache.
+
+\section{Request Models}\label{sec:arch-request-models}
+
+AI Inference Serving rests on a paired request and response mechanism.
+A client places each request into the body of a web request.
+The model service places each response into the associated web response.
+The whole response model answers a request with a single body, as Section~\ref{sec:arch-whole-model} describes.
+The event stream model answers a request with a sequence of events, as Section~\ref{sec:arch-stream-model} describes.
+The stream field of the request selects the model of the response.
+Both models share every request form.
+Both models also share the request attributes of Section~\ref{sec:arch-request-attributes}.
+
+Each response carries the status code of that response.
+An event stream carries server-sent events.
+Every other response holds a single body in JavaScript Object Notation.
+That rule covers each error response in both models.
+The model service answers each request in the model the request selects.
+Each completion of both models carries the completion identifier of the request.
+
+\subsection{Whole Response Model}\label{sec:arch-whole-model}
+
+In this model, the model service answers a request with a single body.
+The model service writes that body upon completion of the generation.
+
+\subsubsection{Request Setup}\label{sec:arch-request-setup}
+
+To set up a request for a whole response, the client follows these steps:
+
+\begin{steps}
+\item The client names the served model name in the model field.
+
+\item For chat completion requests, the client places the messages of the conversation.
+
+\item For text completion requests, the client places the prompt.
+
+\item The client sets the token limit of the request.
+
+\item The client sets the sampling parameters of the request.
+
+\item The client clears the stream field to false, or leaves the stream field out of the body.
+
+\item The client sends the request to the path of the request form, with the request method of the route.
+\end{steps}
+
+At the end of this process, the gateway holds the request for the handler of the model service.
+
+\subsubsection{Response Usage}\label{sec:arch-response-usage}
+
+The model service reads the body of a request in full before the generation of that request.
+The model service writes the body of the response upon completion of the generation.
+The response body holds a single choice.
+The choice carries the generated message of a chat completion request.
+For text completion requests, the choice carries the generated text.
+The choice also carries the finish reason.
+The usage of the response reports the prompt token count plus the completion token count.
+
+A request with log probabilities also receives the log probability of each selected token.
+Each such token also carries the top candidates, up to the count the request names.
+A request asking for token identifiers receives the identifiers of the prompt tokens.
+The response then also carries the identifiers of the generated tokens.
+The response body holds JavaScript Object Notation.
+The completion identifier of the response names the response for the client.
+
+\subsection{Event Stream Model}\label{sec:arch-stream-model}
+
+For an event stream, a response serves as a channel carrying events from a model service to a client.
+The model service writes an event for each generated token.
+Each event leaves upon completion of the decode step of that token.
+The gateway delivers the events of a response to the client in the sequence of the model service.
+
+\subsubsection{Events and Data Transfers}\label{sec:arch-events}
+
+An event serves as a unit of information a model service sends to a client.
+An event holds the field name of the data, a chunk, and two line ends.
+A chunk holds the text of a choice for a single generated token.
+Figure~\ref{fig:arch-event} shows the format of an event.
+
+\def\archdrawevent{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (112.00,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (113.11,18.65) rectangle (380.00,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (381.11,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (72.53,44.73) {Field Name};
+    \node[anchor=base, text=white] at (246.56,44.73) {Chunk in JavaScript Object Notation};
+    \node[anchor=base, text=white] at (410.95,44.73) {Line Ends};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (103.00,13.89) {5};
+    \node at (115.50,13.89) {6};
+    \node at (348.00,14.16) {(\textit{N}-3)};
+    \node at (382.50,14.16) {(\textit{N}-2)};
+    \node at (420.00,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Event of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Event Format\label{fig:arch-event}}
+\archdrawevent%
+\end{specdrawing}
+
+Bytes 05:00 of each event hold the field name of the data, followed by a space.
+The chunk follows from byte 6, in JavaScript Object Notation.
+The last two bytes of the event hold two line ends.
+The chunk escapes every line end of the generated text.
+Every line end of that text thus stays within the chunk.
+
+\subsubsection{Event Stream Order}\label{sec:arch-stream-order}
+
+The events answering chat completion requests follow this order:
+
+\begin{steps}
+\item A chunk carrying the role of the reply.
+
+\item A chunk for each generated token, with the text the token adds to the content or to the reasoning.
+
+\item A chunk carrying the finish reason.
+
+\item The done marker.
+\end{steps}
+
+The events answering text completion requests carry the text of each generated token.
+The last chunk of such a response carries the finish reason.
+The done marker then closes the event stream.
+Each chunk carries the completion identifier plus the served model name of the response.
+The model service writes the done marker after the last chunk of every event stream.
+A request asking for token identifiers receives the prompt token identifiers on the first event.
+Each chunk then carries the identifier of the token of that chunk.
+Text completion requests with log probabilities receive the log probability of each token in the chunk of that token.
+
+\subsection{Request Attributes}\label{sec:arch-request-attributes}
+
+Figure~\ref{fig:arch-request-attributes} defines the attributes of each request.
+
+\begin{spectable}{Request Attributes}{|L{110bp}|C{80bp}|D{245.68bp}|}{\spechd{Attribute} & \spechd{Value} & \spechd{Description}}\label{fig:arch-request-attributes}
+
+Request Body Size & 65,536 bytes & A larger body receives an error response with the status code 413.\tabularnewline\cline{1-3}
+
+Message Count & 32 messages & Chat completion requests hold up to this count of messages.\tabularnewline\cline{1-3}
+
+Completion Count & 1 & Each response holds a single choice.\tabularnewline\cline{1-3}
+
+Top Candidates & 20 & A request asks for up to this count of top candidates for each token.\tabularnewline\cline{1-3}
+
+Chat Token Limit & 256 tokens & The token limit of a chat completion request naming zero token limits.\tabularnewline\cline{1-3}
+
+Text Token Limit & 16 tokens & The token limit of a text completion request naming zero token limits.\tabularnewline\cline{1-3}
+
+Completion Identifier & 16 bytes & The random bytes of a completion identifier, as hexadecimal digits after the prefix.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The body of each request holds text in the 8-bit Unicode Transformation Format.
+The body of each response holds text in the same format.
+A request body in another format receives an error response with the status code 400.
+
+\section{Request Processing}\label{sec:arch-processing}
+
+This section describes the request issue and completion mechanism.
+It also describes how a client builds requests and how a model service completes them.
+
+A client submits requests once the gateway serves the route of the model service.
+The handler processes each request in these steps:
+
+\begin{steps}
+\item The handler reads the body of the request through the gateway.
+
+\item The handler selects the request form by the path of the request.
+
+\item The handler decodes the body into the fields of the request form.
+
+\item The handler compares the model field with the served model name.
+
+\item The handler compares the token limit with the generation capacity.
+
+\item The handler reads the placement, and the first request places the snapshot.
+
+\item The chat template renders the prompt of a chat completion request.
+
+\item The tokenizer encodes the prompt into tokens.
+
+\item The handler compares the prompt tokens plus the token limit with the served context.
+
+\item The generation loop runs the prompt step with the decode steps.
+
+\item The handler writes the response in the model the stream field selects.
+\end{steps}
+
+At each step, a request outside the rules of that step receives an error response.
+Section~\ref{ch:error-reporting-and-recovery} defines each error response.
+
+\subsection{Request Ordering Requirements}\label{sec:arch-ordering}
+
+The model service processes each request as a separate entity.
+That processing makes zero reference to other requests to the same model service.
+For example, the model service holds zero order across two requests of two connections.
+If two requests need an order, then the client sets that order over the model service.
+The client sends the second request upon receipt of the response to the first request.
+
+\subsection{Chained Steps}\label{sec:arch-chained}
+
+A generation chains a prompt step with decode steps into a single completion.
+In a generation, these rules hold:
+
+\begin{archbullets}
+\item The steps run in sequence over the cache of the request.
+
+\item The prompt step runs the model over every token of the prompt.
+
+\item Each decode step runs the model over the token the step before it selects.
+
+\item The sampler selects each token from the scores for the last position of the step.
+
+\item The grammar of the chat template masks each selection, where the template defines a grammar.
+
+\item A stop token, the token limit, or the grammar of the chat template ends the generation.
+\end{archbullets}
+
+The finish reason of the response names the cause ending the generation.
+A stop token ends the generation with the finish reason stop.
+The token limit ends the generation with the finish reason length.
+A token floor holds back the stop tokens for the first tokens of the generated text.
+Section~\ref{ch:generation-operation-set} defines the generation loop.
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+The definition of atomic operations belongs to the model specifications.
+Each model specification defines the applicability of atomic operations.
+
+\subsection{Model Call Placement}\label{sec:arch-call-placement}
+
+After the handler issues a model call, the Runtime transfers the model call to a Machine.
+The Placement picks that Machine.
+A model call stays in processing during each access to the data of the model service.
+Examples include the following:
+
+\begin{archbullets}
+\item The model call reads the tensors of the snapshot.
+
+\item The model call reads the cache of the request.
+
+\item The model call writes the cache of the request.
+
+\item The model call writes the scores for the step.
+\end{archbullets}
+
+A model call completes once the scores for the last position reach the generation loop.
+Upon completion, every write of the model call to the cache reaches each model call of the request after it.
+
+The Placement serves as the method picking the Machine of each model call.
+The Polylogy Placement serves as the Placement of AI Inference Serving.
+The Placement takes the cards of each model call from the availability of the node.
+The Polytime Base Specification defines the Placement.
+
+\subsection{Pending Requests}\label{sec:arch-pending}
+
+A request stays pending under these conditions together:
+
+\begin{archbullets}
+\item The client submitted the request to the gateway.
+
+\item The client holds zero complete responses to the request.
+
+\item The connection of the request stays open.
+\end{archbullets}
+
+A submitted request ends the pending span upon each of these events:
+
+\begin{archbullets}
+\item The client receives the whole response.
+
+\item The client receives the done marker of the event stream.
+
+\item The client receives an error response.
+
+\item The connection of the request closes.
+\end{archbullets}
+
+At the close of a connection, the request of that connection ends together with the cache of that request.
+The other requests of the model service keep the placement plus the caches of those requests.
+A pending request holds the cache of that request for the span of the generation.
+The count of pending requests sets the count of caches of the model service.
+For example, a model service with four pending requests holds four caches.
+
+\section{Model Service Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a model service.
+
+\subsection{Gateway Initialization}\label{sec:arch-gateway-initialization}
+
+Upon a deployment record of a model service, the gateway performs these actions:
+
+\begin{steps}
+\item The gateway reads the deployment record from the record directory.
+
+\item The gateway opens the guest image the record names.
+
+\item The gateway registers the route the handler of the guest declares.
+
+\item The gateway replays the recorded requests of the record through the listener of the gateway.
+
+\item The first recorded request reaching the snapshot places the snapshot, as Section~\ref{sec:arch-placement-initialization} describes.
+
+\item The Runtime admits each model call the handler reaches.
+
+\item The Runtime compiles each device program a single time.
+\end{steps}
+
+After these steps, the model service serves every request from the resident snapshot.
+In the offload model, the model service also serves every request from the resident device programs.
+Figure~\ref{fig:arch-flow} shows the flow from the deployment record to the requests of the clients.
+
+\def\archdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {SNAPSHOT RESIDENT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Open Guest Image};
+    \node at (222.47,35.85) {Route Declared};
+    \node at (222.47,64.72) {Recorded Request};
+    \node at (222.47,85.10) {Snapshot Placed};
+    \node at (222.47,145.86) {Request};
+    \node at (222.47,165.44) {Response};
+    \node at (222.47,213.66) {Request};
+    \node at (222.47,233.96) {Response};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Route registered};
+    \node at (45.89,102.97) {on the listener};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (78.00,270.61) {GATEWAY};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MODEL SERVICE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each request};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Model Service Initialization Flow\label{fig:arch-flow}}
+\archdrawflow%
+\end{specdrawing}
+
+A deployment record names the guest image of a model service plus the files of that model service.
+The record also names the count of recorded requests the warm-up replays.
+A change of the record directory starts a scan.
+The scan deploys added records plus changed records.
+
+\subsection{Placement Initialization}\label{sec:arch-placement-initialization}
+
+The first request reaching the snapshot finds the Placement Status at Idle.
+That request places the snapshot in these steps:
+
+\begin{steps}
+\item The request moves the Placement Status to Loading.
+
+\item The placement reads the index file plus the header of every weight file.
+
+\item The placement reads the tokenizer file.
+
+\item The placement compares the size of the tensors with the free memory of the node.
+
+\begin{steps}
+\item If the free memory holds the tensors with a margin of 1,073,741,824 bytes, then the placement continues.
+
+\item If the free memory stays below the tensors plus the margin, then the Placement Status returns to Idle.
+The request then receives an error response with the status code 503.
+\end{steps}
+
+\item The placement reads the configuration file into the configuration of the model.
+
+\item The placement reads the stop tokens of the model.
+
+\item The placement reads every tensor whole into resident memory.
+
+\item The placement binds the model to the tensors.
+
+\item The request moves the Placement Status to Ready.
+\end{steps}
+
+After these steps, every request of the model service reads the placement.
+An error at a step of this procedure moves the Placement Status to Error.
+Section~\ref{ch:checkpoint-operation-set} defines the placement.
+
+\subsection{Service Ready Modes}\label{sec:arch-ready-modes}
+
+A model service answers chat completion requests with a token limit of zero ahead of the placement.
+The response to such a request carries zero generated tokens.
+That completion carries the finish reason length.
+The response also carries a control header reporting an idle decoder to the gateway.
+Every other request reaches the snapshot and reads the Placement Status.
+During the Loading value or the Error value, such a request receives an error response.
+That error response carries the status code 503.
+
+\subsection{Device Program Initialization}\label{sec:arch-device-initialization}
+
+In the offload model, the warm-up compiles each model call into a device program.
+The Runtime runs an adversarial walk over each model call ahead of the compilation.
+A model call goes to the device once the walk establishes portability to that device.
+The Placement picks another Machine for each model call outside the portability of the walk.
+After the warm-up, every admitted model call holds a resident device program.
+Each call of the handler then submits the device programs with zero compilation.
+
+The compilation of a model call stays general over the operation kinds.
+The compilation also stays general over the shapes plus the numeric formats of the tensors.
+The compilation holds zero model names and zero layer counts.
+The device program of each model call carries the command composition of the official program.
+The Polytime Base Specification defines the admission plus the compilation of a model call.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes shutdown processing at the end of a model service.
+AI Inference Serving holds two shutdown processing mechanisms.
+The model service shutdown removes a single model service, as Section~\ref{sec:arch-service-shutdown} describes.
+The gateway shutdown ends every model service of the gateway, as Section~\ref{sec:arch-gateway-shutdown} describes.
+Figure~\ref{fig:arch-shutdown-events} describes the events of shutdown processing, with the party of each event.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{110bp}|C{60bp}|D{200.88bp}|C{54bp}|}{\spechd{Event} & \spechd{Party} & \spechd{Action} & \spechd{Reference}}\label{fig:arch-shutdown-events}
+
+Record leaves the record directory & Gateway & The scan removes the deployment plus the route of the model service. &\ref{sec:arch-service-shutdown}\tabularnewline\cline{1-4}
+
+Guest departs from the gateway & Node watcher & The watcher returns the cards of the guest to the availability. &\ref{sec:arch-service-shutdown}\tabularnewline\cline{1-4}
+
+End signal & Gateway & The gateway returns every card of the gateway to the availability. &\ref{sec:arch-gateway-shutdown}\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Model Service Shutdown}\label{sec:arch-service-shutdown}
+
+A record leaving the record directory starts the shutdown of the model service of that record.
+The scan of the record directory removes the deployment of the model service.
+The scan also removes the route of the model service.
+The placement of the snapshot ends with the guest of the model service.
+Once the guest departs from the gateway, the watcher of the node returns the cards of the guest.
+The cards return to the availability of the node.
+
+\subsection{Gateway Shutdown}\label{sec:arch-gateway-shutdown}
+
+A signal ending the gateway ends every model service of the gateway.
+The gateway returns every card of the gateway to the availability of the node.
+Each return follows the sequence of the model service shutdown.
+Every placement of the gateway ends with the guest of that placement.
+Every pending request of the gateway ends with the connection of that request.
+The Polylogy Base Specification defines the return of a card to the availability.
+
+After the gateway shutdown, the record directory keeps every deployment record.
+The next start of the gateway deploys every record of the record directory.
+Each model service then starts with the Placement Status at Idle, as Section~\ref{sec:arch-service-reset} describes.
+The warm-up then replays the recorded requests of each record.
+The gateway shutdown keeps every snapshot directory on the node.
+The next placement of each model service reads the snapshot directory of the model service.
+The next warm-up compiles the device programs of each model service a single time.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the Model Service Level Reset, the Placement Level Reset, and the Request Level Reset.
+
+\subsection{Model Service Level Reset}\label{sec:arch-service-reset}
+
+A Model Service Level Reset starts upon each of these events:
+
+\begin{archbullets}
+\item The gateway starts.
+
+\item The scan deploys a changed record of the model service.
+\end{archbullets}
+
+A Model Service Level Reset consists of the following actions:
+
+\begin{archbullets}
+\item The guest of the model service starts with the Placement Status at Idle.
+
+\item Every cache of the model service ends.
+
+\item Every generation of the model service ends.
+
+\item The placement of the snapshot ends.
+
+\item The warm-up replays the recorded requests of the record.
+\end{archbullets}
+
+After the Error value of the Placement Status, a Model Service Level Reset resumes the model service.
+A change of the deployment record starts that reset.
+
+\subsection{Placement Level Reset}\label{sec:arch-placement-reset}
+
+A Placement Level Reset starts upon a placement beyond the free memory of the node.
+A Placement Level Reset consists of the following actions:
+
+\begin{archbullets}
+\item The placement ends the reads of the snapshot.
+
+\item The Placement Status returns to Idle.
+
+\item The request of the placement receives an error response with the status code 503.
+\end{archbullets}
+
+To continue after a Placement Level Reset, the next request reaching the snapshot starts another placement.
+
+\subsection{Request Level Reset}\label{sec:arch-request-reset}
+
+The client resets a request by closing the connection of the request.
+The client then sends the request on another connection.
+The model service creates another cache for that request.
+The model service also creates another generation for that request.
+A request with a seed selects the same tokens on each connection.
+A sampled request with zero seeds takes a seed from the random bytes of the node.
+A greedy request selects the token with the highest score at each step.
+Such a request thus selects the same tokens on each connection.
+The placement of the snapshot persists across a Request Level Reset.
+The other requests of the model service keep the caches of those requests.
+The client reads the response of the other connection as the answer to the request.
+The model service names that response with another completion identifier.
+The cache of the closed connection ends with the request of that connection.
+
+\section{Capacity Model}\label{sec:arch-capacity}
+
+This section describes the capacities of a request.
+A model service reports each capacity through the status code of an error response.
+Each capacity bounds the tokens of a request, or the positions of that request.
+The model service answers a request beyond a capacity ahead of the generation.
+
+\subsection{Overview}\label{sec:arch-capacity-overview}
+
+Figure~\ref{fig:arch-capacities} defines each capacity, together with the response to a request beyond the capacity.
+
+\begin{spectable}{Request Capacities}{|L{100bp}|C{80bp}|D{201.68bp}|C{54bp}|}{\spechd{Capacity} & \spechd{Value} & \spechd{Description} & \spechd{Status Code}}\label{fig:arch-capacities}
+
+Generation Capacity & 4,096 tokens & The largest token limit of a request. & 400\tabularnewline\cline{1-4}
+
+Served Context & 8,192 positions & The largest sum of the prompt tokens plus the token limit. & 413\tabularnewline\cline{1-4}
+
+Context Length & Configuration & The largest count of positions the released weights of the model reach. & 500\tabularnewline\cline{1-4}
+
+Cache Capacity & Prompt plus limit & The positions of the cache of a request. & 500\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+\subsection{Capacity Reporting}\label{sec:arch-capacity-reporting}
+
+The handler compares the token limit of each request with the generation capacity.
+That comparison runs ahead of the placement.
+The handler compares the prompt tokens plus the token limit with the served context.
+That comparison runs after the encoding of the prompt.
+The model creates the cache of a request up to the context length of the model.
+The configuration of the model names the context length.
+A request beyond the context length receives an error response with the status code 500.
+
+The served context of 8,192 positions holds the prompt plus the generated tokens of a request.
+The generation capacity of 4,096 tokens bounds the generated tokens alone.
+A request naming zero token limits takes the default token limit of the request form.
+Figure~\ref{fig:arch-request-attributes} names each default token limit.
+The model service creates zero caches for a request beyond the context length.
+Section~\ref{ch:error-reporting-and-recovery} defines the error responses of each capacity.

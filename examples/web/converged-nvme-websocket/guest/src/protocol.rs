@@ -7,8 +7,9 @@ use alloc::{vec, vec::Vec};
 use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
 pub use crate::consts::protocol::{
-    BAD_ID, FLUSH, HEADER, INVALID, IO_ERROR, MAX_DATA, MAX_MESSAGE, OK, RANGE,
-    READ, READ_ONLY, WRITE,
+    BAD_ID, DIRECT_DEVICE_COUNT, DIRECT_GEOMETRY, FLUSH, HEADER, INVALID,
+    IO_ALIGNMENT, IO_ERROR, MAX_DATA, MAX_MESSAGE, OK, RANGE, READ, READ_ONLY,
+    STRIPE_BYTES, WRITE,
 };
 
 /// One CNV1 request header.

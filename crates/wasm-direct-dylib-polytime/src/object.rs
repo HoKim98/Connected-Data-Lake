@@ -42,7 +42,7 @@ use ::polytime_machine_host::{
     native::{Entered, Pending},
     record::Transfer,
 };
-use ::std::{fs, path::Path, process::Command};
+use ::std::{fs, path::Path};
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::{Primitive, ShortPrimitive, U64Primitive},
@@ -51,11 +51,11 @@ use ::wasm_direct_core::{
 
 use crate::consts::{
     EPIPE_RUN_HOST_SYMBOL, INDEX_SYMBOL, INDIRECT_SYMBOL,
-    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, MANIFEST_ALIGNMENT,
-    MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX,
-    OBJECT_ARCHITECTURE, OBJECT_ELF_FLAGS, OBJECT_EXTENSION,
-    RECORD_SYMBOL_PREFIX, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
-    RELOCATION_ENTERED, RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
+    LINEAR_MEMORY_BASE_SYMBOL, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
+    MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_ARCHITECTURE,
+    OBJECT_ELF_FLAGS, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
+    REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
+    RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
     RELOCATION_TLS_GENERAL_DYNAMIC, RUNTIME_WORK_ABORT_SYMBOL,
     RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
     RUNTIME_WORK_WAKE_SYMBOL, STOPPED_SYMBOL, TLS_RESOLVER_SYMBOL,
@@ -144,6 +144,9 @@ pub(crate) use ::polytime_machine_host::library::OffloadBinding;
 pub(crate) struct Image<'image, 'machine> {
     /// Every instruction the machine wrote, in one run.
     pub(crate) code: &'image [u8],
+    /// The container the image was emitted from, which the object is linked
+    /// beside as its target section.
+    pub(crate) container: &'image [u8],
     /// The work lifecycle table the linked image published.
     pub(crate) lifecycle: &'image Table,
     /// The machine that emitted the body and spells its native stubs.
@@ -937,37 +940,18 @@ pub(crate) fn write_with_offloads(
     };
     let relocatable = out.with_extension(OBJECT_EXTENSION);
     fs::write(&relocatable, &bytes)?;
-    let linker = self::linker_program();
-    let status = Command::new(&linker)
-        .args(LINKER_ARGUMENTS)
-        .arg("-o")
-        .arg(out)
-        .arg(&relocatable)
-        .status()?;
-    if !status.success() {
-        bail!(
-            InvalidData,
-            "{} stopped {}: {status}",
-            linker.to_string_lossy(),
-            relocatable.display(),
-        )
-    }
-    let written = fs::read(out)?;
+    let object_bytes = bytes.len();
+    let written = crate::emitter::linked(image.container, bytes)?;
+    fs::write(out, &written)?;
     Ok(Emitted {
-        library_bytes: fs::metadata(out)?.len().to_usize_or_max(),
+        library_bytes: written.len(),
         library_fingerprint: self::fingerprint(&written),
-        object_bytes: bytes.len(),
+        object_bytes,
         bound: image.pending.len(),
         indexed: index.len(),
         published: works.len(),
         stopped,
     })
-}
-
-/// Answers the native compiler driver (`--polytime-linker`, which Cargo's
-/// cross-run override names as well).
-fn linker_program() -> ::std::ffi::OsString {
-    crate::settings::settings().linker.clone().into_os_string()
 }
 
 /// Answers the namespace and the name one published work is entered under.

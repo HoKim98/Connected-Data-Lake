@@ -42,7 +42,7 @@ The traced P·V product (`Gemm` 2×7×1×1088 FP32 · 2×7×1088×64 BF16 → BF
 
 ## Stage composition
 
-- `rows::alternate` turns a stage text's Main images onto Main contexts 0 and 1 in turn, as the supplied tasks do: each image a step loads goes to the context the latest EXEC leaves, its SETSFR fields and EXEC words follow it, and the WAIT after an EXEC moves past the next image's LOADSFR and SETSFR to stand ahead of the next EXEC, so that image loads while the EXEC runs. A step that names Main context 1 itself keeps its contexts.
+- `rows::alternate` turns a stage text's Main images onto Main contexts 0 and 1 in turn, as the supplied tasks do: each image a step loads goes to the context the latest EXEC leaves, its SETSFR fields and EXEC words follow it, and the WAIT after an EXEC moves past the next image's LOADSFR and SETSFR to stand ahead of the next EXEC, so that image loads while the EXEC runs. A step that names Main context 1 itself keeps the order of its own images up to its last use of context 1 and trades their two contexts when its first image would load into the context the latest EXEC leaves; the images it loads past that use take their turns as above. A stage where a step sets or runs an image another step loaded keeps every context.
 - A BF16 run into register-file rows (a projection's bias, a normalization's gain) takes the Sub register-file load (EXEC `0x241`: fetch size 8, flits = rows, words 4, geometry `0x100000800`, route `0x20`, row base and count at `+0x90/+0x92`), the load of the supplied tasks.
 
 ## Stage memory

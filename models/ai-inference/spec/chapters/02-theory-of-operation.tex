@@ -1,2 +1,756 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+The serving interface addresses the needs of model services on the Machines of a Runtime.
+Each model service runs translated model code for a single model.
+The interface provides optimized request and response paths.
+It includes support for parallel operation through a separate cache for each request.
+The interface also supports chat templates, event streams, log probabilities, and error responses.
+
+The interface has the following key attributes:
+
+\newenvironment{aitobullets}{\itemize}{\enditemize}%
+\begin{aitobullets}
+\item Requires zero devices, zero placements, and zero device commands in the source of a model service.
+\item A single registration in each model service writes the single handler of that model service.
+\item Support for two or more model services on a gateway, with a separate cache for each request.
+\item Placement of each model call through the Placement of the Runtime.
+\item All information to answer a request comes from the request body and from the registration.
+\item Efficient and general operation sets.
+\item Support for whole responses and for event streams with an event for each generated token.
+\item Support for the chat template of each model family, including templates with reasoning channels.
+\item Efficient support for Machines in physical, virtual, and container form.
+\item Error reporting through an error response that carries a status code together with an error body.
+\item Support for model calls on two or more cards.
+\item Support for a snapshot that concurrent requests share.
+\item Device programs that the Runtime compiles once in the warm-up and keeps resident on the device.
+\item Device commands for each model call with the composition of the official program of that operation.
+\end{aitobullets}
+
+This specification defines a set of registration fields to configure the handler of a model service.
+These fields take a model specific value in each model service.
+For example, the model field names the translated model code of the model service.
+The template field names the chat template of the model family.
+The following list gives examples of the features that registration fields define:
+
+\begin{aitobullets}
+\item The model of the handler.
+\item The chat template of chat completion requests.
+\item The served model name of each request.
+\item The snapshot directory of the warm-up.
+\end{aitobullets}
+
+Text completion requests continue the prompt as given, with zero chat template.
+
+AI Inference Serving defines two models for the run of model calls: the local model plus the offload model.
+Every model service requires the underlying Runtime to run each model call as the reference model defines.
+The Runtime forms an abstract layer that holds zero device properties for the model service.
+Figure~\ref{fig:to-models} shows a taxonomy of serving models, along with examples.
+A Runtime exposes either serving model to a model service.
+The offload model has two subtypes: the stage subtype plus the kernel subtype.
+
+In the local model, the handler and every model call run on the central processing unit of the node.
+For example, the Central Processing Unit Machine runs every decoder layer of the model.
+In the offload model, the handler runs on the central processing unit of the node.
+The model calls of the offload model run on a device Machine.
+For example, the Neural Processing Unit Machine runs every decoder layer of the model.
+The two subtypes of the offload model differ in how the device runs a model call.
+In the stage subtype, the device runs each model call as a device stage, a static schedule of commands.
+Transfer descriptors of the device move the data of each device stage.
+In the kernel subtype, each model call runs as kernels of a graphics processing unit.
+This specification names both subtypes the offload model where a description applies to both subtypes.
+
+A gateway holds a single model service or more, as Section~\ref{sec:to-entities} describes.
+A gateway also holds a Runtime together with the Machines of that Runtime.
+Model services expose the snapshots of the models to clients through served model names.
+Each model service holds the snapshot of a single model.
+The gateway discovers each model service through the deployment records of the node.
+Section~\ref{sec:to-discovery} describes that discovery.
+
+\def\aitodrawmodels{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 11.84) {AI Inference Serving Models};
+  \draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+  \draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+  \draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 70.06) {Local};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31, 81.36) {Handler \& Model Calls};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31, 92.23) {run on the Node};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 67.96) {Offload / Stage};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41, 79.26) {Model Calls run as Stages};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41, 90.11) {Data uses Descriptors};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 67.96) {Offload / Kernel};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 79.26) {Model Calls run as};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17, 90.11) {Kernels of a};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 100.98) {Graphics Processor};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 149.40) {Example Machine};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 162.06) {CPU Machine};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 149.40) {Example Machine};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 160.70) {NPU Machine};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 172.93) {(RNGD Cards)};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 149.40) {Example Machine};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17, 160.70) {GPU Machine};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17, 172.93) {(Graphics Processors)};
+  \end{scope}
+  \draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+  \draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+  \draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Serving Models\label{fig:to-models}}
+\aitodrawmodels%
+\end{specdrawing}
+
+The registration and the configuration of the snapshot hold the capabilities and settings of a model service.
+Section~\ref{ch:registration-operation-set} defines the registration.
+The snapshot follows in Section~\ref{ch:checkpoint-operation-set}.
+
+A model service forms a set of resources for a client to reach through the gateway.
+These resources consist of the translated model code, the snapshot, and the chat template.
+A model service has an associated served model name for a client to reach that model service.
+
+Each model service holds a single model, and that model operates on the requests of the model service.
+A gateway supports two or more model services.
+The build of the guests creates the model services.
+The deployment records of the gateway add and remove each model service.
+The configuration of each snapshot gives the capabilities and settings specific to a particular model.
+
+The serving interface rests on a paired request and response mechanism.
+A client places each request into the body of a web request.
+The model service places each response into the associated web response.
+
+This specification defines three kinds of operations.
+These kinds cover registration operations, library operations, and inference operations.
+Figure~\ref{fig:to-sets} shows these kinds of operations.
+
+\def\aitodrawsets{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 121.22);
+  \filldraw[specset, fill=specdeepnavy] (0.50, 1.69) rectangle (467.50, 37.35);
+  \filldraw[specset, fill=specmidblue] (0.50, 38.47) rectangle (80.50, 74.13);
+  \filldraw[specset, fill=specmidblue] (80.50, 38.47) rectangle (387.50, 74.13);
+  \filldraw[specset, fill=specmidblue] (387.50, 38.47) rectangle (467.50, 74.13);
+  \filldraw[specset, fill=specpaleblue] (80.50, 74.13) rectangle (130.00, 127.63);
+  \filldraw[specset, fill=specpaleblue] (132.00, 74.13) rectangle (181.50, 127.63);
+  \filldraw[specset, fill=specpaleblue] (183.50, 74.13) rectangle (233.00, 127.63);
+  \filldraw[specset, fill=specpaleblue] (235.00, 74.13) rectangle (284.50, 127.63);
+  \filldraw[specset, fill=specpaleblue] (286.50, 74.13) rectangle (336.00, 127.63);
+  \filldraw[specset, fill=specpaleblue] (338.00, 74.13) rectangle (387.50, 127.63);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node at (234.00, 22.92) {AI Inference Serving Operation Sets};
+    \node at (40.50, 52.71) {Registration}; \node at (40.50, 67.03) {Operation Set};
+    \node at (234.00, 52.71) {Library}; \node at (234.00, 67.03) {Operation Sets};
+    \node at (427.50, 52.71) {Inference}; \node at (427.50, 67.03) {Operation Set};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{8.64bp}{10.4bp}\selectfont}]
+    \node at (105.25, 93.01) {Checkpoint}; \node at (105.25, 103.76) {Operation}; \node at (105.25, 114.51) {Set};
+    \node at (156.75, 93.01) {Model}; \node at (156.75, 103.76) {Operation}; \node at (156.75, 114.51) {Set};
+    \node at (208.25, 87.64) {Building}; \node at (208.25, 98.39) {Block}; \node at (208.25, 109.14) {Operation}; \node at (208.25, 119.88) {Set};
+    \node at (259.75, 93.01) {Tokenizer}; \node at (259.75, 103.76) {Operation}; \node at (259.75, 114.51) {Set};
+    \node at (311.25, 93.01) {Template}; \node at (311.25, 103.76) {Operation}; \node at (311.25, 114.51) {Set};
+    \node at (362.75, 93.01) {Generation}; \node at (362.75, 103.76) {Operation}; \node at (362.75, 114.51) {Set};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Types of AI Inference Serving Operation Sets\label{fig:to-sets}}
+\aitodrawsets%
+\end{specdrawing}
+
+The registration exists for the management and control of a model service.
+Examples include the binding of the model and the chat template, and the name of the served model.
+The placement of the snapshot forms another example.
+The registration takes the operations of the Registration Operation Set alone.
+Section~\ref{ch:registration-operation-set} defines the registration operations.
+
+A library operation set serves each request of a model service.
+This specification defines the library operations common to every model.
+The library operation sets in Figure~\ref{fig:to-sets} cover the snapshot, the model, and the building blocks.
+These sets also cover the tokenizer, the chat templates, and the generation loop.
+Model specifications define the parts specific to each model.
+Section~\ref{ch:checkpoint-operation-set} defines the operations on the snapshot.
+The Model Operation Set follows in Section~\ref{ch:model-operation-set}.
+Section~\ref{ch:building-block-operation-set} defines the Building Block Operation Set.
+The operations of the tokenizer follow in Section~\ref{ch:tokenizer-operation-set}.
+Section~\ref{ch:template-operation-set} defines the Template Operation Set.
+The Generation Operation Set follows in Section~\ref{ch:generation-operation-set}.
+
+The Inference Operation Set applies to the requests of clients.
+Inference operations serve chat completion requests, text completion requests, and event streams.
+The gateway enters the handler for every inference operation.
+Inference operations reach the handler before, during, and after the placement of the snapshot.
+Section~\ref{ch:inference-operation-set} defines the inference operations.
+
+\section{Local Model}\label{sec:to-local-model}
+In the local model, the model service holds each cache and each generation context in node memory.
+The model service creates a cache for each request, up to the context length of the model.
+The count of caches follows the count of open requests.
+For example, a gateway with four open requests holds four caches.
+Each request writes the cache of that request alone, with zero locks across requests.
+Figure~\ref{fig:to-caches} provides a graphical representation of the cache mechanism.
+That figure shows a 1:1 mapping of requests to caches.
+The figure also shows the snapshot placement that every request of the model service reads.
+
+\def\aitodrawcaches{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 176.61);
+  \filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+  \node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 16.34) {Model Service};
+  \fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+  \fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+  \fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+  \fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+  \node[specpanel, anchor=base, text=black] at (62.94, 36.22) {Snapshot};
+  \node[specpanel, anchor=base] at (176.97, 36.22) {Request 1};
+  \node[specpanel, anchor=base] at (290.73, 36.22) {Request 2};
+  \node[specpanel, anchor=base] at (404.49, 36.22) {Request \textit{N}};
+  \def\specq##1##2##3{\filldraw[fill=white, draw=black, line width=1.07bp] (##1, 77.28) rectangle (##2, 101.91);
+    \ifnum##3=1 \foreach \y in {91.73, 94.95, 98.69} \draw[line width=1.07bp] (##1, \y) -- (##2, \y);
+    \else \foreach \y in {81.02, 84.24, 87.99} \draw[line width=1.07bp] (##1, \y) -- (##2, \y); \fi}
+  \specq{36.58}{45.72}{1}\specq{83.91}{92.52}{0}
+  \specq{151.15}{159.75}{1}\specq{196.87}{206.01}{0}
+  \specq{264.64}{273.24}{1}\specq{310.36}{318.96}{0}
+  \specq{377.59}{386.74}{1}\specq{424.39}{433.53}{0}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont}]
+    \node at (41.15, 55.41) {Weight}; \node at (41.15, 64.55) {Tensors}; \node at (41.15, 74.21) {Shared};
+    \node at (88.22, 55.41) {Tokenizer}; \node at (88.22, 64.55) {and Stop}; \node at (88.22, 74.21) {Tokens};
+    \begin{scope}[nodes={text=white}]
+      \node at (155.45, 55.41) {Key}; \node at (155.45, 64.55) {Cache}; \node at (155.45, 74.21) {Request 1};
+      \node at (201.44, 55.41) {Value}; \node at (201.44, 64.55) {Cache}; \node at (201.44, 74.21) {Request 1};
+      \node at (268.94, 55.41) {Key}; \node at (268.94, 64.55) {Cache}; \node at (268.94, 74.21) {Request 2};
+      \node at (314.66, 55.41) {Value}; \node at (314.66, 64.55) {Cache}; \node at (314.66, 74.21) {Request 2};
+      \node at (382.17, 55.41) {Key}; \node at (382.17, 64.55) {Cache}; \node at (382.17, 74.21) {Request \textit{N}};
+      \node at (428.96, 55.41) {Value}; \node at (428.96, 64.55) {Cache}; \node at (428.96, 74.21) {Request \textit{N}};
+    \end{scope}
+  \end{scope}
+  \filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+  \node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 170.75) {Machine};
+  \foreach \x in {41.69, 155.18, 269.21, 383.24} \draw[specsignal] (\x, 104.85) -- (\x, 140.73);
+  \foreach \x in {87.41, 201.44, 315.47, 428.96} \draw[specsignal] (\x, 140.73) -- (\x, 104.85);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Request and Cache Example, 1:1 Mapping\label{fig:to-caches}}
+\aitodrawcaches%
+\end{specdrawing}
+
+A cache holds keys and values of a conversation for each decoder layer and each position.
+The model service sizes each cache for the prompt and the token limit of the request.
+A token limit beyond the generation capacity receives status code 400 in an error response.
+The prompt step writes every position of the prompt into the cache.
+Each decode step writes the next position into the cache.
+The model reads the cache positions in order, up to the position of the step.
+
+Each model call runs the model over the tokens of a step.
+The prompt step runs the model over every token of the prompt.
+A decode step runs the model over a single token at the next position of the cache.
+Each model call answers the scores for the last position of that step.
+The scores hold a value for each token of the vocabulary.
+
+A generation context holds the scores for the last step and the tokens of the request.
+The sampler selects each token from those scores.
+A greedy request selects the token of the highest score.
+A sampled request draws each token with the seed of that request.
+For a sampled request with zero seed, the model service draws a seed from random bytes of the node.
+The grammar of the chat template masks each selection where the template defines a grammar.
+A stop token, the token limit, or the grammar of the chat template ends the generation.
+The finish reason of the response names the cause that ends the generation.
+The model service names each response with a completion identifier from random bytes of the node.
+
+\section{Offload Model}\label{sec:to-offload-model}
+The offload model has the following differences from the local model:
+
+\begin{aitobullets}
+\item The model calls run on a device Machine. The handler, the tokenizer, and the sampler run on the central processing unit of the node in both models.
+\item The Runtime compiles each model call once in the warm-up. The device program stays resident on the device for every request.
+\item The Runtime runs an adversarial walk over each model call before the compilation. Section~\ref{sec:to-admission} describes that walk.
+\item The Placement takes the cards of each model call from the availability of the node. Section~\ref{sec:to-cards} describes that choice.
+\item Each model call on a device runs through the commands of that device. The central processing unit of the node carries zero share of that work.
+\item The device commands of each model call match the official program of the same operation. Section~\ref{sec:to-layering} describes that match.
+\item Transfer descriptors of the device move the data of each model call.
+\item The source of the model service stays the same in both models.
+\end{aitobullets}
+
+\subsection{Runtime and Machines}\label{sec:to-layering}
+Each model service reaches a device through the layering in Figure~\ref{fig:to-layering}.
+This specification defines core aspects of the architecture that apply to every device.
+The Polytime Base Specification describes the Machine specific specialization of each device.
+That specification also describes how the services of a model service map onto each Machine.
+The device driver and device physical layers of Figure~\ref{fig:to-layering} belong to the Machine.
+The Machine drives the device through the Polytime driver.
+
+\def\aitodrawlayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Serving Architecture, Model Services};
+      \node at (289.81, 45.40) {Registration, Library \& Inference};
+      \node at (289.81, 58.17) {Operation Sets};
+      \node at (289.81, 93.74) {Placement of Model Calls,};
+      \node at (289.81, 106.51) {Device Specific Stages/Specialization};
+      \node at (289.81, 154.85) {Polytime Runtime Offload Services};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Machine};
+      \node at (288.67, 258.71) {Device Driver};
+      \node at (288.67, 271.48) {(Polytime driver of each device)};
+      \node at (288.67, 340.32) {Device Physical};
+      \node at (288.67, 353.09) {(central, graphics, and neural processors)};
+    \end{scope}
+    \node at (109.68, 32.64) {AI Inference Serving};
+    \node at (109.68, 45.40) {(Offload};
+    \node at (109.68, 58.17) {Model)};
+    \node at (109.68, 121.10) {Polytime Base};
+    \node at (109.68, 133.87) {Specification};
+    \node at (109.68, 209.56) {Machine};
+    \node at (109.68, 305.67) {Device};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{AI Inference Serving Offload Layering\label{fig:to-layering}}
+\aitodrawlayering%
+\end{specdrawing}
+
+Each model call on a device runs with the command composition of the official program of that operation.
+The composition covers the units of the device and the opcodes of the Tensor Unit Controller.
+The composition also covers the start words of the units, the register field values, and the routes.
+The tensor program, the transfer descriptors, and the command order complete the composition.
+Each model call that the official program runs on the device also runs on the device in the offload model.
+Two facts establish that match for each model call.
+The command composition of the device stage matches the official program line by line.
+The tokens of a run on the card match the tokens of the official serving stack.
+
+The lowering of each model call stays general over the operation kind, the shape, and the numeric format.
+The lowering holds zero model names, zero layer counts, and zero branches for a single model.
+The speed of a model service comes from the composition, the launch, and the transfers of the device stages.
+The commands of each operation stay equal to the commands of the official program.
+
+\subsection{Cards for Model Calls}\label{sec:to-cards}
+A Runtime presents a collection of cards to run the model calls of a model service.
+The availability of the node associates the cards with the Runtime.
+A card acts as the device interface of a Runtime to a neural processing unit.
+A card holds a collection of processing elements that together act as a single device.
+
+A Runtime holds a single card or more.
+Each model call runs on a single card or on two or more cards.
+The Placement takes the count and the positions of the cards from the availability of the node.
+For example, the same model service runs on three cards and on four cards alike.
+Polylogy reports the availability of each card from the topology graph of the node.
+The availability holds zero fixed device addresses and zero fixed card lists.
+Every card on the node serves the work.
+
+The Runtime takes a loaded card with free capacity from the availability.
+With zero such cards, the Runtime initializes a free card and loads the Polytime driver during the run.
+The gateway serves every Machine kind with the same guest image.
+A guest names zero cards, and the guest source stays the same for every card count.
+
+\subsection{Discovery Service}\label{sec:to-discovery}
+The gateway defines a discovery mechanism to determine the model services that a node serves.
+The Discovery Service provides a gateway with the following capabilities:
+
+\begin{aitobullets}
+\item Discovery of the model services that the deployment records of a node name.
+\item Registration of the route that the handler of each model service declares.
+\item Addition of a model service upon the arrival of the record of that model service.
+\item Removal of a model service upon the removal of the record of that model service.
+\item Warm-up of each model service with recorded requests and zero manual requests.
+\end{aitobullets}
+
+A deployment record names the guest image and the files of a model service.
+The record also names the count of recorded requests that the warm-up replays.
+The gateway replays those requests through the listener of the gateway.
+Each record takes the form of a table row, and a single rename publishes that row.
+A change of the record directory starts a scan that deploys added records and changed records.
+The same scan removes the model services of removed records.
+
+The shared storage of the node holds the deployment records and the snapshot directories.
+
+\subsection{Requests and Data Transfer}\label{sec:to-requests}
+A request serves as the unit of information exchange of a client with a model service.
+A request consists of a request line, header fields, and a body.
+The request line names the method and the path of the request.
+The body holds the fields of the request in JavaScript Object Notation.
+A request stays separate from every unit of the underlying connection.
+Packets and frames form such units, and a request maps onto a single unit or more.
+
+Requests travel from a client to a model service.
+The request body holds the fields of a request form that Section~\ref{ch:inference-operation-set} defines.
+The size of a request body stays within the bound of the model service.
+A larger body receives status code 413 in an error response.
+Figure~\ref{fig:to-request} shows the format of a request.
+
+\def\aitodrawrequest{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (237.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (238.11, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (135.03, 44.73) {Request Line and Header Fields};
+    \node[anchor=base, text=white] at (339.45, 44.73) {Body in JavaScript Object Notation};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (205.20, 13.89) {(\textit{H}-1)};
+    \node at (240.48, 13.89) {\textit{H}};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Request of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Request Format\label{fig:to-request}}
+\aitodrawrequest%
+\end{specdrawing}
+
+Responses travel from a model service to a client.
+Each response answers a single request.
+A response consists of a status code, header fields, and a body or an event stream.
+A whole response holds a single body in JavaScript Object Notation.
+An event stream holds a sequence of server-sent events, with an event for each generated token.
+A done marker closes the event stream.
+Figure~\ref{fig:to-response} shows the format of a response.
+
+\def\aitodrawresponse{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (237.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (238.11, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (135.03, 44.73) {Status Code and Header Fields};
+    \node[anchor=base, text=white] at (339.45, 44.73) {Body or Event Stream (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (205.20, 13.89) {(\textit{H}-1)};
+    \node at (240.48, 13.89) {\textit{H}};
+    \node at (427.59, 14.16) {(\textit{N}-1)};
+    \node at (168.29, 89.12) {Response of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Response Format\label{fig:to-response}}
+\aitodrawresponse%
+\end{specdrawing}
+
+Each body of a request and of a response holds text in the 8-bit Unicode Transformation Format.
+The gateway carries each request body to the handler.
+The gateway also carries each response body to the client.
+Each error response carries an error body with the message, the error kind, the parameter, and the code.
+Section~\ref{ch:data-structures} defines the request forms together with the response forms.
+Section~\ref{ch:error-reporting-and-recovery} defines the error responses.
+
+\subsection{Admission}\label{sec:to-admission}
+AI Inference Serving supports the admission of each model call to a device.
+The handler names zero devices, and the Runtime finds each model call that the handler reaches.
+The Runtime runs an adversarial walk over each such model call before any compilation for a device.
+A model call goes to the device once the walk establishes portability to that device.
+The compiler then compiles that model call into a device program in the format of the device.
+The Placement chooses another Machine for each model call outside the established portability.
+
+The walk reads the operations of each model call and establishes the demands of that model call.
+The Placement relies on these established demands.
+The model service carries zero offload requests for single model calls.
+The same walk serves every model, and the walk holds zero branches for a single model.
+
+The warm-up admits every model call and compiles each admitted model call once.
+A request during the snapshot placement receives status code 503 in an error response.
+After the warm-up, every admitted model call holds a resident device program.
+The gateway then serves the model service from the device.
+The serving path carries zero vendor software.
+The gateway takes the place of the vendor serving tool.
+
+\section{Model Service Model}\label{sec:to-service-model}
+This section describes the entities of a model service and the relations of those entities.
+
+\subsection{Service Entities}\label{sec:to-entities}
+The model service model includes the following entities:
+
+\begin{aitobullets}
+\item Gateways.
+\item Model services.
+\item Registrations.
+\item Snapshots.
+\item Models.
+\item Decoder layers.
+\item Building blocks.
+\item Requests.
+\item Caches.
+\end{aitobullets}
+
+The following relations hold for these entities:
+
+\begin{aitobullets}
+\item A single gateway holds each model service.
+\item A single model service holds each registration and each snapshot.
+\item A single snapshot holds the weights of each model, and a single model holds each decoder layer.
+\item Each building block belongs to a single decoder layer or to the model itself.
+\item A single model service holds each request, and a single request holds each cache.
+\end{aitobullets}
+
+Figure~\ref{fig:to-hierarchy} shows the hierarchical relationships of these entities within a basic gateway.
+That gateway has the following parts:
+
+\begin{aitobullets}
+\item A single model service.
+\item A single model.
+\item A single decoder layer.
+\item A single building block.
+\end{aitobullets}
+
+\def\aitodrawhierarchy{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 247.20);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 246.58);
+  \filldraw[specnest, fill=specdomain] (161.56, 14.40) rectangle (309.76, 223.59);
+  \filldraw[specnest, fill=specgroup] (180.15, 34.05) rectangle (291.30, 200.60);
+  \filldraw[specnest, fill=specset] (190.68, 44.15) rectangle (280.77, 182.21);
+  \filldraw[specnest, fill=white] (198.74, 62.25) rectangle (272.71, 163.82);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 115.61) {Building Block 0};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 175.59) {Decoder Layer 0};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 194.01) {Model};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 217.02) {Model Service};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 239.12) {Gateway};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Basic Model Service Hierarchy\label{fig:to-hierarchy}}
+\aitodrawhierarchy%
+\end{specdrawing}
+
+The model of each model service follows the reference model in structure.
+Each module of the translated code mirrors a module of the reference model.
+The machine translation of a reference model creates the model service with zero manual steps.
+The translated code carries zero optimization of the model.
+The serving library defines every part of the translation that repeats across models.
+Two model services differ in the values that each model derives from the reference model alone.
+
+\subsection{Library Operation Sets}\label{sec:to-library-sets}
+Library operations act on model services, and each model service holds a single model.
+For example, operations of the Model Operation Set run the decoder of a model over the tokens of a step.
+The operations of the tokenizer encode text into tokens and decode tokens into text.
+
+The build of the guest fixes the model of a model service for the lifetime of that model service.
+A gateway supports a single model service or more.
+A client issues requests to a model service.
+The model service interprets each request through the model of that model service, together with the chat template.
+
+\subsection{Model Service Examples}\label{sec:to-examples}
+Figure~\ref{fig:to-single} illustrates a basic gateway with a single instance of each entity.
+
+\def\aitodrawsingle{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+  \filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+  \draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+  \filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+  \filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+  \filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+  \filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+  \draw[specnest] (235.73, 74.18) -- (235.73, 121.26);
+  \filldraw[specnest, fill=specset] (216.93, 0.62) rectangle (254.52, 28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 17.50) {Route};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 63.53) {Handler};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 169.61) {Model};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Snapshot};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Placement};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Model Service};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Gateway};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Single-Model Gateway\label{fig:to-single}}
+\aitodrawsingle%
+\end{specdrawing}
+
+\begin{aitobullets}
+\item The gateway consists of a single route and a single model service.
+\item The model service holds a handler and a single placement.
+\item The placement holds the snapshot of the model service.
+\item The snapshot holds the weights of a single model.
+\item The handler drives the generation loop over that model.
+\end{aitobullets}
+
+\section{Extended Capabilities Theory}\label{sec:to-extended}
+This section describes the capabilities of a model service with two or more requests or Machines.
+
+\subsection{Concurrent Requests and Snapshot Sharing}\label{sec:to-sharing}
+This section describes concurrent requests and snapshot sharing.
+The term concurrent requests names two or more open requests on a single model service.
+The term snapshot sharing names the reads of a common snapshot by those requests.
+Each request reads that snapshot through a separate generation context.
+Both require a model service with a placed snapshot.
+A model service with concurrent requests also supports heterogeneous Machine behavior.
+Section~\ref{sec:to-heterogeneous} describes that behavior.
+
+Figure~\ref{fig:to-one-request} shows a model service with a single request on a single connection.
+The request holds a generation context, a cache, and the placement of the snapshot.
+The request names the cache by the cache ordinal and reaches the snapshot through the placement.
+In this example, Cache 1 belongs to cache A, and the placement reaches snapshot B for that request.
+Both belong to the single request, and this configuration holds zero concurrent requests.
+
+\def\aitodrawonerequest{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 152.00);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.70, 36.25) rectangle (285.30, 151.26);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63, 9.55) {Connection};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=1bp] (188.79, 49.70) rectangle (278.47, 94.54);
+    \filldraw[fill=specnavy, rounded corners=1bp] (188.79, 94.54) rectangle +(44.84, 15.70);
+    \filldraw[fill=specnavy, rounded corners=1bp] (233.63, 94.54) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (188.79, 110.24) rectangle (233.63, 141.63);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 110.24) rectangle (278.47, 141.63);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (233.63, 69.70) {Request 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (233.63, 80.51) {Generation Context};
+    \node at (211.21, 105.18) {Cache 1}; \node at (256.05, 105.18) {Placement};
+    \node at (211.21, 124.03) {Cache}; \node at (211.21, 133.60) {A};
+    \node at (256.05, 124.03) {Snapshot}; \node at (256.05, 133.60) {B};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Model Service with One Request\label{fig:to-one-request}}
+\aitodrawonerequest%
+\end{specdrawing}
+
+Figure~\ref{fig:to-two-requests} shows a model service with two requests on a single route.
+Each request holds a private cache and reaches snapshot B, the shared snapshot.
+The placement stays the same for every request with access to the shared snapshot.
+In this example, both requests use the placement to reach the shared snapshot.
+
+\def\aitodrawtworequests{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (233.63, 9.55) {Route};
+  \draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+  \draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+  \draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+  \draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22, 58.67) -- (137.22, 49.70) -- (327.79, 49.70) -- (327.79, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 78.67) {Request 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 89.48) {Generation Context};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 78.67) {Request 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 89.48) {Generation Context};
+    \node at (159.64, 114.15) {Cache 1}; \node at (204.48, 114.15) {Placement};
+    \node at (260.53, 114.15) {Cache 2}; \node at (305.37, 114.15) {Placement};
+    \node at (159.64, 133.00) {Cache}; \node at (159.64, 142.57) {A};
+    \node at (260.53, 133.00) {Cache}; \node at (260.53, 142.57) {C};
+    \node at (256.05, 184.72) {Snapshot}; \node at (256.05, 194.32) {B};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Model Service with Two Requests and One Route\label{fig:to-two-requests}}
+\aitodrawtworequests%
+\end{specdrawing}
+
+Each request holds a generation context, and the snapshot holds the configuration of the model.
+Requests with access to the shared snapshot read a single configuration with a single set of weights.
+The served model name belongs to the model service and names the snapshot for every request.
+
+Requests with access to a shared snapshot run concurrently.
+Each request writes the cache of that request alone.
+Each request also writes the generation context of that request alone.
+The tokens of each request follow from the prompt and the sampling parameters of that request.
+A client that orders two requests sends the second request after the response to the first request.
+
+Figure~\ref{fig:to-two-connections} illustrates a model service with two requests on two connections.
+Each connection in this example stands apart and carries a single request.
+A loss of a connection affects the request of that connection alone, together with the cache of that request.
+The other request keeps the shared snapshot, along with the cache of that request.
+The functional behavior of this example matches Figure~\ref{fig:to-two-requests} in every other respect.
+
+\def\aitodrawtwoconnections{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+  \foreach \x in {182.06, 282.95}
+    \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (\x, 13.83) -- (\x, 58.67);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (182.06, 9.55) {Connection \textit{x}};
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (282.95, 9.55) {Connection \textit{y}};
+  \draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+  \draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+  \draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+  \draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 78.67) {Request 1};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 89.48) {Generation Context};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 78.67) {Request 2};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 89.48) {Generation Context};
+    \node at (159.64, 114.15) {Cache 1}; \node at (204.48, 114.15) {Placement};
+    \node at (260.53, 114.15) {Cache 2}; \node at (305.37, 114.15) {Placement};
+    \node at (159.64, 133.00) {Cache}; \node at (159.64, 142.57) {A};
+    \node at (260.53, 133.00) {Cache}; \node at (260.53, 142.57) {C};
+    \node at (256.05, 184.72) {Snapshot}; \node at (256.05, 194.32) {B};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Model Service with Two Requests and Two Connections\label{fig:to-two-connections}}
+\aitodrawtwoconnections%
+\end{specdrawing}
+
+The two connections in Figure~\ref{fig:to-two-connections} reach the same gateway or two gateways.
+Requests span gateways, and the guest names zero gateways.
+
+The examples in this section illustrate concepts and cover a subset of the configurations.
+For example, a gateway holds two or more model services with two or more requests on each model service.
+
+\subsection{Heterogeneous Machine Behavior}\label{sec:to-heterogeneous}
+This section describes heterogeneous Machine behavior.
+In a model service with heterogeneous Machine behavior, the duration of a model call varies.
+That duration depends on the following:
+
+\begin{aitobullets}
+\item The Machine that the Placement picks for that model call.
+\item The count of cards that run that model call.
+\item The Machine of the caller of that model call, such as a caller on another node.
+\end{aitobullets}
+
+Model services with heterogeneous Machine behavior place model calls by cost.
+The Polytime Base Specification describes that placement.
+The Placement reads the cost of each model call from the description of each device.
+The cost covers the operation kind, the numeric format, and the shape of that model call.
+
+A model call on a card runs the commands of the official program for the same operation.
+The duration of that model call follows from those commands and from the composition of the device stages.
+Stage launches and data transfers complete the duration of the model call.
+The same model on the same card runs with the same duration in both serving stacks.
+
+Every model service keeps the function of the reference model on every Machine.
+Every model service also keeps at least the performance of the official serving stack on every card.
+A model service runs as translated, and the performance comes from the Runtime and the Machines.

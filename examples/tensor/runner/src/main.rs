@@ -21,7 +21,6 @@ mod works;
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, builder::PossibleValuesParser};
-use polytime::backend_aot::options::AotBackendOptions;
 use polytime::plugin_loops::LoopsPlugin;
 use wasm_direct_core::{RuntimeBuilder, result::Result};
 use wasm_direct_example_tensor_guest::consts::WORKS;
@@ -107,11 +106,6 @@ struct Arguments {
     /// The loops walk every record is read through before it is placed.
     #[command(flatten)]
     loops: LoopsPlugin,
-
-    /// The ahead-of-time compilation that lowers the records placed on the
-    /// RNGD card.
-    #[command(flatten)]
-    aot: AotBackendOptions,
 
     /// The wasm-direct-fs root the RNGD stage files go to.
     #[arg(long, env = "TENSOR_NPU_STORE", default_value = DEFAULT_NPU_STORE)]
@@ -224,7 +218,6 @@ fn measure(arguments: &Arguments) -> Result<()> {
         npu::lower(&Lowering {
             settled: &settled,
             loops: &arguments.loops,
-            options: &arguments.aot,
             store: &arguments.npu_store,
             pes: arguments.npu_pes,
             entries: arguments.warm_entries,

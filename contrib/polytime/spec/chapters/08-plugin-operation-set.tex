@@ -435,7 +435,7 @@ Figure~\ref{fig:ds-st} defines the Record field.
 \subsection{Turn Charge requirements}\label{sec:pos-turn-requirements}
 
 If the Plugin clears the Free Turn bit to `0', then the Backend plants the charge of the turn.
-The charge spends a budget as the body retires steps.
+The charge spends a budget as the body completes steps.
 At the end of the budget, the charge stops the guest with the Free Turn stop value.
 The stop names the place of the step at the end of the budget.
 The Backend then issues the Stop operation with that stop.
@@ -641,8 +641,8 @@ Every other operation specific field stays reserved.
 
 \subsection{Run Length requirements}\label{sec:pos-step-requirements}
 
-If the Plugin clears the Admitted bit to `0', then the Backend stops the run ahead of the next step.
-The stop names the place of the next step with the Steps stop value.
+If the Plugin clears the Admitted bit to `0', then the Backend stops the run ahead of another step.
+The stop names the place of that step with the Steps stop value.
 The Backend then issues the Stop operation with that stop.
 
 A chain admits another step when both Plugins admit the step.
@@ -668,7 +668,7 @@ Figure~\ref{fig:pos-step-status} defines the Admit Step operation specific stop 
 
 \end{specvalues}
 
-Bit 00 of the answer holds the admission of the next step.
+Bit 00 of the answer holds the admission of another step.
 Figure~\ref{fig:pos-step-answer} defines the answer of the Admit Step operation.
 
 \begin{specbits}{Admit Step \textendash{} Answer}\label{fig:pos-step-answer}
@@ -776,14 +776,14 @@ The Plugin keeps the answer of the walk for each record.
 The Establish operation then reads that answer with zero walks.
 
 A composition with zero Plugins establishes zero attributes.
-Each Machine demanding a condition then takes zero records.
+Each Machine requiring a condition then takes zero records.
 Each record of such a composition runs on the default Machine.
 The Plugin chain of a composition thus decides the records each Machine takes.
 
 The Loops Plugin answers this operation with the Bounded Loops attribute.
 Section~\ref{sec:pos-loops} defines that attribute.
 Every other Plugin of Polytime keeps the default answer and establishes zero attributes.
-A Machine demanding a condition names the Plugin role establishing that condition.
+A Machine requiring a condition names the Plugin role establishing that condition.
 Through the Require operation, the Runtime meets that role with the chain.
 
 \subsection{Operation Completion}\label{sec:pos-establish-completion}
@@ -855,7 +855,7 @@ The answer indicates the role of the Plugin as Figure~\ref{fig:pos-role-values} 
 1 & \textbf{Cost:} the Plugin counts the cost of a body in the currency the asking Machine names.
 \tabularnewline\cline{1-2}
 
-2 & \textbf{Fuel:} the Plugin spends a budget as a body retires steps.
+2 & \textbf{Fuel:} the Plugin spends a budget as a body completes steps.
 The Plugin stops the body at the end of the budget.
 \tabularnewline\cline{1-2}
 
@@ -954,7 +954,7 @@ The Stop operation reports a stop at a place to the Plugin.
 The stop arrives whole, with the stop value and the place of the asking step.
 A single parameter holds both halves, and the Plugin reads each half by name.
 Each Plugin of a chain hears the stop in chain order.
-The Plugin owning the question of the stop answers the stop with an error.
+The Plugin owning the stop answers the stop with an error.
 Every other Plugin answers Success.
 
 The stop values stay within Polytime and stay hidden from every guest.
@@ -1062,7 +1062,7 @@ A borrowed Plugin answers as the lending Plugin, and a stored Plugin answers as 
 The Transform operation rewrites the PolyASM IR of a program in place.
 The Runtime issues the Transform operation once, before the Backend lowers the first body.
 Every role after the Plugin reads the program the Transform operation answers.
-The PolyASM IR from the Frontend stays upstream of the Transform operation.
+The Frontend answers the PolyASM IR of the program ahead of the Transform operation.
 A rewrite edits the program where the program stands, with zero copies of the program.
 A Plugin with zero rewrites keeps the default answer and costs zero work.
 
@@ -1266,13 +1266,13 @@ Within this capability, the Admission Plugin names records with the following sc
 \item Functions a PolyASM image presents to the Runtime through the export marker.
 \end{posbullets}
 
-The Records Held Elsewhere setting specifies the records the Admission Plugin stops.
+The Records of Other Targets setting specifies the records the Admission Plugin stops.
 Figure~\ref{fig:pos-admission-settings} defines that setting.
 The Placement answer specifies those records, and the caller hands the answer to the setting.
 
 \begin{spectable}{Admission \textendash{} Settings}{|L{100bp}|D{346.48bp}|}{\spechd{Setting} & \spechd{Description}}\label{fig:pos-admission-settings}
 
-Records Held Elsewhere & The ordinals of the records the Placement gives to another target.
+Records of Other Targets & The ordinals of the records the Placement gives to another target.
 The Admit Record operation stops each record of the set at entry.
 The default holds zero records.
 \tabularnewline\cline{1-2}
@@ -1401,7 +1401,7 @@ A fixed atomic step within a window\posnoteone. &
 An access step outside Figure~\ref{fig:pos-bounds-bare} takes a bound guard under these conditions:
 
 \begin{posletters}
-\item The access step names a cell reaching beyond the linear window and beyond the stack window.
+\item The access step names a cell outside the linear window and outside the stack window.
 \item The access step names a counted run, whose byte count arrives in the count register.
 \item The width of the access step exceeds the Widest Guarded Access setting.
 \item The width of the access step stands outside the powers of two.
@@ -1623,7 +1623,7 @@ The Placement reads the attribute of a record through the Establish operation.
 Figure~\ref{fig:ds-rp} defines the Bounded Loops bit.
 
 The Loops Plugin answers role value 3 through the Role operation.
-A Machine demanding bounded loops includes role value 3 in the roles of the emission.
+A Machine requiring bounded loops includes role value 3 in the roles of the emission.
 The kernel eBPF Machine stands on that role.
 
 A transfer landing at or before the step naming the transfer closes a loop.

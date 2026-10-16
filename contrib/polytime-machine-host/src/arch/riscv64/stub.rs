@@ -616,7 +616,7 @@ impl Emission<'_> {
         })?;
         stub.immediate(StubImmediate {
             destination: Register::A0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         stub.returns();
         Ok(stub.finish())
@@ -644,7 +644,7 @@ impl Emission<'_> {
         })?;
         stub.immediate(StubImmediate {
             destination: Register::A0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         })?;
         stub.returns();
         Ok(stub.finish())
@@ -1044,7 +1044,7 @@ impl Emission<'_> {
                 });
                 stub.immediate(StubImmediate {
                     destination: Register::T1,
-                    value: u64::from(self.options.status_returned),
+                    value: u64::from(self.status_returned),
                 })?;
                 let abnormal = stub.pending_branch(StubPendingBranch {
                     condition: StubCondition::NotEqual,

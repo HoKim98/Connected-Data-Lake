@@ -184,6 +184,7 @@ pub enum AlterTableAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Statement {
     Query(Query),
+    Copy { table: String, columns: Vec<String>, delimiter: char, quote: Option<char>, header: bool, null: String },
     CreateTable { name: String, if_not_exists: bool, columns: Vec<Column>, constraints: Vec<TableConstraint> },
     CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Query },
     Insert { table: String, columns: Vec<String>, source: InsertSource, #[serde(default)] conflict: Option<Conflict>, returning: Vec<SelectItem> },
@@ -1122,6 +1123,43 @@ impl Parser {
         if self.eat_keyword("update") { return self.update(); }
         if self.eat_keyword("delete") { return self.delete(); }
         if self.eat_keyword("merge") { return self.merge(); }
+        if self.eat_keyword("copy") {
+            let table = self.object_name()?;
+            let columns = self.optional_identifiers()?;
+            self.expect_keyword("from")?;
+            self.expect_keyword("stdin")?;
+            self.eat_keyword("with");
+            let options = self.eat_symbol('(');
+            let mut csv = false;
+            let mut header = false;
+            let mut delimiter = None;
+            let mut null = None;
+            let mut quote = Some('"');
+            while self.keyword("format") || self.keyword("csv") || self.keyword("header") || self.keyword("delimiter") || self.keyword("null") || self.keyword("quote") {
+                if self.eat_keyword("format") {
+                    if self.eat_keyword("csv") { csv = true; } else { self.expect_keyword("text")?; }
+                } else if self.eat_keyword("csv") { csv = true; }
+                else if self.eat_keyword("header") {
+                    header = !self.eat_keyword("false");
+                    if header { self.eat_keyword("true"); }
+                } else {
+                    let kind = if self.eat_keyword("delimiter") { 0 } else if self.eat_keyword("null") { 1 } else { self.expect_keyword("quote")?; 2 };
+                    let TokenKind::String(value) = self.token().kind.clone() else { return Err(self.error("COPY option string")); };
+                    self.at += 1;
+                    if kind == 1 { null = Some(value); }
+                    else {
+                        let mut chars = value.chars();
+                        let character = chars.next().ok_or_else(|| self.error("COPY option character"))?;
+                        if chars.next().is_some() || matches!(character, '\r' | '\n') { return Err(self.error("COPY option character")); }
+                        if kind == 0 { delimiter = Some(character); } else { quote = Some(character); }
+                    }
+                }
+                if options && !self.eat_symbol(',') { break; }
+            }
+            if options { self.expect_symbol(')')?; }
+            if !csv { quote = None; }
+            return Ok(Statement::Copy { table, columns, delimiter: delimiter.unwrap_or(if csv { ',' } else { '\t' }), quote, header, null: null.unwrap_or_else(|| if csv { String::new() } else { "\\N".into() }) });
+        }
         if self.eat_keyword("truncate") {
             self.eat_keyword("table");
             let mut names = vec![self.object_name()?];
@@ -1726,7 +1764,7 @@ fn reserved(word: &str) -> bool {
         "read" | "write" | "isolation" | "level" | "work" | "chain" | "authorization" |
         "conflict" | "do" | "nothing" | "index" | "truncate" | "prepare" | "execute" |
         "deallocate" | "explain" | "analyze" | "analyse" | "data"
-        | "merge" | "matched"
+        | "merge" | "matched" | "copy"
         | "partition" | "range" | "unbounded" | "preceding" | "following" | "current"
     )
 }

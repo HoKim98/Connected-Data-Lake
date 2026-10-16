@@ -1,2 +1,826 @@
-\chapter{Checkpoint Operation Set}
-\label{ch:checkpoint-operation-set}
+\chapter{Snapshot Operation Set}\label{ch:checkpoint-operation-set}
+
+The Snapshot Operation Set defines the operations the placement issues to the files of a snapshot.
+Section~\ref{sec:ckpt-common} describes the snapshot operations common to all snapshots.
+The snapshot operations specific to the resident placement follow in Section~\ref{sec:ckpt-placement}.
+
+Section~\ref{ch:data-structures} defines the weight file, the tensor entry, and the snapshot index.
+The configuration values of a snapshot follow in that section as well.
+This section defines the fields, the answer, and the status values of each snapshot operation.
+
+Each snapshot operation reads the files of the snapshot and writes zero bytes to those files.
+For example, each snapshot operation opens the files of the snapshot directory for reads alone.
+
+\newenvironment{ckptletters}{\enumerate}{\endenumerate}%
+\newcommand{\ckptnote}[1]{\textsuperscript{#1}}%
+\newcommand{\ckptreference}{\cellcolor{specshade}\textbf{Reference}\newline\ckptnote{4}}%
+Two parties hold the files the snapshot operations read:
+
+\begin{ckptletters}
+\item The snapshot directory, with the index file, the weight files, and the configuration files.
+\item The node, with the memory counter file.
+\end{ckptletters}
+
+The first request reaching the snapshot issues every snapshot operation through the placement.
+Figure~\ref{fig:ckpt-operations} defines all snapshot operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Snapshot Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{File} & \spechd{Data Transfer}\ckptnote{3} & \spechd{Inputs}\ckptnote{1} & \spechd{Answer}\ckptnote{2} & \spechd{Operation} & \ckptreference}
+\multicolumn{6}{|c|}{\textbf{Common Snapshot Operations}\label{fig:ckpt-operations}}\tabularnewline\cline{1-6}
+
+Index file & To the Placement & 1 & File Names & Weight File List: answers the weight files of a snapshot. &\ref{sec:ckpt-list}\tabularnewline\cline{1-6}
+
+Weight file & To the Placement & 2 & Tensor Records & Header Read: records the tensor entries of a weight file. &\ref{sec:ckpt-header}\tabularnewline\cline{1-6}
+
+Weight file & To the Placement & 3 & Tensor Bytes & Tensor Read: reads the bytes of a single tensor. &\ref{sec:ckpt-read}\tabularnewline\cline{1-6}
+
+Weight files & Zero Transfer & 1 & Close Status & Close: closes every weight file of the tensor inventory. &\ref{sec:ckpt-close}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Resident Snapshot Operations}}\tabularnewline\cline{1-6}
+
+Memory counter file & To the Placement & 0 & Free Bytes & Memory Budget: answers the free memory of the node. &\ref{sec:ckpt-budget}\tabularnewline\cline{1-6}
+
+Configuration file & To the Placement & 1 & Decoder Shape & Configuration Read: reads the configuration of the model. &\ref{sec:ckpt-config}\tabularnewline\cline{1-6}
+
+Generation configuration file & To the Placement & 2 & Stop Tokens & Stop Token Read: reads the stop tokens of the model. &\ref{sec:ckpt-stops}\tabularnewline\cline{1-6}
+
+Weight files & To the Placement & 2 & Bound Model & Tensor Binding: places each tensor and binds the model. &\ref{sec:ckpt-binding}\tabularnewline\cline{1-6}
+
+Snapshot files & To the Placement & 2 & Resident Placement & Snapshot Placement: places the snapshot in resident memory. &\ref{sec:ckpt-snapshot}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Placement: the file moves data to the placement.
+Zero Transfer: the operation moves zero bytes of the file to the placement.
+\item Section~\ref{sec:ckpt-common} holds the operations common to all snapshots.
+Section~\ref{sec:ckpt-placement} holds the operations specific to the resident placement.}
+\end{spectable}}
+
+\section{Common Snapshot Operations}\label{sec:ckpt-common}
+
+This section describes the snapshot operations common to all snapshots.
+
+A snapshot holds the released weights, the configuration, and the tokenizer of a model.
+Each snapshot takes a snapshot layout, as Section~\ref{sec:ckpt-list-layouts} describes.
+Each snapshot holds the following properties:
+
+\begin{ckptletters}
+\item The weight files hold every tensor of the snapshot.
+\item The header of each weight file names the element format, the shape, and the byte range of each tensor.
+\item Across all weight files of the snapshot, the headers name each tensor name once.
+\item The configuration file names the decoder shape of the model.
+\item The configuration files name the stop tokens of the model.
+\item The tokenizer file holds the vocabulary and the merges of the tokenizer.
+\end{ckptletters}
+
+The common snapshot operations read the weight files of a snapshot.
+The Weight File List operation names the weight files.
+The Header Read operation records the tensor entries of each weight file in the tensor inventory.
+The Tensor Read operation reads the bytes of each tensor.
+The Close operation closes every weight file of the tensor inventory.
+Section~\ref{ch:tokenizer-operation-set} defines the read of the tokenizer file.
+
+\subsection{Weight File List operation}\label{sec:ckpt-list}
+
+The Weight File List operation returns a list that names the weight files of a snapshot.
+The placement issues the Weight File List operation ahead of every other snapshot operation.
+Each placement takes a single Weight File List operation.
+The Weight File List operation uses the Snapshot Directory field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-list-fields} defines that field.
+
+\begin{spectable}{Weight File List \textendash{} Snapshot Directory}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-list-fields}
+
+1 & \textbf{Snapshot Directory:} this field specifies the directory the placement reads the snapshot from.
+The Snapshot Directory of the model service supplies the value of this field.
+Section~\ref{sec:reg-register} defines the Snapshot Directory field of the registration.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The list names each weight file of the snapshot once.
+The weight files of the list hold every tensor of the snapshot.
+The Weight File List operation reads the names of the weight files and opens zero weight files.
+
+\subsubsection{Snapshot Layout Selection requirements}\label{sec:ckpt-list-layouts}
+
+This section describes the selection of the snapshot layout for each snapshot directory.
+Figure~\ref{fig:ckpt-list-layouts} defines each snapshot layout, in selection order.
+
+\begin{specvalues}{Weight File List \textendash{} Snapshot Layouts}[Definition][120bp]\label{fig:ckpt-list-layouts}
+Index layout & The snapshot directory holds an index file.
+The weight map of the index file names the weight file of each tensor.
+The list takes each weight file the weight map names.\tabularnewline\cline{1-2}
+
+Artifact layout & The snapshot directory holds a description file of an official artifact, with zero index files.
+The description file lists the parameter files of the artifact in groups.
+Each parameter file names a format and a path.
+The list takes the path of each parameter file in the weight file format.\tabularnewline\cline{1-2}
+
+Single file layout & The snapshot directory holds zero index files and zero description files naming weight files.
+The list takes the single weight file under the name the weight file format reserves for a single file.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The operation selects the snapshot layout in these steps:
+
+\begin{steps}
+\item The operation opens the index file of the snapshot directory.
+\item If the index file opens, then the operation takes the index layout, and these steps end.
+\item The operation reads the description file of the snapshot directory.
+\item If the description file names a parameter file in the weight file format, then the artifact layout holds.
+\item Every other snapshot directory takes the single file layout.
+\end{steps}
+
+At the end of these steps, the operation holds a single snapshot layout for the snapshot directory.
+A description file holding text outside JavaScript Object Notation selects the single file layout.
+A parameter file in another format adds zero names to the list.
+
+For the index layout, the operation reads the index file in these steps:
+
+\begin{steps}
+\item The operation compares the size of the index file with 16,777,216 bytes.
+\item The operation reads the whole index file through positioned reads.
+\item The operation closes the index file.
+\item The operation decodes the text of the index file as JavaScript Object Notation.
+\item The operation takes the name of the weight file from each member of the weight map.
+\end{steps}
+
+The operation reads the weight map of the index file alone.
+Each other member of the index file adds zero names to the list.
+Section~\ref{ch:data-structures} defines the snapshot index.
+
+The list names each weight file once, sorted by name in byte order.
+Two tensors of the same weight file thus add a single name to the list.
+Each weight file takes the position in the list as the weight file number, starting at 0.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-list-completion}
+
+Upon completion of the Weight File List operation, the placement holds the list of weight files.
+The placement issues a Header Read operation for each weight file of the list, in list order.
+Figure~\ref{fig:ckpt-list-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Weight File List \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-list-status}
+
+Index Beyond the Bound & The index file spans over 16,777,216 bytes.
+\tabularnewline\cline{1-2}
+
+Index Text Outside the Form & The index file holds text outside JavaScript Object Notation.
+The same status covers a weight map member holding a value outside the text form.
+\tabularnewline\cline{1-2}
+
+Zero Weight Files & The weight map of the index file holds zero members.
+\tabularnewline\cline{1-2}
+
+Parameter File with Zero Paths & A parameter file of the description file names the weight file format with zero paths.
+\tabularnewline\cline{1-2}
+
+Index Read Error & A read of the index file completes with an error.
+The same status covers a close of the index file completing with an error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+The placement then opens zero weight files.
+
+\subsection{Header Read operation}\label{sec:ckpt-header}
+
+The Header Read operation returns the tensor entries of a single weight file.
+The placement issues the Header Read operation for each weight file of the Weight File List operation.
+The operation records each tensor entry of the weight file in the tensor inventory.
+The Header Read operation uses the Weight File field together with the Weight File Number field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-header-fields} defines each field.
+
+\begin{spectable}{Header Read \textendash{} Weight File Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-header-fields}
+
+1 & \textbf{Weight File:} this field specifies the name of the weight file within the snapshot directory.
+The Weight File List operation supplies the name.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Weight File Number:} this field specifies the position of the weight file in the list of the Weight File List operation.
+The first weight file of the list takes the number 0.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Header Decode requirements}\label{sec:ckpt-header-decode}
+
+This section describes the decoding of the header of each weight file.
+The operation decodes the header in these steps:
+
+\begin{steps}
+\item The operation opens the weight file for reads.
+\item The operation reads the 8 bytes of the Header Size field from byte 0 of the weight file.
+\item The operation compares the Header Size with 16,777,216 bytes.
+\item The operation reads the Header field from byte 8 of the weight file.
+\item The operation decodes the Header field as text in the 8-bit Unicode Transformation Format.
+\item The operation decodes each member of the header object as a tensor entry.
+\end{steps}
+
+The Header Size field holds the count with the least significant byte first.
+The metadata region of the header adds zero tensor entries.
+Each member outside the metadata region pairs a tensor name with the tensor entry of that tensor.
+The operation reads the Data Format field, the Shape field, and the Data Offsets field of each tensor entry.
+Each other field of a tensor entry adds zero values to the record of the tensor.
+A tensor entry with zero Shape fields describes a tensor with zero extents.
+
+\subsubsection{Tensor Inventory requirements}\label{sec:ckpt-inventory}
+
+The tensor inventory holds the open weight files of a snapshot, together with a record for each tensor.
+The Header Read operation adds a record to the tensor inventory for each tensor entry.
+Figure~\ref{fig:ckpt-inventory} defines the members of each record.
+
+\begin{spectable}{Header Read \textendash{} Tensor Record}{|C{50bp}|D{396.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:ckpt-inventory}
+
+1 & \textbf{Weight File Number:} this member names the weight file holding the tensor.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Element Code:} this member names the element format of the tensor.
+The Data Format field of the tensor entry selects the element code.
+A Data Format outside the element formats of Section~\ref{ch:data-structures} takes zero element codes.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Shape:} this member holds the extents of the tensor, with the outermost extent first.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Offset:} this member holds the count of bytes from the start of the weight file to the first byte of the tensor.
+The offset equals 8 plus the Header Size plus the start offset of the tensor entry.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Byte Count:} this member holds the count of bytes of the tensor.
+The byte count equals the end offset of the tensor entry minus the start offset.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The tensor inventory orders the records by tensor name, in byte order.
+The tensor inventory also holds the payload total, the sum of the byte counts of every record.
+The payload total counts each element format alike, together with the records holding zero element codes.
+Each weight file stays open in the tensor inventory up to the Close operation.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-header-completion}
+
+Upon completion of the Header Read operation, the tensor inventory holds a record for each tensor of the weight file.
+The weight file stays open for the Tensor Read operations of the tensors of that weight file.
+After the Header Read operation of the last weight file, the tensor inventory holds every tensor of the snapshot.
+Figure~\ref{fig:ckpt-header-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Header Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-header-status}
+
+Weight File Outside the Directory & The open of the weight file completes with an error.
+For example, the snapshot directory holds zero files with the name of the weight file.
+\tabularnewline\cline{1-2}
+
+Header Beyond the Bound & The Header Size field holds a value over 16,777,216.
+\tabularnewline\cline{1-2}
+
+Header Beyond the File End & The weight file ends ahead of the last byte of the Header field.
+The same status covers a read of the weight file completing with an error.
+\tabularnewline\cline{1-2}
+
+Header Text Outside the Form & The Header field holds text outside JavaScript Object Notation.
+The same status covers a tensor entry with zero Data Format fields.
+A tensor entry with zero Data Offsets fields takes this status as well.
+An end offset below the start offset also takes this status.
+\tabularnewline\cline{1-2}
+
+Payload Beyond the Range & The payload total goes beyond the range of a 64-bit count.
+The same status covers a tensor offset beyond the range of a 64-bit count.
+\tabularnewline\cline{1-2}
+
+Second Tensor Entry & Two tensor entries of the snapshot name the same tensor name.
+The two entries sit in the same weight file or in two weight files.
+\tabularnewline\cline{1-2}
+
+Zero Tensor Entries & The weight files of the snapshot hold zero tensor entries together.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the placement closes every open weight file of the tensor inventory.
+The Snapshot Placement operation then completes with the status Snapshot Placement Error.
+
+\subsection{Tensor Read operation}\label{sec:ckpt-read}
+
+The Tensor Read operation reads the bytes of a single tensor into resident memory.
+The tensor arrives in pieces, each piece through a separate positioned read.
+Each positioned read names a byte range through an offset plus a count of bytes.
+The Tensor Binding operation issues the Tensor Read operation for each tensor with an element code.
+The Tensor Read operation uses the Weight File Number field, the Offset field, and the Byte Count field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-read-fields} defines each field.
+
+\begin{spectable}{Tensor Read \textendash{} Tensor Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-read-fields}
+
+1 & \textbf{Weight File Number:} this field specifies the weight file of the tensor within the tensor inventory.
+The record of the tensor supplies the value of this field.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Offset:} this field specifies the count of bytes from the start of the weight file to the first byte of the tensor.
+The operation reads the first piece of the tensor at this offset.
+The record of the tensor supplies the value of this field.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Byte Count:} this field specifies the count of bytes to transfer for the tensor.
+The record of the tensor supplies the value of this field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Positioned Read requirements}\label{sec:ckpt-read-pieces}
+
+This section describes the positioned reads of each tensor.
+The operation reads the tensor in these steps:
+
+\begin{steps}
+\item The operation allocates resident memory for the byte count of the tensor.
+\item The operation issues a positioned read at the offset plus the count of bytes that arrived.
+\item The positioned read asks for the byte count minus the count of bytes that arrived.
+\item If the positioned read answers zero bytes, then the operation ends with the status Tensor Beyond the File End.
+\item The operation repeats the positioned reads up to the arrival of every byte of the tensor.
+\end{steps}
+
+At the end of these steps, the resident memory holds the bytes of the tensor in the byte order of the weight file.
+The positioned reads go through the storage interface of the guest platform.
+Each positioned read keeps the file position of the weight file.
+The Tensor Read operations of two tensors of the same weight file thus share the weight file.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-read-completion}
+
+Upon completion of the Tensor Read operation, the placement holds the bytes of the tensor in resident memory.
+The bytes keep the element format of the weight file.
+The bytes also keep the byte order of the weight file.
+The Tensor Read operation converts zero elements of the tensor.
+The Tensor Binding operation then keeps the bytes in resident memory for the life of the guest.
+Each Tensor Read operation reads a single tensor, and the placement issues the operations in tensor name order.
+Figure~\ref{fig:ckpt-read-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Tensor Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-read-status}
+
+Weight File Number Beyond the List & The Weight File Number field names zero weight files of the tensor inventory.
+\tabularnewline\cline{1-2}
+
+Tensor Beyond the File End & A positioned read answers zero bytes ahead of the last byte of the tensor.
+\tabularnewline\cline{1-2}
+
+Tensor Read Error & A positioned read of the weight file completes with an error.
+\tabularnewline\cline{1-2}
+
+Byte Count Beyond the Memory & The byte count goes beyond the address range of the guest.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Tensor Binding operation completes with the status Tensor Read Status.
+The placement then releases zero bytes of the tensors that arrived ahead of the status.
+
+\subsection{Close operation}\label{sec:ckpt-close}
+
+The Close operation closes every weight file of a tensor inventory.
+The Close operation uses the Tensor Inventory field.
+The operation reserves all other operation specific fields.
+The placement issues the Close operation upon each of these events:
+
+\begin{ckptletters}
+\item The Tensor Binding operation completes.
+\item A Header Read operation completes with a status.
+\item A step of the Snapshot Placement operation ends the placement with a status.
+\end{ckptletters}
+
+The Close operation applies to the weight files alone.
+Each other file of the snapshot closes within the operation that opens that file.
+For example, the Weight File List operation closes the index file ahead of the decoding of the index file.
+The tensor bytes in resident memory stay in resident memory through the Close operation.
+
+\subsubsection{Close Order requirements}\label{sec:ckpt-close-order}
+
+This section describes the sequence of the closes of the weight files.
+The operation closes the weight files in these steps:
+
+\begin{steps}
+\item The operation takes the weight files of the tensor inventory in weight file number order.
+\item The operation closes the weight file.
+\item If the close completes with an error, then the operation keeps the first such error.
+\item The operation proceeds to the next weight file of the tensor inventory.
+\end{steps}
+
+At the end of these steps, the tensor inventory holds zero open weight files.
+A close completing with an error leaves the close of each other weight file on course.
+The operation answers the first error the steps keep.
+The records of the tensor inventory stay intact through the operation.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-close-completion}
+
+Upon completion of the Close operation, the placement holds zero open weight files.
+The snapshot directory then holds the same files as ahead of the placement.
+The weight files keep every byte, because each snapshot operation writes zero bytes to the files.
+Another placement of the same snapshot directory thus reads the same tensors.
+Figure~\ref{fig:ckpt-close-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Close \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-close-status}
+
+Close Error & The close of a weight file completes with an error.
+The operation answers the first such close, upon the close of every weight file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+A status of the Tensor Binding operation takes precedence over this status.
+A status of the Header Read operation takes precedence over this status as well.
+The placement reports the first status of the placement.
+
+\section{Resident Snapshot Operations}\label{sec:ckpt-placement}
+
+This section describes the snapshot operations specific to the resident placement.
+
+The placement holds the snapshot of a model service in resident memory for the life of the guest.
+The first request reaching the snapshot issues the Snapshot Placement operation.
+The Snapshot Placement operation issues every other snapshot operation in sequence.
+Section~\ref{sec:reg-placement} describes the Placement operation of the handler, together with the Placement Status.
+Figure~\ref{fig:ckpt-flow} shows the snapshot operations of a placement, from the placement to the snapshot directory and back.
+
+\def\ckptdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {TENSOR INVENTORY BUILT};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Weight File List};
+    \node at (222.47,35.85) {Weight File Names};
+    \node at (222.47,64.72) {Header Read};
+    \node at (222.47,85.10) {Tensor Entries};
+    \node at (222.47,145.86) {Tensor Read};
+    \node at (222.47,165.44) {Tensor Bytes};
+    \node at (222.47,213.66) {Tensor Read};
+    \node at (222.47,233.96) {Tensor Bytes};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Records added};
+    \node at (45.89,102.97) {to the inventory};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (66.00,270.61) {PLACEMENT};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {SNAPSHOT DIRECTORY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each tensor};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Snapshot Placement Flow\label{fig:ckpt-flow}}
+\ckptdrawflow%
+\end{specdrawing}
+
+For each placement, the Snapshot Placement operation issues these operations in sequence:
+
+\begin{ckptletters}
+\item The Weight File List operation, with a Header Read operation for each weight file.
+\item The Memory Budget operation.
+\item The Configuration Read operation.
+\item The Stop Token Read operation.
+\item The Tensor Binding operation, with a Tensor Read operation for each tensor.
+\item The Close operation.
+\end{ckptletters}
+
+The read of the tokenizer file follows the last Header Read operation.
+That read precedes the Memory Budget operation.
+The Close operation also follows each status of a Header Read operation.
+
+\subsection{Memory Budget operation}\label{sec:ckpt-budget}
+
+The Memory Budget operation returns the free memory of the node.
+The Snapshot Placement operation issues the Memory Budget operation upon the read of the tokenizer file.
+The Memory Budget operation takes zero fields.
+The memory counter file of the node supplies the answer.
+
+\subsubsection{Free Memory requirements}\label{sec:ckpt-budget-read}
+
+This section describes the read of the free memory from the memory counter file.
+The operation reads the free memory in these steps:
+
+\begin{steps}
+\item The operation opens the memory counter file of the node for reads.
+\item The operation reads up to 8,192 bytes from byte 0 of the memory counter file in a single read.
+\item The operation closes the memory counter file.
+\item The operation finds the line of available memory in the file.
+\item The operation reads the first count on that line, in units of 1,024 bytes.
+\item The operation multiplies the count by 1,024 into the free memory in bytes.
+\end{steps}
+
+The memory counter file reports a size of zero bytes and supplies the counters through each read.
+The operation thus reads the file with a single read of a fixed length.
+The line of available memory reports the memory the node offers to other allocations.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-budget-completion}
+
+Upon completion of the Memory Budget operation, the placement holds the free memory of the node.
+The placement compares the free memory with the payload total plus a margin of 1,073,741,824 bytes.
+If the free memory holds the payload total plus the margin, then the placement continues.
+For a free memory below the sum, the Snapshot Placement operation completes.
+That operation then carries the status Snapshot Beyond the Free Memory.
+Figure~\ref{fig:ckpt-budget-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Memory Budget \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-budget-status}
+
+Counter File Outside the Node & The memory counter file opens with an error.
+The same status covers a read of that file completing with an error.
+A file with zero lines of available memory takes this status as well.
+A free memory beyond the range of a 64-bit count also takes this status.
+\tabularnewline\cline{1-2}
+
+Margin Beyond the Range & The payload total plus the margin goes beyond the range of a 64-bit count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With the status Counter File Outside the Node, the placement takes the free memory as zero bytes.
+The Snapshot Placement operation then completes with the status Snapshot Beyond the Free Memory.
+With the status Margin Beyond the Range, the Snapshot Placement operation completes with an error.
+That operation then carries the status Snapshot Placement Error.
+
+\subsection{Configuration Read operation}\label{sec:ckpt-config}
+
+The Configuration Read operation returns the configuration of the model from the configuration file.
+The Snapshot Placement operation issues the Configuration Read operation upon the comparison of the free memory.
+The Configuration Read operation uses the Snapshot Directory field.
+The operation reserves all other operation specific fields.
+
+The configuration file names the decoder shape of the model.
+The decoder shape covers the counts of the layers, the heads, and the extents of the model.
+The configuration file also names the scales and the factors of the model.
+The configuration interface of the translated model reads those fields.
+Section~\ref{ch:model-operation-set} defines the configuration interface.
+The operation keeps the decoded text of the configuration file for the Stop Token Read operation.
+Each model service reads the configuration file a single time for each placement.
+Every request of the placement then reads the configuration in resident memory.
+
+\subsubsection{Configuration Decode requirements}\label{sec:ckpt-config-decode}
+
+This section describes the decoding of the configuration file.
+The operation decodes the configuration file in these steps:
+
+\begin{steps}
+\item The operation opens the configuration file of the snapshot directory.
+\item The operation reads the whole configuration file.
+\item The operation closes the configuration file.
+\item The operation decodes the text as JavaScript Object Notation.
+\item The configuration interface reads each field of the model in a field form of Figure~\ref{fig:ckpt-config-forms}.
+\end{steps}
+
+\begin{specvalues}{Configuration Read \textendash{} Field Forms}[Definition][120bp]\label{fig:ckpt-config-forms}
+Count & The field holds an integer.
+The integer runs from 0 to the largest address of the guest.
+The decoder shape takes each count of the model in this form.\tabularnewline\cline{1-2}
+
+Number & The field holds a number, read as a 64-bit floating point number.
+The scales and the factors of the model take this form.\tabularnewline\cline{1-2}
+
+Truth value & The field holds a truth value: true or false.\tabularnewline\cline{1-2}
+
+Text list & The field holds an array of text values.
+For example, the architecture names of the model take this form.\tabularnewline\cline{1-2}
+
+Token identifiers & The field holds a token identifier or an array of token identifiers.
+Section~\ref{sec:ckpt-stops} describes this form.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The configuration interface takes a field in another form as a field holding zero values.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-config-completion}
+
+Upon completion of the Configuration Read operation, the placement holds the configuration of the model.
+The configuration holds each field the model reads, in the field form of that field.
+The Tensor Binding operation hands the configuration to the binding of the model.
+The cache of each request also takes the context length from the configuration.
+Section~\ref{sec:arch-capacity} describes that context length.
+Figure~\ref{fig:ckpt-config-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Configuration Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-config-status}
+
+Configuration File Outside the Directory & The snapshot directory holds zero configuration files.
+The same status covers a read of that file completing with an error.
+Text outside JavaScript Object Notation takes this status as well.
+\tabularnewline\cline{1-2}
+
+Configuration Outside the Model & The configuration interface of the model completes with an error.
+For example, the configuration file holds zero values for a field the model reads.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+
+\subsection{Stop Token Read operation}\label{sec:ckpt-stops}
+
+The Stop Token Read operation returns the stop tokens of the model.
+The Snapshot Placement operation issues the Stop Token Read operation upon the Configuration Read operation.
+The Stop Token Read operation uses the Snapshot Directory field together with the Configuration Text field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-stops-fields} defines each field.
+
+\begin{spectable}{Stop Token Read \textendash{} Source Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-stops-fields}
+
+1 & \textbf{Snapshot Directory:} this field specifies the directory holding the generation configuration file.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Configuration Text:} this field specifies the decoded text of the configuration file.
+The Configuration Read operation supplies that text.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Stop Token Source requirements}\label{sec:ckpt-stops-sources}
+
+This section describes the source of the stop tokens of each model.
+The operation reads the stop tokens from two sources, in this order:
+
+\begin{ckptletters}
+\item The end of sequence field of the generation configuration file.
+\item The end of sequence field of the configuration file, for a generation configuration file with zero stop tokens.
+\end{ckptletters}
+
+The first source with a stop token names the stop tokens of the model.
+The configuration file thus supplies the stop tokens for a snapshot with zero generation configuration files.
+
+The end of sequence field holds a token identifier or an array of token identifiers.
+A single token identifier yields a list holding the single stop token.
+An array yields a list of stop tokens in array order.
+Each element of the array takes the count form.
+An array with an element in another form supplies zero stop tokens.
+A generation configuration file outside the snapshot directory supplies zero stop tokens as well.
+The same holds for a generation configuration file with text outside JavaScript Object Notation.
+Section~\ref{ch:generation-operation-set} defines the use of the stop tokens.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-stops-completion}
+
+Upon completion of the Stop Token Read operation, the placement holds the stop tokens of the model.
+The stop tokens stay in the placement for the life of the guest.
+The generation loop ends the generated text of a request at each stop token.
+The Through Stop Tokens field of a request clears the stop tokens of that request alone.
+Every other request of the placement keeps the stop tokens of the snapshot.
+The stop tokens name defined token identifiers of the vocabulary.
+The list of stop tokens keeps the sequence of the source field.
+Figure~\ref{fig:ckpt-stops-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Stop Token Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-stops-status}
+
+Zero Stop Tokens & Both sources supply zero stop tokens.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+Each placement thus holds a list of stop tokens with a count over zero.
+
+\subsection{Tensor Binding operation}\label{sec:ckpt-binding}
+
+The Tensor Binding operation places each tensor of the tensor inventory in resident memory.
+The operation then binds the model to the placed tensors.
+The Snapshot Placement operation issues the Tensor Binding operation upon the Stop Token Read operation.
+The Tensor Binding operation uses the Tensor Inventory field together with the Configuration field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-binding-fields} defines each field.
+
+\begin{spectable}{Tensor Binding \textendash{} Binding Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-binding-fields}
+
+1 & \textbf{Tensor Inventory:} this field specifies the tensor inventory of the Header Read operations.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Configuration:} this field specifies the configuration of the model.
+The Configuration Read operation supplies the configuration.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Tensor Table requirements}\label{sec:ckpt-binding-table}
+
+This section describes the tensor table the model binds to.
+The operation builds the tensor table in these steps:
+
+\begin{steps}
+\item The operation takes the records of the tensor inventory in tensor name order.
+\item For a record with zero element codes, the operation proceeds to the next record.
+\item The operation issues a Tensor Read operation for the record.
+\item The operation keeps the bytes of the tensor in resident memory for the life of the guest.
+\item The operation adds an entry for the tensor name to the tensor table.
+\end{steps}
+
+Each entry of the tensor table describes a dense tensor in resident memory.
+The entry names the address of the first byte, the element code, and the shape of the tensor.
+After the last record, the model binds the tensor table under the configuration.
+The binding of the model reads each tensor of the tensor table by tensor name.
+Section~\ref{ch:model-operation-set} defines the binding of the model.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-binding-completion}
+
+Upon completion of the Tensor Binding operation, the placement holds the bound model.
+The bound model reads each tensor in resident memory at each model call.
+The model call reads zero bytes of the weight files.
+In the offload model, the Runtime reads the same resident tensors for each device program.
+Section~\ref{sec:arch-call-placement} describes the placement of model calls.
+Figure~\ref{fig:ckpt-binding-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Tensor Binding \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ckpt-binding-status}
+
+Tensor Read Status & A Tensor Read operation completes with a status of Figure~\ref{fig:ckpt-read-status}.
+\tabularnewline\cline{1-2}
+
+Tensors Outside the Model & The binding of the model completes with an error.
+For example, the tensor table holds zero entries under a tensor name the model reads.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+The placement then issues the Close operation for the weight files of the tensor inventory.
+
+\subsection{Snapshot Placement operation}\label{sec:ckpt-snapshot}
+
+The Snapshot Placement operation places the snapshot of a model service in resident memory.
+The handler issues the Snapshot Placement operation at the first request reaching the snapshot.
+The Placement operation of the handler carries that issue, as Section~\ref{sec:reg-placement} defines.
+The Snapshot Placement operation uses the Snapshot Directory field together with the Chat Template field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:ckpt-snapshot-fields} defines each field.
+
+\begin{spectable}{Snapshot Placement \textendash{} Placement Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ckpt-snapshot-fields}
+
+1 & \textbf{Snapshot Directory:} this field specifies the directory the placement reads the snapshot from.
+The registration of the model service supplies the value.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Chat Template:} this field specifies the chat template of the registration.
+The chat template reads the grammar start from the tokenizer of the snapshot.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Snapshot Placement Process}\label{sec:ckpt-snapshot-process}
+
+The placement of a snapshot runs these steps:
+
+\begin{steps}
+\item The placement issues a Weight File List operation to the snapshot directory.
+\item The placement issues a Header Read operation for each weight file of the list.
+\item The placement reads the tokenizer file, as Section~\ref{ch:tokenizer-operation-set} defines.
+\item The placement issues a Memory Budget operation.
+\begin{steps}
+\item For a free memory below the payload total plus the margin, the process ends.
+\end{steps}
+\item The placement issues a Configuration Read operation.
+\item The placement issues a Stop Token Read operation.
+\item The placement issues a Tensor Binding operation, with a Tensor Read operation for each tensor.
+\item The chat template reads the grammar start, as Section~\ref{ch:template-operation-set} defines.
+\item The placement issues a Close operation for the tensor inventory.
+\end{steps}
+
+The placement takes each step upon the completion of the step ahead of that step.
+A status at a step ends the process at that step.
+The placement then issues the Close operation for the open weight files.
+
+\subsubsection{Operation Completion}\label{sec:ckpt-snapshot-completion}
+
+Upon completion of the Snapshot Placement operation, the handler holds the placement for the request.
+The placement holds the bound model, the tokenizer, the stop tokens, and the grammar start.
+The handler publishes the placement and moves the Placement Status to Ready.
+Section~\ref{sec:reg-placement} describes that move.
+Figure~\ref{fig:ckpt-snapshot-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Snapshot Placement \textendash{} Operation Specific Status Values}{|C{50bp}|L{110bp}|C{40bp}|D{224.88bp}|}{\spechd{Placement Status} & \spechd{Status} & \spechd{Status Code} & \spechd{Snapshot Operation Statuses}}\label{fig:ckpt-snapshot-status}
+
+Idle & Snapshot Beyond the Free Memory & 503 & The free memory falls below the payload total plus the margin.
+The status Counter File Outside the Node takes this status as well.
+\tabularnewline\cline{1-4}
+
+Error & Snapshot Placement Error & 503 & The statuses of six operations take this status.
+Those operations cover the Weight File List, Header Read, and Configuration Read operations.
+The Stop Token Read, Tensor Binding, and Close operations complete those six operations.
+The status Margin Beyond the Range of the Memory Budget operation takes this status as well.
+A status of the read of the tokenizer file also takes this status.
+A status of the read of the grammar start takes this status too.
+\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each status of Figure~\ref{fig:ckpt-snapshot-status} reaches the client in an error response.
+The status Snapshot Beyond the Free Memory returns the Placement Status to Idle.
+The next request reaching the snapshot then starts another placement.
+The status Snapshot Placement Error moves the Placement Status to Error.
+Section~\ref{sec:arch-service-reset} describes the reset that returns the Placement Status to Idle.
+
+The tensors of a placement stay in resident memory for the life of the guest.
+The placement reads the snapshot directory a single time for each placement.
+Every request after the placement reads the placement in resident memory, with zero reads of the snapshot.

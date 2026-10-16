@@ -1,2 +1,1171 @@
-\chapter{Stage Operation Set}
-\label{ch:stage-operation-set}
+\chapter{Stage Operation Set}\label{ch:stage-operation-set}
+\def\sosnoteone{\textsuperscript{1}}%
+\def\sosnotetwo{\textsuperscript{2}}%
+\def\sosnotethree{\textsuperscript{3}}%
+
+A stage operation acts on the stages of a record of the card.
+Figure~\ref{fig:sos-opcodes} lists the stage operations of this Machine for every record of the card.
+The following sections provide the definition of each operation.
+Section~\ref{sec:mos-deployment} places each stage operation within the warm-up of a guest.
+
+The rows of each stage and the commands of each row follow the operation of each row.
+Section~\ref{ch:row-operation-set} defines the commands of each row.
+
+The Runtime issues the stage operations of a card once Polylogy grants the card.
+The Load operation and the Run operation follow the start of the group of each cluster.
+Section~\ref{sec:arch-card-initialization} describes that start.
+
+Section~\ref{sec:ds-pe-entry} defines the stage task frame with the fields common to every stage operation.
+The reply frame with the fields common to every stage operation follows in Section~\ref{sec:ds-pe-cqe}.
+This section defines the operation specific fields of each stage operation.
+
+The stage operations of the warm-up run beside the calls of the guest.
+Up to the completion of the Admit operation, each call runs on the Machine the Placement chooses for the call.
+Each call after the warm-up meets the Run operation alone.
+
+\begin{spectable}{Opcodes for Stage Operations}{|C{48bp}|C{50bp}|C{66bp}|L{200.08bp}|C{50bp}|}{\spechd{Sequence\sosnoteone} & \spechd{Data Transfer\sosnotetwo} & \spechd{Frame Operations\sosnotethree} & \spechd{Operation} & \spechd{Reference}}\label{fig:sos-opcodes}
+
+1 & 00b & Reserved & Profile. &\ref{sec:sos-profile}\tabularnewline\cline{1-5}
+
+2 & 00b & Reserved & Trace. &\ref{sec:sos-trace}\tabularnewline\cline{1-5}
+
+3 & 00b & Reserved & Plan. &\ref{sec:sos-plan}\tabularnewline\cline{1-5}
+
+4 & 00b & Reserved & Compile. &\ref{sec:sos-compile}\tabularnewline\cline{1-5}
+
+5 & 00b & 1 & Hold. &\ref{sec:sos-hold}\tabularnewline\cline{1-5}
+
+6 & 01b & 2, 8 & Load. &\ref{sec:sos-load}\tabularnewline\cline{1-5}
+
+7 & 11b & 3, 5 & Admit. &\ref{sec:sos-admit}\tabularnewline\cline{1-5}
+
+8 & 11b & 3, 5, 6, 7 & Run. &\ref{sec:sos-run}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item The place of the operation in the deployment of an image.
+Operations 1 to 7 run within the warm-up, and operation 8 runs at each call after the warm-up.
+\item 00b = zero data transfer, 01b = node to card, 10b = card to node, 11b = both ways.
+\item The operations of the stage task frames that carry the operation, as Figure~\ref{fig:ds-sfh} defines.}
+\end{spectable}
+
+A stopped operation of the warm-up ends the deployment of the image.
+Every call of the image then runs on the Machine the Placement chooses for the call, for the life of the process.
+The candidates of an image with a stored profile take a selection at open, with zero Profile operations.
+A placement marker selects the candidate of the marker at open as well.
+
+\section{Admit operation}\label{sec:sos-admit}
+
+The Admit operation runs each captured call of a bucket on the card ahead of the serving of the bucket.
+Each captured call runs through the path of the Run operation, over a separate copy of the memory of the call.
+Each captured call runs twice on the card.
+The second run meets the inputs that the first run leaves resident, as the serving does.
+The answers of the card alone settle the admission of each bucket.
+The admission matches the bits of each stage with the official serving of the same model.
+The Admit operation uses the three fields of Figure~\ref{fig:sos-admit-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Admit \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-admit-fields}
+
+1 & \textbf{Stage:} this field specifies the task identifier of the stage of the bucket.\tabularnewline\cline{1-2}
+
+2 & \textbf{Captured Call:} this field specifies the argument words of a traced call of the bucket, with the guest bytes of the call.\tabularnewline\cline{1-2}
+
+3 & \textbf{Copy:} this field specifies the separate copy of the memory of the captured call.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Admission requirements}\label{sec:sos-admit-requirements}
+
+The copy of a captured call holds the argument words of the call along the paths of the call.
+Those paths cover the argument registers with a separate stack, or an argument array.
+The same paths cover each structure with a field that the call reads.
+A capacity class replays the captured calls of the class over the same copies on the card.
+Section~\ref{sec:sos-classes} defines the capacity classes.
+
+A stage with every captured call complete on the card serves the bucket of the stage.
+A task error of a captured call removes the bucket or the capacity class of the call.
+A captured call that the stage returns to the Runtime removes the bucket of the call as well.
+The calls of a removed bucket run on the Machine the Placement chooses for each call.
+
+\subsection{Operation Completion}\label{sec:sos-admit-completion}
+
+Upon completion of the Admit operation, this Machine holds the served buckets of each record.
+The calls of each served bucket then run on the card through the Run operation.
+With zero served buckets, every call of the image stays on the Machine that the Placement names.
+Figure~\ref{fig:sos-admit-answer} defines the answer of the Admit operation.
+
+\begin{spectable}{Admit \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-admit-answer}
+
+1 & \textbf{Served Buckets:} this field indicates the served buckets of each record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Removed Buckets:} this field indicates the removed buckets and capacity classes.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:sos-admit-status} defines the status values specific to the Admit operation.
+Each value takes the task status of Figure~\ref{fig:ds-tsv}.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each status value.
+
+\begin{specvalues}{Admit \textendash{} Operation Specific Status Values}\label{fig:sos-admit-status}
+
+1 & \textbf{Guard Miss:} an integer of a captured call stands outside the range of a guard of the stage.
+The admission removes the bucket of the call.\tabularnewline\cline{1-2}
+
+3 & \textbf{Task Error:} a captured call reaches the error exit of the task.
+The admission removes the bucket of the call.\tabularnewline\cline{1-2}
+
+37 & \textbf{Ring Stall:} the head of the command ring holds a fixed place through the whole poll budget.
+The admission removes the bucket of the call.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Compile operation}\label{sec:sos-compile}
+
+The Compile operation carries the stage plan of a bucket to the text of a stage.
+In the target direction, the Frontend carries each row of the stage plan all the way to commands of the card.
+The stage takes the ahead-of-time form that the Backend defines.
+Each row of the plan takes the first unit program whose rules hold for the row.
+The program appends the commands of the row to the schedule of the stage.
+Those commands cover the Start commands of the dot product engines and the vector units.
+The same commands cover the Load Registers and Set Register commands of the Main and Sub images.
+Direct Memory Access commands and Wait commands complete the commands of each row.
+
+The rules read the operation kind, the rank, the extents, and the strides of each row.
+The numeric formats, the roles, and the attributes of each row steer the same rules.
+Any model, a synthetic model included, thus takes the same unit programs.
+The Compile operation uses the three fields of Figure~\ref{fig:sos-compile-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Compile \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-compile-fields}
+
+1 & \textbf{Stage Plan:} this field specifies the rows, the stores, and the allocations of the plan of the bucket.\tabularnewline\cline{1-2}
+
+2 & \textbf{Clusters:} this field specifies the count of clusters of the stage on each card.\tabularnewline\cline{1-2}
+
+3 & \textbf{Fusion:} this field specifies the count of processing elements of each cluster.
+The value 4 names a fused group, and the value 1 names a single processing element.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Stage Text requirements}\label{sec:sos-text}
+
+Figure~\ref{fig:sos-text} shows the format of the text of a stage.
+The text opens with the entry of the stage at the first byte.
+The relocation groups of the text follow the entry.
+The data blocks of the stage follow at the alignment of each block, and the batch table closes the text.
+Byte D of the text holds the first data block.
+A static block equal to a block ahead of it at the same alignment shares the place of that block.
+
+\def\sosdrawtext{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (237.00,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (238.11,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (135.03,44.73) {Entry and Relocation Groups};
+    \node[anchor=base, text=white] at (339.45,44.73) {Data Blocks and Batch Table};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (205.48,13.89) {(\textit{D}-1)};
+    \node at (240.48,13.89) {\textit{D}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Stage Text of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Stage Text Format\label{fig:sos-text}}
+\sosdrawtext%
+\end{specdrawing}
+
+The entry resolves the fields of each call through the relocation groups of the text.
+Those fields hold the linear base of the call, the invocation words, and the address of the text itself.
+The window of the first processing element completes those fields.
+The entry then streams the batches of the batch table into the command ring and waits for the ring to drain.
+The core computes zero other values.
+The text loads at an alignment of 256 bytes, with the entry at the first byte.
+Section~\ref{sec:ds-relocation} defines the relocation groups.
+
+A field with a value from a row of the same stage takes a late field record.
+A gate ahead of the first reader of the field resolves that field.
+The gates of the guards serve the late fields first.
+The compilation then adds the fewest gates that give every late field a gate within the span of the field.
+Integers from consecutive rows thus share a single gate ahead of the first reader of those integers.
+Section~\ref{sec:ds-guards} defines the late field records of each gate.
+
+\subsection{Step requirements}\label{sec:sos-steps}
+
+A stage plan holds a sequence of steps.
+Figure~\ref{fig:sos-steps} defines each step of a stage with the part of the text that carries the step.
+
+\begin{spectable}{Compile \textendash{} Steps of a Stage}{|L{80bp}|D{366.48bp}|}{\spechd{Step} & \spechd{Description}}\label{fig:sos-steps}
+
+Row & An operator row of PolyASM IR\@.
+The commands of the unit program of the row enter the batches of the schedule.\tabularnewline\cline{1-2}
+
+Store & Bytes that the code of the stage stores in guest memory.
+A Direct Memory Access command copies the bytes from a block of the text in fragments of 8 bytes.
+A Wait command follows the tag of that copy.\tabularnewline\cline{1-2}
+
+Guard & An integer from a row for the schedule to read.
+A Gate header holds the guard record of the integer.\tabularnewline\cline{1-2}
+
+Branch & A guard with a Landing step.
+For an integer outside the range of the guard, the Branch header proceeds to the Landing step.\tabularnewline\cline{1-2}
+
+Loop & A guard at the end of a loop pass.
+For an integer within the range of the guard, the Loop header moves the table cursor back to the Landing step.\tabularnewline\cline{1-2}
+
+Landing & The place in the batch table for the table cursor of a Branch header or a Loop header.\tabularnewline\cline{1-2}
+
+Barrier & A meeting of the clusters of a stage over two clusters.
+A Barrier header drains the ring and meets the other clusters.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Batch Table requirements}\label{sec:sos-batch-table}
+
+The schedule of a stage fills each batch with up to 31 commands and up to 32 operand cells.
+The batches take the two halves of the operand cells in turn.
+The Wait commands at the end of each batch tie each Start command and each transfer of the batch to the head index.
+Each control header separates two batches.
+A Gate header carries the Settled flag where the integers of the gate keep the values of the last drain.
+The first core then reads those integers with zero drains.
+A profiled stage closes each batch with a Mark header for the cycle counter.
+A header with 0 in every bit closes the batch table.
+Section~\ref{sec:ds-batch} defines the batch header with each flag.
+
+\subsection{Segment requirements}\label{sec:sos-segments}
+
+A text of up to 917,504 bytes stays whole in the task program of the first core.
+A longer text keeps the data blocks of the stage in linear memory as segments.
+The text then holds the entry, a load for each segment, and a single window.
+The area of the stage in linear memory holds the image of each segment with the batch table.
+The window holds 524,288 bytes or the blocks of the widest step, whichever holds more bytes.
+A segment holds consecutive steps whose blocks fit the window together.
+Figure~\ref{fig:sos-segmented} shows the format of a segmented text.
+
+\def\sosdrawsegmented{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (185.00,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specsteel] (186.11,18.65) rectangle (290.00,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (291.11,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (109.03,44.73) {Entry and Relocation Groups};
+    \node[anchor=base, text=white] at (238.06,44.73) {Segment Loads};
+    \node[anchor=base, text=white] at (365.95,44.73) {Window};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (153.48,13.89) {(\textit{D}-1)};
+    \node at (188.48,13.89) {\textit{D}};
+    \node at (258.48,13.89) {(\textit{W}-1)};
+    \node at (293.48,13.89) {\textit{W}};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (148.29,89.12) {Segmented Stage Text of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Segmented Stage Text Format\label{fig:sos-segmented}}
+\sosdrawsegmented%
+\end{specdrawing}
+
+Byte D of a segmented text holds the load of the first segment.
+Each segment takes a load of 256 bytes, and the loads follow the sequence of the segments.
+The window follows the loads and starts on a boundary of 256 bytes.
+The load of a segment names the image of the segment in the area and the window of the text.
+
+Ahead of the first step of each segment, a Direct Memory Access command loads the blocks of the segment into the window.
+That load moves fragments of 8,192 bytes.
+Every row ahead of the load completes the commands of the row first.
+The window thus holds zero live data at the load of the segment.
+A gate ahead of each segment resolves the fields of the blocks of the segment.
+
+A Branch header with a landing in another segment passes through a trampoline at the end of the batch table.
+The trampoline holds a batch of the load of the landing segment with the Wait command of that load.
+The trampoline closes with a Jump header to the landing.
+
+\subsection{Multi-Cluster requirements}\label{sec:sos-clusters}
+
+A stage over two clusters deals the steps of the stage to the clusters.
+A row with a form that parts along a single axis runs as a part on each cluster.
+Every guard runs on every cluster, and every store runs on cluster 0 alone.
+Every other row runs whole on the cluster with the least work after the last barrier.
+That choice covers the clusters that meet zero bytes of the other clusters for the row.
+A row that meets such bytes on every cluster runs on cluster 0 alone.
+Figure~\ref{fig:sos-parts} defines the axis that parts each row.
+
+\begin{spectable}{Compile \textendash{} Parts of a Row over Clusters}{|L{130bp}|D{316.48bp}|}{\spechd{Rows} & \spechd{Parts}}\label{fig:sos-parts}
+
+General Matrix Multiply & The outermost batch axis of two or more points comes first.
+Next come the output channels from channel 256 on, in runs of 64 channels.
+That choice asks for a right matrix of 67,108,864 bytes or more and for channels of four rows or more.
+Next come the output rows from row 32 on.
+The output channels from channel 256 on close the order.
+The block exponents of the right matrix go with the channels of that matrix.\tabularnewline\cline{1-2}
+
+Element Rows & The outermost output axis that every operand walks or broadcasts.
+The Map Single, Map Binary, and Map Ternary rows take this axis.
+The Gated, Select, and Convert rows take the same axis.
+Each such row holds 65,536 elements or more.\tabularnewline\cline{1-2}
+
+Row Reductions & The outermost axis ahead of the last axis that every operand walks or broadcasts.
+The Normalized Exponential and Normalize rows take this axis.
+Each such row holds 65,536 elements or more.\tabularnewline\cline{1-2}
+
+Attend & Whole key heads, with the query heads of the groups of those key heads and the sinks.
+The key heads of the row divide evenly over the clusters.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A barrier stands wherever a cluster reads or overwrites bytes from another cluster after the last barrier.
+A barrier also stands wherever a cluster overwrites bytes that another cluster reads after the last barrier.
+The steps of each cluster then compile to a schedule of that cluster.
+
+A stage over two clusters holds a meeting word for each cluster in linear memory.
+Each meeting word holds the count of barriers that the cluster of the word passes.
+At a Barrier header, the first core drains the ring and adds 1 to the meeting word of the cluster.
+The first core then waits for the meeting words of the other clusters to reach the meeting word of the same core.
+Every store of a shared stage runs on cluster 0 alone.
+
+\subsection{Command Composition requirements}\label{sec:sos-composition}
+
+The official model binary of the card vendor carries an official task for each operation of the same model.
+Each stage of a bucket runs the command composition of those official tasks for the operations of the stage.
+The schedule of the stage holds the unit program of each row in the sequence of the rows of the plan.
+Each unit program carries the commands of the official task for the operation of the row.
+Section~\ref{ch:row-operation-set} defines the commands of each row operation with the parts of each match.
+
+A row that the official task runs on the units of the card runs on the same units within the stage.
+Such a row takes the same commands within the stage, in the same order.
+A row that the official task runs on the card thus runs on the card within the stage as well.
+The core of the first processing element runs zero compute programs for a row of the stage.
+Each function with a matching unit on the card runs through commands of the card.
+
+Each batch header of a stage opens a batch of the commands of the rows.
+A control header holds zero commands, and the Tensor Unit Controller meets the commands of the rows alone.
+The batches of the stage join the commands of consecutive rows up to the capacity of each batch.
+The Wait commands of each row tie the commands of that row to the results of the rows ahead of it.
+The composition of the stage thus keeps the commands of each row and adds the launch of the whole stage as a single task.
+
+The match of a stage with the official tasks reads two lists of commands for each operation.
+The official model binary yields the list of the official task, and the stage plan yields the list of the stage.
+The two lists match command by command for every row of the stage, with the parts of Figure~\ref{fig:sos-composition}.
+The commands of the stage then equal the commands of the official tasks for every operation of the stage.
+Section~\ref{sec:sos-admit} defines the admission of each stage over the answers of the card.
+
+\begin{spectable}{Compile \textendash{} Parts of the Command Composition}{|L{110bp}|D{336.48bp}|}{\spechd{Part} & \spechd{Match with the Official Task}}\label{fig:sos-composition}
+
+Units & The units of each command, as Figure~\ref{fig:row-opcodes} names them for each row.\tabularnewline\cline{1-2}
+
+Opcodes & The opcode of each command of the Tensor Unit Controller.\tabularnewline\cline{1-2}
+
+Start Words & The unit mask, the context, and the Main field of each Start command.\tabularnewline\cline{1-2}
+
+Image Fields & The field values of each Main image and each Sub image.
+The same match covers the Load Registers and Set Register commands of each image.\tabularnewline\cline{1-2}
+
+Routes & The routes of the vector unit and the function units, with the commit of each output.\tabularnewline\cline{1-2}
+
+Tensor Program & The tiling of the row over the slices and the accumulation of each sum.\tabularnewline\cline{1-2}
+
+Descriptors & The mode, the limits, the strides, and the operand slots of each direct memory access descriptor.\tabularnewline\cline{1-2}
+
+Order & The sequence of the commands within the row, with the place of each Wait command.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Operation Completion}\label{sec:sos-compile-completion}
+
+Upon completion of the Compile operation, this Machine holds the text of the stage with the constants.
+The stage set of the record takes the stage under the stage name of the stage.
+Section~\ref{sec:ds-names} defines the stage names.
+Figure~\ref{fig:sos-compile-answer} defines the answer of the Compile operation.
+
+\begin{spectable}{Compile \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-compile-answer}
+
+1 & \textbf{Text:} this field indicates the text of the stage for each cluster.\tabularnewline\cline{1-2}
+
+2 & \textbf{Constants:} this field indicates the constant bytes of the stage, in pieces aligned at 256 bytes.\tabularnewline\cline{1-2}
+
+3 & \textbf{Scratch Bytes:} this field indicates the bytes of linear memory for the widest row.\tabularnewline\cline{1-2}
+
+4 & \textbf{Counts:} this field indicates the counts of batches, commands, operand cells, and resolved fields.\tabularnewline\cline{1-2}
+
+5 & \textbf{Alignment:} this field indicates the load alignment of the text.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A stopped Compile operation keeps the calls of the bucket on the Machine the Placement chooses for each call.
+The same stop covers every stage of the same variant of the record.
+The compilation then repeats for the other stages of the stage set.
+Figure~\ref{fig:sos-compile-status} defines the status values specific to the Compile operation.
+
+\begin{specvalues}{Compile \textendash{} Operation Specific Status Values}\label{fig:sos-compile-status}
+
+26 & \textbf{Text Exhausted:} a segmented text spans beyond 917,504 bytes.\tabularnewline\cline{1-2}
+
+26 & \textbf{Window Exhausted:} the blocks of a step span beyond the 851,968 bytes of the widest window.\tabularnewline\cline{1-2}
+
+36 & \textbf{Row Outside Programs:} a row of the plan takes zero unit programs.\tabularnewline\cline{1-2}
+
+36 & \textbf{Guard Outside Places:} a guard reads an integer outside linear memory and outside the invocation words.
+A guard over an integer outside the widths of 4 bytes and 8 bytes takes this value as well.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Hold operation}\label{sec:sos-hold}
+
+The Hold operation plans the stages of an image over the namespace of the node.
+The same operation holds the groups of the plan.
+Polylogy plans the deployment from the tasks of a warm-up step.
+A task names a warm-up call that reads constants of the file store, in call order, with those constants.
+The compiled stages fix the shape of the plan, as the count of cards with the clusters of each card.
+Every stage of the stage set shares that shape.
+The costs of the plan follow the calibration class of each card, as Section~\ref{sec:mos-cost} describes.
+Polylogy then holds the groups of the plan.
+The Hold operation uses the three fields of Figure~\ref{fig:sos-hold-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Hold \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-hold-fields}
+
+1 & \textbf{Tasks:} this field specifies the warm-up calls of a step with the constants of each call.\tabularnewline\cline{1-2}
+
+2 & \textbf{Stage Shape:} this field specifies the count of cards of every stage with the count of clusters on each card.\tabularnewline\cline{1-2}
+
+3 & \textbf{Availability:} this field specifies the cards of the node that Polylogy reports.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Plan Group requirements}\label{sec:sos-groups}
+
+The plan cuts the warm-up step into parts and gives each part a group.
+Every group loads every stage of the stage set.
+Each group keeps the constants that the tasks of the part of that group name.
+A call runs on the group that holds the largest share of the constant bytes of the call.
+A call over buffers alone follows the group that holds the inputs that the card writes for the call.
+Every other call follows the group of the call ahead of it.
+
+Bytes that a call writes stay on the group of the call.
+A call on another group reads those bytes once the Runtime brings the bytes back to the guest.
+The copies on the other groups then stop standing for those bytes.
+Each group keeps a queue of the calls of that group.
+A call returns once the group of the call queues the call.
+The end of a work completes the queues of every group side by side.
+A plan with a single group serves through that group alone.
+
+\subsection{Session requirements}\label{sec:sos-sessions}
+
+Each held group of the plan opens a session of the driver for each card of the group.
+The card of a session comes from the management index of the granted function.
+The processing elements of a session form the lowest free clusters for the shape of the group.
+Each session starts the group of each cluster through the management queue.
+The first core of each cluster then takes an Initialize frame and starts the task loop of the cluster.
+Every session keeps the held group.
+The cards return to Polylogy when every session of the group closes.
+Section~\ref{ch:management-command-set} defines the start of a group.
+
+\subsection{Operation Completion}\label{sec:sos-hold-completion}
+
+Upon completion of the Hold operation, the Runtime holds the groups of the plan with a session for each card.
+The Load operation of each group follows.
+Each held group stays held for the life of the deployment.
+Section~\ref{sec:sos-groups} defines the use of each group by the calls of the guest.
+Figure~\ref{fig:sos-hold-answer} defines the answer of the Hold operation.
+
+\begin{spectable}{Hold \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-hold-answer}
+
+1 & \textbf{Groups:} this field indicates the held groups with the cards of each group.
+The clusters of each card complete each group.\tabularnewline\cline{1-2}
+
+2 & \textbf{Homes:} this field indicates the group of each constant of the stage set.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A stopped Hold operation ends the deployment of the image.
+Figure~\ref{fig:sos-hold-status} defines the status values specific to the Hold operation.
+
+\begin{specvalues}{Hold \textendash{} Operation Specific Status Values}\label{fig:sos-hold-status}
+
+23 & \textbf{Zero Cards:} the availability of the node names zero cards for the shape of the stages.\tabularnewline\cline{1-2}
+
+30 & \textbf{Clusters Held:} every cluster of the shape serves another holder.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Load operation}\label{sec:sos-load}
+
+The Load operation places each stage of a stage set on the clusters of a held group.
+The channel commands of the driver place the text of each stage in card memory with the constants of the stage.
+A Load frame then names the text of each stage under the task identifier of the stage.
+A Place frame names the program cache address of each listed task identifier.
+A task with a program cache address of 0 streams the text of the task ahead of each run.
+Each stage loads a single time for each group of the plan, within the warm-up.
+The Load operation uses the three fields of Figure~\ref{fig:sos-load-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Load \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-load-fields}
+
+1 & \textbf{Stage Set:} this field specifies the stages of the record with the stage table of the record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Group:} this field specifies the held group with the cards and the clusters of the group.\tabularnewline\cline{1-2}
+
+3 & \textbf{Homes:} this field specifies the constants that the group keeps.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Constant Placement requirements}\label{sec:sos-constants}
+
+The constant block of a stage holds the constants of the stage in the layout of the card.
+The bytes of the node land on each card along the layout of that card.
+An axis of the node layout that names a card axis selects the part of each card.
+A constant equal to a span of a file that the warm-up reads loads from that span of the file.
+A deployment of the same stage plans reads the stored stage set with zero compilation.
+Section~\ref{sec:mos-stage-set} defines the stage set in the file store.
+Section~\ref{ch:channel-command-set} defines the channel commands.
+
+\subsection{Program Cache requirements}\label{sec:sos-program-cache}
+
+The program cache provides a place in the memory of the first core for the texts of the leading tasks by count of runs.
+Figure~\ref{fig:sos-cache-regions} defines the two regions of the program cache.
+At the first run of a task, the first core copies the text of the task into the program cache.
+The first core makes that copy for a text that fits the room left in the cache.
+The first core streams the text of every other task to address 0 of the core ahead of each run of the task.
+A Load frame clears the program cache address of the task of the frame.
+
+\begin{spectable}{Load \textendash{} Program Cache Regions}{|C{40bp}|C{80bp}|D{315.68bp}|}{\spechd{Region} & \spechd{First Byte} & \spechd{Description}}\label{fig:sos-cache-regions}
+
+0 & 1,048,576 & The region of 1,048,576 bytes in the memory of the first core.\tabularnewline\cline{1-3}
+
+1 & 3,538,944 & The region of 131,072 bytes in the memory of the first core.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The driver counts the runs of each loaded task of a group.
+At the end of each work, the driver ranks the loaded tasks by the count of runs.
+Equal counts rank the shorter text first, and equal lengths rank the lower task identifier first.
+The ranked tasks fill the two regions in rank order, each text in whole pages of 4,096 bytes.
+A text that fits zero regions streams ahead of each run of the task.
+Within each region, the texts follow the sequence of the task identifiers.
+A changed layout reaches the first core through Place frames of up to 122 tasks each.
+At each Place frame, the first core drops each listed task with a moved text from the cache.
+The first core then copies each listed text with a place in the cache into that place.
+Each placement halves the count of runs of every task.
+The ranking thus weighs the calls of each work over the calls of the works ahead of it.
+
+\subsection{Operation Completion}\label{sec:sos-load-completion}
+
+Upon completion of the Load operation, every stage of the stage set stays resident on the clusters of the group.
+The stage at position N of the order list takes N plus 1 as the task identifier.
+The Runtime enters each resident stage through the task identifier of the stage.
+The task identifier stays the same for every call of the stage.
+Section~\ref{sec:ds-task-id} defines the task identifier.
+
+Each reply frame of the operation carries the Status field of Figure~\ref{fig:ds-rfh}.
+Figure~\ref{fig:ds-sv} defines the error codes of those replies.
+A reply with an error code ends the deployment of the image.
+Figure~\ref{fig:sos-load-answer} defines the answer of the Load operation.
+Figure~\ref{fig:sos-load-status} defines the status values specific to the Load operation.
+
+\begin{spectable}{Load \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-load-answer}
+
+1 & \textbf{Task Identifiers:} this field indicates the task identifier of each stage on each cluster.\tabularnewline\cline{1-2}
+
+2 & \textbf{Program Cache Addresses:} this field indicates the program cache address of each task.
+A value of 0 indicates a task that streams the text of the task.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each value of Figure~\ref{fig:sos-load-status} takes the error code of Figure~\ref{fig:ds-sv}.
+The first core reports each value in the reply frame of the frame with the value.
+
+\begin{specvalues}{Load \textendash{} Operation Specific Status Values}\label{fig:sos-load-status}
+
+22 & \textbf{Task Outside Range:} a frame names the task identifier 0 or a task identifier beyond 4,095.\tabularnewline\cline{1-2}
+
+22 & \textbf{Text Outside Bounds:} a Load frame names a text of zero bytes or a text beyond 1,048,576 bytes.
+A Load frame with an entry at or beyond the end of the text takes this value as well.\tabularnewline\cline{1-2}
+
+22 & \textbf{Place Outside Cache:} a Place frame names an address off a page boundary of 4,096 bytes.
+An address outside both regions of the program cache takes this value as well.\tabularnewline\cline{1-2}
+
+22 & \textbf{Zero Text Bytes:} a Place frame names a task with zero bytes of text.\tabularnewline\cline{1-2}
+
+22 & \textbf{Place List Outside Bounds:} a Place frame names zero tasks or a list beyond 122 tasks.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Plan operation}\label{sec:sos-plan}
+
+The Plan operation turns the traced buckets of a record into the stage plans of the record.
+Each traced bucket of the record takes a single stage plan.
+A stage plan holds a port for each buffer of an argument word of the call.
+Each port takes the capacity of the widest bucket of the record for that argument word.
+The value words of the bucket enter the plan as compiled values.
+The buckets of a record load the same argument words along the same paths.
+A port with reads and writes from two or more records keeps a single layout across those records.
+The Plan operation uses the three fields of Figure~\ref{fig:sos-plan-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Plan \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-plan-fields}
+
+1 & \textbf{Record:} this field specifies the ordinal of the called record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Buckets:} this field specifies the traced buckets of the record.\tabularnewline\cline{1-2}
+
+3 & \textbf{Shared Layouts:} this field specifies the guest start of each shared port with the count of bytes of the port.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Replay requirements}\label{sec:sos-replay}
+
+A traced call replays for every call of the bucket under a fixed control of the call.
+Such a call reads zero values from the rows of the call for control and for addresses.
+The plan of such a call holds the operator rows of the call over the descriptors of the rows.
+The same plan holds the stores of the code of the call outside the frames of the call.
+The allocations of the call complete the plan.
+Each address of a descriptor counts from an argument word, from the arena of the call, or from a constant of the plan.
+A zeroed allocation with reads ahead of a whole write takes a Fill row.
+
+The plan folds rows by the descriptors of the rows alone.
+Figure~\ref{fig:sos-folds} defines each fold.
+Each fold reads the operation kind, the shape, and the numeric format of the rows, with zero model names.
+
+\begin{spectable}{Plan \textendash{} Folds of a Stage Plan}{|L{110bp}|D{336.48bp}|}{\spechd{Fold} & \spechd{Description}}\label{fig:sos-folds}
+
+Composed View & A Convert row copies or widens into a scratch allocation that the row alone writes.
+Matrix operands and conversions alone read that allocation.
+Those readers then read the source of the Convert row through the composed view.\tabularnewline\cline{1-2}
+
+Constant Product & A Map Binary product with a constant feeds an operand of a single matrix row.
+The matrix row reads the input of the product and applies the constant to the sums in place.\tabularnewline\cline{1-2}
+
+Masked Attention & The normalized exponential function of the scores plus a mask selection takes a single row.
+That Normalized Exponential row reads the scores under the mask.
+Masked positions and fully masked rows answer zero.\tabularnewline\cline{1-2}
+
+Idle Outputs & A row with outputs that zero rows of the plan read drops from the plan.\tabularnewline\cline{1-2}
+
+Single Index Scatter & A Scatter row of a single index from guest memory becomes a direct transfer to that index.\tabularnewline\cline{1-2}
+
+Narrow Reduction & A reduction into 64-bit floating-point values for a single conversion writes 32-bit values.\tabularnewline\cline{1-2}
+
+Mean Square Chain & The rows of a root-mean-square normalization become a single Normalize row.\tabularnewline\cline{1-2}
+
+Whole Write & A zeroed allocation that the rows write whole first takes zero clearing.\tabularnewline\cline{1-2}
+
+Joined Stores & Overlapping stores join into a single store.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Capacity Class requirements}\label{sec:sos-classes}
+
+A record reads a value word at each call under each of these conditions:
+
+\begin{archbullets}
+\item The warm-up calls of the record differ in that word alone.
+
+\item A family of calls of the record differs in that word alone, with every other value word equal across the family.
+
+\item The single traced call of the record passes the value that another record varies in the call traced ahead of it.
+\end{archbullets}
+
+The calls of another shape keep exact buckets beside the classes.
+The stages of such a record take the word from a port at each call, with a stage for each capacity class.
+The classes of each value word follow a ladder of ratio 4, as Figure~\ref{fig:sos-ladder} shows.
+The ladder ends at the first rung that reaches 64 times the widest value that the guest passes.
+
+\begin{spectable}{Plan \textendash{} Capacity Classes of a Value Word}{|C{60bp}|C{80bp}|D{295.68bp}|}{\spechd{Class} & \spechd{Values} & \spechd{Description}}\label{fig:sos-ladder}
+
+0 & 1 & The class of a single value.\tabularnewline\cline{1-3}
+
+1 & 2 to 4 & The first rung of the ladder.\tabularnewline\cline{1-3}
+
+2 & 5 to 16 & The second rung of the ladder.\tabularnewline\cline{1-3}
+
+3 & 17 to 64 & The third rung of the ladder.\tabularnewline\cline{1-3}
+
+4 & 65 to 256 & The fourth rung of the ladder.\tabularnewline\cline{1-3}
+
+5 & 257 to 1,024 & The fifth rung of the ladder.\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item Each class after class 0 starts at the value after the highest value of the class ahead of it.
+The class ends at 4 times that highest value.}
+\end{spectable}
+
+Each port bound of the stage becomes a law of the word.
+The law fits the calls of the guest, together with calls traced from the widest captured call at other values of the word.
+Those extra traces run over a separate copy of the memory of the call.
+A bound with a traced value that differs from the value of a guest call at a shared value follows the data of the call.
+The law of that bound comes from the guest calls alone.
+A class takes a stage once the laws give every value of the class an exact extent.
+
+A record with class stages that hold rows beyond the unit programs keeps the traced calls as exact buckets.
+The Plan operation then runs over that record with the exact buckets.
+
+\subsection{Residency requirements}\label{sec:sos-residency}
+
+Each buffer that every row of a stage reads alone, through the inputs of the stage, forms a constant.
+A constant moves to card memory a single time and stays there.
+Each buffer from a row stays resident from the call that writes the buffer to the calls that read it.
+
+In a cache write, a row copies each element of the source buffer into a second buffer.
+A row after that row stores rows into the copy at a position that the row loads.
+The copy then writes the source in place, with zero live bytes of the source after the call.
+A cache copy thus becomes a row scatter.
+
+\subsection{Operation Completion}\label{sec:sos-plan-completion}
+
+Upon completion of the Plan operation, this Machine holds the stage plans of the record.
+The file store of the Runtime keeps the plans under the key of the image and the key of the plans.
+Figure~\ref{fig:sos-plan-answer} defines the answer of the Plan operation.
+
+\begin{spectable}{Plan \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-plan-answer}
+
+1 & \textbf{Stage Plans:} this field indicates a plan for each bucket or capacity class.
+Each plan holds the ports, the value words, and the replay of the plan.\tabularnewline\cline{1-2}
+
+2 & \textbf{Bucket Keys:} this field indicates the key of each plan, the values of the value words of the bucket.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A plan that writes zero ports hands the guest zero bytes.
+The calls of such a plan run on the Machine the Placement chooses for each call.
+Figure~\ref{fig:sos-plan-status} defines the status values specific to the Plan operation.
+
+\begin{specvalues}{Plan \textendash{} Operation Specific Status Values}\label{fig:sos-plan-status}
+
+26 & \textbf{Ports Beyond Card Memory:} the ports of a plan hold bytes beyond the memory of a single card.\tabularnewline\cline{1-2}
+
+36 & \textbf{Different Argument Words:} the buckets of a record load different argument words.\tabularnewline\cline{1-2}
+
+36 & \textbf{Zero Writing Plans:} every plan of the image writes zero ports.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Profile operation}\label{sec:sos-profile}
+
+The Profile operation ranks the candidates of an image by the inclusive time of each candidate.
+The first work of the warm-up runs the Profile operation ahead of each trace.
+Every bound call hands the guest stack pointer of the call to this Machine.
+A call that enters below the stack pointer of an open call runs within the open call.
+That rule covers a call from a call step within the closure of the open call.
+A call at the stack pointer of an open call runs within the open call as well.
+That rule covers a call from a call step in the record of the open call.
+Every other call follows the return of the open call.
+
+The time from the arrival of a call to the return of the call forms the inclusive time of the call.
+The calls outside every other open call form the outermost calls.
+The candidates cover the work of the outermost calls.
+The Profile operation uses the three fields of Figure~\ref{fig:sos-profile-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Profile \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-profile-fields}
+
+1 & \textbf{Candidates:} this field specifies the candidates of the image with the bound call steps of each candidate.\tabularnewline\cline{1-2}
+
+2 & \textbf{Bound Calls:} this field specifies the arrival and the return of each bound call with the guest stack pointer.\tabularnewline\cline{1-2}
+
+3 & \textbf{Profile Share:} this field specifies the Profile Share setting of Figure~\ref{fig:mos-settings}.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Selection requirements}\label{sec:sos-selection}
+
+The ranking orders the candidates by inclusive time.
+A candidate takes a trace once the inclusive time of the candidate reaches the share of the outermost time.
+The Profile Share setting names that share.
+A plan of an open call covers each selected call within the open call, and those calls take zero traces.
+A placement marker orders the candidate of the marker first and selects that candidate alone.
+The static work of each closure orders the candidates outside the profile.
+The profile of an image lands in the file store.
+A process that opens the same image ranks and selects the candidates at open.
+
+\subsection{Operation Completion}\label{sec:sos-profile-completion}
+
+Upon completion of the Profile operation, this Machine holds the ranked candidates of the image.
+The Trace operation then takes the first call of each bucket of each selected candidate.
+The Profile operation completes for every work.
+During the Profile operation, each call runs on the Machine the Placement chooses for the call.
+The bound call steps of the image stay bound for the warm-up and for the serving.
+The ranking of the image lands in the profile of the image in the file store.
+Each selected candidate keeps the bound call steps of the candidate for the Trace operation.
+Every call of a candidate outside the selection stays on the Machine that the Placement names.
+Figure~\ref{fig:sos-profile-answer} defines the answer of the Profile operation.
+
+\begin{spectable}{Profile \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-profile-answer}
+
+1 & \textbf{Ranked Candidates:} this field indicates the candidates by inclusive time.\tabularnewline\cline{1-2}
+
+2 & \textbf{Selected Candidates:} this field indicates the candidates for the Trace operation.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Run operation}\label{sec:sos-run}
+
+The Run operation runs a bound call of a served bucket on the resident stage of the bucket.
+For each call, the serving takes these steps:
+
+\begin{steps}
+\item The serving writes the argument words of the call into a stage task frame.
+
+\item The node posts the stage task to the PE queue of the cluster of the group.
+
+\item The first core enters the task through the task identifier of the stage.
+
+\item The entry resolves the fields of the relocation groups for the call.
+
+\item The first core walks the batch table, submits each batch, and waits for each batch.
+
+\item The first core posts the reply of the task to the completion queue of the cluster.
+
+\item The serving answers the call to the guest.
+\end{steps}
+
+At the end of these steps, the outputs of the call stay on the card up to a node access.
+The Run operation uses the three fields of Figure~\ref{fig:sos-run-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Run \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-run-fields}
+
+1 & \textbf{Task Identifier:} this field specifies the task identifier of the resident stage.\tabularnewline\cline{1-2}
+
+2 & \textbf{Argument Words:} this field specifies the Block Address List of the call, as Figure~\ref{fig:ds-bal} defines.\tabularnewline\cline{1-2}
+
+3 & \textbf{Copy Records:} this field specifies the copies of node bytes ahead of the entry of a Run with Copies frame.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Submission requirements}\label{sec:sos-submission}
+
+The first core of the cluster submits every command of the stage for the whole cluster.
+The cores of the other processing elements wait for the events of the first core.
+The first core walks the batch table from the first header to the closing header.
+Figure~\ref{fig:sos-headers} defines the action of the first core at each header.
+
+\begin{spectable}{Run \textendash{} Actions at Each Batch Header}{|L{90bp}|D{356.48bp}|}{\spechd{Header} & \spechd{Action of the First Core}}\label{fig:sos-headers}
+
+Batch & The core copies the operand cells of the batch into the half of the batch.
+The core writes the command words at the tail of the ring and stores the tail.
+The core issues the batch once the ring holds the batch ahead of it alone.\tabularnewline\cline{1-2}
+
+Gate & The core drains the ring and reads the integer of each guard record.
+An integer outside the range of a guard ends the task with the Guard Miss status.
+The core then resolves the late fields of the gate.\tabularnewline\cline{1-2}
+
+Branch & The core drains the ring and reads the integer of the record.
+Outside the range of the record, the core moves the table cursor to the landing.\tabularnewline\cline{1-2}
+
+Loop & The core drains the ring and reads the integer of the record.
+Within the range of the record and outside the excepted values, the core moves the table cursor back to the landing.\tabularnewline\cline{1-2}
+
+Jump & The core moves the table cursor to the Record Offset of the header.\tabularnewline\cline{1-2}
+
+Barrier & The core drains the ring and adds 1 to the meeting word of the cluster.
+The core then waits for the meeting words of the other clusters.\tabularnewline\cline{1-2}
+
+Mark & The core drains the ring and records the cycle counter for the profiled step.\tabularnewline\cline{1-2}
+
+Closing & The header with 0 in every bit ends the walk.
+The core waits for the last batch and posts the reply of the task.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A header with the Settled flag reads the integers of the header with zero drains.
+To drain the ring, the core reads the Command Ring Head property until the head equals the tail.
+Figure~\ref{fig:sos-flow} shows the flow of the batches of a stage from the first core to the Tensor Unit Controller.
+
+\def\sosdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {GATE: LATE FIELDS RESOLVED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Batch Published};
+    \node at (222.47,35.85) {Head Reaches Tail};
+    \node at (222.47,64.72) {Batch Published};
+    \node at (222.47,85.10) {Ring Drained};
+    \node at (222.47,145.86) {Batch Published};
+    \node at (222.47,165.44) {Head Reaches Tail};
+    \node at (222.47,213.66) {Last Batch Published};
+    \node at (222.47,233.96) {Head Reaches Tail};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Integers of the};
+    \node at (45.89,102.97) {guard records read};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (78.18,270.61) {FIRST CORE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {TENSOR UNIT CONTROLLER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each batch};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Batch Submission Flow\label{fig:sos-flow}}
+\sosdrawflow%
+\end{specdrawing}
+
+\subsection{Input and Output requirements}\label{sec:sos-ports}
+
+Each input of the call from the call ahead of it stays on the card.
+An input that the call reads alone stays resident on the card until the node writes the pages of that input.
+An input with writes from the node compares the written ranges alone.
+An input with zero written ranges moves zero bytes and reads zero node bytes.
+A mutable input takes the rows that the call writes in place on the card.
+An output that the stage writes whole takes zero clearing at allocation.
+The outputs of the call stay on the card up to a node access, as Section~\ref{sec:mos-memory} defines.
+Section~\ref{ch:pe-queue-command-set} defines the stage task frames.
+
+\subsection{Argument Word requirements}\label{sec:sos-arguments}
+
+A Run frame carries up to 122 argument words of 8 bytes each, after the frame header.
+A call with up to 122 argument words takes the words of the frame in place.
+A call with more argument words keeps those words in a buffer of card memory for the task of the call.
+Each task of each group takes a single such buffer, and the buffer serves every call of the task on the group.
+That buffer holds up to 7,680 words.
+The node writes the argument words of the call into the buffer ahead of the Run frame.
+
+The Run frame of such a call carries a marker word with the count of argument words.
+A copy record of the frame moves the words from the buffer into the argument area of the first core.
+The argument area spans 61,440 bytes of the memory of the first core.
+The first core performs the copy record ahead of the entry of the task.
+At the entry, the task reads the words of the argument area under the count of the frame.
+The task thus meets the same argument words through the frame or through the argument area.
+Section~\ref{sec:ds-pe-entry} defines the frame header ahead of the argument words.
+
+\subsection{Frame Cache requirements}\label{sec:sos-frame-cache}
+
+The frame cache provides a place in the memory of the first core for the Run frames that repeat across calls.
+The frame cache of each cluster spans 262,144 bytes.
+The first Run frame of a set of frame bytes takes a slot of the frame cache.
+That frame goes to the cluster whole.
+The slot of a frame equals 1 plus the offset of the frame in units of 8 bytes.
+The first core copies that frame into the slot and enters the task of the frame.
+
+Each call after it with equal frame bytes reaches the cluster through a Run Cached frame of 24 bytes.
+The Run Cached frame names a task with a slot of the frame cache.
+The first core copies the cached frame from the slot and enters the task through that frame.
+Equal frame bytes hold equal argument words and equal copy records.
+The cached frame thus enters the task with the argument words of the call.
+A frame beyond the room of the cache goes to the cluster in full at every call.
+An Initialize frame starts the cluster with zero cached frames.
+Figure~\ref{fig:sos-frames} defines the frames of a call.
+
+\begin{spectable}{Run \textendash{} Frames of a Call}{|L{90bp}|D{356.48bp}|}{\spechd{Frame} & \spechd{Use}}\label{fig:sos-frames}
+
+Run & The first call of a set of frame bytes with zero copy records.
+The frame carries the argument words of the call.\tabularnewline\cline{1-2}
+
+Run with Copies & The first call of a set of frame bytes with copy records ahead of the task.
+The frame carries the argument words of the call with the copy records.\tabularnewline\cline{1-2}
+
+Run Cached & Each call after the first with equal frame bytes, outside the queued runs.
+The frame names a slot of the frame cache with the task of the slot.\tabularnewline\cline{1-2}
+
+Run Batch & The queued calls of a group of a single cluster.
+The frame names up to 122 entries, each a task with a slot of the frame cache.\tabularnewline\cline{1-2}
+
+Copy & The copy records of a call outside a Run with Copies frame.
+The Copy frames of the call go to the cluster ahead of the Run frames of the call.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Queued Run requirements}\label{sec:sos-queued}
+
+Queued runs join the Run frames of consecutive calls of a single cluster into a Run Batch frame.
+A call joins the queue of the cluster once the frame cache of the cluster holds the frame of the call.
+The first run of a set of frame bytes thus goes alone and leaves the frame in the frame cache.
+The queue holds up to 122 entries, and each entry names a task with a slot of the frame cache.
+A full queue goes to the cluster as a Run Batch frame ahead of the next entry.
+With zero Run Batch frames in flight, the node posts the queue as a Run Batch frame at the arrival of each call.
+During the run of a Run Batch frame, the queue takes the calls that arrive.
+
+The first core enters the tasks of a Run Batch frame in list order.
+The first core performs the copy records of each entry right ahead of the task of the entry.
+The copies of an entry thus follow every queued run ahead of the entry.
+Each other operation of the node on the card completes every queued run first.
+The end of a work completes the queues of every cluster, as Section~\ref{sec:sos-groups} describes.
+A task with an error status ends the Run Batch frame, and the reply carries the status of that task.
+A group of two or more clusters holds zero queues.
+Each call of such a group posts a Run frame to the first core of every cluster of the group.
+Figure~\ref{fig:sos-queued} shows the frames of the queued runs of a cluster.
+
+\def\sosdrawqueued{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {END OF A WORK: QUEUES COMPLETED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Run Frame with a Slot};
+    \node at (222.47,35.85) {Reply Frame};
+    \node at (222.47,64.72) {Run Batch Frame};
+    \node at (222.47,85.10) {Reply Frame};
+    \node at (222.47,145.86) {Place Frame};
+    \node at (222.47,165.44) {Reply Frame};
+    \node at (222.47,213.66) {Run Batch Frame};
+    \node at (222.47,233.96) {Reply Frame};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Summed ticks};
+    \node at (45.89,102.97) {of the queue};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {NODE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {FIRST CORE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each work};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Queued Run Flow\label{fig:sos-queued}}
+\sosdrawqueued%
+\end{specdrawing}
+
+\subsection{Operation Completion}\label{sec:sos-run-completion}
+
+Upon completion of the Run operation, the first core posts the reply frame of the task.
+The completion queue of the cluster takes that reply frame.
+The Status field of the reply frame carries the task status of the call.
+Figure~\ref{fig:ds-tsv} defines the task status values.
+A call with the Guard Miss status returns to the Runtime and runs on the Machine the Placement chooses.
+Four returned calls in a row end the serving of the record of those calls.
+Each call of that record after those four calls runs on the Machine that the Placement names.
+Figure~\ref{fig:sos-run-answer} defines the answer of the Run operation.
+
+\begin{spectable}{Run \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-run-answer}
+
+1 & \textbf{Status:} this field indicates the task status of the call, as Figure~\ref{fig:ds-tsv} defines.\tabularnewline\cline{1-2}
+
+2 & \textbf{Ticks:} this field indicates the summed ticks of the program copies of a Run Batch frame.
+The same field sums the ticks of the tasks of that frame.
+A Run Batch frame with an error carries the status of the first task with an error status.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:sos-run-status} defines the status values specific to the Run operation.
+Each value takes the task status of Figure~\ref{fig:ds-tsv}.
+A frame with a field outside the encoding of the frame completes with the error code 22 of Figure~\ref{fig:ds-sv}.
+Such a frame names a task identifier outside 1 to 4,095, or a list beyond 122 argument words.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each status value.
+
+\begin{specvalues}{Run \textendash{} Operation Specific Status Values}\label{fig:sos-run-status}
+
+1 & \textbf{Guard Miss:} an integer of the call stands outside the range of a guard of the stage.
+The Runtime takes the call back and runs the call on the Machine the Placement chooses.\tabularnewline\cline{1-2}
+
+3 & \textbf{Task Error:} a part of the task reaches the error exit of the task.
+The reply frame of the call carries this status to the node.\tabularnewline\cline{1-2}
+
+37 & \textbf{Ring Stall:} the head of the command ring holds a fixed place through the whole poll budget.
+The first core ends the task with this status.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Trace operation}\label{sec:sos-trace}
+
+The Trace operation runs the first call of a bucket over the lifted records of the call.
+The trace gives every row the meaning of the row on this Machine.
+The trace runs over a separate overlay of the live guest memory.
+Every value of the trace carries the argument word that the value addresses through.
+Those argument words cover the argument registers with the array words of the entry.
+Each pointer that the call loads at a fixed place through such an argument word carries that word as well.
+The Trace operation uses the three fields of Figure~\ref{fig:sos-trace-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Trace \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-trace-fields}
+
+1 & \textbf{Candidate:} this field specifies the ordinal of the called record.\tabularnewline\cline{1-2}
+
+2 & \textbf{Entry Context:} this field specifies the argument registers with the guest stack pointer of the call.\tabularnewline\cline{1-2}
+
+3 & \textbf{Guest Memory:} this field specifies the linear memory of the guest at the entry of the call.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Bucket requirements}\label{sec:sos-buckets}
+
+A bucket holds the calls of a record with equal values in every value word of the record.
+A value word names an argument word that the record uses as a value.
+The trace takes the first call of each bucket of a selected candidate.
+A call under an enclosing traced call takes zero traces.
+The trace captures the guest bytes that the call reads and writes, for the admission of the stage.
+The warm-up observes up to 8 answered works.
+Section~\ref{sec:mos-buckets} defines the key of each bucket.
+
+The memory of the trace keeps the argument word of each cell of pointer width.
+A copy of a structure by fields, by vectors, or in bulk thus keeps the argument word of each field.
+A loop nest with trip counts and addresses affine in the counters of the nest stands in for the loop trips.
+The ranges that the index maps of the nest reach stand for those loop trips.
+A call with control or addresses on a value of such a nest takes a second trace with every nest computed.
+Allocations through the allocator of the language form distinct buffers of the call.
+
+The replay of a call holds the operator rows of the call, the stores of the code of the call, and the allocations.
+A copy of node bytes replays as a single Convert row of bytes.
+A copy of bytes from a row replays likewise.
+Section~\ref{sec:sos-replay} defines the replay of a stage.
+
+\subsection{File Source requirements}\label{sec:sos-files}
+
+A guest read of a file during the warm-up names the file of the read bytes.
+A buffer of constant bytes equal to a span of such a file takes that span as the source of the buffer.
+The Load operation reads such a constant from the span of the file.
+A close of a file drops the descriptor of the file.
+
+\subsection{Operation Completion}\label{sec:sos-trace-completion}
+
+Upon completion of the Trace operation, this Machine holds the plan of the bucket.
+At the end of the first work with a traced bucket, the bucket plans land in the file store.
+The Plan operation then takes the traced buckets of each record.
+Figure~\ref{fig:sos-trace-answer} defines the answer of the Trace operation.
+
+\begin{spectable}{Trace \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:sos-trace-answer}
+
+1 & \textbf{Protocol:} this field indicates the call protocol of the record, as Figure~\ref{fig:mos-protocols} defines.\tabularnewline\cline{1-2}
+
+2 & \textbf{Paths:} this field indicates the path of each argument word through registers, array words, and fields.\tabularnewline\cline{1-2}
+
+3 & \textbf{Buffers:} this field indicates the guest bytes of each argument word.\tabularnewline\cline{1-2}
+
+4 & \textbf{Replay:} this field indicates the rows, the stores, and the allocations of the call.\tabularnewline\cline{1-2}
+
+5 & \textbf{Captured Bytes:} this field indicates the guest bytes that the call reads and writes.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Figure~\ref{fig:sos-trace-status} defines the status values specific to the Trace operation.
+Each status value leaves the bucket on the Machine the Placement chooses for each call of the bucket.
+
+\begin{specvalues}{Trace \textendash{} Operation Specific Status Values}\label{fig:sos-trace-status}
+
+15 & \textbf{Words Outside Memory:} the argument words of the call name bytes beyond the linear memory.\tabularnewline\cline{1-2}
+
+36 & \textbf{Trace Stop:} the trace of the call stops at a step outside the lifted records.\tabularnewline\cline{1-2}
+
+\end{specvalues}

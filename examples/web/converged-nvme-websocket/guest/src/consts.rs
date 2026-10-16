@@ -6,6 +6,18 @@ pub(crate) const WEBSOCKET_GUID: &[u8] =
 
 /// Constants of the CNV1 protocol.
 pub(crate) mod protocol {
+    /// Number of preopened devices in the direct namespace.
+    pub const DIRECT_DEVICE_COUNT: usize = 8;
+
+    /// Bytes following the fixed geometry in direct mode.
+    pub const DIRECT_GEOMETRY: usize = 8 + 16 * DIRECT_DEVICE_COUNT;
+
+    /// Bytes per device stripe.
+    pub const STRIPE_BYTES: u64 = 1024 * 1024;
+
+    /// Alignment of a direct block buffer.
+    pub const IO_ALIGNMENT: usize = 4096;
+
     /// Status of a request whose identifier repeats or goes backwards.
     pub const BAD_ID: u8 = 5;
 

@@ -5,7 +5,7 @@
 
 extern crate alloc;
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{format, vec::Vec};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
@@ -19,6 +19,7 @@ use wasm_direct_core::{
 use self::{consts::WEBSOCKET_GUID, protocol::*};
 
 mod consts;
+mod direct;
 pub mod protocol;
 
 /// Fills `dst` from socket `fd` across short reads; the slice stays borrowed
@@ -133,20 +134,24 @@ async fn upgrade(fd: i32) -> Result<()> {
 
 /// Writes one unmasked WebSocket frame of opcode `op`.
 async fn frame(fd: i32, op: u8, data: &[u8]) -> Result<()> {
-    let mut header = vec![0x80 | op];
+    let mut header = [0; 10];
+    header[0] = 0x80 | op;
     let length = data.len();
-    if let Ok(n) = u8::try_from(length)
+    let used = if let Ok(n) = u8::try_from(length)
         && n < 126
     {
-        header.push(n);
+        header[1] = n;
+        2
     } else if let Ok(n) = u16::try_from(length) {
-        header.push(126);
-        header.extend_from_slice(&n.to_be_bytes());
+        header[1] = 126;
+        header[2..4].copy_from_slice(&n.to_be_bytes());
+        4
     } else {
-        header.push(127);
-        header.extend_from_slice(&length.to_u64().to_be_bytes());
-    }
-    send(fd, &header).await?;
+        header[1] = 127;
+        header[2..10].copy_from_slice(&length.to_u64().to_be_bytes());
+        10
+    };
+    send(fd, &header[..used]).await?;
     send(fd, data).await
 }
 
@@ -167,10 +172,9 @@ fn trace(conn: u32, id: u32, stage: &str) {
     );
 }
 
-/// Serves the WebSocket connection on socket `fd` and bridges each admitted
-/// CNV1 request to the block backend on socket `backend`, answering the close
-/// code. The host owns both descriptors for the whole call, and the backend
-/// sends the geometry ahead of the first request.
+/// Serves the WebSocket connection on `fd` using the namespace geometry on
+/// `backend`. Direct mode awaits block I/O through guest eDMA; file mode uses
+/// the existing bridge. The host retains every descriptor throughout the call.
 #[wasm_direct_core::export(namespace = "converged", name = "serve")]
 pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
     let mut geometry = [0; 24];
@@ -179,30 +183,48 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
     let block_size = u32::from_le_bytes(geometry[8..12].try_into().unwrap());
     let nsid = u32::from_le_bytes(geometry[12..16].try_into().unwrap());
     let readonly = geometry[16] != 0;
+    let direct = if geometry[17] == 1 {
+        if geometry[18] as usize != DIRECT_DEVICE_COUNT
+            || block_size != IO_ALIGNMENT as u32
+        {
+            bail!(InvalidData, "direct mode requires eight aligned namespaces");
+        }
+        let mut bytes = [0; DIRECT_GEOMETRY];
+        receive(backend, &mut bytes).await?;
+        Some(direct::Direct::new(&bytes, capacity)?)
+    } else {
+        None
+    };
+    let mut packet = direct::Packet::new()?;
     upgrade(fd).await?;
     let mut fragments: Option<Vec<u8>> = None;
     let mut last_id = 0;
     loop {
-        let mut h = vec![0; 2];
-        receive(fd, &mut h).await?;
-        let parsed = loop {
-            match frame_header(&h) {
-                Err(code) => return close(fd, code).await,
-                Ok(Some(parsed)) => break parsed,
-                Ok(None) => {
-                    let mut byte = [0];
-                    receive(fd, &mut byte).await?;
-                    h.push(byte[0]);
-                }
-            }
+        let mut h = [0; 14];
+        receive(fd, &mut h[..2]).await?;
+        if let Err(code) = frame_header(&h[..2]) {
+            return close(fd, code).await;
+        }
+        let extended = match h[1] & 127 {
+            126 => 2,
+            127 => 8,
+            _ => 0,
+        };
+        let used = 2 + extended + 4;
+        receive(fd, &mut h[2..used]).await?;
+        let parsed = match frame_header(&h[..used]) {
+            Err(code) => return close(fd, code).await,
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return close(fd, 1002).await,
         };
         let (fin, op, len, header_len) = parsed;
         let mask = &h[header_len - 4..header_len];
-        let mut data = vec![0; len];
-        receive(fd, &mut data).await?;
+        let data = packet.message_mut(len);
+        receive(fd, data).await?;
         for (i, b) in data.iter_mut().enumerate() {
             *b ^= mask[i % 4];
         }
+        let mut message_length = len;
         match op {
             8 => {
                 if data.len() == 1 {
@@ -231,7 +253,7 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
             1 => return close(fd, 1003).await,
             2 if fragments.is_some() => return close(fd, 1002).await,
             2 if !fin => {
-                fragments = Some(data);
+                fragments = Some(data.to_vec());
                 continue;
             }
             0 => {
@@ -246,11 +268,13 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
                     fragments = Some(current);
                     continue;
                 }
-                data = current;
+                message_length = current.len();
+                packet.message_mut(message_length).copy_from_slice(&current);
             }
             _ => {}
         }
-        let request = match Request::decode(&data) {
+        let data = packet.message(message_length);
+        let request = match Request::decode(data) {
             Ok(r) => r,
             Err(_) => return close(fd, 1002).await,
         };
@@ -261,10 +285,33 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
             last_id = request.id;
             request.admit(data.len(), capacity, block_size, nsid, readonly)
         };
-        let response = match status {
+        let response_length = match status {
             Err(status) => {
                 trace(conn, request.id, "guest-reject");
-                request.response(status, &[])
+                packet.completion(request, status, 0);
+                HEADER
+            }
+            Ok(count) if direct.is_some() => {
+                trace(conn, request.id, "guest-admit");
+                trace(conn, request.id, "guest-device-submit");
+                let (status, length) = match direct
+                    .as_ref()
+                    .unwrap()
+                    .execute(request, count, &mut packet)
+                    .await
+                {
+                    Ok(length) => (OK, length),
+                    Err(error) => {
+                        ::wasm_direct_core::tracing::warn!(
+                            connection = conn, id = request.id, %error,
+                            "direct guest request failed"
+                        );
+                        (IO_ERROR, 0)
+                    }
+                };
+                trace(conn, request.id, "guest-device-complete");
+                packet.completion(request, status, length);
+                HEADER + length
             }
             Ok(_) => {
                 trace(conn, request.id, "guest-admit");
@@ -279,13 +326,12 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
                 if !(HEADER..=MAX_MESSAGE).contains(&size) {
                     bail!(InvalidData, "invalid backend completion length");
                 }
-                let mut response = vec![0; size];
-                receive(backend, &mut response).await?;
+                receive(backend, packet.message_mut(size)).await?;
                 trace(conn, request.id, "bridge-receive");
-                response
+                size
             }
         };
-        frame(fd, 2, &response).await?;
+        frame(fd, 2, packet.message(response_length)).await?;
         trace(conn, request.id, "websocket-send");
     }
 }

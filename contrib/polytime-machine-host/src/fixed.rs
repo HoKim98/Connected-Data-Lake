@@ -9,7 +9,6 @@ use ::polyasm_format::limits::MAX_MEMORY_BYTES;
 use ::polyasm_format::syscall::PointerWidth;
 use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
-use crate::global::linear_memory_base;
 pub use ::polytime_core::geometry::guest_page_bytes;
 
 /// A linear guest-memory provider whose allocation keeps its size and place.
@@ -146,20 +145,12 @@ pub struct MemoryLayout {
 }
 
 impl MemoryLayout {
-    /// Captures a fixed allocation that exactly matches `pages` PolyASM pages.
-    pub fn capture(
-        memory: &mut (impl FixedMemory + ?Sized),
-        pages: u32,
-    ) -> Option<Self> {
-        Self::capture_for_width(memory, pages, PointerWidth::Bits32)
-    }
-
     /// Captures a fixed extent under the guest's pointer ABI.
     ///
     /// The page count stays a wire-size `u32`; its byte product is retained
     /// as `usize`, so PolyASM64 extents above four gigabytes keep their full
     /// address and length throughout the host memory path.
-    pub fn capture_for_width(
+    pub(crate) fn capture_for_width(
         memory: &mut (impl FixedMemory + ?Sized),
         pages: u32,
         pointer_width: PointerWidth,
@@ -181,58 +172,43 @@ impl MemoryLayout {
 
     /// Returns the guest pointer ABI captured with this extent.
     #[inline]
-    pub const fn pointer_width(self) -> PointerWidth {
+    pub(crate) const fn pointer_width(self) -> PointerWidth {
         self.pointer_width
     }
 
     /// Returns the immutable base address retained by the executable instance.
     #[inline]
-    pub const fn address(self) -> usize {
+    pub(crate) const fn address(self) -> usize {
         self.address
     }
 
     /// Returns the exact allocation size in bytes.
     #[inline]
-    pub const fn bytes(self) -> usize {
+    pub(crate) const fn bytes(self) -> usize {
         self.bytes
     }
 
     /// Returns whether all backing pages are locked before capture.
     #[inline]
-    pub const fn is_pinned(self) -> bool {
+    pub(crate) const fn is_pinned(self) -> bool {
         self.pinned
     }
 
     /// Returns whether this allocation heads a guest address-space
     /// reservation.
     #[inline]
-    pub const fn is_reserved(self) -> bool {
+    pub(crate) const fn is_reserved(self) -> bool {
         self.reserved
     }
 
     /// Checks that an allocation still has the captured address and size.
     #[inline]
-    pub fn matches(self, memory: &mut (impl FixedMemory + ?Sized)) -> bool {
+    pub(crate) fn matches(
+        self,
+        memory: &mut (impl FixedMemory + ?Sized),
+    ) -> bool {
         observe(memory)
             == Some((self.address, self.bytes, self.pinned, self.reserved))
-    }
-
-    /// Returns the exact allocation size in PolyASM pages.
-    #[inline]
-    pub const fn pages(self) -> u32 {
-        self.pages
-    }
-
-    /// Returns the stable address interpreted by guest memory operations.
-    ///
-    /// Nothing before a reservation is made, because the address is the one
-    /// the kernel answered and the wire format names none: until something
-    /// maps, there is no address for a guest to be interpreted against. It
-    /// stands as a method in place of a `const fn` for exactly that reason:
-    /// the answer is a property of this process, outside what a build fixes.
-    #[inline]
-    pub fn virtual_address(self) -> Option<usize> {
-        linear_memory_base()
     }
 }
 
@@ -263,7 +239,7 @@ fn observe(
         return None;
     }
     let pinned = memory.is_pinned();
-    if pinned && Some(read_address) != linear_memory_base() {
+    if pinned && !memory.is_reserved() {
         return None;
     }
     Some((read_address, read_len, pinned, memory.is_reserved()))
@@ -284,7 +260,7 @@ pub struct SparseGuestMemory {
 #[cfg(target_os = "linux")]
 impl SparseGuestMemory {
     /// Reserves the address budget and admits a fixed linear extent.
-    pub fn map(
+    pub(crate) fn map(
         pages: u32,
         width: PointerWidth,
     ) -> ::wasm_direct_core::result::Result<Self> {
@@ -316,12 +292,6 @@ impl SparseGuestMemory {
             mapping,
             linear_bytes,
         })
-    }
-
-    /// Returns the complete reserved virtual address budget.
-    #[inline]
-    pub fn reserved_bytes(&self) -> usize {
-        self.mapping.len()
     }
 }
 

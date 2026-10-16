@@ -889,8 +889,7 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-type AotMemory =
-    ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping;
+type AotMemory = crate::AotGuestMemory;
 
 /// Answers what the calling thread runs one container's emitted works against,
 /// reserving it the first time this thread asks.
@@ -1357,7 +1356,7 @@ impl PolytimeWork {
                 let mut words = [size, align, 0];
                 let status = unsafe { allocate(&mut words) };
                 let address = words[0];
-                if status != crate::global::machine_options().status_returned
+                if status != crate::global::machine_statuses().status_returned
                     || address == 0
                 {
                     bail!(

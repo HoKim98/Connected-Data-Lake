@@ -1,2 +1,566 @@
-\chapter{Engine Operation Set}
-\label{ch:engine-operation-set}
+\chapter{Engine Operation Set}\label{ch:engine-operation-set}
+
+An Engine operation names an operation a caller issues to an engine.
+Figure~\ref{fig:eo-operations} lists the Engine operations every engine defines.
+The following subsections provide definitions for each operation.
+Section~\ref{ch:architecture} lists the support level of each operation for each render target kind.
+The following subsections describe the definition for each of these operations.
+
+The invocation format of each partition follows the Common Invocation Format of Figure~\ref{fig:ds-cif}.
+The WebGPU Shading Language specification defines the text of each compute program.
+The WebGPU specification defines each device, each queue, and each command encoder of an engine.
+
+A caller issues Engine operations on an engine that holds a device with a queue.
+The Dispatch operation follows the completion of the Kernel operation.
+The Dispatch operation also follows the completion of the Upload operation.
+Those two operations hand the kernel and the partition of the dispatch to the caller.
+
+Section~\ref{sec:ds-entry} defines the fields common to every invocation entry.
+Section~\ref{sec:ds-completion} defines the completion entry with the status values of every Engine operation.
+This section defines the operation specific fields with the completion fields of each operation.
+
+Figure~\ref{fig:eo-operations} defines all Engine operations.
+
+\newenvironment{pveobullets}{\itemize}{\enditemize}%
+\newenvironment{pveoletters}{\enumerate}{\endenumerate}%
+\def\pveonoteone{\textsuperscript{1}}%
+\def\pveonotetwo{\textsuperscript{2}}%
+\def\pveonotethree{\textsuperscript{3}}%
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Engine Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{199.41bp}|C{44.48bp}|}{\spechd{Scope\pveonotethree} & \spechd{Encoder Used} & \spechd{Data Transfer\pveonoteone} & \spechd{Result\pveonotetwo} & \spechd{Operation} & \spechd{Reference}}\label{fig:eo-operations}
+
+Partition & Caller & 00b & Return & Dispatch: records a dispatch of a kernel over a partition. &\ref{sec:eo-dispatch}\tabularnewline\cline{1-6}
+
+Partition & Engine & 10b & Callback & Download: reads a partition back to main memory. &\ref{sec:eo-download}\tabularnewline\cline{1-6}
+
+Engine & Reserved & 01b & Await & Kernel: compiles a compute program into a kernel. &\ref{sec:eo-kernel}\tabularnewline\cline{1-6}
+
+Adapter & Reserved & 00b & Await & Request: asks an adapter for a standalone engine. &\ref{sec:eo-request}\tabularnewline\cline{1-6}
+
+Partition & Reserved & 01b & Return & Upload: encodes a list of invocations into a partition. &\ref{sec:eo-upload}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Data Transfer column names the direction of the data each operation moves.
+00b marks zero transfers.
+01b marks a transfer from main memory to the graphics processor.
+10b marks a transfer from the graphics processor to main memory.
+11b stays reserved.
+\item The Result column names how the result of each operation reaches the caller.
+Return marks an operation that completes at the return of the call.
+Await marks an operation whose result the caller awaits.
+Callback marks an operation that hands the result to a callback of the caller.
+\item Scope names the unit each operation acts on.
+Every operation outside this figure stays reserved.}
+\end{spectable}}
+
+An engine holds a device and a queue of a graphics processor.
+The Engine operations compile kernels, upload partitions, and record dispatches on that engine.
+The Engine Operation Set has the following key attributes:
+
+\begin{pveobullets}
+\item A kernel compiles a single time and serves every dispatch on the engine.
+\item A partition stays on the graphics processor across every dispatch over that partition.
+\item A dispatch records into a command encoder of the caller, and the caller submits the work.
+\item A single submission carries the dispatches together with the draws of a frame.
+\item A download hands the decoded invocations to a callback of the caller.
+\item Each operation leaves the event loop of a native platform or of a browser free to run.
+\item Each error of an operation carries a value of the Engine Error group.
+\item A browser and a server each run the same compute program over a partition of their own.
+\end{pveobullets}
+
+Figure~\ref{fig:eo-flow} shows a ladder diagram of the Engine operations for a single compute program.
+The caller issues the Kernel operation and the Upload operation in either order.
+Each Dispatch operation then records the kernel over the partition into an encoder of the caller.
+The Download operation reads the partition back after the dispatches the caller submits.
+A caller with a handed engine issues these operations on the handed engine.
+A caller with zero engines issues the Request operation first and receives a standalone engine.
+
+\def\pveodrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {KERNEL AND PARTITION READY};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Kernel Operation};
+    \node at (222.47,35.85) {Kernel};
+    \node at (222.47,64.72) {Upload Operation};
+    \node at (222.47,85.10) {Partition};
+    \node at (222.47,145.86) {Dispatch Operation};
+    \node at (222.47,165.44) {Status};
+    \node at (222.47,213.66) {Download Operation};
+    \node at (222.47,233.96) {Invocations to the Callback};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node[anchor=base east] at (123.13,90.96) {Partition stays on};
+    \node[anchor=base east] at (123.13,102.97) {the graphics processor};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {ENGINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each frame};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Engine Operation Flow\label{fig:eo-flow}}
+\pveodrawflow%
+\end{specdrawing}
+
+The Kernel operation and the Upload operation each complete a single time for a compute program.
+The Dispatch operation records a dispatch for each frame that runs the compute program.
+The Download operation reads the partition back for each frame whose invocations the caller reads.
+The partition stays on the graphics processor from the Upload operation to the drop of the partition.
+
+\section{Dispatch operation}\label{sec:eo-dispatch}
+
+The Dispatch operation records a dispatch of a kernel over a partition into a command encoder of the caller.
+The dispatch runs the compute program of the kernel a single time for each invocation of the partition.
+The Dispatch operation records a single compute pass into the command encoder.
+That pass binds the whole storage buffer of the partition at binding 0 of the kernel.
+The pass then launches each workgroup of the dispatch along a single dimension.
+The Dispatch operation allocates zero output buffers and reads zero bytes back to main memory.
+
+The graphics processor runs the dispatch when the queue of the engine runs the command buffer of the encoder.
+The caller finishes the encoder and submits the command buffer in a submission of the caller.
+A single submission carries the dispatches together with the draws of a frame.
+Figure~\ref{fig:to-shared} shows a kernel beside a renderer, each recording into a single command encoder.
+
+To run more invocations, the caller takes either of two paths:
+
+\begin{pveobullets}
+\item The caller uploads two partitions or more, with a dispatch for each partition.
+\item The caller raises the workgroup width of the compute program, up to a width of 256 invocations.
+\end{pveobullets}
+
+To run the record of a program over the registers that a dispatch writes, the caller records a second dispatch.
+That second dispatch names the same kernel over the same partition.
+The partition keeps the registers of each dispatch on the graphics processor across the two dispatches.
+
+The Dispatch operation uses the Command Encoder field, the Kernel field, and the Partition field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Dispatch \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-dispatch-fields}
+
+1 & \textbf{Command Encoder:} this field specifies the command encoder of the caller for the compute pass.
+The device of the engine created that encoder.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Kernel:} this field specifies the kernel to dispatch.
+The Kernel operation of the same engine compiled that kernel.
+Section~\ref{sec:eo-kernel} defines the kernel.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Partition:} this field specifies the partition that the dispatch runs over.
+The Upload operation of the same engine created that partition.
+Section~\ref{sec:eo-upload} defines the partition.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The kernel, the partition, and the command encoder belong to the device of the engine.
+The command encoder records the pass at the call, and the graphics processor runs the pass at the submission.
+
+\subsection{Workgroup Launch requirements}\label{sec:eo-dispatch-launch}
+
+For each dispatch, the engine establishes these conditions:
+
+\begin{pveoletters}
+\item The storage buffer holds 388 bytes for each invocation of the partition.
+\item The storage buffer of the partition carries the storage usage.
+\item The workgroup count of the dispatch runs from 1 to the workgroup limit of the device for a single dimension.
+\end{pveoletters}
+
+If a partition differs from any of these conditions, then the engine records zero passes.
+The engine then completes the operation with the Extent value.
+The workgroup count equals the invocation count of the partition over the workgroup width of the kernel.
+The engine takes the ceiling of that quotient as the workgroup count.
+
+For example, a dispatch names a partition of 1000 invocations.
+The kernel of that dispatch carries a workgroup width of 64 invocations.
+That dispatch takes a workgroup count of 16 for the launch.
+The last workgroup holds 40 invocations of the partition.
+At binding 0, each invocation reads the element at the global index of the invocation.
+An invocation whose index reaches the invocation count of the partition ends with zero work.
+In that example, 24 invocations of the last workgroup end with zero work.
+The graphics processor picks the order in which each workgroup runs.
+Each workgroup reaches every other workgroup of the dispatch through the storage buffer alone.
+
+\subsection{Operation Completion}\label{sec:eo-dispatch-completion}
+
+Upon completion of the Dispatch operation, the engine returns the status of the operation to the caller.
+The return of the operation ends the recording of the compute pass.
+The dispatch runs on the graphics processor at the submission of the command buffer.
+The completion of that submission ends the dispatch on the graphics processor.
+The partition then holds the registers of each invocation that the dispatch ran.
+The Dispatch operation returns zero completion fields.
+The caller reads the registers of the partition through the Download operation.
+A caller drawing from the same submission reads the partition in a pass recorded after the dispatch.
+A dispatch with the Extent value leaves the command encoder with zero passes from that dispatch.
+The caller then finishes the encoder with the other passes of the encoder.
+Operation specific status values associated with the Dispatch operation follow in Figure~\ref{fig:eo-dispatch-status}.
+
+\begin{specvalues}{Dispatch \textendash{} Operation Specific Status Values}\label{fig:eo-dispatch-status}
+2 & \textbf{Extent:} the dispatch breaks a workgroup launch rule.
+Section~\ref{sec:eo-dispatch-launch} names those rules.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Each value of Figure~\ref{fig:eo-dispatch-status} belongs to the Engine Error group of Figure~\ref{fig:ds-groups}.
+Figure~\ref{fig:ds-engine-values} defines every value of that group.
+
+\section{Download operation}\label{sec:eo-download}
+
+The Download operation returns the invocations of a partition to a callback of the caller.
+The engine reads the partition back to main memory after the queued dispatches complete.
+The callback runs after the queue completes each submission ahead of the download.
+The Download operation returns to the caller ahead of the callback.
+
+The engine records a copy of the storage buffer into a second buffer for reading.
+Main memory maps that second buffer after the copy.
+The engine then submits that copy to the queue of the engine.
+The queue runs that submission after each submission ahead of it.
+The copy thus reads the registers that each queued dispatch writes.
+A native event loop polls the device of the engine for the callback.
+A browser drives the callback through the event loop of the browser.
+
+The Download operation leaves the partition on the graphics processor.
+The caller records more dispatches over the same partition after the download.
+The caller chooses each download, and a dispatch reads zero bytes back by itself.
+
+The Download operation uses the Partition field.
+The Download operation also uses the Completion Callback field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Download \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-download-fields}
+
+1 & \textbf{Partition:} this field specifies the partition to read back.
+The Upload operation of the same engine created that partition.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Completion Callback:} this field specifies the callback that receives the result of the download.
+The callback runs a single time, with the decoded invocations or with the status of the download.
+The callback owns each value that the callback reads.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Partition Decoding requirements}\label{sec:eo-download-decoding}
+
+If the mapping of the copy completes, then the engine decodes the mapped bytes as an Invocation List.
+Figure~\ref{fig:ds-invocation-list} defines the Invocation List.
+The engine decodes the mapped bytes by the following rules:
+
+\begin{pveoletters}
+\item The byte count of the copy holds a count of whole invocations of 388 bytes each.
+\item Each integer register reads as 8 bytes with the least significant byte first.
+\item Each floating register reads as 4 bytes of the 32-bit binary format, the least significant byte first.
+\item The Exit Status field of each invocation holds a value of Figure~\ref{fig:ds-exit-values}.
+\item The decoded invocations follow the list order of the Invocation List.
+\end{pveoletters}
+
+If the byte count leaves bytes beyond the last invocation, then the download ends with the Extent value.
+If an Exit Status field holds a value outside Figure~\ref{fig:ds-exit-values}, then the download ends likewise.
+A download that ends with an error hands zero invocations to the callback.
+The caller reads the Exit Status field of each invocation before the registers of that invocation.
+
+\subsection{Operation Completion}\label{sec:eo-download-completion}
+
+Upon completion of the Download operation, the engine hands the result to the completion callback.
+The result holds the decoded invocations of the partition or the status of the download.
+Figure~\ref{fig:eo-download-result} defines the fields of the result.
+
+\begin{spectable}{Download \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-download-result}
+
+1 & \textbf{Invocations:} this field holds the decoded invocations of the partition in list order.
+Each invocation holds the registers and the Exit Status of Figure~\ref{fig:ds-cif}.
+For a download that ends with an error, this field holds zero invocations.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Status:} this field reports the status of the download.
+For a download that ends with an error, this field holds the Engine Error value of that error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Download operation follow in Figure~\ref{fig:eo-download-status}.
+
+\begin{specvalues}{Download \textendash{} Operation Specific Status Values}\label{fig:eo-download-status}
+2 & \textbf{Extent:} the mapped bytes break a decoding rule.
+Section~\ref{sec:eo-download-decoding} names those rules.
+\tabularnewline\cline{1-2}
+3 & \textbf{Mapping:} the mapping of the copy for the download completed with an error.
+The message of that error carries the text of the graphics interface.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Kernel operation}\label{sec:eo-kernel}
+
+The Kernel operation compiles a compute program into a kernel on the device of the engine.
+A caller issues the Kernel operation beside the other operations on the engine.
+The Kernel operation hands the whole text of the program to the device in a single operation.
+The kernel serves every Dispatch operation on the same engine, with zero compilation in the dispatch path.
+
+A Frontend of Polytime carries the PolyASM IR of a function to the Shader Machine.
+The Shader Machine holds that function as the compute program of this operation.
+The Kernel operation accepts a program from a build of the Shader Machine within the same process.
+The operation accepts a program text that the caller stored ahead of the compilation as well.
+The engine reads the text of the program ahead of the compilation on the device.
+That read finds the compute entry point, the workgroup width, and binding 0 of the program.
+
+The Kernel operation uses the Compute Program field.
+The Kernel operation also uses the Workgroup Width field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Kernel \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-kernel-fields}
+
+1 & \textbf{Compute Program:} this field specifies the text of the compute program in the WebGPU Shading Language.
+A native engine and a browser engine accept the same text as written.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Workgroup Width:} this field specifies the count of invocations in each workgroup of the program.
+The width runs from 1 to 256 inclusive.
+Figure~\ref{fig:ds-program-values} defines the workgroup width.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Compute Program requirements}\label{sec:eo-kernel-program}
+
+The engine compiles a compute program that meets the following requirements:
+
+\begin{pveoletters}
+\item The text parses as the WebGPU Shading Language with zero errors.
+\item The text holds the compute entry point that the Shader Machine names for every compute program.
+\item That entry point sets the workgroup size to the Workgroup Width in the first dimension.
+\item That entry point sets the workgroup size to 1 in the second dimension and in the third dimension.
+\item The workgroup size of that entry point holds zero override expressions.
+\item Binding 0 of group 0 holds a storage array with read access and write access.
+\item Each element of that array follows the layout of Figure~\ref{fig:eo-kernel-binding}.
+\end{pveoletters}
+
+\begin{spectable}{Kernel \textendash{} Binding 0 Layout}{|L{100bp}|C{60bp}|D{275.68bp}|}{\spechd{Member} & \spechd{Bytes} & \spechd{Description}}\label{fig:eo-kernel-binding}
+
+Invocation Array & \textit{N}×388−1:00 & An array whose length follows the storage buffer, with a stride of 388 bytes.
+\tabularnewline\cline{1-3}
+
+Invocation & 387:00 & A structure of 388 bytes with three members at the offsets of this figure.
+\tabularnewline\cline{1-3}
+
+Integer Registers & 255:00 & An array of 32 elements with a stride of 8 bytes.
+\tabularnewline\cline{1-3}
+
+Integer Register & 07:00 & A structure of 8 bytes with two 32-bit whole numbers.
+The low double word sits at byte 0, and the high double word sits at byte 4.
+\tabularnewline\cline{1-3}
+
+Floating Registers & 383:256 & An array of 32 elements with a stride of 4 bytes.
+Each element holds the 32-bit binary format of Standard 754 for floating-point arithmetic.
+\tabularnewline\cline{1-3}
+
+Exit Status & 387:384 & A single 32-bit number.
+Section~\ref{sec:ds-status} defines the values of this member.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The engine completes the Kernel operation with the Compilation value for a program outside these requirements.
+For a program within these requirements, the engine creates the shader module on the device.
+The engine then creates the compute program from that module.
+The engine collects every error the device reports for that module and that program.
+An error of the device completes the operation with the Compilation value.
+The message of that error carries the text the device reports.
+
+\subsection{Operation Completion}\label{sec:eo-kernel-completion}
+
+Upon completion of the Kernel operation, the engine hands the kernel to the caller.
+The kernel holds the compiled program together with the Workgroup Width of the operation.
+The caller keeps the kernel for every dispatch of the compute program on the same engine.
+A second engine compiles a separate kernel from the same text.
+Figure~\ref{fig:eo-kernel-result} defines the fields of the kernel.
+
+\begin{spectable}{Kernel \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-kernel-result}
+
+1 & \textbf{Compiled Program:} this field holds the compute program that the device of the engine compiled.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Workgroup Width:} this field holds the Workgroup Width field of the operation.
+Each dispatch of the kernel counts each workgroup of the dispatch by this width.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Kernel operation follow in Figure~\ref{fig:eo-kernel-status}.
+
+\begin{specvalues}{Kernel \textendash{} Operation Specific Status Values}\label{fig:eo-kernel-status}
+4 & \textbf{Compilation:} the compilation of the program completed with an error.
+Section~\ref{sec:eo-kernel-program} names the requirements of the program.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Request operation}\label{sec:eo-request}
+
+The Request operation asks an adapter of the graphics interface for a standalone engine.
+A caller with a graphics engine hands the device and the queue of that engine to Polyverse.
+A window run forms the engine of the run through the Window Operation Set.
+Section~\ref{ch:window-operation-set} defines the window run.
+
+The Request operation selects an adapter with the default options of the graphics interface.
+The request names zero surfaces, and the engine serves compute work and texture views of the caller.
+The Request operation then requests a device and a queue from that adapter.
+The device request carries the default limits of the graphics interface and zero vendor specific features.
+
+The Request operation uses the Software Adapter field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Request \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-request-fields}
+
+1 & \textbf{Software Adapter:} this field specifies the adapter choice of the request.
+If this field holds 1, then the request selects the software adapter of the central processor.
+If this field holds 0, then the request selects an adapter by the default choice of the graphics interface.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Adapter Selection requirements}\label{sec:eo-request-selection}
+
+The engine selects the adapter of the request by the following rules:
+
+\begin{pveoletters}
+\item The selection takes every graphics interface that the platform offers by default.
+\item The selection takes the default power setting of the graphics interface.
+\item The selection names zero compatible surfaces.
+\item The Software Adapter field selects the software adapter or the default adapter.
+\end{pveoletters}
+
+The engine then requests the device of the engine by the following rules:
+
+\begin{pveoletters}
+\item The device request carries the default limits of the graphics interface.
+\item The device request carries zero vendor specific features.
+\end{pveoletters}
+
+The limits of that device bound each partition and each dispatch of the engine.
+Section~\ref{sec:to-adapters} describes the adapter selection of a window run.
+
+\subsection{Operation Completion}\label{sec:eo-request-completion}
+
+Upon completion of the Request operation, the engine hands the standalone engine to the caller.
+The caller issues every other Engine operation on the engine of the completion.
+The same engine serves the Prepare operation of the Renderer Operation Set.
+A renderer of that engine draws into texture views that the device of that engine creates.
+Figure~\ref{fig:eo-request-result} defines the fields of the standalone engine.
+
+\begin{spectable}{Request \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-request-result}
+
+1 & \textbf{Device:} this field holds the device that the adapter created for the request.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Queue:} this field holds the queue of that device.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Request operation follow in Figure~\ref{fig:eo-request-status}.
+
+\begin{specvalues}{Request \textendash{} Operation Specific Status Values}\label{fig:eo-request-status}
+0 & \textbf{Adapter:} the adapter request completed with an error.
+The message of that error carries the text of the graphics interface.
+\tabularnewline\cline{1-2}
+1 & \textbf{Device:} the adapter completed the device request with an error.
+The message of that error carries the text of the graphics interface.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+\section{Upload operation}\label{sec:eo-upload}
+
+The Upload operation creates a partition from a list of invocations.
+The engine creates the storage buffer of the partition on the device of the engine.
+The engine writes each invocation of the list into that buffer at the creation of the buffer.
+The Upload operation records zero passes and submits zero command buffers.
+The partition holds the invocations on the graphics processor at the return of the operation.
+
+The partition holds the storage buffer on the graphics processor until the caller drops the partition.
+Every dispatch over the partition reads and writes that storage buffer in place.
+A browser and a server with the same compute program each upload a partition of their own.
+The caller carries each partition over the network and schedules the partitions over a cluster.
+The partition belongs to the engine whose device created the storage buffer of the partition.
+A dispatch on a second engine takes a partition that the second engine uploads.
+
+The Upload operation uses the Invocations field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Upload \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-upload-fields}
+
+1 & \textbf{Invocations:} this field specifies the list of invocations to upload, in list order.
+Each invocation holds the registers and the Exit Status of Figure~\ref{fig:ds-cif}.
+The list holds 1 invocation or more.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Partition Encoding requirements}\label{sec:eo-upload-encoding}
+
+The engine encodes each invocation of the list in the following steps:
+
+\begin{steps}
+\item The engine writes integer registers 0 to 31 in register order, each as 8 bytes.
+\item The engine writes floating registers 0 to 31 in register order, each as 4 bytes.
+\item The engine writes the Exit Status field as 4 bytes.
+\end{steps}
+
+Each value takes the least significant byte first.
+Each floating register takes the 32-bit binary format of Standard 754 for floating-point arithmetic.
+The invocations follow the list order, and Invocation 0 starts at byte 0 of the storage buffer.
+
+The size limits of the device bound the partition by the following rules:
+
+\begin{pveoletters}
+\item The invocation count runs from 1 to the largest 32-bit whole number.
+\item The byte count of the partition stays within the size limit of a storage binding.
+\item The byte count of the partition stays within the size limit of each buffer.
+\end{pveoletters}
+
+If the list breaks a limit of these rules, then the engine creates zero buffers.
+The engine then completes the operation with the Extent value.
+For example, a storage binding limit of 134,217,728 bytes holds 345,921 invocations at the largest.
+
+The storage buffer carries three usages: storage, copy source, and copy destination.
+The copy source usage serves the Download operation.
+The usage as a copy destination serves each write of the caller into the partition.
+
+\subsection{Operation Completion}\label{sec:eo-upload-completion}
+
+Upon completion of the Upload operation, the engine hands the partition to the caller.
+The caller holds the partition for every dispatch over the partition on the same engine.
+The drop of the partition releases the storage buffer on the graphics processor.
+An upload with the Extent value hands zero partitions to the caller.
+Figure~\ref{fig:eo-upload-result} defines the fields of the partition.
+
+\begin{spectable}{Upload \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:eo-upload-result}
+
+1 & \textbf{Storage Buffer:} this field holds the storage buffer of the partition on the device of the engine.
+Figure~\ref{fig:ds-invocation-list} defines the content of that buffer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Invocation Count:} this field holds the count of invocations in the partition as a 32-bit value.
+Each dispatch counts each workgroup of the dispatch from this count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Upload operation follow in Figure~\ref{fig:eo-upload-status}.
+
+\begin{specvalues}{Upload \textendash{} Operation Specific Status Values}\label{fig:eo-upload-status}
+2 & \textbf{Extent:} the invocation list breaks a size limit.
+Section~\ref{sec:eo-upload-encoding} names those limits.
+\tabularnewline\cline{1-2}
+\end{specvalues}

@@ -15,9 +15,8 @@ pub(crate) use ::polyasm_format::work::{
 };
 pub(crate) use ::polytime_machine_host::library::{
     EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX, LINEAR_MEMORY_BASE_SYMBOL,
-    LINKER_ARGUMENTS, LINKER_PROGRAM, RUNTIME_WORK_ABORT_SYMBOL,
-    RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-    RUNTIME_WORK_WAKE_SYMBOL,
+    LINKER_PROGRAM, RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
+    RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
 };
 
 /// The complete non-transport core import inventory.
@@ -86,13 +85,6 @@ pub(crate) const INDEX_SYMBOL: &str = ".guest.record.index";
 ///
 /// A name for the same reason [`INDEX_SYMBOL`] is one.
 pub(crate) const INDIRECT_SYMBOL: &str = ".guest.shim.indirect";
-
-/// The program name the LLVM frontend's settings are read under.
-pub(crate) const LLVM_FRONTEND: &str = "polytime-frontend-llvm";
-
-/// The LLVM frontend's setting that carries a container on into a target's
-/// code.
-pub(crate) const LLVM_TARGET_FLAG: &str = "--llvm-target";
 
 /// The target both compiled lanes carry a container into: this host.
 pub(crate) const LLVM_HOST_TARGET: &str = "x86_64-unknown-linux-gnu";

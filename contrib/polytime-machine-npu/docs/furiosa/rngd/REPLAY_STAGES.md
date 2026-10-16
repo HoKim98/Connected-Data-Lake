@@ -49,7 +49,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 
 attention rewrite(`planned`의 `attention`, `Planned::attention`)는 fold 뒤 attention 사슬을 `Attend` row 하나로 만든다.
 
-- 사슬: `P·V` matrix row의 A가 읽는 확률은 float Convert만 거쳐 `Softmax`(mask·sink operand 0개, scale 1)에서 오고, softmax 입력은 행 최댓값 빼기(`Reduce` Max와 `MapBinary` Sub, softmax 바로 앞), float Convert, sink 열 하나를 붙이는 concatenation(Convert 둘), 더하는 mask 하나(`MapBinary` Add), 상수 곱·나눗셈을 거쳐 `S = Q·Kᵀ` matrix row(BF16 factor)에서 온다. 사슬의 temporary는 사슬 안에서만 읽힌다.
+- 사슬: `P·V` matrix row의 A가 읽는 확률은 float Convert만 거쳐 `Softmax`(mask·sink operand 0개, scale 1)에서 오고, softmax 입력은 행 최댓값 빼기(`Reduce` Max와 `MapBinary` Sub, softmax 바로 앞), float Convert, sink 열 하나를 붙이는 concatenation(sink 열의 Convert, 그리고 score 열의 Convert 또는 그 열을 바로 쓰는 앞 단계), 더하는 mask 하나(`MapBinary` Add), 상수 곱·나눗셈을 거쳐 `S = Q·Kᵀ` matrix row(BF16 factor)에서 온다. 사슬의 temporary는 사슬 안에서만 읽힌다.
 - 대응: 두 view는 같은 place·offset에서 길이 1 축을 빼고 이어지는 축을 합친 (extent, stride) 목록이 같을 때 같은 원소를 같은 순서로 걷는다(`canonical`). `P·V`의 A는 softmax 행의 앞 `keys` 열을 읽는다.
 - head: matrix row의 batch 축에서 A·B·Y가 걷는 축은 image·KV head, B가 broadcast하는 축은 group이고 query head `h = kv·G + g`다(`Heads`). Q·K·V·Y는 `[B, Q, H, D]`·`[B, A, KV, D]`·`[B, A, KV, DV]`·`[B, Q, H, DV]` view가 된다.
 - mask는 image·head에 broadcast하는 `[Q, A]`, sink는 head마다 하나인 `[H]`이고 query마다 다른 BF16 mask는 여러 query의 FP32 행으로 Convert 한 번을 앞에 둔다. scale은 상수와 matrix row의 alpha·scale의 곱이다.

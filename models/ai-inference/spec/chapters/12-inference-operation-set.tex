@@ -1,2 +1,760 @@
-\chapter{Inference Operation Set}
-\label{ch:inference-operation-set}
+\chapter{Inference Operation Set}\label{ch:inference-operation-set}
+
+The Inference Operation Set defines the operations a client submits to a model service through the gateway.
+Section~\ref{sec:inf-common} describes the inference operations common to both request forms.
+The Chat Completion operation follows in Section~\ref{sec:inf-chat}.
+Section~\ref{sec:inf-text} describes the Text Completion operation.
+
+Section~\ref{sec:ds-request} defines the request entry with the fields common to all requests.
+The response entry and the fields common to all responses follow in Section~\ref{sec:ds-response}.
+This section defines the fields, the answer, and the status values of each inference operation.
+
+Each inference operation answers alike for every condition of the other requests.
+For example, the cache of a request holds zero positions of the other requests.
+
+A client submits inference operations once the gateway serves the route of the model service.
+Section~\ref{sec:arch-gateway-initialization} describes the initialization of that route.
+The model specifications define the vocabulary and the chat template of each model.
+
+\newenvironment{infletters}{\enumerate}{\endenumerate}%
+\newcommand{\infnote}[1]{\textsuperscript{#1}}%
+\newcommand{\infreference}{\cellcolor{specshade}\textbf{Reference}\newline\infnote{4}}%
+Two parties issue the inference operations:
+
+\begin{infletters}
+\item The client, at each request to the model service.
+\item The handler, at each stage of the processing of a request.
+\end{infletters}
+
+The client reaches the handler through the route of the model service, as Section~\ref{sec:reg-enter} describes.
+Figure~\ref{fig:inf-operations} defines all inference operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Inference Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\infnote{3} & \spechd{Inputs}\infnote{1} & \spechd{Answer}\infnote{2} & \spechd{Operation} & \infreference}
+\multicolumn{6}{|c|}{\textbf{Common Inference Operations}\label{fig:inf-operations}}\tabularnewline\cline{1-6}
+
+Handler & Zero Transfer & 3 & Prompt Tokens & Request Admission: compares a request with the model service. &\ref{sec:inf-admission}\tabularnewline\cline{1-6}
+
+Handler & Zero Transfer & 6 & Cache and Scores & Generation Setup: creates the generation of an admitted request. &\ref{sec:inf-setup}\tabularnewline\cline{1-6}
+
+Handler & To the Client & 5 & Response Entry & Whole Response: writes a single response entry for a generation. &\ref{sec:inf-whole}\tabularnewline\cline{1-6}
+
+Handler & To the Client & 5 & Events & Event Stream: writes an event for each generated token. &\ref{sec:inf-stream}\tabularnewline\cline{1-6}
+
+Handler & To the Client & 2 & Error Entry & Error Response: answers a request with the status of a condition. &\ref{sec:inf-error}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Request Form Operations}}\tabularnewline\cline{1-6}
+
+Client & Both Directions & 11 & Response & Chat Completion: asks for the next message of a conversation. &\ref{sec:inf-chat}\tabularnewline\cline{1-6}
+
+Client & Both Directions & 7 & Response & Text Completion: asks for the continuation of a prompt. &\ref{sec:inf-text}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Client: the model service moves data to the client.
+Both Directions: the client moves data to the model service, and the model service moves data back.
+Zero Transfer: the client and the model service exchange zero data for the operation.
+\item Section~\ref{sec:inf-common} holds the operations common to both request forms.
+Section~\ref{sec:inf-chat} and Section~\ref{sec:inf-text} hold the operations of each request form.}
+\end{spectable}}
+
+\section{Common Inference Operations}\label{sec:inf-common}
+
+This section describes the inference operations common to both request forms.
+
+The handler issues the common inference operations for each request of a client.
+Each common inference operation holds the following properties:
+
+\begin{infletters}
+\item The operation runs within the handler of the model service.
+\item The operation reads the fields of a single request.
+\item The operation names zero devices, zero placements, and zero device commands.
+\item The operation does the work of the serving library alone.
+\end{infletters}
+
+In both models, each common inference operation runs on the central processing unit.
+The model calls of the generation loop run on the Machine the Placement picks, as Section~\ref{sec:arch-call-placement} describes.
+Each model call on a device runs through the commands of that device.
+The device commands of each model call match the commands of the official program for that operation.
+Section~\ref{sec:arch-offload} describes that match.
+The inference operations thus add zero commands to the device programs of a model service.
+
+For each request, the handler issues the Request Admission operation first.
+The Generation Setup operation follows for each admitted request.
+For a request with false in the Stream field, the Whole Response operation follows.
+For a request with true in that field, the Event Stream operation follows.
+A condition of Figure~\ref{fig:ds-specific} at a stage ends the request through the Error Response operation.
+Figure~\ref{fig:inf-flow} shows the inference operations of a client, from the client to the model service.
+
+\def\infdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {STREAM FIELD SET TO TRUE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Chat Completion Request};
+    \node at (222.47,35.85) {Whole Response};
+    \node at (222.47,64.72) {Text Completion Request};
+    \node at (222.47,85.10) {Whole Response};
+    \node at (222.47,145.86) {Chat Completion Request};
+    \node at (222.47,165.44) {Event Stream};
+    \node at (222.47,213.66) {Text Completion Request};
+    \node at (222.47,233.96) {Event Stream};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Stream field};
+    \node at (45.89,102.97) {cleared to false};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.00,270.61) {CLIENT};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MODEL SERVICE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each request};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Inference Operations of a Client\label{fig:inf-flow}}
+\infdrawflow%
+\end{specdrawing}
+
+The Whole Response operation answers each request with false in the Stream field.
+The Event Stream operation answers each request with true in that field.
+Both answers carry the completion identifier of the request, together with the served model name in full.
+Each request of a connection receives the answer on the same connection.
+
+\subsection{Request Admission operation}\label{sec:inf-admission}
+
+The Request Admission operation compares the fields of a request with the model service.
+The handler issues this operation once the Enter operation decodes the body of the request.
+Each request takes a single Request Admission operation.
+The operation admits a request ahead of the cache of that request.
+Each admitted request then takes the Generation Setup operation.
+
+The Request Admission operation uses the Model field together with the Largest Token Count field.
+The operation also uses the Prompt Tokens field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:inf-admission-fields} defines each field.
+
+\begin{spectable}{Request Admission \textendash{} Admission Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-admission-fields}
+
+1 & \textbf{Model:} this field specifies the served model name the request names.
+Figure~\ref{fig:arch-model-field} defines the values naming the model service.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Largest Token Count:} this field specifies the largest count of generated tokens.
+A request with zero copies of the field takes the default token limit of the request form.
+Figure~\ref{fig:arch-request-attributes} names each default token limit.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Prompt Tokens:} this field specifies the tokens of the prompt.
+For chat completion requests, the tokenizer encodes the prompt text of the chat template into these tokens.
+For text completion requests, the Prompt field supplies these tokens, as Section~\ref{sec:inf-text-prompt} describes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Admission Order requirements}\label{sec:inf-admission-order}
+
+This section describes the sequence of the comparisons of the Request Admission operation.
+The handler takes up the comparisons in these steps:
+
+\begin{steps}
+\item The handler compares the Model field with the served model name of the registration.
+\item The handler compares the Largest Token Count field with the generation capacity of 4,096 tokens.
+\item The handler reads the Placement Status, and the first request reaching the snapshot places the snapshot.
+\item The handler takes the prompt tokens of the request form.
+\item The handler compares the prompt tokens plus the token limit with the served context of 8,192 positions.
+\end{steps}
+
+At the end of these steps, the handler holds an admitted request.
+A comparison outside the rules of a step ends the operation at that step.
+A request naming another model thus reaches zero snapshots.
+Section~\ref{sec:arch-placement-initialization} describes the placement of the snapshot.
+Section~\ref{sec:inf-chat-steps} and Section~\ref{sec:inf-text-steps} describe the prompt tokens of each request form.
+
+\subsubsection{Operation Completion}\label{sec:inf-admission-completion}
+
+Upon completion of the Request Admission operation, the handler holds the prompt tokens.
+The handler also holds the token limit of the request.
+The token limit holds the value of the Largest Token Count field, or the default token limit of the request form.
+Figure~\ref{fig:inf-admission-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Request Admission \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-admission-status}
+
+404 & \textbf{Model Outside the Service:} the Model field names a model outside the model service.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Token Count Beyond Capacity:} the Largest Token Count field holds a count over 4,096 tokens.
+\tabularnewline\cline{1-2}
+
+503 & \textbf{Snapshot Placement Pending:} another request places the snapshot.
+The same status covers a node with free memory below the snapshot size plus the margin of the placement.
+\tabularnewline\cline{1-2}
+
+503 & \textbf{Snapshot Shape Difference:} the snapshot differs from the decoder shape of the configuration file.
+\tabularnewline\cline{1-2}
+
+413 & \textbf{Context Length Exceeded:} the prompt tokens plus the token limit go beyond 8,192 positions.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each status reaches the client through the Error Response operation, as Section~\ref{sec:inf-error} describes.
+The request then ends with zero prompt steps and zero caches.
+
+\subsection{Generation Setup operation}\label{sec:inf-setup}
+
+The Generation Setup operation creates the generation of an admitted request.
+The handler issues this operation once the Request Admission operation completes.
+Each admitted request takes a single Generation Setup operation.
+The operation creates the cache of the request for the prompt tokens plus the token limit.
+The operation then runs the prompt step of the model over every prompt token.
+The operation answering the request then runs the decode steps.
+Section~\ref{ch:generation-operation-set} defines the generation loop.
+
+The Generation Setup operation uses the Prompt Tokens field together with the Token Limit field.
+The operation also uses the Sampling Parameters field together with the Through Stop Tokens field.
+The operation then uses the Log Probability Count field.
+The Grammar Start field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:inf-setup-fields} defines each field.
+
+\begin{spectable}{Generation Setup \textendash{} Setup Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-setup-fields}
+
+1 & \textbf{Prompt Tokens:} this field specifies the tokens the Request Admission operation answers.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Token Limit:} this field specifies the largest count of generated tokens of the request.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Sampling Parameters:} this field specifies the fields of Figure~\ref{fig:ds-sampling}.
+Section~\ref{sec:inf-setup-seed} defines the seed of a request with zero copies of the Seed field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Through Stop Tokens:} this field selects the stop tokens of the generation.
+With true, the generation holds zero stop tokens and runs to the token limit.
+With false, the stop tokens of the snapshot end the generation.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Log Probability Count:} this field specifies the count of top candidates of the log probability report.
+A request with zero log probability fields receives zero reports.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Grammar Start:} this field specifies the grammar start of the chat template.
+Chat completion requests take the answer of the Grammar Start operation, as Section~\ref{sec:tpl-grammar-start} describes.
+Text completion requests take the open vocabulary.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Seed Draw requirements}\label{sec:inf-setup-seed}
+
+This section describes the seed of the draws of the sampler for each request.
+A request with a Seed field keeps the seed of that field.
+A greedy request keeps the sampling parameters as given.
+Such a request selects the token of the highest score at each step and takes zero draws.
+A temperature below 0.00001 marks a greedy request.
+Every other request takes a seed from eight random bytes of the node.
+The handler reads those bytes as an integer of 0 or more, with the least significant byte first.
+The draws of the sampler follow that seed for the life of the request.
+Two sampled requests with zero seeds thus take separate seeds.
+A request with a seed selects the same tokens on each connection.
+Section~\ref{sec:ds-seed} gives an example of a seed.
+
+\subsubsection{Completion Identifier requirements}\label{sec:inf-setup-identifier}
+
+This section describes the completion identifier and the creation second of each request.
+The handler creates the completion identifier from 16 random bytes of the node.
+The identifier holds the prefix of the request form, followed by two hexadecimal digits for each byte.
+Each digit holds a decimal numeral or a lowercase letter.
+Chat completion requests take the chat prefix, and text completion requests take the text prefix.
+Section~\ref{sec:ds-completion-id} shows both prefixes.
+
+The handler reads the creation second of the request from the clock of the node.
+The creation second counts the whole seconds from the epoch of that clock.
+The handler reads the clock once the token limit stays within the generation capacity.
+Every chunk of an event stream carries the same creation second.
+Section~\ref{sec:ds-creation} defines the format of the creation second.
+
+\subsubsection{Operation Completion}\label{sec:inf-setup-completion}
+
+Upon completion of the Generation Setup operation, the handler holds the generation of the request.
+The generation holds the cache of the request, together with the scores for the last prompt position.
+The handler also holds the completion identifier and the creation second of the request.
+The prompt step writes every prompt position into the cache, from position 0 to the last prompt token.
+Each decode step then writes a single position, as Figure~\ref{fig:arch-cache-steps} shows.
+The sampler selects the first generated token from the scores the prompt step answers.
+In the offload model, the prompt step runs the device programs of the warm-up, with zero compilation for the request.
+Figure~\ref{fig:inf-setup-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Generation Setup \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-setup-status}
+
+503 & \textbf{Snapshot Shape Difference:} the chat template finds zero readers of a reply for the tokenizer of the snapshot.
+\tabularnewline\cline{1-2}
+
+500 & \textbf{Decode Step Error:} the cache creation completed with an error.
+A prompt step error gives the same status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each status reaches the client through the Error Response operation.
+The cache of the request ends with the request.
+The placement of the snapshot persists for the other requests of the model service.
+
+\subsection{Whole Response operation}\label{sec:inf-whole}
+
+The Whole Response operation writes a single response entry for the generation of a request.
+The handler issues this operation for each request with false in the Stream field.
+The handler runs every decode step of the generation, then writes the body.
+The response entry then carries every generated token of the request.
+Section~\ref{sec:arch-whole-model} describes the whole response model.
+
+The Whole Response operation uses the Completion Identifier field together with the Creation Second field.
+The operation also uses the Generated Tokens field together with the Return Token Identifiers field.
+The Log Probabilities field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:inf-whole-fields} defines each field.
+
+\begin{spectable}{Whole Response \textendash{} Response Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-whole-fields}
+
+1 & \textbf{Completion Identifier:} this field specifies the completion identifier of the request.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Creation Second:} this field specifies the creation second of the request.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Generated Tokens:} this field specifies the tokens of the generation in order, with the finish reason.
+The closing stop token stays outside the generated tokens.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Return Token Identifiers:} this field selects the token identifiers of the response.
+With true, the response carries the identifiers of the prompt tokens and the generated tokens.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Log Probabilities:} this field selects the log probability report of the response.
+With a report, the response carries the log probability of each selected token with the top candidates.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Response Body requirements}\label{sec:inf-whole-body}
+
+This section describes how the handler writes the body of the response entry.
+The handler writes the body in these steps:
+
+\begin{steps}
+\item The handler runs each decode step of the generation up to the finish reason.
+\item The handler reads each generated token into text.
+\begin{steps}
+\item For chat completion requests, the reader of the chat template reads each token.
+The reader places the text in the content or in the reasoning of the reply.
+\item For text completion requests, the decoder reads each token into bytes.
+The decoder holds each partial letter up to the token closing that letter.
+\end{steps}
+\item The handler writes the fields of Figure~\ref{fig:ds-response-fields} in the sequence of Figure~\ref{fig:ds-layout}.
+\item The handler writes the usage, with the prompt token count plus the completion token count.
+\item The handler sends the body with the status code 200 and the media format of the notation.
+\end{steps}
+
+At the end of these steps, the client holds the response entry of the request.
+The reader of the reply or the decoder adds the bytes it holds at the finish to the text of the reply.
+The Model field of the response names the served model name in full, for each value of the Model field of the request.
+
+\subsubsection{Operation Completion}\label{sec:inf-whole-completion}
+
+Upon completion of the Whole Response operation, the gateway carries the response entry to the client.
+The connection of the request carries that response.
+The cache of the request ends with the request.
+The response carries the status code 200, together with the completion identifier of the request.
+The choice of the response holds the finish reason of the generation.
+A stop token ends the generation with the finish reason stop.
+The token limit ends the generation with the finish reason length.
+The usage of the response reports the counts of Figure~\ref{fig:ds-usage}.
+A client relates the response to the request on the same connection.
+Figure~\ref{fig:inf-whole-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Whole Response \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-whole-status}
+
+500 & \textbf{Decode Step Error:} a decode step of the generation completed with an error.
+The handler then writes zero response entries for the request.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The status reaches the client through the Error Response operation.
+
+\subsection{Event Stream operation}\label{sec:inf-stream}
+
+The Event Stream operation writes an event for each generated token of a request.
+The handler issues this operation for each request with true in the Stream field.
+Each event leaves upon completion of the decode step of the token of that event.
+The gateway delivers the events to the client in the sequence of the handler.
+Section~\ref{sec:arch-stream-model} describes the event stream model.
+
+The Event Stream operation uses the fields of the Whole Response operation, as Figure~\ref{fig:inf-whole-fields} defines.
+For chat completion requests, the operation reserves the Log Probabilities field.
+The operation reserves all other operation specific fields.
+
+\subsubsection{Event Order requirements}\label{sec:inf-stream-order}
+
+This section describes the sequence of the events of a stream.
+The response opens with the status code 200 and the media format of Server-Sent Events.
+The events answering chat completion requests follow these steps:
+
+\begin{steps}
+\item The handler writes a chunk with the role piece.
+For a request asking for token identifiers, that chunk holds the role piece with content.
+The same chunk then also carries the identifiers of the prompt tokens.
+\item For each generated token, the handler writes a chunk with the reasoning piece for the reasoning text of the token.
+A chunk with the content piece for the content text of the token follows.
+For a request asking for token identifiers, each token adds a content piece carrying the identifier of the token.
+A token with zero letters of text adds zero chunks for a request with zero token identifiers.
+\item At the finish reason, the handler writes the text the reader of the reply holds.
+The last chunk then carries the finish piece with the finish reason.
+\item The handler writes the closing event of Section~\ref{sec:ds-end-marker}.
+\end{steps}
+
+The events answering text completion requests follow these steps:
+
+\begin{steps}
+\item For each generated token, the handler writes a chunk with the text the token closes.
+The first chunk carries the identifiers of the prompt tokens, for a request asking for token identifiers.
+Each chunk then carries the identifier of the token of that chunk.
+A request with a log probability count receives the log probability report of the token in each chunk.
+That report names the text offset of the token in the generated text.
+\item At the finish reason, the last chunk carries the text of the bytes the decoder holds, with the finish reason.
+\item The handler writes the closing event.
+\end{steps}
+
+Figure~\ref{fig:ds-chat-chunk} and Figure~\ref{fig:ds-text-chunk} define the choice of each chunk.
+Figure~\ref{fig:ds-stream-example} gives an example of the events of a stream.
+
+\subsubsection{Operation Completion}\label{sec:inf-stream-completion}
+
+Upon completion of the Event Stream operation, the handler posts the closing event.
+The gateway then closes the response on the connection of the request.
+The cache of the request ends with the request.
+Each chunk of the stream carries the completion identifier of the request, with the served model name in full.
+The last chunk holds the finish reason of the generation.
+A stop token ends the generation with the finish reason stop.
+The token limit ends the generation with the finish reason length.
+The chunks of a stream carry zero usage counts.
+Figure~\ref{fig:inf-stream-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Event Stream \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-stream-status}
+
+500 & \textbf{Decode Step Error:} a decode step of the generation completed with an error.
+The response keeps the status code 200 of the opening of the stream.
+The handler closes the stream after the events posted.
+The stream then holds zero closing events and zero error entries.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A client reads a stream closing with zero closing events as a request completing with this status.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from this status.
+
+\subsection{Error Response operation}\label{sec:inf-error}
+
+The Error Response operation answers a request with the status of an error condition.
+The handler issues this operation at the stage meeting the condition.
+For a request with two or more error conditions, the handler answers the status of the first condition.
+Figure~\ref{fig:ds-specific} sets the sequence of the conditions.
+
+The Error Response operation uses the Status field together with the Message field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:inf-error-fields} defines each field.
+
+\begin{spectable}{Error Response \textendash{} Error Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-error-fields}
+
+1 & \textbf{Status:} this field specifies the error condition of the request.
+Figure~\ref{fig:ds-specific} defines each condition with the status code of that condition.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Message:} this field specifies the sentence naming the condition.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Error Body requirements}\label{sec:inf-error-body}
+
+This section describes the body of an error response.
+The body holds the error entry of Figure~\ref{fig:ds-error}.
+The Message field of the entry holds the sentence of the condition.
+For chat completion requests with text outside the vocabulary, the sentence names the byte offset of that text.
+The same sentence quotes up to 32 letters of that text.
+The Error Class field holds the class of the status code, as Figure~\ref{fig:ds-classes} defines.
+The zero value fills the Parameter field together with the Code field.
+The response carries the status code of the condition, in the media format of the notation.
+
+\subsubsection{Operation Completion}\label{sec:inf-error-completion}
+
+Upon completion of the Error Response operation, the gateway carries the error response to the client.
+The request ends with the error response.
+The handler issues zero other operations for that request.
+The other requests of the model service keep the placement and the caches of those requests.
+
+The status code of the response names the class of the condition.
+A status code of 400 or 413 marks a request outside the rules of the model service.
+The client then changes the fields of the request ahead of another submission.
+A status code of 404 marks a request for another model.
+The client then names the served model name in the Model field.
+A status code of 503 marks a model service with zero placed snapshots for the request.
+For the condition Snapshot Placement Pending, the client submits the same request once the placement completes.
+The condition Snapshot Shape Difference holds up to a Model Service Level Reset, as Section~\ref{sec:arch-service-reset} describes.
+A status code of 500 marks a decode step completing with an error.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each condition.
+
+\section{Chat Completion operation}\label{sec:inf-chat}
+
+The Chat Completion operation asks a model service for the next message of a conversation.
+The client submits this operation to the path of chat completion requests, with the request method of the route.
+The chat template renders the messages of the conversation into the prompt, as Section~\ref{sec:tpl-render} defines.
+The model then writes the reply from the end of the prompt.
+The reply holds the content of the reply.
+For a chat template with a reasoning channel, the reply also holds the reasoning of the reply.
+
+The Chat Completion operation uses the fields of Figure~\ref{fig:ds-crf} and Figure~\ref{fig:ds-chat}.
+The operation reserves all other request fields.
+Figure~\ref{fig:inf-chat-fields} defines the use of each field by this operation.
+
+\begin{spectable}{Chat Completion \textendash{} Request Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-chat-fields}
+
+1 & \textbf{Model:} this field specifies the served model name.
+The Request Admission operation compares this field with the model service.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Messages:} this field specifies the conversation, with 1 to 32 messages.
+The Prompt Render operation renders this field into the prompt text.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Sampling Parameters:} this field specifies the fields steering the sampler.
+The Generation Setup operation reads these fields.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Largest Token Count:} this field specifies the token limit of the request.
+A request with zero copies of the field takes the token limit of 256 tokens.
+The value 0 completes the request through the Control operation, as Section~\ref{sec:reg-control} describes.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Stream:} this field selects the Event Stream operation or the Whole Response operation.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Return Token Identifiers:} this field selects the token identifiers of the response.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Log Probabilities:} this field selects the log probability report of a whole response.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Top Log Probabilities:} this field specifies the count of top candidates for each token, from 0 to 20.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Add Generation Prompt:} this field selects the opening of a reply turn at the end of the prompt.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Continue Final Message:} this field selects the continuation of the last message.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Reasoning Level:} this field specifies the depth of the reasoning channel of the reply.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Chat Completion Processing}\label{sec:inf-chat-steps}
+
+This section describes the processing of a chat completion request.
+The handler processes each chat completion request in these steps:
+
+\begin{steps}
+\item The Enter operation decodes the body into the fields of the request form, as Section~\ref{sec:reg-enter-selection} describes.
+\item The handler issues the Request Admission operation for the Model field together with the Largest Token Count field.
+\item The value 0 in the Largest Token Count field completes the request through the Control operation.
+That request runs zero model calls.
+\item The handler reads the placement of the snapshot.
+\item The chat template renders the prompt text through the Prompt Render operation.
+\item The tokenizer encodes the prompt text into the prompt tokens.
+\item The Request Admission operation compares the prompt tokens plus the token limit with the served context.
+\item The chat template creates the reader of the reply through the Reader Creation operation.
+\item The handler issues the Generation Setup operation with the grammar start of the chat template.
+\item The handler issues the Event Stream operation or the Whole Response operation, by the Stream field.
+\end{steps}
+
+At the end of these steps, the client holds the reply of the model service.
+The grammar of the chat template masks the selection of each generated token, where the template defines a grammar.
+Each generated token passes through the Token Read operation of the reader of the reply.
+Section~\ref{ch:template-operation-set} defines the template operations.
+
+\subsection{Reply Report requirements}\label{sec:inf-chat-report}
+
+This section describes the parts of the reply each response carries.
+Figure~\ref{fig:inf-chat-report} names the place of each part in a whole response and in an event stream.
+
+\begin{spectable}{Chat Completion \textendash{} Reply Parts}{|L{100bp}|L{165.6bp}|L{170.08bp}|}{\spechd{Part} & \spechd{Whole Response} & \spechd{Event Stream}}\label{fig:inf-chat-report}
+
+Content & The Content field of the generated message. & The content piece of each chunk.\tabularnewline\cline{1-3}
+
+Reasoning & The Reasoning field of the generated message, for a chat template with a reasoning channel. & The reasoning piece of each chunk.\tabularnewline\cline{1-3}
+
+Finish Reason & The Finish Reason field of the choice. & The finish piece of the last chunk.\tabularnewline\cline{1-3}
+
+Token Identifiers & The identifiers of the generated tokens in the choice, with the prompt token identifiers. & The identifier of each content piece, with the prompt token identifiers on the first chunk.\tabularnewline\cline{1-3}
+
+Log Probabilities & The log probability report of the choice. & The zero value.\tabularnewline\cline{1-3}
+
+Usage & The prompt token count and the completion token count. & Zero copies of the usage.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The usage of the response entry counts every token of the rendered prompt.
+The usage also reports a count of 0 cached prompt tokens.
+The role of the generated message holds the Model Role.
+Figure~\ref{fig:ds-chat-choice} and Figure~\ref{fig:ds-message-out} define the choice of the response entry.
+
+\subsection{Operation Completion}\label{sec:inf-chat-completion}
+
+Upon completion of the Chat Completion operation, the model service posts a response to the gateway.
+The response carries the status for the Chat Completion operation.
+A status code of 200 marks a reply from the generation of the request.
+The value 0 in the Largest Token Count field selects the control response.
+That response carries the status code 200 as well.
+Section~\ref{sec:reg-control} defines the control response.
+Figure~\ref{fig:inf-chat-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Chat Completion \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-chat-status}
+
+400 & \textbf{Message Order Outside the Template:} the chat template takes an instruction message as the first message alone.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Prompt Outside the Vocabulary:} the prompt text holds text outside the vocabulary of the tokenizer.
+The Message field of the error entry names the byte offset of the first such text.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Conversation With Zero Tokens:} the rendered prompt holds zero tokens.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The Prompt Render operation answers the first status of Figure~\ref{fig:inf-chat-status}.
+The encoding of the prompt text answers the other two status values.
+Each status ends the request ahead of the Generation Setup operation, with zero caches.
+Every other status of the operation comes from the common inference operations.
+Section~\ref{sec:inf-common} defines those status values.
+
+\section{Text Completion operation}\label{sec:inf-text}
+
+The Text Completion operation asks a model service for the continuation of a prompt.
+The client submits this operation to the path of text completion requests, with the request method of the route.
+The model service continues the prompt as given, outside every chat template.
+The generated text follows the last token of the prompt.
+
+The Text Completion operation uses the fields of Figure~\ref{fig:ds-crf} and Figure~\ref{fig:ds-text}.
+The operation reserves all other request fields.
+Figure~\ref{fig:inf-text-fields} defines the use of each field by this operation.
+
+\begin{spectable}{Text Completion \textendash{} Request Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:inf-text-fields}
+
+1 & \textbf{Model:} this field specifies the served model name.
+The Request Admission operation compares this field with the model service.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Prompt:} this field specifies the prompt as text or as a token identifier list.
+Section~\ref{sec:inf-text-prompt} defines the prompt tokens of each form.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Sampling Parameters:} this field specifies the fields steering the sampler.
+The Generation Setup operation reads these fields.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Largest Token Count:} this field specifies the token limit of the request.
+A request with zero copies of the field takes the token limit of 16 tokens.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Stream:} this field selects the Event Stream operation or the Whole Response operation.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Return Token Identifiers:} this field selects the token identifiers of the response.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Log Probabilities:} this field specifies the count of top candidates of each token.
+The field holds an integer from 0 to 20, or the zero value.
+A count selects the log probability report of the response.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Text Completion Processing}\label{sec:inf-text-steps}
+
+This section describes the processing of a text completion request.
+The handler processes each text completion request in these steps:
+
+\begin{steps}
+\item The Enter operation decodes the body into the fields of the request form, as Section~\ref{sec:reg-enter-selection} describes.
+\item The handler issues the Request Admission operation for the Model field together with the Largest Token Count field.
+\item The handler reads the placement of the snapshot.
+\item The handler takes the prompt tokens of the Prompt field, as Section~\ref{sec:inf-text-prompt} describes.
+\item The Request Admission operation compares the prompt tokens plus the token limit with the served context.
+\item The handler issues the Generation Setup operation with the open vocabulary.
+\item The handler issues the Event Stream operation or the Whole Response operation, by the Stream field.
+\end{steps}
+
+At the end of these steps, the client holds the continuation of the prompt.
+The decoder reads each generated token into the bytes of the generated text.
+The text of a response holds each letter whole, in the 8-bit Unicode Transformation Format.
+The log probability report names the text offset of each token in that text.
+
+\subsection{Prompt Form requirements}\label{sec:inf-text-prompt}
+
+This section describes the prompt tokens of each form of the Prompt field.
+Figure~\ref{fig:ds-prompt} defines the two forms.
+
+For a prompt of text, the tokenizer of the snapshot encodes the text into the prompt tokens.
+The tokenizer reads the text as given, with zero chat templates.
+A prompt with text outside the vocabulary completes with the status Prompt Outside the Vocabulary.
+Section~\ref{ch:tokenizer-operation-set} defines the encoding of text into tokens.
+
+For a token identifier list, the handler takes each token identifier as given.
+Each token identifier holds a value below the vocabulary size.
+A token identifier at or over the vocabulary size completes the request with an error status.
+That status names the condition Token Identifier Beyond the Vocabulary.
+
+For both forms, a prompt of zero tokens completes the request with the status Prompt With Zero Tokens.
+The prompt token count of the usage counts every token of the prompt.
+The response carries the prompt tokens as given, for a request asking for token identifiers.
+
+\subsection{Operation Completion}\label{sec:inf-text-completion}
+
+Upon completion of the Text Completion operation, the model service posts a response to the gateway.
+The response carries the status for the Text Completion operation.
+A status code of 200 marks a continuation from the generation of the request.
+Figure~\ref{fig:inf-text-status} defines the operation specific status values of this operation.
+
+\begin{specvalues}{Text Completion \textendash{} Operation Specific Status Values}[Description][44bp]\label{fig:inf-text-status}
+
+400 & \textbf{Prompt Outside the Vocabulary:} the prompt text holds text outside the vocabulary of the tokenizer.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Prompt With Zero Tokens:} the prompt holds zero tokens.
+Both prompt forms give this status.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Token Identifier Beyond the Vocabulary:} a prompt token at or over the vocabulary size.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The encoding of the prompt text answers the first status of Figure~\ref{fig:inf-text-status}.
+The comparison of each token identifier with the vocabulary size answers the last status.
+Each status ends the request ahead of the Generation Setup operation, with zero caches.
+Every other status of the operation comes from the common inference operations.
+Section~\ref{sec:inf-common} defines those status values.

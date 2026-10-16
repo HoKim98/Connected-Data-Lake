@@ -10,10 +10,12 @@
 //! the same parts reads it back in place of linking again.
 
 use ::alloc::{format, string::String, vec::Vec};
+use ::core::time::Duration;
 use ::std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::SystemTime,
 };
 
 use ::polyasm_format::{SectionKind, ir::Program};
@@ -25,11 +27,24 @@ use ::polytime_core::{
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    Compiled, Result,
-    consts::{LINKED, LINKER_ARGUMENTS, RUNTIME_LIBRARIES},
+    Result,
+    consts::{
+        LINKED, LINKER_ARGUMENTS, ROOT_FILESYSTEM_DIRECTORY, RUNTIME_LIBRARIES,
+    },
     lay::Laid,
-    options::AotBackendOptions,
 };
+
+/// What one ahead-of-time compilation answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Compiled {
+    /// The object: its index names every record a machine takes whole, its
+    /// call graph names every call site, and the bytes those records become
+    /// follow.
+    pub object: Vec<u8>,
+    /// Every record directed step by step, and every cause a record is left
+    /// out for.
+    pub laid: Laid,
+}
 
 /// Answers the section kind an instruction set's code stands under.
 const fn kind(arch: Arch) -> Option<SectionKind> {
@@ -41,14 +56,19 @@ const fn kind(arch: Arch) -> Option<SectionKind> {
     }
 }
 
-/// One program, its machines and the policy that links them.
+/// One program, its machines and the settings that link them.
 pub(crate) struct Linking<'a, P: ?Sized, M: ?Sized> {
     /// The program, whose container carries the target sections.
     pub(crate) program: &'a P,
     /// The machines the program is compiled for.
     pub(crate) machines: &'a M,
-    /// How the object is linked and where it is kept.
-    pub(crate) options: &'a AotBackendOptions,
+    /// The compiler driver the object is linked with.
+    pub(crate) linker: &'a str,
+    /// The directory the object is kept in.
+    pub(crate) directory: &'a Path,
+    /// How long an entry of the directory stands unread before a link
+    /// removes it.
+    pub(crate) kept_for: Duration,
 }
 
 /// Links the target code of the first machine whose instruction set the
@@ -63,7 +83,9 @@ where
     let Linking {
         program,
         machines,
-        options,
+        linker,
+        directory,
+        kept_for,
     } = linking;
     let Some(encoded) = program.encoded() else {
         return Ok(None);
@@ -89,7 +111,12 @@ where
         if parts.is_empty() {
             continue;
         }
-        let object = self::object(&parts, options)?;
+        let object = self::object(&Storing {
+            parts: &parts,
+            linker,
+            directory,
+            kept_for,
+        })?;
         let mut laid = Laid::default();
         for record in 0..program.records() {
             if program.record(record).is_some() {
@@ -107,16 +134,37 @@ where
     Ok(None)
 }
 
-/// Answers the shared object `parts` link into, kept under their stamp.
-fn object(parts: &[&[u8]], options: &AotBackendOptions) -> Result<Vec<u8>> {
-    let kept = options.directory.join(self::stamp(parts, options));
+/// The parts of one object and the place it is kept in.
+struct Storing<'a> {
+    /// Every part the object links, one target section each.
+    parts: &'a [&'a [u8]],
+    /// The compiler driver the object is linked with.
+    linker: &'a str,
+    /// The directory the object is kept in.
+    directory: &'a Path,
+    /// How long an entry of the directory stands unread before a link
+    /// removes it.
+    kept_for: Duration,
+}
+
+/// Answers the shared object the parts link into through the linker, kept in
+/// the directory under their stamp.
+fn object(storing: &Storing<'_>) -> Result<Vec<u8>> {
+    let &Storing {
+        parts,
+        linker,
+        directory,
+        kept_for,
+    } = storing;
+    let kept = directory.join(self::stamp(parts, linker));
     let module = kept.join(LINKED);
     if let Ok(bytes) = fs::read(&module) {
+        self::touch(&kept);
         return Ok(bytes);
     }
-    let scratch = options.directory.join(format!(
+    let scratch = directory.join(format!(
         "{}.{}",
-        self::stamp(parts, options),
+        self::stamp(parts, linker),
         ::std::process::id()
     ));
     fs::create_dir_all(&scratch)?;
@@ -127,7 +175,7 @@ fn object(parts: &[&[u8]], options: &AotBackendOptions) -> Result<Vec<u8>> {
         paths.push(path);
     }
     let output = scratch.join(LINKED);
-    let status = Command::new(&options.linker)
+    let status = Command::new(linker)
         .args(LINKER_ARGUMENTS)
         .arg("-o")
         .arg(&output)
@@ -138,14 +186,43 @@ fn object(parts: &[&[u8]], options: &AotBackendOptions) -> Result<Vec<u8>> {
         let _ = fs::remove_dir_all(&scratch);
         bail!(
             InvalidData,
-            "{} stopped at {} objects: {status}",
-            options.linker,
+            "{linker} stopped at {} objects: {status}",
             parts.len()
         )
     }
     let bytes = fs::read(&output)?;
     self::keep(&scratch, &paths, &kept);
+    self::sweep(directory, kept_for);
+    self::sweep(Path::new(ROOT_FILESYSTEM_DIRECTORY), kept_for);
     Ok(bytes)
+}
+
+/// Marks a kept object as read now, so the sweep keeps an object a
+/// compilation still opens.
+fn touch(kept: &Path) {
+    if let Ok(entry) = fs::File::open(kept) {
+        let _ = entry.set_modified(SystemTime::now());
+    }
+}
+
+/// Removes every entry of `directory` left unread for longer than
+/// `kept_for`: the object of parts no compilation names again, and the
+/// scratch of a link that stopped midway.
+fn sweep(directory: &Path, kept_for: Duration) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let unread = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok());
+        if unread.is_some_and(|unread| unread > kept_for) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Moves a freshly linked object to the place its stamp names; a concurrent
@@ -161,7 +238,7 @@ fn keep(scratch: &Path, parts: &[PathBuf], kept: &Path) {
 
 /// Folds every part, the linker and its arguments into the name the linked
 /// object is kept under: two different folds and the length.
-fn stamp(parts: &[&[u8]], options: &AotBackendOptions) -> String {
+fn stamp(parts: &[&[u8]], linker: &str) -> String {
     let mut first = 0xcbf2_9ce4_8422_2325_u64;
     let mut second = 0x9e37_79b9_7f4a_7c15_u64;
     let mut length = 0_usize;
@@ -179,7 +256,7 @@ fn stamp(parts: &[&[u8]], options: &AotBackendOptions) -> String {
     for part in parts {
         feed(part);
     }
-    feed(options.linker.as_bytes());
+    feed(linker.as_bytes());
     for argument in LINKER_ARGUMENTS.iter().chain(RUNTIME_LIBRARIES) {
         feed(argument.as_bytes());
     }

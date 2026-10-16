@@ -1197,13 +1197,13 @@ unsafe fn render(
 }
 
 /// Carries [`elements`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_elements() -> i32 {
     crate::count(elements())
 }
 
 /// Carries [`functions`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_functions() -> i32 {
     crate::count(functions())
 }
@@ -1214,7 +1214,7 @@ pub extern "C" fn rngd_manage_functions() -> i32 {
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_occupancy(
     chip: u32,
     buffer: *mut u8,
@@ -1231,7 +1231,7 @@ pub unsafe extern "C" fn rngd_manage_occupancy(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_holders(
     chip: u32,
     buffer: *mut u8,
@@ -1248,7 +1248,7 @@ pub unsafe extern "C" fn rngd_manage_holders(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_identifier(
     chip: u32,
     buffer: *mut u8,
@@ -1268,7 +1268,7 @@ pub unsafe extern "C" fn rngd_manage_identifier(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_device_name(
     chip: u32,
     buffer: *mut u8,
@@ -1304,7 +1304,7 @@ pub unsafe extern "C" fn rngd_manage_device_name(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_class(
     buffer: *mut u8,
     capacity: usize,
@@ -1320,7 +1320,7 @@ pub unsafe extern "C" fn rngd_manage_class(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_platform_type(
     buffer: *mut u8,
     capacity: usize,
@@ -1336,7 +1336,7 @@ pub unsafe extern "C" fn rngd_manage_platform_type(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_device_type(
     buffer: *mut u8,
     capacity: usize,
@@ -1352,7 +1352,7 @@ pub unsafe extern "C" fn rngd_manage_device_type(
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_version(
     buffer: *mut u8,
     capacity: usize,
@@ -1369,7 +1369,7 @@ pub unsafe extern "C" fn rngd_manage_version(
 /// caller that read none. The liveness half of the answer comes from the
 /// function's own health record alone, so a function no
 /// reading reached answers `1`.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_device_state(chip: u32, hardware: u32) -> i32 {
     match state(chip, hardware) {
         Ok(state) => state,
@@ -1382,7 +1382,7 @@ pub extern "C" fn rngd_manage_device_state(chip: u32, hardware: u32) -> i32 {
 /// A stream that maps a function's doorbell window calls this with the
 /// hardware-error word it read at `0x3fc` and two heartbeat samples it took at
 /// `0x270`, in the order it took them.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_establish_doorbell(
     chip: u32,
     hardware: u32,
@@ -1404,7 +1404,7 @@ pub extern "C" fn rngd_manage_establish_doorbell(
 ///
 /// A function whose window is unmapped again has no current reading, and a
 /// stale one would outlive what read it.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_forget_health(chip: u32) -> i32 {
     match establish(chip, Reading::Unestablished) {
         Ok(()) => 0,
@@ -1418,7 +1418,7 @@ pub extern "C" fn rngd_manage_forget_health(chip: u32) -> i32 {
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_health_source(
     chip: u32,
     buffer: *mut u8,
@@ -1443,7 +1443,7 @@ pub unsafe extern "C" fn rngd_manage_health_source(
 /// `rendering` addresses at least `length` readable bytes when `length` is
 /// positive, `flags` addresses at least [`ELEMENTS`] writable bytes, and no
 /// other thread writes either range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_occupancy_fields(
     rendering: *const u8,
     length: i32,
@@ -1480,7 +1480,7 @@ pub unsafe extern "C" fn rngd_manage_occupancy_fields(
 ///
 /// The answer is the bitmap as a value, or a fault as its own negative code,
 /// which is why it is wider than the bitmap needs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_bitmap(chip: u32) -> i64 {
     match bitmap(chip) {
         Ok(held) => i64::from(held),
@@ -1489,7 +1489,7 @@ pub extern "C" fn rngd_manage_bitmap(chip: u32) -> i64 {
 }
 
 /// Carries [`device_state`] to the kernel half with two heartbeat samples.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_device_state_heartbeat(
     chip: u32,
     hardware: u32,
@@ -1504,7 +1504,7 @@ pub extern "C" fn rngd_manage_device_state_heartbeat(
 }
 
 /// Carries [`claim`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_claim(
     chip: u32,
     element: usize,
@@ -1523,7 +1523,7 @@ pub extern "C" fn rngd_manage_claim(
 /// `command` addresses at least `length` readable bytes, or is null with a
 /// `length` of zero, and no other thread writes that range while this call
 /// runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_claim_named(
     chip: u32,
     element: usize,
@@ -1544,7 +1544,7 @@ pub unsafe extern "C" fn rngd_manage_claim_named(
 }
 
 /// Carries [`release`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_release(
     chip: u32,
     element: usize,
@@ -1557,7 +1557,7 @@ pub extern "C" fn rngd_manage_release(
 }
 
 /// Carries [`release_process`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_release_process(chip: u32, process: u32) -> i32 {
     match release_process(chip, process) {
         Ok(released) => match i32::try_from(released) {
@@ -1569,7 +1569,7 @@ pub extern "C" fn rngd_manage_release_process(chip: u32, process: u32) -> i32 {
 }
 
 /// Carries [`release_process_everywhere`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_release_everywhere(process: u32) -> i32 {
     match release_process_everywhere(process) {
         Ok(released) => match i32::try_from(released) {
@@ -1583,7 +1583,7 @@ pub extern "C" fn rngd_manage_release_everywhere(process: u32) -> i32 {
 /// Carries [`holder`] to the kernel half, answering the holding process.
 ///
 /// A free element answers zero, and a fault answers its own negative code.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_holder(chip: u32, element: usize) -> i64 {
     match holder(chip, element) {
         Ok(holder) => i64::from(holder.process),
@@ -1603,7 +1603,7 @@ pub extern "C" fn rngd_manage_holder(chip: u32, element: usize) -> i64 {
 /// `command` addresses at least `length` readable bytes, or is null with a
 /// `length` of zero, and no other thread writes that range while this call
 /// runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_claim_identified(
     chip: u32,
     element: usize,
@@ -1629,7 +1629,7 @@ pub unsafe extern "C" fn rngd_manage_claim_identified(
 /// A caller that read a holder with [`rngd_manage_holder_identity`] frees that
 /// holder by naming the pair it read. A thread-group number the kernel gave to
 /// another task since that read frees nothing, and the answer is `-EINVAL`.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_release_identified(
     chip: u32,
     element: usize,
@@ -1656,7 +1656,7 @@ pub extern "C" fn rngd_manage_release_identified(
 ///
 /// `token` addresses eight writable bytes, or is null, and no other thread
 /// reads or writes them while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_manage_holder_identity(
     chip: u32,
     element: usize,
@@ -1680,7 +1680,7 @@ pub unsafe extern "C" fn rngd_manage_holder_identity(
 }
 
 /// Carries [`occupied`] to the kernel half as zero or one.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_manage_occupied(chip: u32, element: usize) -> i32 {
     match occupied(chip, element) {
         Ok(occupied) => i32::from(occupied),

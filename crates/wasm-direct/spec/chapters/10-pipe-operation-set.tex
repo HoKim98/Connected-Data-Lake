@@ -28,30 +28,30 @@ The guest then submits the second operation.
 
 Figure~\ref{fig:pp-ops} defines all pipe operations.
 
-\begin{spectable}{Pipe Operations}{|L{96bp}|L{96bp}|C{80bp}|L{88bp}|C{54.08bp}|}{\spechd{Operation} & \spechd{Descriptors Named} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Reference}}
+\begin{spectable}{Pipe Operations}{|L{88bp}|C{78bp}|L{86bp}|L{108.08bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer}\textsuperscript{1} & \spechd{Completion Value} & \spechd{Descriptors Named} & \spechd{Reference}}
 \multicolumn{5}{|c|}{\textbf{Operations on Pipes}\label{fig:pp-ops}}\tabularnewline\cline{1-5}
 
-Pipe Open & Zero Descriptors & Zero Transfers & Pipe Descriptor List &\ref{sec:pp-open}\tabularnewline\cline{1-5}
+Pipe Open & Zero Transfers & Pipe Descriptor List & Zero descriptors. &\ref{sec:pp-open}\tabularnewline\cline{1-5}
 
-Pipe Size & Pipe Descriptor & Zero Transfers & Pipe Capacity &\ref{sec:pp-size}\tabularnewline\cline{1-5}
+Pipe Size & Zero Transfers & Pipe Capacity & A pipe descriptor. &\ref{sec:pp-size}\tabularnewline\cline{1-5}
 
-Pipe Size Limit & Zero Descriptors & Zero Transfers & Pipe Size Limit &\ref{sec:pp-size-limit}\tabularnewline\cline{1-5}
+Pipe Size Limit & Zero Transfers & Pipe Size Limit & Zero descriptors. &\ref{sec:pp-size-limit}\tabularnewline\cline{1-5}
 \multicolumn{5}{|c|}{\textbf{Operations on Descriptors}}\tabularnewline\cline{1-5}
 
-Pipe Close & File Descriptor & Zero Transfers & Status Alone &\ref{sec:pp-close}\tabularnewline\cline{1-5}
+Pipe Close & Zero Transfers & Status Alone & A file descriptor. &\ref{sec:pp-close}\tabularnewline\cline{1-5}
 
-Pipe Read & File Descriptor & Runtime to Guest & Bytes Read &\ref{sec:pp-read}\tabularnewline\cline{1-5}
+Pipe Read & Runtime to Guest & Bytes Read & A file descriptor. &\ref{sec:pp-read}\tabularnewline\cline{1-5}
 
-Pipe Write & File Descriptor & Guest to Runtime & Bytes Written &\ref{sec:pp-write}\tabularnewline\cline{1-5}
+Pipe Write & Guest to Runtime & Bytes Written & A file descriptor. &\ref{sec:pp-write}\tabularnewline\cline{1-5}
 
-Positional Read & File Descriptor & Runtime to Guest & Bytes Read &\ref{sec:pp-pread}\tabularnewline\cline{1-5}
+Positional Read & Runtime to Guest & Bytes Read & A file descriptor. &\ref{sec:pp-pread}\tabularnewline\cline{1-5}
 
-Positional Write & File Descriptor & Guest to Runtime & Bytes Written &\ref{sec:pp-pwrite}\tabularnewline\cline{1-5}
+Positional Write & Guest to Runtime & Bytes Written & A file descriptor. &\ref{sec:pp-pwrite}\tabularnewline\cline{1-5}
 \multicolumn{5}{|c|}{\textbf{Operations on Two Descriptors}}\tabularnewline\cline{1-5}
 
-Splice & Source and Destination Descriptors & Zero Transfers & Bytes Moved &\ref{sec:pp-splice}\tabularnewline\cline{1-5}
+Splice & Zero Transfers & Bytes Moved & A source descriptor and a destination descriptor. &\ref{sec:pp-splice}\tabularnewline\cline{1-5}
 
-Pipe Copy & Source and Destination Descriptors & Zero Transfers & Bytes Copied &\ref{sec:pp-copy}\tabularnewline\cline{1-5}
+Pipe Copy & Zero Transfers & Bytes Copied & A source descriptor and a destination descriptor. &\ref{sec:pp-copy}\tabularnewline\cline{1-5}
 
 \specnotes{5}{\item Zero Transfers: the operation moves zero bytes of the guest memory.
 Guest to Runtime: the runtime reads a region of the guest memory.
@@ -155,7 +155,7 @@ Each eDMA kind serves each wait of a transfer, as Figure~\ref{fig:pp-kinds} show
 The Capacity argument selects the capacity of the pipe.
 A Capacity of 0 selects the pipe size limit of the node.
 Section~\ref{sec:pp-size-limit} defines the pipe size limit.
-For each Capacity above 0, the runtime raises the Capacity to the next power of two.
+For each Capacity of 1 or more, the runtime raises the Capacity to the next power of two.
 The runtime then sets the capacity of the pipe to that count of bytes.
 The kernel of the node raises each capacity to a whole count of memory pages.
 
@@ -192,10 +192,10 @@ Figure~\ref{fig:pp-open-err} defines the error kinds specific to the Pipe Open o
 
 \begin{specvalues}{Pipe Open – Operation Specific Error Kinds}\label{fig:pp-open-err}
 
-15 & \textbf{Encoding Error:} the Capacity field holds a count above the pipe size limit of the node.
+15 & \textbf{Encoding Error:} the Capacity field holds a count that exceeds the pipe size limit of the node.
 \tabularnewline\cline{1-2}
 
-17 & \textbf{Parameter Range Error:} the kernel of the node set a capacity below the requested count.
+17 & \textbf{Parameter Range Error:} the kernel of the node sets a capacity below the requested count.
 \tabularnewline\cline{1-2}
 
 25 & \textbf{Other:} the runtime process holds the open file limit of the process.
@@ -761,7 +761,7 @@ Both offsets follow the rules of the Splice operation, as Section~\ref{sec:pp-sp
 Each Splice step advances each Offset of 0 or more by the bytes of the steps before that step on the same side.
 A Count of 0 completes the operation with zero bytes copied.
 
-For each Count above 0, the runtime takes these steps:
+For each positive Count, the runtime takes these steps:
 
 \begin{steps}
 \item The runtime reads the pipe size limit of the node, as the Pipe Size Limit operation reads the limit.
@@ -903,7 +903,7 @@ A write step of up to 4,096 bytes thus moves every byte of the step or zero byte
 After a step with zero bytes, the operation waits for room in the pipe.
 A Pipe Write operation of up to 4,096 bytes thus reaches the reading end as a single unit.
 
-A write step above 4,096 bytes moves the bytes in parts.
+A write step of 4,097 bytes or more moves the bytes in parts.
 The parts of the other writers of the pipe then mix with those parts.
 To keep each message intact, each writer of a shared pipe writes messages of up to 4,096 bytes.
 A pipe with a single writer keeps every message intact, at every message size.
@@ -930,7 +930,7 @@ After these steps, the pipe holds up to the count of messages of the procedure.
 A drop of the receiver or of the sender by the guest submits the Pipe Close operation for that end.
 A guest sharing an end with a second work hands the descriptor value to that work as a borrowed descriptor.
 The drop of a borrowed descriptor submits zero Pipe Close operations.
-The runtime sends the messages of each worker thread of a thread pool through such a pipe.
+The runtime sends the messages of each worker thread of the runtime through such a pipe.
 
 \subsection{Message Send}\label{sec:pp-message-send}
 This section describes the procedure for sending a message through the sender of a message pipe.

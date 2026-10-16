@@ -1,2 +1,627 @@
-\chapter{Introduction}
-\label{ch:introduction}
+\chapter{Introduction}\label{ch:introduction}
+This section describes AI Inference Serving and the scope of this specification.
+The section then defines the conventions of this specification together with each term.
+Section~\ref{sec:intro-overview} describes the serving interface and the family of specifications.
+The scope of this specification follows in Section~\ref{sec:intro-scope}.
+Section~\ref{sec:intro-outside-scope} names the subjects that other specifications define.
+The keywords, the numeric descriptions, and the units of data follow in Section~\ref{sec:intro-conventions}.
+Section~\ref{sec:intro-definitions} defines each term of this specification in alphabetical order.
+The terms of the model specifications follow in Section~\ref{sec:intro-model-definitions}.
+Section~\ref{sec:intro-request-definitions} lists the terms of the request forms.
+The documents named in this specification follow in Section~\ref{sec:intro-references}.
+
+AI Inference Serving runs each model as a guest on the Machines of a Runtime.
+A model enters as source translated from the reference model, with zero manual step.
+Each model service publishes a single work: the handler of the web requests of the model.
+Every model call on a device runs through the commands of that device.
+The guest source of a model service names zero devices and zero placements.
+
+\section{Overview}\label{sec:intro-overview}
+The serving interface lets a client exchange requests and responses with a model service.
+This interface serves every model on the Machines of a Runtime.
+The Machines of a Runtime include a Neural Processing Unit Machine.
+A Runtime also holds Graphics Processing Unit Machines.
+The Polytime Base Specification maps the operations of this document to each Machine.
+The Machine specifications of Polytime define that mapping for each device.
+
+\subsection{AI Inference Serving Specification Family}\label{sec:intro-family}
+Figure~\ref{fig:intro-family} shows the relationship of the specifications of AI Inference Serving to each other.
+These specifications form the family of AI Inference Serving specifications.
+
+\def\aiintrofamily{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 199.24);
+  \draw[specframe] (1.61, 0.36) rectangle (478.77, 198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79, 19.52) rectangle (371.81, 65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79, 79.54) rectangle (371.81, 125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79, 139.56) rectangle (371.81, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42, 19.52) rectangle (95.85, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06, 19.52) rectangle (469.49, 185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30, 39.96) {Model Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 54.48) {(e.g., Qwen2, Llama, GPT-OSS)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 97.13) {AI Inference Serving};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30, 160.46) {Platform Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 174.97) {(e.g., PolyASM, wasm-direct)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (51.25, 101.10) {Polylogy Base};
+      \node at (68.16, 101.10) {Specification};
+      \node at (425.45, 102.80) {Polytime Base};
+      \node at (442.37, 102.80) {Specification};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{AI Inference Serving Family of Specifications\label{fig:intro-family}}
+\aiintrofamily%
+\end{specdrawing}
+
+The family structure in Figure~\ref{fig:intro-family} shows the applicability of the specifications to each other.
+The structure places each specification beside the others as a peer.
+
+This specification defines a protocol for the requests of a client to a model service.
+That protocol runs over the gateway of the guest platform.
+
+The Polylogy Base Specification defines the management interface for every device.
+That interface covers the devices of each model service.
+
+Model specifications define the configuration, the layers, and the literals of each model.
+These definitions extend this specification.
+
+Platform specifications bind the serving protocol to a specific guest platform.
+That binding covers the guest form and the gateway of each model service.
+
+The Polytime Base Specification defines constructs and guidelines for the offload of model calls.
+
+\subsection{Model Service Composition}\label{sec:intro-composition}
+A model service holds the translated code of a single model, together with a single registration.
+The translated code follows the reference model of the model in structure.
+Each module of the translated code mirrors a module of the reference model.
+The registration binds the model, a chat template, a served model name, and a snapshot directory.
+The registration also writes the handler of the model service.
+The handler stands as the single published work of the model service.
+An offload marker on the handler hands the handler to the Runtime.
+
+The serving library defines every part the translation repeats across models.
+That library holds the request and response forms, the tokenizer, and the chat templates.
+The serving library also holds the generation loop with the sampler.
+The building blocks of each layer belong to the serving library.
+The serving library also places the snapshot of each model.
+
+The translation of a reference model into a model service runs as a program, with zero manual step.
+The model service then enters the Runtime with zero change.
+The Runtime offloads each model call to the Machine picked by the Placement.
+Every model call on a device runs through the commands of that device.
+The guest source names zero devices and zero placements.
+
+\section{Scope}\label{sec:intro-scope}
+This specification defines a set of data structures and operations for model services.
+These structures and operations form the interface for the requests to a model service.
+Each model service implements these operations on a specific Runtime.
+This specification also defines common aspects of the model specifications.
+
+The interface holds three parts:
+\begin{enumerate}
+\item Model services.
+\item The serving library.
+\item The request and response forms.
+\end{enumerate}
+
+Section~\ref{ch:architecture} describes each part.
+
+This document uses the generic term request where the context determines the request form.
+
+\section{Outside Scope}\label{sec:intro-outside-scope}
+The data structures and operation sets define the interface to a model service.
+That interface stands separate from the design of each model.
+Thus, the reference model of each model holds the design of that model.
+A model writes answers in a conversation, continues a text, or translates a text.
+The scope covers the interface alone, for every usage model.
+
+A model service with a reference model keeps the structure of that reference model.
+The translated code carries zero optimization specific to a model.
+The makers of the reference model hold the design of the model.
+
+This specification defines requirements and behaviors that hold for every implementation.
+Each implementation gives these requirements and behaviors the form of that implementation.
+For example, a model service under this specification runs on a central processing unit.
+Another model service runs on a neural processing unit or on a graphics processing unit.
+
+This interface stands over the management of each device.
+Command submission and memory placement belong to that management.
+The Machine of each device abstracts the accelerator commands and management tasks of that device.
+
+The Machine of each device holds the scheduling algorithms and techniques of that device.
+
+Each published specification named in this document governs the use of that specification.
+For example, a Request for Comments defines the JavaScript Object Notation.
+The same rule covers each published specification of a reference model.
+
+\section{Conventions}\label{sec:intro-conventions}
+This section defines the conventions of every section of this specification.
+A capitalized term keeps the capitals of that term in every sentence.
+The terms Runtime and Machine show that form.
+A generic noun, such as request or token, keeps lowercase letters.
+Tables and drawings both serve as figures of this specification.
+Each figure carries a caption at the top, with a number counted through the whole book.
+The text names a figure by the word Figure with the figure number.
+The text names a section by the word Section with the section number.
+A figure prints a field name in bold, followed by the abbreviation of the field.
+A figure writes each field of a request form in the spelling of the request form.
+Bit ranges run from the high bit to the low bit, as in 31:16.
+The subsections that follow define the keywords and the numeric descriptions.
+The last subsection gives the units of data.
+
+\subsection{Keywords}\label{sec:intro-keywords}
+This specification uses four keywords to differentiate the levels of requirements.
+Each keyword applies to the statement that carries the keyword.
+A statement with zero keywords carries the level of the required keyword.
+Each figure names the level of each field in that figure.
+A reserved field carries the level of the reserved keyword.
+
+\subsubsection{Optional}
+A keyword that describes features that each implementation provides by choice.
+An implementation with an optional feature builds that feature as this specification defines it.
+
+\subsubsection{R for Reserved}
+A figure writes “R” as an abbreviation for the word reserved.
+The figure uses that abbreviation where the full word exceeds the width of a cell.
+
+\subsubsection{Required}
+A keyword indicating items that every implementation provides as this specification defines them.
+Designers provide every required item so that each implementation works with the others.
+Every statement of this specification with zero keywords carries the level of this keyword.
+
+\subsubsection{Reserved}
+A keyword for the bits and fields that this specification holds for extension.
+Operation values and coded values held for extension carry the same keyword.
+Extensions to this specification or to other specifications define their use and interpretation.
+The value zero fills each reserved bit and each reserved field.
+The recipient of a request reads the defined fields of that request alone.
+A request with a reserved coded value in a defined field receives an error response.
+Section~\ref{ch:error-reporting-and-recovery} defines the error responses.
+A reserved coded value in a configuration field yields results specific to the model service.
+
+Each request form of this specification assigns each defined value of each field.
+Every other value of that field forms a reserved coded value.
+The request fields, the response fields, and the event fields take the defined values of this specification.
+Every model service shares the defined values of this specification.
+The fields of a snapshot follow the model specification of that snapshot.
+
+\subsection{Numeric Descriptions}\label{sec:intro-numerical}
+A zero-based value uses a numbering scheme where the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
+Each value in this specification counts from 1, and the number 1 represents 1 item.
+Token positions and token identifiers count from 0 for the first item.
+
+Size values take binary units or decimal units.
+Figure~\ref{fig:intro-units} shows the symbols that represent these values.
+
+\def\aiintrounits{%
+\begin{tikzpicture}[spec, nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 133.73);
+  \fill[specshade] (85.94, -0.06) rectangle (229.25, 10.26);
+  \fill[specshade] (229.97, -0.06) rectangle (382.18, 10.26);
+  \fill[specshade] (85.94, 10.98) rectangle (229.25, 31.74);
+  \fill[specshade] (229.97, 10.98) rectangle (382.18, 31.74);
+  \fill[black] (85.22, -0.78) rectangle (382.90, -0.06);
+  \fill[black] (85.22, 10.26) rectangle (382.90, 10.98);
+  \fill[black] (85.22, 31.74) rectangle (382.90, 32.46);
+  \fill[black] (85.22, 134.49) rectangle (382.90, 135.21);
+  \fill[black] (85.22, -0.78) rectangle (85.94, 135.21);
+  \fill[black] (229.25, -0.78) rectangle (229.97, 135.21);
+  \fill[black] (382.18, -0.78) rectangle (382.90, 135.21);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (157.65, 8.34) {Decimal};
+    \node at (306.06, 8.34) {Binary};
+    \node at (121.68, 24.66) {Symbol};
+    \node at (193.74, 19.38) {Power};
+    \node at (193.73, 29.82) {(base-10)};
+    \node at (272.33, 24.66) {Symbol};
+    \node at (348.68, 19.38) {Power};
+    \node at (348.73, 29.82) {(base-2)};
+  \end{scope}
+  \foreach \y/\d/\e/\b/\p in {42.06/{kilo / k}/3/{kibi / Ki}/10, 54.66/{mega / M}/6/{mebi / Mi}/20,
+      67.41/{giga / G}/9/{gibi / Gi}/30, 80.01/{tera / T}/12/{tebi / Ti}/40,
+      92.61/{peta / P}/15/{pebi / Pi}/50, 105.33/{exa / E}/18/{exbi / Ei}/60,
+      117.93/{zetta / Z}/21/{zebi / Zi}/70, 130.65/{yotta / Y}/24/{yobi / Yi}/80}{%
+    \node at (121.65, \y) {\d};
+    \node at (193.60, \y+0.72) {10\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\e}};
+    \node at (272.25, \y) {\b};
+    \node at (348.57, \y+0.72) {2\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\p}};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Decimal and Binary Units\label{fig:intro-units}}
+\aiintrounits%
+\end{specdrawing}
+
+The \textasciicircum{} operator raises a number, a symbol, or an expression to the power after the operator.
+
+Each request body and each response body holds text in the 8-bit Unicode Transformation Format.
+Sections 1 to 3 of Request for Comments 3629 define the byte values of such text.
+The range 194 to 244 holds the first byte of each letter of two or more bytes.
+Every other byte of such a letter takes a value from the range 128 to 191 alone.
+In the string “Copyright” the letter C occupies the first byte.
+The letter after the C occupies the second byte of that string.
+
+A hexadecimal string holds decimal digits together with the first six letters of the alphabet.
+
+The value 7Eh shows the lowercase h suffix of a hexadecimal number in base 16 notation.
+In a hexadecimal value with nine or more digits, an underscore divides each group of eight digits.
+The value 2\_8000000Ah shows that form.
+
+The value 1001b shows the lowercase b suffix of a binary number in base 2 notation.
+In a binary value with five or more digits, an underscore divides each group of four digits.
+The value 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base.
+A decimal number, such as 175, consists of the numerals 0 to 9 and ends in a digit.
+This specification uses the following conventions for representing decimal numbers.
+A dot separates the integer part from the fraction part of a decimal number.
+A comma separates each group of three digits in the integer part of a decimal number.
+The fraction part of a decimal number holds zero commas.
+The decimal representation of a token identifier holds zero commas, as in the token 32000.
+
+\subsection{Byte to Double Word Relationships}\label{sec:intro-byte-word}
+Figure~\ref{fig:intro-byte-word-dword} shows how bytes build words and how words build double words.
+A quadruple word holds four words of data.
+Figure~\ref{fig:intro-byte-word-dword} draws the units up to the double word for space.
+This specification places the least significant byte of a value at the lowest address.
+A 16-bit floating point element of a snapshot tensor takes two bytes.
+A 32-bit floating point element takes four bytes.
+Every snapshot tensor holds each element in that byte order.
+
+\def\aiintrobytes{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50, 23.70) rectangle +(13.50, 46.20);
+    \pgfmathtruncatemacro\b{7-\i}
+    \node[anchor=base] at (327.22+\i*13.50, 21.78) {\b};
+  }
+  \node[anchor=base west] at (433.90, 52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50, 110.01) rectangle +(13.50, 46.08);
+    \pgfmathtruncatemacro\b{15-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (219.20+\i*13.50, 98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50, 108.09) {\u};
+  }
+  \node[anchor=base west] at (433.90, 138.93) {word};
+  \draw (212.45, 171.81) rectangle (320.47, 217.89);
+  \draw (320.47, 171.81) rectangle (428.50, 217.89);
+  \node[anchor=base] at (266.46, 200.73) {byte 1};
+  \node[anchor=base] at (374.48, 200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39, 257.99) rectangle +(13.39, 46.08);
+    \pgfmathtruncatemacro\b{31-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (6.71+\i*13.39, 246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39, 256.07) {\u};
+  }
+  \node[anchor=base west] at (433.90, 287.03) {dword};
+  \draw (0.02, 319.79) rectangle (214.26, 365.87);
+  \draw (214.26, 319.79) rectangle (428.50, 365.87);
+  \node[anchor=base] at (107.14, 348.83) {word 1};
+  \node[anchor=base] at (321.38, 348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12, 381.59) rectangle +(107.12, 46.11);
+    \node[anchor=base] at (53.58+\i*107.12, 410.51) {byte \n};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:intro-byte-word-dword}}
+\aiintrobytes%
+\end{specdrawing}
+
+\section{Definitions}\label{sec:intro-definitions}
+This section defines each term of this specification in alphabetical order.
+
+\subsection{Building Block}
+A layer computation recurring across models, defined once in the serving library.
+Attention, normalization, and the projection block form building blocks.
+The rotary embedding forms a building block as well.
+Section~\ref{ch:building-block-operation-set} defines the building blocks.
+
+\subsection{Cache}
+The key and value tensors of a conversation for each layer and each position.
+A model writes the cache during the prompt step and during each decode step.
+Section~\ref{ch:model-operation-set} defines the cache.
+
+\subsection{Chat Completion Request}
+A request carrying a list of messages, asking for the next message of the conversation.
+The chat template renders the messages into the prompt.
+
+\subsection{Chat Template}
+The rule rendering a list of messages into the prompt text of a model.
+A chat template also defines the grammar of the generated text.
+The same template reads the generated tokens back into visible text.
+Section~\ref{ch:template-operation-set} defines the chat templates.
+
+\subsection{Client}
+An entity sending requests to a model service through the gateway and reading the responses.
+
+\subsection{Configuration}
+The fields of a model published in the configuration file of the snapshot.
+The configuration fixes the dimensions, the layer count, and the vocabulary of the model.
+
+\subsection{Decode Step}
+A run of a model over a single token at the next position of the cache.
+
+\subsection{Event Stream}
+A response carrying the answer as a sequence of server-sent events.
+Each event carries the text of a single generated token.
+
+\subsection{Gateway}
+The front of the guest platform accepting web requests.
+The gateway enters the handler of the model service selected by the route.
+
+\subsection{Generation Loop}
+The loop running a prompt step over the prompt and then a decode step per token.
+The generation loop selects each token through the sampler.
+Section~\ref{ch:generation-operation-set} defines the generation loop.
+
+\subsection{Guest}
+A program in plain Rust source, compiled to PolyASM bytecode.
+A guest names zero devices and zero placements.
+
+\subsection{Handler}
+The single work of a model service.
+The handler takes a web request and answers with a response.
+An offload marker on the handler hands the handler to the Runtime.
+Section~\ref{ch:registration-operation-set} defines the handler.
+
+\subsection{Machine Translation}
+The conversion of a reference model into guest source by a program, with zero manual step.
+The translated source keeps the structure of the reference model.
+
+\subsection{Model}
+A causal language model.
+A model maps the tokens of a sequence to a score for each candidate next token.
+
+\subsection{Model Service}
+A guest serving a single model.
+A model service holds the translated code of that model and a single registration.
+The handler forms the single work of a model service.
+
+\subsection{Offload}
+The run of a model call on the Machine picked by the Placement.
+The guest stays as written for every offload.
+
+\subsection{Position}
+The index of a token within a sequence, counted from 0.
+
+\subsection{Prompt}
+The token sequence a model continues.
+A chat template renders the prompt of a chat completion request.
+The client gives the full prompt of a text completion request.
+
+\subsection{Prompt Step}
+The first run of a model for a request, over every token of the prompt.
+
+\subsection{Reference Model}
+The published definition of a model, translated by a model service.
+The reference model fixes the structure and the operations of the model service.
+The reference model also fixes the sequence of those operations.
+
+\subsection{Registration}
+The declaration binding a model and a chat template into the handler of a model service.
+The registration also names the served model name and the snapshot directory.
+Each model service holds a single registration.
+Section~\ref{ch:registration-operation-set} defines the registration.
+
+\subsection{Request}
+A message from a client asking a model service for the completion of a prompt.
+Section~\ref{ch:inference-operation-set} defines the requests.
+
+\subsection{Response}
+A message from a model service answering a request.
+A response carries the generated text, an event stream, or an error.
+
+\subsection{Route}
+The pattern of request paths, together with the request method, selecting a handler.
+
+\subsection{Runtime}
+The composition of a Frontend, a Plugin, a Backend, and a Placement running guests on Machines.
+The Polytime Base Specification defines the Runtime.
+
+\subsection{Sampler}
+The part of the generation loop selecting the next token from the scores.
+A sampler picks the token of the highest score, or draws a token under the sampling parameters.
+
+\subsection{Scores}
+The values of a model run over the vocabulary, for the last position of the run.
+The token of the highest score leads the candidates for the next token.
+
+\subsection{Served Model Name}
+The name under which a model service answers requests.
+
+\subsection{Serving Library}
+The library defining every part the machine translation repeats across models.
+The serving library holds the request and response forms, the tokenizer, and the chat templates.
+The sampler, the generation loop, the building blocks, and the snapshot placement complete it.
+
+\subsection{Snapshot}
+The released weights of a model with the configuration of the model.
+A snapshot also carries the tokenizer of the model.
+A snapshot resides in a snapshot directory.
+Section~\ref{ch:checkpoint-operation-set} defines the snapshot.
+
+\subsection{Snapshot Directory}
+The directory holding the files of a snapshot.
+Those files cover the configuration file, the tokenizer file, and the weight files.
+
+\subsection{Stop Token}
+A token ending the generated text of a request.
+
+\subsection{Text Completion Request}
+A request carrying a prompt and asking for the continuation of that prompt.
+
+\subsection{Token}
+A unit of text read and written by a model.
+Each token carries a token identifier.
+The tokenizer of a model encodes text into tokens and decodes tokens into text.
+Section~\ref{ch:tokenizer-operation-set} defines the tokenizer.
+
+\subsection{Token Identifier}
+The index of a token within the vocabulary.
+
+\subsection{Vocabulary}
+The set of tokens of a model, each with a token identifier.
+
+\subsection{Warm-Up}
+The run placing the snapshot and compiling each device program once before the first request.
+Each device program then stays resident on the device for every request.
+
+\subsection{Work}
+A function that a guest publishes for a caller to call.
+The compiler records every work of a guest in the work table of the guest.
+A guest publishes a function through the export marker alone.
+The offload extension of the export marker marks a work to offload.
+A model service publishes a single work: the handler of the web requests of the model.
+The registration places the offload extension on that handler.
+The offload extension names the route of the handler.
+The route covers the paths of chat completion requests and text completion requests.
+The route also carries the request method of the handler.
+The gateway enters the handler for each request matching the route.
+Each call of the handler drives the generation loop of the model service.
+The model calls within the generation loop run on the Machines picked by the Placement.
+The same guest serves every Machine with zero change.
+Compile time and load time add zero other publications and zero other symbols.
+
+\section{Model specific definitions used in this specification}\label{sec:intro-model-definitions}
+Each model specification defines the following terms used in this specification.
+
+\subsection{Attention Head}
+A share of the attention computation of a decoder layer, over a part of the hidden size.
+The heads of a layer run side by side, each over the same positions.
+
+\subsection{Context Length}
+The largest count of positions reached by the released weights of a model.
+A request fits the prompt and the generated tokens within that count.
+
+\subsection{Decoder Layer}
+A repeated block of a model running an attention stage before a projection stage.
+Each stage carries a normalization of the input of that stage.
+The decoder layers of a model run in sequence.
+
+\subsection{Embedding}
+The table mapping each token identifier to a vector of the hidden size.
+The first decoder layer reads the embedding of each token.
+
+\subsection{Expert}
+A projection block of a mixture of experts layer.
+A router selects the experts of each token, and the layer sums the expert outputs by weight.
+
+\subsection{Hidden Size}
+The width of the vector carrying each token from a decoder layer to the next.
+
+\subsection{Key and Value Head}
+A key projection with a value projection, shared by a group of attention heads.
+The cache holds the keys and values of each such head.
+
+\subsection{Normalization}
+The scaling of a vector by the root-mean-square of the elements of the vector.
+A learned weight then scales each element.
+
+\subsection{Rotary Embedding}
+The rotation of the query and key vectors of an attention head by the position of each token.
+A rotary embedding pairs the elements of each vector.
+The embedding turns each pair through an angle equal to the position times a frequency.
+Each pair of a vector takes a distinct frequency.
+The frequencies fall from the first pair to the last pair by a constant ratio.
+The base of that ratio comes from the configuration of the model.
+A model specification defines a rotation matrix for each position and each frequency.
+The rotary embedding gathers the matrices of the positions of a step.
+Each pair of the query and key vectors then turns through the matrix of that pair.
+The rotation keeps the length of each pair.
+The rotary embedding adds zero learned weights to a model.
+The attention scores then depend on the distance of two positions alone.
+Section~\ref{ch:building-block-operation-set} defines the rotary embedding as a building block.
+
+\section{Request form specific definitions used in this specification}\label{sec:intro-request-definitions}
+The OpenAI platform documentation defines the following terms used in this specification.
+This document uses these terms as examples for a specific request form.
+
+\subsection{Choice}
+An answer within a response carrying the generated message or text.
+Each choice also carries the finish reason and an index within the response.
+
+\subsection{Chunk}
+An event of an event stream, carrying the text of a choice for a single generated token.
+
+\subsection{Completion Token Count}
+The count of generated tokens a response reports in the usage of the response.
+
+\subsection{Finish Reason}
+The value of a choice naming the cause ending the generated text.
+A stop token ends the generated text with the reason stop.
+The largest token count of the request ends the generated text with the reason length.
+
+\subsection{Log Probability}
+The natural logarithm of the probability the sampler assigns to a token.
+A request asks for the log probability of each selected token and of the top candidates.
+
+\subsection{Message}
+A turn of a conversation carrying a role and a content.
+The role names the speaker of the turn.
+
+\subsection{Prompt Token Count}
+The count of prompt tokens a response reports in the usage of the response.
+
+\subsection{Sampling Parameters}
+The fields of a request steering the sampler.
+The temperature divides the scores before the sampler draws a token.
+A temperature of zero selects the token of the highest score.
+A top count keeps the given count of tokens with the highest scores.
+A top probability keeps the smallest set of tokens whose probabilities reach the given sum.
+A probability floor keeps each token at or over the given share of the highest probability.
+A repetition penalty scales down the score of each token present in the sequence.
+A token floor keeps the stop tokens out of the first tokens of the generated text.
+A seed fixes the draws of the sampler for a request.
+The largest token count of a request bounds the length of the generated text.
+The sampler reads every sampling parameter of a request before the prompt step.
+The served model supplies the default value of each sampling parameter.
+Section~\ref{ch:generation-operation-set} defines the use of each sampling parameter.
+
+\section{References}\label{sec:intro-references}
+Hugging Face Documentation. Available from \url{https://huggingface.co/docs}.
+
+Institute of Electrical and Electronics Engineers, Standard 754 for Floating-Point Arithmetic. Available from \url{https://standards.ieee.org}.
+
+OpenAI Platform Documentation. Available from the OpenAI platform.
+
+Polylogy Base Specification.
+
+PolyASM Base Specification.
+
+Polytime Base Specification.
+
+Python Language Reference. Available from \url{https://docs.python.org/3/reference}.
+
+PyTorch Documentation. Available from \url{https://pytorch.org/docs}.
+
+Request for Comments 2046. Available from \url{https://www.rfc-editor.org/info/rfc2046}.
+
+Request for Comments 3629, the 8-bit Unicode Transformation Format. Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+
+Request for Comments 8259, the JavaScript Object Notation Data Interchange Format. Available from \url{https://www.rfc-editor.org/info/rfc8259}.
+
+Request for Comments 9110. Available from \url{https://www.rfc-editor.org/info/rfc9110}.
+
+Request for Comments 9112. Available from \url{https://www.rfc-editor.org/info/rfc9112}.
+
+Request for Comments 9113. Available from \url{https://www.rfc-editor.org/info/rfc9113}.
+
+Server-Sent Events, a section of the Living Standard for web documents. Available from \url{https://whatwg.org}.
+
+The Rust Reference. Available from \url{https://doc.rust-lang.org/reference}.
+
+The Unicode Standard. Available from \url{https://www.unicode.org/standard}.
+
+Transformers Documentation. Available from \url{https://huggingface.co/docs/transformers}.

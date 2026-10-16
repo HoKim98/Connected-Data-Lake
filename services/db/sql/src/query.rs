@@ -12,6 +12,9 @@ use crate::model::{encode_name, name_parts, relation_key, Catalog, ResultSet, Sq
 use crate::syntax::*;
 
 mod window;
+mod plan;
+mod scalar;
+mod count;
 
 fn err(code: &str, message: impl Into<String>) -> SqlError {
     SqlError::new(code, message)
@@ -479,7 +482,15 @@ pub fn coerce(value: &Value, data_type: &DataType) -> SqlResult<Value> {
                     .map(|(i, _)| calendar_date(&text[..i]) && calendar_time(&text[i + 1..])).unwrap_or(false),
                 _ => false,
             };
-            if accepted { Ok(Value::Text(text.into())) } else { Err(err("22007", "Calendar value requires a valid ISO representation")) }
+            if !accepted { return Err(err("22007", "Calendar value requires a valid ISO representation")); }
+            match data_type {
+                DataType::Time => Ok(Value::Text(canonical_time(text))),
+                DataType::Timestamp => {
+                    let separator = text.find([' ', 'T']).expect("timestamp separator");
+                    Ok(Value::Text(format!("{} {}", &text[..separator], canonical_time(&text[separator + 1..]))))
+                }
+                _ => Ok(Value::Text(text.into())),
+            }
         }
     }
 }
@@ -500,8 +511,17 @@ fn calendar_time(text: &str) -> bool {
     if parts.len() != 3 || parts[0].len() != 2 || parts[1].len() != 2 {
         return false;
     }
-    let (Ok(hour), Ok(minute), Ok(second)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>(), parts[2].parse::<f64>()) else { return false; };
-    hour < 24 && minute < 60 && second >= 0.0 && second < 60.0 && second.is_finite()
+    let (seconds, fraction) = parts[2].split_once('.').unwrap_or((parts[2], ""));
+    if seconds.len() != 2 || fraction.len() > 9 || !seconds.bytes().chain(fraction.bytes()).all(|byte| byte.is_ascii_digit()) { return false; }
+    let (Ok(hour), Ok(minute), Ok(second)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>(), seconds.parse::<u32>()) else { return false; };
+    hour < 24 && minute < 60 && second < 60
+}
+
+fn canonical_time(text: &str) -> String {
+    let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let mut value = format!("{clock}.{fraction}");
+    value.extend(core::iter::repeat_n('0', 9 - fraction.len()));
+    value
 }
 
 #[derive(Clone, Debug)]
@@ -852,7 +872,8 @@ fn execute(query: &Query, executor: &Executor<'_>) -> SqlResult<Relation> {
     }
     let mut result = match &query.body {
         SetExpr::Select(select) => {
-            if let Some(relation) = aggregate_select(select, &query.order_by, &local)? { relation }
+            if let Some(relation) = count::run(select, &query.order_by, &local)? { relation }
+            else if let Some(relation) = aggregate_select(select, &query.order_by, &local)? { relation }
             else if let Some(relation) = scan_select(select, &query.order_by, query.limit.as_ref(), query.offset.as_ref(), &local)? { relation }
             else { select_rows(select, &query.order_by, &local)? }
         }
@@ -1154,6 +1175,7 @@ fn join_rows(left: Relation, right: Relation, kind: JoinKind, constraint: &JoinC
         bind(expr, executor, &fields, false, false)?;
         equality_keys(expr, &fields, left_width, &mut keys)?;
     }
+    let condition = match constraint { JoinConstraint::On(expr) => Some(scalar::compile(expr, &fields, executor)?), _ => None };
     let approximate: Vec<bool> = keys.iter().map(|(a, b)| {
         left.rows.iter().any(|row| matches!(row[*a], Value::Real(_))) || right.rows.iter().any(|row| matches!(row[*b], Value::Real(_)))
     }).collect();
@@ -1184,9 +1206,9 @@ fn join_rows(left: Relation, right: Relation, kind: JoinKind, constraint: &JoinC
             }
             let mut row = left_row.clone();
             row.extend(right_row.clone());
-            if let JoinConstraint::On(expr) = constraint {
+            if let Some(condition) = &condition {
                 let scope = RowScope { fields: &fields, row: &row, group: None, grouped_by: &[] };
-                if truth(&eval(expr, executor, &scope)?)? != Some(true) { continue; }
+                if truth(&condition.value(executor, &scope)?)? != Some(true) { continue; }
             }
             matched = true;
             right_matched[index] = true;
@@ -1362,10 +1384,7 @@ fn sort_expressions(order: &[OrderBy], output: &[Field], projection: &[Projectio
 }
 
 fn select_rows(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> SqlResult<Relation> {
-    let mut input = Relation::singleton();
-    for table in &select.from {
-        input = join_rows(input, joined_source(table, executor)?, JoinKind::Cross, &JoinConstraint::None, executor)?;
-    }
+    let mut input = plan::input(select, executor)?;
     if let Some(selection) = &select.selection {
         bind(selection, executor, &input.fields, false, false)?;
         let mut rows = Vec::new();
@@ -1475,6 +1494,9 @@ fn scan_select(select: &Select, order: &[OrderBy], limit: Option<&Expr>, offset:
         return Ok(None);
     }
     let selected = select.selection.as_ref().map(|expr| index_candidates(expr, &key, &input.fields, executor)).transpose()?.flatten();
+    let predicate = select.selection.as_ref().map(|expr| scalar::compile(expr, &input.fields, executor)).transpose()?;
+    let programs = projection.iter().map(|item| match item { Projection::Expression(expr) => scalar::compile(expr, &input.fields, executor).map(Some), _ => Ok(None) }).collect::<SqlResult<Vec<_>>>()?;
+    let sorted_programs = sorted_by.iter().map(|item| match item { SortExpression::Input(expr) => scalar::compile(expr, &input.fields, executor).map(Some), _ => Ok(None) }).collect::<SqlResult<Vec<_>>>()?;
     let candidates: Box<dyn Iterator<Item = usize> + '_> = match &selected {
         Some(selected) => Box::new(selected.rows[selected.start..selected.end].iter().copied()),
         None => Box::new(0..table.rows.len()),
@@ -1498,14 +1520,14 @@ fn scan_select(select: &Select, order: &[OrderBy], limit: Option<&Expr>, offset:
         if records.len() >= take { break; }
         let row = &table.rows[position];
         let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
-        if let Some(selection) = &select.selection { if truth(&eval(selection, executor, &scope)?)? != Some(true) { continue; } }
-        let output = projection.iter().map(|expr| match expr {
+        if let Some(predicate) = &predicate { if truth(&predicate.value(executor, &scope)?)? != Some(true) { continue; } }
+        let output = projection.iter().zip(&programs).map(|(expr, program)| match expr {
             Projection::Column(column) => Ok(row[*column].clone()),
-            Projection::Expression(expr) => eval(expr, executor, &scope),
+            Projection::Expression(_) => program.as_ref().expect("expression program").value(executor, &scope),
         }).collect::<SqlResult<Vec<_>>>()?;
-        let keys = sorted_by.iter().map(|expr| match expr {
+        let keys = sorted_by.iter().zip(&sorted_programs).map(|(expr, program)| match expr {
             SortExpression::Output(column) => Ok(output[*column].clone()),
-            SortExpression::Input(expr) => eval(expr, executor, &scope),
+            SortExpression::Input(_) => program.as_ref().expect("sort program").value(executor, &scope),
         }).collect::<SqlResult<Vec<_>>>()?;
         records.push((output, keys));
     }
@@ -1515,23 +1537,33 @@ fn scan_select(select: &Select, order: &[OrderBy], limit: Option<&Expr>, offset:
     Ok(Some(Relation { fields, rows }))
 }
 
-enum AggregateProjection { Key(usize), Aggregate { name: String, column: Option<usize> } }
+enum AggregateProjection<'a> { Key(usize), Aggregate { name: String, argument: Option<scalar::Program<'a>> } }
 
 struct AggregateGroup { values: Vec<Value>, states: Vec<window::Running> }
 
 fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> SqlResult<Option<Relation>> {
-    if select.from.len() != 1 || !select.from[0].joins.is_empty() || select.having.is_some() || select.distinct { return Ok(None); }
+    if select.having.is_some() || select.distinct { return Ok(None); }
+    if select.group_by.is_empty() && !select.projection.iter().any(|item| contains_aggregate(&item.expr)) { return Ok(None); }
+    if select.projection.iter().any(|item| !matches!(&item.expr, Expr::Identifier(_)) && !matches!(&item.expr, Expr::Function { name, distinct: false, filter: None, .. } if matches!(name.to_ascii_uppercase().as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"))) { return Ok(None); }
     if select.projection.iter().any(|item| window::contains(&item.expr)) || order.iter().any(|item| window::contains(&item.expr)) { return Ok(None); }
-    let TableFactor::Table { name, alias } = &select.from[0].relation else { return Ok(None); };
-    let parts = name_parts(name)?;
-    if parts.len() == 1 && executor.ctes.contains_key(&parts[0]) { return Ok(None); }
-    let key = relation_key(name)?;
-    let Some(table) = executor.catalog.tables.get(&key) else { return Ok(None); };
-    let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
-    let mut input = Relation {
-        fields: table.columns.iter().map(|column| Field { qualifier: Some(qualifier.clone()), name: column.name.clone(), hidden: false }).collect(), rows: Vec::new(),
+    let stored = if select.from.len() == 1 && select.from[0].joins.is_empty() {
+        if let TableFactor::Table { name, alias } = &select.from[0].relation {
+            let parts = name_parts(name)?;
+            let key = relation_key(name)?;
+            if parts.len() == 1 && executor.ctes.contains_key(&parts[0]) { None }
+            else { executor.catalog.tables.get(&key).map(|table| (key, alias, table.as_ref())) }
+        } else { None }
+    } else { None };
+    let materialized;
+    let (input, rows, key) = if let Some((key, alias, table)) = stored {
+        let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
+        let mut input = Relation { fields: table.columns.iter().map(|column| Field { qualifier: Some(qualifier.clone()), name: column.name.clone(), hidden: false }).collect(), rows: Vec::new() };
+        if let Some(alias) = alias { rename_columns(&mut input, &alias.columns)?; }
+        (input, table.rows.as_slice(), Some(key))
+    } else {
+        materialized = plan::input(select, executor)?;
+        (Relation { fields: materialized.fields.clone(), rows: Vec::new() }, materialized.rows.as_slice(), None)
     };
-    if let Some(alias) = alias { rename_columns(&mut input, &alias.columns)?; }
     let mut grouped_columns = Vec::new();
     for expression in &select.group_by {
         let expression = group_expression(expression, select, &input.fields)?;
@@ -1556,37 +1588,41 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
             Projection::Expression(Expr::Function { name, args, distinct: false, filter: None }) => {
                 let name = name.to_ascii_uppercase();
                 if !matches!(name.as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX") || args.len() != 1 { return Ok(None); }
-                let column = match &args[0] {
+                let argument = match &args[0] {
                     Expr::Wildcard if name == "COUNT" => None,
-                    Expr::Identifier(names) => match resolve(&input.fields, names)? { Some(column) => Some(column), None => return Ok(None) },
-                    _ => return Ok(None),
+                    Expr::Wildcard | Expr::QualifiedWildcard(_) => return Ok(None),
+                    expression => Some(scalar::compile(expression, &input.fields, executor)?),
                 };
-                projection.push(AggregateProjection::Aggregate { name, column });
+                projection.push(AggregateProjection::Aggregate { name, argument });
                 aggregates += 1;
             }
             _ => return Ok(None),
         }
     }
     if aggregates == 0 && grouped_columns.is_empty() { return Ok(None); }
-    if grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, column: None } if name == "COUNT")) { return Ok(None); }
+    if grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
+        let count = i64::try_from(rows.len()).map_err(|_| overflow())?;
+        return Ok(Some(Relation { fields, rows: vec![vec![Value::Int(count); projection.len()]] }));
+    }
     if let Some(selection) = &select.selection { bind(selection, executor, &input.fields, false, false)?; }
     for expression in &expressions { if let Projection::Expression(expr) = expression { bind(expr, executor, &input.fields, true, false)?; } }
     let sorted_by = sort_expressions(order, &fields, &expressions, &input.fields, false, executor)?;
     if sorted_by.iter().any(|item| matches!(item, SortExpression::Input(_))) { return Ok(None); }
-    let selected = select.selection.as_ref().map(|expr| index_candidates(expr, &key, &input.fields, executor)).transpose()?.flatten();
+    let selected = match (&select.selection, &key) { (Some(expr), Some(key)) => index_candidates(expr, key, &input.fields, executor)?, _ => None };
+    let predicate = select.selection.as_ref().map(|expr| scalar::compile(expr, &input.fields, executor)).transpose()?;
     let candidates: Box<dyn Iterator<Item = usize> + '_> = match &selected {
         Some(selected) => Box::new(selected.rows[selected.start..selected.end].iter().copied()),
-        None => Box::new(0..table.rows.len()),
+        None => Box::new(0..rows.len()),
     };
     let states = || (0..aggregates).map(|_| window::Running::default()).collect::<Vec<_>>();
     let mut groups = if grouped_columns.is_empty() { vec![AggregateGroup { values: Vec::new(), states: states() }] } else { Vec::new() };
     let mut buckets: BTreeMap<Vec<CellKey>, Vec<usize>> = BTreeMap::new();
     let unit = Value::Int(1);
     for position in candidates {
-        let row = &table.rows[position];
-        if let Some(selection) = &select.selection {
+        let row = &rows[position];
+        if let Some(predicate) = &predicate {
             let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
-            if truth(&eval(selection, executor, &scope)?)? != Some(true) { continue; }
+            if truth(&predicate.value(executor, &scope)?)? != Some(true) { continue; }
         }
         let index = if grouped_columns.is_empty() { 0 } else {
             let values = grouped_columns.iter().map(|column| row[*column].clone()).collect::<Vec<_>>();
@@ -1598,9 +1634,10 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
         };
         let mut state = 0;
         for item in &projection {
-            if let AggregateProjection::Aggregate { name, column } = item {
-                let value = column.map(|column| &row[column]).unwrap_or(&unit);
-                groups[index].states[state].push(value, name)?;
+            if let AggregateProjection::Aggregate { name, argument } = item {
+                let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
+                let value = match argument { Some(argument) => argument.value(executor, &scope)?, None => unit.clone() };
+                groups[index].states[state].push(&value, name)?;
                 state += 1;
             }
         }
@@ -2145,7 +2182,11 @@ fn scalar(name: &str, args: &[Expr], executor: &Executor<'_>, scope: &RowScope<'
     };
     if let Some(value) = contextual {
         if value.is_empty() { return Err(err("55000", format!("Function {name} requires execution context"))); }
-        return Ok(Value::Text(value.clone()));
+        return match name.as_str() {
+            "CURRENT_TIME" => coerce(&Value::Text(value.clone()), &DataType::Time),
+            "CURRENT_TIMESTAMP" => coerce(&Value::Text(value.clone()), &DataType::Timestamp),
+            _ => Ok(Value::Text(value.clone())),
+        };
     }
     let values = args.iter().map(|expr| eval(expr, executor, scope)).collect::<SqlResult<Vec<_>>>()?;
     match name.as_str() {

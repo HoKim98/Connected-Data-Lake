@@ -4,7 +4,10 @@ use crate::core_host::{CoreAbi, UnavailableCoreAbi};
 use polyasm_format::syscall::Id;
 use polytime_core::portable::error::Result;
 use polytime_machine_host::PortableGuestMemory;
-use wasm_direct_core::primitive::{Primitive, UnsignedPrimitive};
+use wasm_direct_core::{
+    dylib::abi::{CURRENT_GUEST, GuestLayout},
+    primitive::{BigPrimitive, Primitive, UnsignedPrimitive},
+};
 
 /// Declares the link-stage table of numeric calls `wasm-direct-core` exports.
 ///
@@ -167,6 +170,57 @@ impl Window<'_> {
     }
 }
 
+/// Answers how many bytes from the linear base resolve a guest offset by
+/// addition alone.
+///
+/// The linear memory always does. The private stack does too where it sits
+/// at its own guest address directly above the linear memory, inside the same
+/// reservation: the last stack byte then stands at its offset from the base.
+#[inline]
+fn span(memory: &dyn PortableGuestMemory) -> usize {
+    let base = memory.linear_base_ptr();
+    let linear = memory.len();
+    ::polytime_core::geometry::stack_bytes()
+        .and_then(|stack| linear.checked_add(stack)?.checked_sub(1))
+        .filter(|&last| {
+            memory
+                .read(u64::from_usize(last), 1, None)
+                .is_ok_and(|byte| {
+                    ::core::ptr::eq(byte.as_ptr(), base.wrapping_add(last))
+                })
+        })
+        .and_then(|last| last.checked_add(1))
+        .unwrap_or(linear)
+}
+
+/// Calls `f` with the guest memory layout of the `size` bytes from `base`.
+///
+/// The `wasm-direct-core` operations map every guest pointer they read inside
+/// a call (an ePipe buffer queue, a graph node, a ring) against the current
+/// guest memory layout, so the call runs with the guest memory as that layout,
+/// and the host's own operations outside the call keep their host pointers.
+#[inline]
+fn mlock<F, R>(base: *const u8, size: usize, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let align = ::polytime_core::geometry::guest_page_bytes();
+    // SAFETY: Valid memory layout
+    let layout = unsafe { GuestLayout::new_unchecked(size, align) };
+
+    // SAFETY: The guest memory holds the layout for the whole call.
+    unsafe { CURRENT_GUEST.set_memory(base, layout) };
+
+    // handle
+    let ret = f();
+
+    // SAFETY: The call returns with its guest pointers mapped.
+    unsafe { CURRENT_GUEST.clear_memory() };
+
+    // return
+    ret
+}
+
 /// The link-stage core provider a `wasm-direct` process installs.
 ///
 /// Polytime owns its own scheduler, so a guest reaches the host only here:
@@ -208,11 +262,15 @@ impl CoreAbi for LinkedCoreAbi {
             args.len(),
         );
 
-        let window = Window { memory };
-        match self::linked_call(id, args, window) {
-            Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
-            None => self.inner.call(id, args, memory, site),
-        }
+        let base = memory.linear_base_ptr();
+        let size = self::span(memory);
+        self::mlock(base, size, || {
+            let window = Window { memory };
+            match self::linked_call(id, args, window) {
+                Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
+                None => self.inner.call(id, args, memory, site),
+            }
+        })
     }
 
     #[inline]

@@ -94,15 +94,25 @@ pub(crate) struct Index {
 
 /// The range a row-written integer takes on every call the stage serves:
 /// the integer at `at` (its base `Linear` or `Word`, no index) of `bytes`
-/// bytes lies in `low..=high` and equals none of `except`; any other
+/// bytes (1, 2, 4 or 8; one of 1 or 2 bytes reads sign-extended where
+/// `signed`) lies in `low..=high` and equals none of `except`; any other
 /// integer answers [`TRAPPED`] and the call runs its CPU body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Guard {
     pub(crate) at: Address,
     pub(crate) bytes: u8,
+    pub(crate) signed: bool,
     pub(crate) low: i64,
     pub(crate) high: i64,
     pub(crate) except: Vec<i64>,
+}
+
+impl Guard {
+    /// The integer's width word of its record: its bytes, with bit 8 set
+    /// where one of 1 or 2 bytes reads sign-extended.
+    fn width(&self) -> u64 {
+        u64::from(self.bytes) | u64::from(self.signed && self.bytes < 4) << 8
+    }
 }
 
 /// A run-time address or value: `base` plus `addend`, plus the scaled
@@ -710,7 +720,7 @@ fn overlaps(held: &[(Base, i64, i64)], spans: &[(Base, i64, i64)]) -> bool {
 fn activation(
     steps: &[Step],
     reads: &[Vec<(Base, i64, i64)>],
-    kept: &[(Base, i64, i64)],
+    others: &Others,
     index: usize,
 ) -> Option<usize> {
     let held = written(&steps[index]);
@@ -728,20 +738,126 @@ fn activation(
                 && !overlaps(&out, &written(step))
         },
     );
+    // The two steps share a barrier epoch, so no other cluster touches the
+    // output's bytes between them.
     (unary.row == Opcode::MapUnary
         && apart
-        && !overlaps(&out, kept)
-        && !read_later(steps, reads, kept, index, at))
+        && !read_later(steps, reads, others, index, at))
     .then_some(at)
+}
+
+/// The steps of the other clusters of a stage, in order, by barrier epoch
+/// (the barriers before the step): every cluster passes the same barriers
+/// ([`super::clusters::split`]), and two clusters meet on a byte across a
+/// barrier alone.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Others {
+    /// (cluster, epoch, the bytes the step reads, the bytes it writes).
+    steps: Vec<OtherStep>,
+}
+
+/// One step of another cluster: its cluster, its epoch, the bytes it reads
+/// and the bytes it writes.
+type OtherStep = (usize, usize, Vec<(Base, i64, i64)>, Vec<(Base, i64, i64)>);
+
+impl Others {
+    /// The steps of every cluster but `cluster` of `lists`.
+    pub(crate) fn of(lists: &[Vec<Step>], cluster: usize) -> Self {
+        let mut others = Self::default();
+        for (other, steps) in lists
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other != cluster)
+        {
+            let mut epoch = 0;
+            for step in steps {
+                if matches!(step, Step::Barrier) {
+                    epoch += 1;
+                }
+                others.steps.push((other, epoch, read(step), written(step)));
+            }
+        }
+        others
+    }
+
+    /// The bytes the other clusters read in any epoch.
+    fn read_spans(&self) -> Vec<(Base, i64, i64)> {
+        self.steps
+            .iter()
+            .flat_map(|(_, _, reads, _)| reads.iter().copied())
+            .collect()
+    }
+
+    /// The last epoch of the other clusters' steps.
+    fn last(&self) -> usize {
+        self.steps.iter().map(|&(_, at, ..)| at).max().unwrap_or(0)
+    }
+
+    /// Whether a step of another cluster in epoch `epoch` reads a byte of
+    /// `held` its cluster's steps of that epoch before it left in place;
+    /// `held` then leaves every byte those steps write.
+    fn epoch(&self, epoch: usize, held: &mut Vec<(Base, i64, i64)>) -> bool {
+        let clusters = self
+            .steps
+            .iter()
+            .map(|&(cluster, ..)| cluster)
+            .collect::<BTreeSet<_>>();
+        for cluster in clusters {
+            let mut local = held.clone();
+            for (_, _, reads, writes) in self
+                .steps
+                .iter()
+                .filter(|&&(own, at, ..)| own == cluster && at == epoch)
+            {
+                if overlaps(&local, reads) {
+                    return true;
+                }
+                local = without(local, writes);
+            }
+        }
+        for (_, _, _, writes) in
+            self.steps.iter().filter(|&&(_, at, ..)| at == epoch)
+        {
+            *held = without(std::mem::take(held), writes);
+        }
+        false
+    }
+}
+
+/// `held` past the bytes of `spans`.
+fn without(
+    held: Vec<(Base, i64, i64)>,
+    spans: &[(Base, i64, i64)],
+) -> Vec<(Base, i64, i64)> {
+    let mut held = held;
+    for &(base, first, end) in spans {
+        held = held
+            .into_iter()
+            .flat_map(|(own, low, high)| {
+                if own != base || end <= low || high <= first {
+                    return vec![(own, low, high)];
+                }
+                [(own, low, first.min(high)), (own, end.max(low), high)]
+                    .into_iter()
+                    .filter(|&(_, from, to)| from < to)
+                    .collect()
+            })
+            .collect();
+    }
+    held
 }
 
 /// Whether a step after `index` other than `reader`, a step of another
 /// cluster or a loop pass reads bytes step `index` writes before a later
-/// step rewrites them.
+/// step rewrites them. Another cluster reads them past a barrier alone: at
+/// each barrier past the step's own epoch the other clusters' steps of the
+/// epoch it opens read the held bytes in their order, each cluster's
+/// writes leaving its later reads, and every write of that epoch leaves
+/// the held bytes of the epochs after it.
 fn read_later(
     steps: &[Step],
     reads: &[Vec<(Base, i64, i64)>],
-    kept: &[(Base, i64, i64)],
+    others: &Others,
     index: usize,
     reader: usize,
 ) -> bool {
@@ -750,30 +866,33 @@ fn read_later(
         || held
             .iter()
             .any(|&(base, low, _)| base != Base::Linear || low == i64::MIN)
-        || overlaps(&held, kept)
     {
         return true;
     }
+    let mut epoch = steps[..=index]
+        .iter()
+        .filter(|step| matches!(step, Step::Barrier))
+        .count();
     for (at, step) in steps.iter().enumerate().skip(index + 1) {
+        if matches!(step, Step::Barrier) {
+            epoch += 1;
+            if others.epoch(epoch, &mut held) {
+                return true;
+            }
+        }
         if at != reader && overlaps(&held, &reads[at]) {
             return true;
         }
-        for (base, first, end) in written(step) {
-            held = held
-                .into_iter()
-                .flat_map(|(own, low, high)| {
-                    if own != base || end <= low || high <= first {
-                        return vec![(own, low, high)];
-                    }
-                    [(own, low, first.min(high)), (own, end.max(low), high)]
-                        .into_iter()
-                        .filter(|&(_, from, to)| from < to)
-                        .collect()
-                })
-                .collect();
-        }
+        held = without(held, &written(step));
         if held.is_empty() {
             return false;
+        }
+    }
+    // The other clusters' epochs past the last barrier of these steps.
+    while epoch < others.last() {
+        epoch += 1;
+        if others.epoch(epoch, &mut held) {
+            return true;
         }
     }
     false
@@ -1154,8 +1273,11 @@ fn retarget(command: &mut Command, main: u64) {
 /// and EXEC words follow it, and inside a step the WAIT after an EXEC moves
 /// past the next image's LOADSFR and SETSFR to stand right before the next
 /// EXEC, so that image loads while the EXEC runs. A step that names Main
-/// context 1 itself keeps its contexts; a stage where a step sets or runs
-/// an image an earlier step loaded keeps every context.
+/// context 1 itself keeps the order of its own images up to its last use of
+/// context 1 and trades their two contexts when its first image would load
+/// into the context the latest EXEC leaves; the images it loads after that
+/// take their turns as above. A stage where a step sets or runs an image an
+/// earlier step loaded keeps every context.
 fn alternate(compiled: &mut Compiled) {
     let wait = crate::compiler::isa::TucCommand::wait(false, 0, 0).0;
     let firsts = compiled
@@ -1172,16 +1294,43 @@ fn alternate(compiled: &mut Compiled) {
             .iter()
             .map(main_use)
             .collect::<Vec<_>>();
-        if uses.iter().flatten().any(|&(_, main)| main != 0) {
-            if let Some(&(_, main)) = uses
-                .iter()
-                .flatten()
-                .rfind(|(kind, _)| *kind == MainUse::Exec)
-            {
+        // The step's own images: up to its last use of Main context 1, and
+        // on to the step's end where a set or a run follows that use.
+        let named = match uses
+            .iter()
+            .rposition(|held| held.is_some_and(|(_, main)| main != 0))
+        {
+            None => 0,
+            Some(last) => match uses[last + 1..].iter().flatten().next() {
+                None | Some((MainUse::Load, _)) => last + 1,
+                Some(_) => uses.len(),
+            },
+        };
+        let mut loaded = [false; 2];
+        for &(kind, main) in uses[..named].iter().flatten() {
+            match loaded.get_mut(main as usize) {
+                Some(held) if kind == MainUse::Load => *held = true,
+                Some(true) => {}
+                _ => return,
+            }
+        }
+        let trade = matches!(
+            uses[..named].iter().flatten().next(),
+            Some(&(_, main)) if main == latest
+        );
+        for (offset, held) in uses[..named].iter().enumerate() {
+            let Some((kind, mut main)) = *held else {
+                continue;
+            };
+            if trade {
+                main = 1 - main;
+                retarget(&mut commands[start + offset], main);
+            }
+            if kind == MainUse::Exec {
                 latest = main;
             }
-            continue;
         }
+        let (start, uses) = (start + named, &uses[named..]);
         let mut placed = None;
         for (offset, held) in uses.iter().enumerate() {
             let Some((kind, _)) = *held else {
@@ -1232,19 +1381,21 @@ pub(crate) fn compile(
     steps: &[Step],
     pes: u8,
 ) -> Result<Compiled, (usize, String)> {
-    compile_kept(steps, pes, &[])
+    compile_kept(steps, pes, &Others::default())
 }
 
-/// [`compile`] for the steps of one PE cluster: `kept` holds the bytes the
-/// steps of the other clusters read (base, low, high).
+/// [`compile`] for the steps of one PE cluster: `others` holds the bytes the
+/// steps of the other clusters read and write, by barrier epoch.
 pub(crate) fn compile_kept(
     steps: &[Step],
     pes: u8,
-    kept: &[(Base, i64, i64)],
+    others: &Others,
 ) -> Result<Compiled, (usize, String)> {
     let ordered = chained_order(steps);
     let steps = ordered.as_slice();
     let reads = steps.iter().map(read).collect::<Vec<_>>();
+    let kept = others.read_spans();
+    let kept = kept.as_slice();
     let programs = programs();
     let mut compiled = Compiled {
         pes,
@@ -1354,7 +1505,7 @@ pub(crate) fn compile_kept(
         if taken.is_none()
             && let Step::Row(form) = step
             && form.row == Opcode::Gemm
-            && let Some(at) = activation(steps, &reads, kept, index)
+            && let Some(at) = activation(steps, &reads, others, index)
             && let Step::Row(next) = &steps[at]
         {
             let mut unit = fresh(&mut compiled);
@@ -1378,7 +1529,7 @@ pub(crate) fn compile_kept(
                 let at = guard.at;
                 if at.index.is_some()
                     || !matches!(at.base, Base::Linear | Base::Word(_))
-                    || !matches!(guard.bytes, 4 | 8)
+                    || !matches!(guard.bytes, 1 | 2 | 4 | 8)
                 {
                     failed = Some(format!(
                         "a guard reads {at:?} of {} bytes",
@@ -2591,7 +2742,7 @@ impl Compiled {
                 let guard_record = [
                     integer(word),
                     guard.at.addend as u64,
-                    u64::from(guard.bytes),
+                    guard.width(),
                     guard.low as u64,
                     guard.high as u64,
                     guard.except.len() as u64,
@@ -2647,7 +2798,7 @@ impl Compiled {
             let record = [
                 integer(word),
                 guard.at.addend as u64,
-                u64::from(guard.bytes),
+                guard.width(),
                 guard.low as u64,
                 guard.high as u64,
                 table_at as u64 + target,
@@ -3012,14 +3163,8 @@ impl Compiled {
             a.add_reg64(21, if in_area { 28 } else { 26 }, 13)?;
             // Guards: (kind word, offset, bytes, low, high, excepted count,
             // excepted values), a zero word after the last.
-            let (guard, guarded, base_ready, wide, read, excepts) = (
-                a.label(),
-                a.label(),
-                a.label(),
-                a.label(),
-                a.label(),
-                a.label(),
-            );
+            let (guard, guarded, base_ready, excepts) =
+                (a.label(), a.label(), a.label(), a.label());
             a.bind(guard)?;
             a.load(Width::Dword, 12, 21, 0)?;
             a.cmp_imm64(12, 0)?;
@@ -3029,13 +3174,7 @@ impl Compiled {
             a.load(Width::Dword, 14, 21, 8)?;
             a.add_reg64(12, 12, 14)?;
             a.load(Width::Dword, 13, 21, 16)?;
-            a.cmp_imm64(13, 8)?;
-            a.b_cond(Condition::Eq, wide)?;
-            a.emit_word(0xb980_018c); // ldrsw x12, [x12]
-            a.b(read)?;
-            a.bind(wide)?;
-            a.load(Width::Dword, 12, 12, 0)?;
-            a.bind(read)?;
+            Self::read_integer(&mut a)?;
             a.load(Width::Dword, 14, 21, 24)?;
             a.cmp_reg64(12, 14)?;
             a.b_cond(Condition::Lt, trapped)?;
@@ -3106,8 +3245,7 @@ impl Compiled {
             // landing.
             a.lsr_imm64(13, 13, 32)?;
             a.add_reg64(21, if in_area { 28 } else { 26 }, 13)?;
-            let (base_ready, wide, read, excepts) =
-                (a.label(), a.label(), a.label(), a.label());
+            let (base_ready, excepts) = (a.label(), a.label());
             let (outside, inside, moved, kept) =
                 (a.label(), a.label(), a.label(), a.label());
             a.load(Width::Dword, 12, 21, 0)?;
@@ -3116,13 +3254,7 @@ impl Compiled {
             a.load(Width::Dword, 14, 21, 8)?;
             a.add_reg64(12, 12, 14)?;
             a.load(Width::Dword, 13, 21, 16)?;
-            a.cmp_imm64(13, 8)?;
-            a.b_cond(Condition::Eq, wide)?;
-            a.emit_word(0xb980_018c); // ldrsw x12, [x12]
-            a.b(read)?;
-            a.bind(wide)?;
-            a.load(Width::Dword, 12, 12, 0)?;
-            a.bind(read)?;
+            Self::read_integer(&mut a)?;
             a.load(Width::Dword, 16, 21, 40)?;
             a.load(Width::Dword, 14, 21, 24)?;
             a.cmp_reg64(12, 14)?;
@@ -3291,6 +3423,52 @@ impl Compiled {
         a.add_imm64(21, 21, 56)?;
         a.b(field)?;
         a.bind(fields_done)?;
+        Ok(())
+    }
+
+    /// X12 = the integer at device address X12 of the width word X13 (a
+    /// guard record's bytes, bit 8 set for a sign-extended one of 1 or 2
+    /// bytes): 8 bytes as they stand, 4 bytes sign-extended, 1 and 2 bytes
+    /// zero- or sign-extended.
+    fn read_integer(
+        a: &mut crate::compiler::isa::RngdAssembler,
+    ) -> Result<(), String> {
+        use crate::compiler::isa::{Condition, Width};
+        let (wide, word, half, byte, signed_half, read) = (
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+        );
+        for (width, label) in [
+            (8, wide),
+            (4, word),
+            (2, half),
+            (1, byte),
+            (0x102, signed_half),
+        ] {
+            a.cmp_imm64(13, width)?;
+            a.b_cond(Condition::Eq, label)?;
+        }
+        a.emit_word(0x3980_018c); // ldrsb x12, [x12]
+        a.b(read)?;
+        a.bind(signed_half)?;
+        a.emit_word(0x7980_018c); // ldrsh x12, [x12]
+        a.b(read)?;
+        a.bind(byte)?;
+        a.emit_word(0x3940_018c); // ldrb w12, [x12]
+        a.b(read)?;
+        a.bind(half)?;
+        a.emit_word(0x7940_018c); // ldrh w12, [x12]
+        a.b(read)?;
+        a.bind(word)?;
+        a.emit_word(0xb980_018c); // ldrsw x12, [x12]
+        a.b(read)?;
+        a.bind(wide)?;
+        a.load(Width::Dword, 12, 12, 0)?;
+        a.bind(read)?;
         Ok(())
     }
 

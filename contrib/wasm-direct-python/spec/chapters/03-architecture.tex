@@ -1,2 +1,823 @@
-\chapter{PolyASM Python Architecture}
-\label{ch:architecture}
+\chapter{PolyASM Python Architecture}\label{ch:architecture}
+
+This section describes the architecture of the interpreter guest and the entities of each run.
+It also describes how the runtime starts a guest and how the guest processes the calls of a program.
+Section~\ref{sec:arch-guest} describes the call models, the descriptor kinds, and the guest properties.
+The entities of a guest follow in Section~\ref{sec:arch-entities}.
+Section~\ref{sec:arch-rings} describes the ring models.
+Call processing follows in Section~\ref{sec:arch-processing}.
+Section~\ref{sec:arch-initialization} describes the initialization of a guest.
+Shutdown processing follows in Section~\ref{sec:arch-shutdown}.
+
+The guest stands beneath every service call of a Python program.
+A program reaches every file and every socket of a node through the guest alone.
+The standard streams and the clocks of the program take the same path.
+The program source keeps every line as written, and the guest adds the services beneath the language.
+Each service of the guest reaches the runtime over the eDMA rings of the guest.
+The store of the runtime holds every file of the program under a single directory of the node.
+The gateway of the runtime serves each call of a device program, and the guest carries zero device commands.
+The Placement of Polytime chooses the Machine for each record of the guest.
+
+\newenvironment{pyarchbullets}{\itemize}{\enditemize}%
+\newenvironment{pyarchletters}{\enumerate}{\endenumerate}%
+\newenvironment{pyarchsteps}{\steps}{\endsteps}%
+\section{Guest Architecture}\label{sec:arch-guest}
+
+A guest serves as the interface from a Python program to the runtime.
+This specification defines two call models.
+The blocking ring model serves the clocks and the store.
+The polled call model serves the pipes and the sockets.
+Each service of the guest follows a single model, and a guest serves calls of both models together.
+
+A guest keeps the following for the length of a run.
+
+\begin{pyarchbullets}
+\item The descriptors of the program, with the entry of each descriptor.
+\item The guest tree of the store.
+\item The working directory of the program.
+\item The open file buffers of the open files.
+\item The highest reading of the wall clock.
+\end{pyarchbullets}
+
+Each request starts a separate run of the Run work, and each run starts from the guest image.
+A run keeps zero entries from any other run.
+A change by a run reaches every other run through the store alone.
+
+\subsection{Blocking Ring Guest Architecture}\label{sec:arch-blocking}
+
+Services of the blocking ring model complete each call through a single ring call.
+The clock services, the sleeps, and the store follow this model.
+Each ring call of the guest completes within a blocking wait of the guest.
+The runtime serves that wait through the blocking ring kind.
+That kind completes each ring call on the calling thread.
+
+A wall clock reading takes a single call of the clock ring.
+Each fill of random bytes takes a single call of the clock ring as well.
+The Sleep operation takes a single call of the time ring.
+Each read, write, rename, delete, and status call of a stored object takes a single call of the store ring.
+The Run work lists each directory of the store before the interpreter starts.
+Each directory list streams the entries through a local work of the runtime.
+The Run work awaits each directory list, and the local work runs during that wait.
+
+Under this model, a call holds the thread of the guest from the submission of the call to the completion.
+Each such call returns to the program with the result of the call.
+
+\subsection{Polled Call Guest Architecture}\label{sec:arch-polled}
+
+Pipe calls and socket calls follow the polled call model.
+Each such call asks the ring for the bytes of a single move, up to the Read Size.
+The blocking ring kind completes that call in place with the bytes that the call moved.
+A call that finds zero bytes ready completes in place with a status that names a wait.
+The guest then pauses for the Retry Pause and repeats the call.
+A wait of the program thus forms a chain of immediate calls and pauses.
+
+Under the polled and buffered subtype, the guest moves the received bytes into a read buffer.
+Each read buffer serves a single descriptor, and the program reads from that buffer.
+Standard input and every socket of the runtime hold a read buffer.
+A socket pair holds two guest buffers and reaches zero rings.
+
+The Write operation on standard output asks the pipe ring for every byte of the operation.
+The blocking ring kind completes that call in place and answers the bytes that the call moved.
+The Send operation on a socket of the runtime asks the socket ring for every byte of the operation.
+If the socket ring answers a wait status, then the guest pauses for the Retry Pause and repeats the call.
+
+\subsection{Descriptor Kinds}\label{sec:arch-kinds}
+
+As Figure~\ref{fig:arch-kinds} shows, four kinds of descriptors serve a program.
+A stream descriptor names a standard stream of the program, as Section~\ref{sec:arch-stream} describes.
+Each file descriptor names an open file buffer, as Section~\ref{sec:arch-file} describes.
+A directory descriptor names a directory of the guest tree, as Section~\ref{sec:arch-directory} describes.
+Each socket descriptor names a socket of the runtime, or a side of a socket pair.
+Section~\ref{sec:arch-socket} describes the socket descriptor.
+
+\def\pyarchkinds{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (231.00, 12.95) {Descriptor};
+    \node at (66.00, 86.05) {Stream Descriptor};
+    \node at (176.00, 86.05) {File Descriptor};
+    \node at (286.00, 86.05) {Directory Descriptor};
+    \node at (396.00, 86.05) {Socket Descriptor};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (216.00, 23.75) -- (66.00, 68.75);
+    \draw (226.00, 23.75) -- (176.00, 68.75);
+    \draw (236.00, 23.75) -- (286.00, 68.75);
+    \draw (246.00, 23.75) -- (396.00, 68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Descriptor Kinds\label{fig:arch-kinds}}
+\pyarchkinds%
+\end{specdrawing}
+
+The status of a descriptor reports the descriptor kind in the mode bits of the status.
+Every descriptor kind reaches the runtime through the ring pairs of the guest.
+A stream descriptor reaches the pipe ring, and a file descriptor reaches the store ring.
+A socket of the runtime reaches the socket ring, and each side of a socket pair stays in guest memory.
+A directory descriptor reaches the guest tree in guest memory.
+
+The program submits each call to a descriptor through the operation set of the descriptor kind.
+The guest serves each call in program order, on the single thread of the guest.
+Upon completion of a call, the guest presents the result of the call to the program.
+Each result carries a count, a value, or an error status for the call.
+Section~\ref{ch:error-reporting-and-recovery} defines the error statuses.
+
+The guest hands out each descriptor of a file, a directory, or a socket upon the call that opens it.
+Descriptors 0, 1, and 2 stand for the length of the run and name the standard streams.
+Every other descriptor takes the lowest free number from 3 upward, as Section~\ref{sec:arch-descriptors} defines.
+
+\subsubsection{Stream Descriptor}\label{sec:arch-stream}
+
+A stream descriptor serves as a descriptor that provides access to a standard stream of the program.
+Descriptors 0, 1, and 2 serve as the stream descriptors of standard input, standard output, and standard error.
+The guest builds the three stream descriptors before the interpreter starts.
+The Close operation on a stream descriptor completes with success and keeps the stream open.
+
+Standard input holds a read buffer.
+The bytes after the request line form the first bytes of that buffer.
+The Read operation on standard input takes the bytes of the read buffer first.
+With zero bytes buffered, the guest fills the buffer through an immediate pipe read of up to the Read Size.
+If standard input answers a wait status, then the guest pauses for the Retry Pause and repeats the call.
+The end of standard input completes each Read operation with zero bytes.
+
+A program switches standard input from waiting reads to immediate reads through the Set Blocking operation.
+Under immediate reads, a Read operation with zero bytes ready completes with a status that names a wait.
+The Write operation on standard output or standard error goes to the pipe of that stream.
+The status of a stream descriptor reports a pipe with the Stream Mode.
+Section~\ref{ch:stream-operation-set} defines the Stream operations.
+
+\subsubsection{File Descriptor}\label{sec:arch-file}
+
+A file descriptor serves as a descriptor that provides access to the bytes of a stored object.
+The Open operation reads the stored object into an open file buffer, and the descriptor names that buffer.
+Reading and writing the file act on the buffer in guest memory, with zero ring calls per transfer.
+A Seek operation moves the position of the file to any offset from zero upward.
+A Write operation beyond the end of the buffer fills the gap with zero bytes.
+
+The Open operation takes four flags for creation, exclusive creation, truncation, and appending.
+The parent directory of a created file stands in the guest tree.
+An exclusive creation of a standing store name completes with an error.
+Truncation clears the buffer of a file opened for writing.
+Under appending, each Write operation moves the position to the end of the buffer first.
+
+A file opened for reading alone completes each Write operation with an error.
+In turn, a file opened for writing alone completes each Read operation with an error.
+The Sync operation writes each changed buffer of the store name back to the store.
+The Close operation writes the changed buffer of the descriptor back to the store.
+The Unlink operation on the store name of an open file detaches the buffer from the store name.
+The descriptor keeps that buffer, and the Close operation on that descriptor writes zero bytes to the store.
+Section~\ref{ch:file-operation-set} defines the File operations.
+
+\subsubsection{Directory Descriptor}\label{sec:arch-directory}
+
+A directory descriptor serves as a descriptor that provides access to a directory of the guest tree.
+The Open operation answers a directory descriptor for the store name of a directory.
+That open names reading alone, and an open of a directory for writing completes with an error.
+The root directory of the store answers a directory descriptor as every other directory does.
+The Read operation and the Write operation on a directory descriptor complete with an error.
+A Seek operation on a directory descriptor answers the offset zero.
+
+The status of a directory reports a link count of 2 and the Directory Mode.
+The file serial number in that status derives from the store name of the directory.
+The program lists the entries of a directory through the List Directory operation on the path.
+That operation answers the names of the guest tree beneath the directory, in byte order.
+The Make Directory operation adds a directory to the guest tree alone.
+The store holds that directory once a file of the directory reaches the store.
+The Remove Directory operation removes a directory with zero entries from the guest tree.
+Section~\ref{ch:file-operation-set} defines the directory operations as File operations.
+
+\subsubsection{Socket Descriptor}\label{sec:arch-socket}
+
+A socket descriptor serves as a descriptor that provides access to a connection, or to a message channel.
+A socket of the runtime holds a descriptor of the runtime.
+Each socket call of the program on that socket maps to a call of the socket ring.
+The Connect operation takes an internet address of the stream kind, or of the message kind.
+The Bind operation takes the same addresses as the Connect operation.
+An address of another family completes the call with an error.
+The Listen operation starts an accept work on the socket ring, and that work answers each connection.
+Each Accept operation takes the next connection of that work as a socket of the runtime.
+
+A socket pair joins two socket descriptors through two guest buffers.
+The Send operation on a side of the pair appends the bytes to the read buffer of the other side.
+The Close operation on a side marks the other side as closed for reading.
+After that close, each Receive operation with zero bytes buffered answers zero bytes.
+The Send operation on a side with a closed peer completes with an error.
+
+The Shutdown operation closes the reading half of a socket.
+A shutdown of the sending half completes with an error.
+A side of a socket pair reports a zero-length address as the local address and as the peer address.
+Section~\ref{ch:socket-operation-set} defines the Socket operations.
+
+\subsubsection{Operation Support Requirements}\label{sec:arch-support}
+
+Figure~\ref{fig:arch-support} defines the descriptor kinds that serve each descriptor operation.
+Each other descriptor kind completes the operation with an error status.
+The operation set of the descriptor kind defines each operation that the kind serves.
+Path operations name a Python path, and Figure~\ref{fig:arch-support} lists the descriptor operations alone.
+
+\begin{spectable}{Operation Support Requirements}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Descriptor Kinds Served}}\label{fig:arch-support}
+
+Read & Standard input, files opened for reading, and sockets.{} \tabularnewline\cline{1-2}
+
+Write & Standard output, standard error, files opened for writing, and sockets.{} \tabularnewline\cline{1-2}
+
+Seek & Files and directories.{} \tabularnewline\cline{1-2}
+
+Status & Every descriptor kind.{} \tabularnewline\cline{1-2}
+
+Truncate & Files opened for writing.{} \tabularnewline\cline{1-2}
+
+Sync & Every file descriptor.{} \tabularnewline\cline{1-2}
+
+Set Blocking & Every descriptor kind, with a change of the waits for standard input and sockets alone.{} \tabularnewline\cline{1-2}
+
+Poll & Each descriptor kind, with standard output and standard error ready for writing at every visit.{} \tabularnewline\cline{1-2}
+
+Close & Every descriptor kind, with the standard streams kept open.{} \tabularnewline\cline{1-2}
+
+Send & Sockets of the runtime and sides of a socket pair.{} \tabularnewline\cline{1-2}
+
+Receive & Each socket descriptor.{} \tabularnewline\cline{1-2}
+
+Shutdown & Socket descriptors, for the reading half alone.{} \tabularnewline\cline{1-2}
+
+Listen & Sockets of the runtime alone.{} \tabularnewline\cline{1-2}
+
+Accept & A listening socket of the runtime.{} \tabularnewline\cline{1-2}
+
+Local Address & Sockets, with a zero-length address for each side of a socket pair.{} \tabularnewline\cline{1-2}
+
+Peer Address & Each socket descriptor, with the address of the connection for a socket of the runtime.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Guest Properties}\label{sec:arch-properties}
+
+A property serves as a fixed attribute of every guest, set by this specification.
+Each property holds a count of bytes, a count of another unit, or a set of permission bits.
+A program reads the effects of each property in this section and writes zero properties.
+Figure~\ref{fig:arch-properties} describes the property map of the guest.
+
+\begin{spectable}{Property Definition}{|C{50bp}|C{56bp}|L{160bp}|D{158.88bp}|}{\spechd{Value} & \spechd{Unit} & \spechd{Name} & \spechd{Description}}\label{fig:arch-properties}
+
+65,536 & bytes & Read Size & The bytes of a single immediate pipe read or socket read.{} \tabularnewline\cline{1-4}
+
+1 & milliseconds & Retry Pause & The pause after each wait status of an immediate call.{} \tabularnewline\cline{1-4}
+
+3 & descriptors & First Free Descriptor & The lowest descriptor of a file, a directory, or a socket.{} \tabularnewline\cline{1-4}
+
+1 & threads & Thread Count & The threads of the guest.{} \tabularnewline\cline{1-4}
+
+1 & devices & Device Number & The device number in the status of each file and each directory.{} \tabularnewline\cline{1-4}
+
+1 & milliseconds & Time Resolution & The resolution of the times in the status of a file.{} \tabularnewline\cline{1-4}
+
+493 & mode bits & Directory Mode & Grants every access to the owner, and grants read and search access to every other user.{} \tabularnewline\cline{1-4}
+
+420 & mode bits & File Mode & Grants read and write access to the owner, and grants read access to every other user.{} \tabularnewline\cline{1-4}
+
+384 & mode bits & Stream Mode & Grants read and write access to the owner alone.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The text names a property by the name of the property in Figure~\ref{fig:arch-properties}.
+For example, the text names the bytes of a single immediate read as the Read Size.
+The Retry Pause sets the span of each pause in a chain of immediate calls.
+The Device Number and the Time Resolution apply to the status of each stored object.
+The three mode properties hold the permission bits of the status, and the mode bits add the kind bits.
+
+\section{Guest Entities}\label{sec:arch-entities}
+
+This section describes the entities of a guest, shared by every operation set of the guest.
+The guest model includes the following entities.
+
+\begin{pyarchbullets}
+\item Descriptors that name the entries of the guest.
+\item Open file buffers that hold the bytes of stored objects.
+\item The guest tree with the store names of the store.
+\item Read buffers that hold the received bytes of descriptors.
+\end{pyarchbullets}
+
+Section~\ref{sec:arch-descriptors} describes the descriptors.
+The open file buffers follow in Section~\ref{sec:arch-buffers}.
+Section~\ref{sec:arch-tree} describes the guest tree.
+The read buffers follow in Section~\ref{sec:arch-read-buffers}.
+
+Every entity of a guest lives in the linear memory of the guest.
+The guest reaches the store, the pipes, and the sockets of the runtime through the eDMA rings.
+A program names descriptors and Python paths alone and names zero rings.
+The single thread of the guest reaches every entity of this section, and each run holds a separate set.
+
+\subsection{Descriptors}\label{sec:arch-descriptors}
+
+The descriptor forms the central entity of a guest.
+
+\subsubsection{Descriptor Overview}\label{sec:arch-descriptor-overview}
+
+A descriptor serves as a number that the guest hands out for an entry.
+An entry names a standard stream, an open file buffer, a directory, or a socket.
+The descriptor serves as the identifier that the guest takes to provide access to an entry.
+
+\subsubsection{Descriptor Classes}\label{sec:arch-descriptor-classes}
+
+Each descriptor from 0 upward belongs to a single class.
+
+\begin{pyarchletters}
+\item A standard descriptor.
+\item An open descriptor.
+\item A free descriptor.
+\end{pyarchletters}
+
+Descriptors 0, 1, and 2 form the standard descriptors and name the standard streams of the run.
+An open descriptor names an entry that the program opened and keeps open.
+A free descriptor names zero entries.
+A call with a free descriptor completes with the bad descriptor status.
+A poll of a free descriptor reports the free descriptor event in the answer of the poll.
+A poll set entry with a descriptor below zero reports zero events.
+
+\subsubsection{Descriptor and Entry Relationships}\label{sec:arch-descriptor-relationships}
+
+Figure~\ref{fig:arch-descriptor-classes} summarizes the descriptor classes and the relationship of each class to an entry.
+
+\begin{spectable}{Descriptor Classes and Relationship to Entry}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Descriptor Class} & \spechd{Descriptor relationship to entry} & \spechd{Reference}}\label{fig:arch-descriptor-classes}
+
+Standard & Names a standard stream for the length of the run.{} &\ref{sec:arch-stream}\tabularnewline\cline{1-3}
+
+Open & Names an open file buffer, a directory, or a socket.{} &\ref{sec:arch-descriptor-classes}\tabularnewline\cline{1-3}
+
+Free & Names zero entries.{} &\ref{sec:arch-descriptor-classes}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsubsection{Descriptor Usage}\label{sec:arch-descriptor-usage}
+
+The following operations each take the lowest free descriptor from 3 upward.
+
+\begin{pyarchbullets}
+\item The Open operation for a file or a directory.
+\item The Connect operation and the Bind operation for a socket of the runtime.
+\item The Accept operation for the accepted connection.
+\end{pyarchbullets}
+
+The Socket Pair operation takes the two lowest free descriptors in turn and joins the two sides.
+A close turns an open descriptor into a free descriptor.
+The next call that opens an entry takes the lowest free descriptor, and that number serves a second entry.
+
+The descriptors of a run belong to that run alone.
+Each run starts with the three standard descriptors and with zero open descriptors.
+The descriptor of a socket of the runtime differs from the descriptor of the guest for that socket.
+The guest keeps the descriptor of the runtime in the entry of the socket and hands out the guest descriptor alone.
+A program thus names each socket by the guest descriptor, on every Machine that holds the guest.
+The Close operation on a socket of the runtime closes the descriptor of the runtime through the pipe ring.
+
+\subsection{Open File Buffers}\label{sec:arch-buffers}
+
+An open file buffer holds the bytes of a stored object in guest memory.
+That buffer stands separate from every other open file buffer.
+A file descriptor holds a single buffer, and two opens of a single store name hold two buffers.
+Each open file buffer carries a position, an access mode, an append flag, and a changed flag.
+The Write operation sets the changed flag, and a write-back clears that flag.
+The Truncate operation sets the changed flag as well, as does the creation of a file.
+
+A write-back writes the whole buffer as the stored object with a single store write.
+The write-back adds the store name to the guest tree, with every parent directory of the name.
+A path call on the store name of an open file writes back each changed buffer of that name first.
+Three path calls write back every changed buffer of the guest first, as Figure~\ref{fig:arch-write-back} shows.
+Every path call thus reads each byte that the program has written into the buffers.
+
+\begin{spectable}{Path Calls and Write-Back}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Write-Back Scope}}\label{fig:arch-write-back}
+
+Open & Each changed buffer of the store name, before the read of the stored object.{} \tabularnewline\cline{1-2}
+
+Path Status & Each changed buffer of the store name, before the status of the stored object.{} \tabularnewline\cline{1-2}
+
+Unlink & Each changed buffer of the store name, before the deletion of the stored object.{} \tabularnewline\cline{1-2}
+
+Sync & Each changed buffer of the store name of the descriptor.{} \tabularnewline\cline{1-2}
+
+Close & The changed buffer of the descriptor.{} \tabularnewline\cline{1-2}
+
+List Directory & Every changed buffer of the guest, before the names of the directory.{} \tabularnewline\cline{1-2}
+
+Remove Directory & Every changed buffer of the guest, before the removal of the directory.{} \tabularnewline\cline{1-2}
+
+Rename & Every changed buffer of the guest, before the rename.{} \tabularnewline\cline{1-2}
+
+End of the program & Every changed buffer of the guest, before the end of the Run work.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Guest Tree}\label{sec:arch-tree}
+
+The guest tree holds the store name of every file and every directory of the store.
+The root directory stands in the guest tree for every run and carries the zero-length store name.
+The Run work lists the store into the guest tree before the interpreter starts.
+The Run work starts at the root directory and reads the directory list of each directory it finds.
+A store with zero files yields a guest tree with the root directory alone.
+
+The program serves as the single writer of the store for the length of the run.
+Each change of the program changes the guest tree in the same call.
+
+\begin{pyarchbullets}
+\item A write-back adds the store name of the file and every parent directory of that name.
+\item The Unlink operation removes the store name of the file.
+\item A rename of a file moves the store name of the file.
+\item Each rename of a directory moves the directory with every name beneath that directory.
+\item The Make Directory operation adds the store name of the directory.
+\item The Remove Directory operation removes the store name of the directory.
+\end{pyarchbullets}
+
+Each path call of the program reads the guest tree.
+A Python path maps to a store name through the following steps.
+
+\begin{pyarchsteps}
+\item A relative path joins the working directory first.
+\item The guest drops each zero-length segment and each segment of a single dot.
+\item Each segment of two dots removes the segment before it, and the root keeps the root.
+\item A slash joins the remaining segments into the store name.
+\end{pyarchsteps}
+
+The Remove Directory operation and the Rename operation on the root directory complete with the busy status.
+A rename of a directory into a directory beneath itself completes with an error.
+
+\subsection{Read Buffers}\label{sec:arch-read-buffers}
+
+A read buffer holds the received bytes of a descriptor before the program reads those bytes.
+Standard input, each socket of the runtime, and each side of a socket pair hold a read buffer.
+Each read buffer serves a single descriptor, and a close of the descriptor drops the buffer.
+
+The guest fills the read buffer of standard input and of a socket of the runtime through immediate calls.
+Each such call asks the ring for up to the Read Size.
+The Send operation on a side of a socket pair fills the read buffer of the other side with zero ring calls.
+Each Receive operation takes the bytes of the read buffer first.
+That operation completes once the buffer holds any byte, or once the stream reaches the end.
+Each Receive operation with the peek flag copies the bytes and keeps those bytes in the read buffer.
+
+The Poll operation fills the read buffer of each polled descriptor through an immediate call.
+A descriptor with bytes in the read buffer reports the readable event.
+The end of standard input and the close of a peer report the readable event and the closed event.
+A listening socket reports the readable event and fills zero read buffers.
+Each socket of the runtime reports the writable event at every visit of a poll.
+The bytes of a read buffer stay in guest memory, and the guest moves each byte once from the ring.
+The program reads every byte of a read buffer in arrival order.
+
+\section{Ring Models}\label{sec:arch-rings}
+
+The PolyASM Python interface rests on the paired submission ring and completion ring of the runtime.
+The guest places each call on a submission ring.
+In turn, the runtime places each completion on the paired completion ring.
+Under the blocking ring model, each call maps to a single completion.
+Under the polled call model, each wait of the program maps to a chain of calls and completions.
+
+\subsection{Blocking Ring Model}\label{sec:arch-blocking-model}
+
+The caller and the runtime take these steps to set up the rings of a guest.
+
+\begin{pyarchsteps}
+\item The caller names the blocking ring kind in the runtime settings of the command.
+\item Upon the start of the guest, the runtime builds the ring pairs in the linear memory of the guest.
+\item The Run work submits the first call of the guest, a read of standard input.
+\end{pyarchsteps}
+
+At the end of this process, the ring pairs stand ready, and the guest submits calls.
+
+The guest submits each call as an entry on the submission ring of the service.
+The guest then waits for the completion of the call.
+The blocking ring kind completes the call on the calling thread and posts the completion.
+The guest reads the completion and presents the result to the program.
+The guest holds a single call in flight on the rings at a time.
+The accept work of a listening socket stays pending beside the call, as Section~\ref{sec:arch-pending} defines.
+
+\subsection{Polled Call Model}\label{sec:arch-polled-model}
+
+Under the polled call model, the guest builds each wait of the program from immediate calls.
+An immediate call asks for the bytes of a single move and completes in place.
+If the call moves zero bytes, then the call completes with a wait status.
+The guest then pauses for the Retry Pause through a call of the time ring.
+After the pause, the guest repeats the immediate call.
+Figure~\ref{fig:arch-polled-read} shows the flow of a read that waits for bytes.
+
+\def\pyarchpolledread{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {RETRY PAUSE ENDED};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Immediate Read};
+    \node at (222.47, 35.85) {Wait Status};
+    \node at (222.47, 64.72) {Sleep};
+    \node at (222.47, 85.10) {Sleep Completion};
+    \node at (222.47, 145.86) {Immediate Read};
+    \node at (222.47, 165.44) {Wait Status};
+    \node at (222.47, 213.66) {Immediate Read};
+    \node at (222.47, 233.96) {Bytes Moved};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Retry Pause};
+    \node at (45.89, 102.97) {on the time ring};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {If Zero Bytes Ready};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40) to[controls={(342, 146.40) and (348.01, 150)}] (348.01, 165)
+    -- (348.01, 236) to[controls={(348.01, 250) and (342, 254.36)}] (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Polled Read Flow\label{fig:arch-polled-read}}
+\pyarchpolledread%
+\end{specdrawing}
+
+The polled call model has the following attributes.
+
+\begin{pyarchbullets}
+\item Each immediate call moves up to the Read Size and completes in place.
+\item A wait of the program costs a pause of the Retry Pause for each wait status.
+\item A whole count waits on a local work of the runtime, and the guest asks for partial counts.
+\item The Read operation on standard input or on a socket fills the read buffer of the descriptor first.
+\item The Send operation on a socket of the runtime repeats the immediate call after each wait status.
+\end{pyarchbullets}
+
+The Set Blocking operation turns the waits of a descriptor on or off.
+With the waits off, a call that finds zero bytes ready completes with the wait status.
+Each Receive operation with the immediate flag acts as a call with the waits off.
+The Send operation with the immediate flag acts the same way.
+
+\subsection{Ring Attributes}\label{sec:arch-ring-attributes}
+
+Each ring of the guest serves a set of services under a single call model.
+Figure~\ref{fig:arch-ring-attributes} defines the call model and the services of each ring.
+
+\begin{spectable}{Ring Attributes}{|L{80bp}|C{90bp}|D{265.68bp}|}{\spechd{Ring} & \spechd{Call Model} & \spechd{Services}}\label{fig:arch-ring-attributes}
+
+Pipe & Polled & Standard input, standard output, and standard error.{} \tabularnewline\cline{1-3}
+
+Socket & Polled & Connections and transfers of the sockets of the runtime.{} \tabularnewline\cline{1-3}
+
+Clock & Blocking & Wall clock readings and fills of random bytes.{} \tabularnewline\cline{1-3}
+
+Time & Blocking & The sleeps of the program, with the Retry Pause of each wait.{} \tabularnewline\cline{1-3}
+
+Store & Blocking & Reads, writes, renames, and deletes of stored objects, with directory lists.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The fill of random bytes serves the random module and the random device of the program.
+The same fill serves the secret of the string keys of the interpreter.
+Each wall clock reading serves the time of the program.
+The Monotonic Clock operation answers the highest wall clock reading of the run.
+Each reading of that operation equals or exceeds the reading of the call before it.
+
+\section{Call Processing}\label{sec:arch-processing}
+
+This section describes the call issue and completion mechanism of the guest.
+It also describes how the program builds calls and how the guest completes each call.
+A program submits calls once the Run work has started the interpreter.
+
+\subsection{Call Ordering Requirements}\label{sec:arch-ordering}
+
+The guest processes each call of the program in program order.
+A single thread runs the program, and each call completes before the next call starts.
+For example, a Write operation on a descriptor completes before a Read operation that follows it.
+Two descriptors of a single store name hold two buffers, and each Read operation reads the own buffer.
+A descriptor opened after the Write operation takes the written bytes, through the write-back of the open.
+A descriptor opened before the Write operation keeps the bytes of the open.
+
+\subsection{Write-Back Before Path Calls}\label{sec:arch-write-back}
+
+A path call on a store name pairs with the write-back of each changed buffer of that name.
+The requirements of that pairing follow.
+
+\begin{pyarchbullets}
+\item The guest writes back each changed buffer of the scope before the path call.
+\item Figure~\ref{fig:arch-write-back} defines the scope of each path call.
+\item If a write-back completes with an error, then the path call completes with that error.
+\item A path call with a write-back error leaves the store name as the store holds it.
+\item Each buffer written back before the error keeps the written bytes in the store.
+\end{pyarchbullets}
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+Each write-back publishes the whole buffer as the stored object with a single store write.
+The store publishes each write with a single atomic rename, as the store specification defines.
+A rename of a file takes a single store rename.
+A rename of a directory takes a store rename for each file of the directory, in turn.
+If a store rename of a file completes with an error, then the guest tree keeps the source names.
+The files that the store renames moved up to that error hold the target names in the store.
+
+\subsection{Poll Arbitration}\label{sec:arch-arbitration}
+
+A call runs from submission to completion.
+During that span, the call holds the thread of the guest.
+Arbitration names the method ordering the descriptors of a poll set.
+The Poll operation visits the descriptors of the set in set order.
+Each visit fills the read buffer of the descriptor through an immediate call.
+After a visit with zero ready descriptors, the guest pauses for the Retry Pause and repeats the visits.
+The poll completes upon the first ready descriptor, or upon the end of the time limit of the poll.
+The guest measures the limit on the Monotonic Clock operation.
+Figure~\ref{fig:arch-poll} shows four descriptors of a poll set, each with a read buffer, meeting at the Poll operation.
+
+\def\pyarchpoll{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85, \y) rectangle (222.96, \y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x, \y) -- (\x, \y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base east, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (133.00, 16.83) {0};
+    \node at (133.00, 48.50) {3};
+    \node at (133.00, 80.18) {4};
+    \node at (133.00, 111.85) {5};
+  \end{scope}
+  \node[specnode] (rr) at (334.66, 61.00) {Poll};
+  \draw[specarb] (222.96, 13.60) -- (312.00, 45.80);
+  \draw[specarb] (222.96, 44.28) -- (307.80, 55.40);
+  \draw[specarb] (222.96, 75.96) -- (307.80, 66.00);
+  \draw[specarb] (222.96, 107.63) -- (311.60, 75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20, 12.80) to[controls={(262.50, 14.00) and (252.00, 72.00)}] (281.40, 107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Poll Set Arbitration\label{fig:arch-poll}}
+\pyarchpoll%
+\end{specdrawing}
+
+A poll with a zero time limit visits the set once and completes.
+Socket timeouts and the select function of the program reach the Poll operation as well.
+
+\subsection{Pending Calls}\label{sec:arch-pending}
+
+A call stays pending from submission to completion.
+The guest holds a single pending call of the program at a time.
+The accept work of a listening socket stays pending from the Listen operation to the close of the socket.
+A submitted call exits the pending set once the guest meets the following events.
+
+\begin{pyarchbullets}
+\item The completion of the call reaches the guest.
+\item The run of the Run work ends.
+\item A fault of the guest ends the guest.
+\end{pyarchbullets}
+
+Once a call exits the pending set, the guest ends every step of that call.
+An error completion completes the call as well, and the result of that call names the error status.
+Each Accept operation takes a single completion of the accept work and keeps the work pending.
+The close of the listening socket ends the accept work together with the socket.
+A pause of the Retry Pause forms a pending call of the time ring, and the pause ends with the completion.
+From the view of the program, each call stands as the single pending call up to the completion.
+
+\section{Guest Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing a guest.
+The caller and the guest take these steps upon completion of the runtime initialization.
+
+\begin{pyarchsteps}
+\item The caller names the blocking ring kind and the guest image in the runtime settings of the command.
+\item The caller names the Run work by the namespace and the name of the work.
+\item The runtime loads the image, builds the ring pairs, and starts the Run work.
+\item The Run work reads standard input through the end of the request line.
+\begin{pyarchsteps}
+\item The work keeps the bytes after the line feed as the first bytes of program input.
+\item A standard input that ends before a line feed forms the request line as a whole.
+\end{pyarchsteps}
+\item The Run work reads the request keys from the request line.
+\begin{pyarchsteps}
+\item The root key names the directory of the store on the node.
+\item The argument key names the program arguments, with the program path first.
+\item The path key names the module search path.
+\item The environment key names an object of strings, and the work takes each string value.
+\item The working directory key names a Python path, and the root directory serves as the default.
+\end{pyarchsteps}
+\item The Run work opens the store on the root and lists every directory of the store into the guest tree.
+\item The work builds the three stream descriptors and installs the services of the guest into the interpreter.
+\item The work sets the interpreter settings.
+\begin{pyarchsteps}
+\item The argument list and the module search path come from the request.
+\item The interpreter imports zero modules of local customization and installs zero signal handlers.
+\item The module search path holds the entries of the request alone.
+\item The interpreter runs in the 8-bit Unicode Transformation Format mode and writes zero compiled files.
+\end{pyarchsteps}
+\item The interpreter loads the native modules of the standard library.
+\item The interpreter runs the program file as the main module.
+\end{pyarchsteps}
+
+After these steps, the program runs, and every call of the program reaches the runtime through the guest.
+If the request line holds text outside the request form, then the Run work completes with an error.
+The same error follows from a request with zero root keys, zero argument keys, or zero path keys.
+An argument list with zero entries ends the Run work with that error as well.
+Upon each of these errors, the Run work ends before the interpreter starts.
+Figure~\ref{fig:arch-run-flow} gives a ladder diagram describing the run of the Run work.
+
+\def\pyarchrunflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {PROGRAM RUNS AS THE MAIN MODULE};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (129.13, 39.92) -- (315.80, 45.63);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 149.62) -- (129.38, 154.70);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Work Start};
+    \node at (222.47, 35.85) {Request Line on Standard Input};
+    \node at (222.47, 64.72) {Program Input on Standard Input};
+    \node at (222.47, 145.86) {Program Output on Standard Output};
+    \node at (222.47, 165.44) {Stack Trace on Standard Error};
+    \node at (222.47, 233.96) {Work Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (62.00, 236.96) {Exit status};
+    \node at (62.00, 248.97) {returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18, 270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GUEST};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Run Work Flow\label{fig:arch-run-flow}}
+\pyarchrunflow%
+\end{specdrawing}
+
+The caller writes the request line and the program input to the standard input of the work.
+The Run work reads the request, lists the store, and starts the interpreter.
+The program then writes the output of the program to standard output.
+A Python error prints the stack trace of the error on standard error before the work ends.
+At the end, the Run work writes back every changed buffer and completes with the exit status.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes the procedure for shutdown processing at the end of a program.
+The shutdown of a guest writes back every changed open file buffer to the store.
+The shutdown then flushes the store, and that flush publishes the records of the run.
+Figure~\ref{fig:arch-shutdown} describes the events that end a program and the action of the guest for each event.
+
+\begin{spectable}{Shutdown Processing Interactions}{|L{150bp}|C{80bp}|D{205.68bp}|}{\spechd{Event} & \spechd{Exit Status} & \spechd{Action}}\label{fig:arch-shutdown}
+
+The main module returns & 0 & Writes back every changed buffer and flushes the store.
+Completes the work with success.{} \tabularnewline\cline{1-3}
+
+The exit function with a zero status & 0 & Writes back every changed buffer and flushes the store.
+Completes the work with success.{} \tabularnewline\cline{1-3}
+
+The exit function with another status & That status & Writes back every changed buffer and flushes the store.
+Ends the work with an error.{} \tabularnewline\cline{1-3}
+
+A Python error escapes the main module & 1 & Prints the stack trace on standard error.
+Writes back every changed buffer, flushes the store, and ends the work with an error.{} \tabularnewline\cline{1-3}
+
+The immediate exit function & Any status & Writes back every changed buffer and flushes the store.
+Ends the guest with a fault.{} \tabularnewline\cline{1-3}
+
+A fault of the guest & Fault & Ends the guest in a single step with zero write-backs.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Orderly Shutdown}\label{sec:arch-orderly-shutdown}
+
+The guest takes the following actions in sequence for an orderly shutdown.
+
+\begin{pyarchsteps}
+\item The program returns from the main module or calls the exit function.
+\item The Run work writes back each changed open file buffer to the store.
+\item The Run work flushes the store, publishing the records of the run.
+\item The Run work completes with success for the exit status 0.
+\item For every other exit status, the Run work ends with an error.
+\end{pyarchsteps}
+
+If a write-back or the flush completes with an error, then the Run work ends with an error.
+That error holds for the exit status 0 as well, and the files of the program stay as the store holds them.
+The runtime ends the command with status 101 for each Run work ending with an error.
+
+\subsection{Abrupt Shutdown}\label{sec:arch-abrupt-shutdown}
+
+For an abrupt shutdown, the guest ends in a single step.
+A fault of the guest ends the guest abruptly, as does the immediate exit function.
+Upon a fault, each changed buffer goes away with the guest.
+The immediate exit function writes back every changed buffer and flushes the store before the fault.
+Every stored object written back before the fault stays whole.
+The runtime ends the command with status 101 for each abrupt shutdown.
+
+The store keeps each stored object as the last write-back of the object left it.
+A program that needs a file in the store across a fault syncs the descriptor of that file.
+The Sync operation writes each changed buffer of the store name back before the operation completes.
+The Close operation on the descriptor serves the same purpose for the buffer of the descriptor.
+After a fault, the next run lists the store from the root and reads every synced file.
+Each socket of the runtime closes with the guest, and the peer of each socket reads the end of the stream.
+The standard streams of the work end with the guest as well.

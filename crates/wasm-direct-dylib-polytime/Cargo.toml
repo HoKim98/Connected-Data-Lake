@@ -73,8 +73,13 @@ tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 # `dylib-native` is what opens an emitted image. The lane that emits one loads
 # it here rather than handing the path back to a host: which object a
 # measurement entered is this crate's answer, and a host that opened it would
-# be free to open another.
-wasm-direct-core = { workspace = true, features = ["alloc", "dylib-native"] }
+# be free to open another. `edma-blocking` carries the guest memory layout a
+# guest's core call maps its guest pointers against, on every lane.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "dylib-native",
+    "edma-blocking",
+] }
 
 clap = { workspace = true, features = ["derive", "env"] }
 libc = { workspace = true, optional = true }

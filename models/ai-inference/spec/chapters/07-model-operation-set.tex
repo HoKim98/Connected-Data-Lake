@@ -1,2 +1,942 @@
-\chapter{Model Operation Set}
-\label{ch:model-operation-set}
+\chapter{Model Operation Set}\label{ch:model-operation-set}
+
+The Model Operation Set defines the operations the translated model of a model service carries.
+Section~\ref{sec:model-common} describes the model operations common to all models.
+The model call operations of each step follow in Section~\ref{sec:model-calls}.
+
+Section~\ref{ch:checkpoint-operation-set} defines the tensor table together with the configuration text.
+The building blocks of each decoder layer follow in Section~\ref{ch:building-block-operation-set}.
+This section defines the fields, the answer, and the status values of each model operation.
+
+Each model operation answers alike for every condition of the other requests.
+For example, a request reads and writes the cache of that request alone, with zero waits.
+
+\newenvironment{modelletters}{\enumerate}{\endenumerate}%
+\newenvironment{modelbullets}{\itemize}{\enditemize}%
+\newcommand{\modelnote}[1]{\textsuperscript{#1}}%
+\newcommand{\modelreference}{\cellcolor{specshade}\textbf{Reference}\newline\modelnote{4}}%
+Three parties issue the model operations:
+
+\begin{modelletters}
+\item The placement, at the binding of the snapshot.
+\item The generation loop, at each request reaching the placement.
+\item The Model Run operation, at each step of a request.
+\end{modelletters}
+
+The Model Run operation issues the model call operations to the Machines of the Runtime.
+Figure~\ref{fig:model-operations} defines all model operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Model Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\modelnote{3} & \spechd{Inputs}\modelnote{1} & \spechd{Answer}\modelnote{2} & \spechd{Operation} & \modelreference}
+\multicolumn{6}{|c|}{\textbf{Common Model Operations}\label{fig:model-operations}}\tabularnewline\cline{1-6}
+
+Placement & To the Model & 1 & Decoder Shape & Configuration Parse: reads the decoder shape. &\ref{sec:model-config}\tabularnewline\cline{1-6}
+
+Placement & To the Model & 2 & Bound Model & Bind: binds each module to the tensor table. &\ref{sec:model-bind}\tabularnewline\cline{1-6}
+
+Generation loop & Zero Transfer & 1 & Key and Value Tensors & Cache Creation: creates the cache of a request. &\ref{sec:model-cache}\tabularnewline\cline{1-6}
+
+Generation loop & Both Directions & 3 & Scores & Model Run: runs the model over a step. &\ref{sec:model-run}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Model Call Operations}}\tabularnewline\cline{1-6}
+
+Model Run & Both Directions & 2 & Hidden States & Embedding Lookup: maps each token to a vector. &\ref{sec:model-embedding}\tabularnewline\cline{1-6}
+
+Model Run & Both Directions & 4 & Hidden States & Decoder Layer: runs a single decoder layer. &\ref{sec:model-layer}\tabularnewline\cline{1-6}
+
+Model Run & Both Directions & 2 & Normalized States & Final Normalization: normalizes the last layer output. &\ref{sec:model-norm}\tabularnewline\cline{1-6}
+
+Model Run & Both Directions & 2 & Scores & Score Computation: computes the scores. &\ref{sec:model-score}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Model: the party moves data to the model.
+Both Directions: the party moves data to the model or to a Machine, and the answer moves back.
+Zero Transfer: the party and the model exchange zero data for the operation.
+\item Section~\ref{sec:model-common} holds the operations common to all models.
+Section~\ref{sec:model-calls} holds the model call operations.}
+\end{spectable}}
+
+\section{Common Model Operations}\label{sec:model-common}
+
+This section describes the model operations common to all models.
+
+A model service holds the translated code of a single model.
+The model module of that code implements the model interface of the serving library.
+The configuration module implements the configuration interface of the serving library.
+Each translated model holds the following properties:
+
+\begin{modelletters}
+\item The model presents the Configuration Parse, Bind, Cache Creation, and Model Run operations.
+\item Each module of the model mirrors a single module of the reference model.
+\item Each model call mirrors a single operator call of the reference model, in reference order.
+\item The data types of each model call follow the reference operator.
+\item The fixed value module holds every fixed value the other two modules read.
+\item The model names zero devices, zero placements, and zero device commands.
+\end{modelletters}
+
+The placement issues the Configuration Parse operation once for each placement.
+The Bind operation follows once for each placement as well.
+For each request, the generation loop issues a single Cache Creation operation.
+The generation loop then issues a Model Run operation for the prompt step.
+A Model Run operation follows for each decode step.
+Figure~\ref{fig:model-flow} shows the model operations of a request, from the generation loop to the model.
+
+\def\modeldrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PROMPT IN THE CACHE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Cache Creation};
+    \node at (222.47,35.85) {Key and Value Tensors};
+    \node at (222.47,64.72) {Model Run, Prompt Step};
+    \node at (222.47,85.10) {Scores};
+    \node at (222.47,145.86) {Model Run, Decode Step};
+    \node at (222.47,165.44) {Scores};
+    \node at (222.47,213.66) {Model Run, Decode Step};
+    \node at (222.47,233.96) {Scores};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Sampler selects};
+    \node at (45.89,102.97) {the next token};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (34.00,270.61) {GENERATION LOOP};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {MODEL};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each generated token};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Model Operations of a Request\label{fig:model-flow}}
+\modeldrawflow%
+\end{specdrawing}
+
+The prompt step writes every position of the prompt into the cache.
+Each decode step writes a single position into the cache.
+Figure~\ref{fig:arch-cache-steps} shows the positions each step writes and reads.
+The cache of a request ends with the request, as Section~\ref{sec:arch-caches} describes.
+
+\subsection{Configuration Parse operation}\label{sec:model-config}
+
+The Configuration Parse operation reads the decoder shape of a model from the snapshot.
+The Configuration Read operation issues this operation upon the decoding of the configuration.
+Each placement takes a single Configuration Parse operation.
+The Configuration Parse operation uses the Configuration Text field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-config-fields} defines that field.
+
+\begin{spectable}{Configuration Parse \textendash{} Configuration Text}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-config-fields}
+
+1 & \textbf{Configuration Text:} this field specifies the decoded text of the configuration file.
+The Configuration Read operation supplies that text.
+Section~\ref{sec:ckpt-config} defines the decoding of the configuration file.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Decoder Shape requirements}\label{sec:model-config-shape}
+
+This section describes the fields the configuration module reads into the decoder shape.
+Figure~\ref{fig:model-config-shape} defines the decoder shape fields of the model families.
+Every model reads the common fields.
+A model reads each model specific field the reference model of that model names.
+Each model specification defines the remaining fields, such as the rotary parameters.
+
+\begin{spectable}{Configuration Parse \textendash{} Decoder Shape Fields}{|L{100bp}|C{60bp}|D{275.68bp}|}{\spechd{Field} & \spechd{Form} & \spechd{Description}}
+\multicolumn{3}{|c|}{\textbf{Common Fields}\label{fig:model-config-shape}}\tabularnewline\cline{1-3}
+
+Hidden Size & Count & The width of the vector carrying each token from a decoder layer to the next.
+\tabularnewline\cline{1-3}
+
+Intermediate Size & Count & The width of the gated branch of the projection stage.
+\tabularnewline\cline{1-3}
+
+Decoder Layers & Count & The count of decoder layers of the model.
+\tabularnewline\cline{1-3}
+
+Attention Heads & Count & The count of attention heads of each decoder layer.
+\tabularnewline\cline{1-3}
+
+Key and Value Heads & Count & The count of key and value heads of each decoder layer.
+A reference model with a default here takes the count of attention heads.
+\tabularnewline\cline{1-3}
+
+Context Length & Count & The largest count of positions the released weights reach.
+\tabularnewline\cline{1-3}
+
+Normalization Floor & Number & The constant each normalization adds to the mean of the squares.
+\tabularnewline\cline{1-3}
+
+Vocabulary Size & Count & The count of tokens of the vocabulary.
+\tabularnewline\cline{1-3}
+\multicolumn{3}{|c|}{\textbf{Model Specific Fields}}\tabularnewline\cline{1-3}
+
+Head Width & Count & The width of each attention head.
+A reference model with a default here takes the hidden size over the count of attention heads.
+\tabularnewline\cline{1-3}
+
+Activation & Text & The activation of the gated branch of the projection stage.
+\tabularnewline\cline{1-3}
+
+Projection Bias & Truth value & If this field holds true, then each projection of the attention stage carries a bias.
+\tabularnewline\cline{1-3}
+
+Tied Output Head & Truth value & If this field holds true, then the output head shares the embedding table.
+\tabularnewline\cline{1-3}
+
+Score Scale & Number & The multiplier each score takes.
+\tabularnewline\cline{1-3}
+
+Sliding Window & Count & The count of positions each sliding window decoder layer reads.
+\tabularnewline\cline{1-3}
+
+Attention Spans & Text list & The attention span of each decoder layer: the full context or the sliding window.
+\tabularnewline\cline{1-3}
+
+Experts & Count & The count of experts of each mixture of experts layer.
+\tabularnewline\cline{1-3}
+
+Experts per Token & Count & The count of experts the router selects for each token.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The configuration module reads the decoder shape in these steps:
+
+\begin{steps}
+\item The module compares the activation field with the activation of the reference model.
+\item The module reads each field of the reference model through the reader of the field form.
+\item For a field with zero values, the module takes the default of the reference model.
+\item The module holds each field in the decoder shape.
+\end{steps}
+
+At the end of these steps, the decoder shape holds each field the model reads.
+Figure~\ref{fig:ckpt-config-forms} defines each field form.
+The fixed value module holds the default of each field with a default in the reference model.
+The configuration module reads the fields of the reference model alone.
+Every other field of the configuration file stays outside the decoder shape.
+The configuration module reads the fields in reference order.
+Each count field holds an integer from zero to the largest address of the guest.
+A number field holds a number that the module reads as a 64-bit floating point number.
+A truth value field holds true or false.
+
+\subsubsection{Operation Completion}\label{sec:model-config-completion}
+
+Upon completion of the Configuration Parse operation, the placement holds the decoder shape.
+The Bind operation then binds the model under that decoder shape.
+The decoder shape stays in the bound model for the life of the guest.
+Every request of the placement reads the same decoder shape.
+The operation reads the configuration text and writes zero bytes to the snapshot.
+A second placement of the same snapshot directory thus reads the same decoder shape.
+Figure~\ref{fig:model-config-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Configuration Parse \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:model-config-status}
+
+Activation Outside the Model & The activation field differs from the activation of the reference model.
+\tabularnewline\cline{1-2}
+
+Field Outside the Forms & A field the model reads holds zero values, and the reference model holds zero defaults.
+A field in another field form takes this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Configuration Read operation completes with an error.
+That operation then carries the status Configuration Outside the Model.
+The Snapshot Placement operation completes with the status Snapshot Placement Error.
+The Placement Status of the model service then moves to Error, as Section~\ref{sec:arch-status} describes.
+Each request reaching the snapshot then receives the status code 503 in an error response.
+A Model Service Level Reset returns the Placement Status to Idle.
+
+\subsection{Bind operation}\label{sec:model-bind}
+
+The Bind operation binds each module of a model to the tensors of a snapshot.
+The Tensor Binding operation issues the Bind operation upon the placement of the last tensor.
+Each placement takes a single Bind operation.
+The Bind operation uses the Decoder Shape field together with the Tensor Table field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-bind-fields} defines each field.
+
+\begin{spectable}{Bind \textendash{} Binding Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-bind-fields}
+
+1 & \textbf{Decoder Shape:} this field specifies the decoder shape of the model.
+The Configuration Parse operation supplies the decoder shape.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Tensor Table:} this field specifies the tensor table of the snapshot.
+Each entry names the address, the element code, and the shape of a tensor in resident memory.
+The Tensor Binding operation supplies the tensor table.
+Section~\ref{sec:ckpt-binding-table} defines the tensor table.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Module Binding requirements}\label{sec:model-bind-modules}
+
+This section describes the binding of each module of the model.
+The model binds the modules in these steps:
+
+\begin{steps}
+\item The model binds the embedding table.
+\item For each decoder layer, the model binds the modules of that decoder layer, in layer order.
+\item The model binds the weight of the final normalization.
+\item The model binds the output head.
+\end{steps}
+
+At the end of these steps, the model holds a view of each tensor the reference model reads.
+Each view names the address, the element code, and the shape of a tensor in resident memory.
+The Bind operation copies zero bytes of the tensors.
+
+Each module reads each tensor by tensor name.
+The tensor name joins the module path of the reference model with the parameter name.
+A dot joins each part of the tensor name to the next part.
+A decoder layer takes the layer number within the module path, with the first layer at zero.
+Figure~\ref{fig:model-bind-modules} defines the tensors of each module.
+
+\begin{spectable}{Bind \textendash{} Module Tensors}{|L{110bp}|D{336.48bp}|}{\spechd{Module} & \spechd{Tensors}}\label{fig:model-bind-modules}
+
+Embedding & The embedding table, with a row of the hidden size for each token of the vocabulary.
+\tabularnewline\cline{1-2}
+
+Attention stage & The weight of each projection: the query, the key, the value, and the output.
+Each projection with a bias in the reference model binds that bias.
+\tabularnewline\cline{1-2}
+
+Rotary embedding & The rotation matrices the snapshot publishes for each position and each frequency.
+A model with computed matrices derives those matrices from the rotary parameters.
+\tabularnewline\cline{1-2}
+
+Projection stage & The weights of the gate projection, the up projection, and the down projection.
+A mixture of experts layer binds the router together with the weights of each expert.
+\tabularnewline\cline{1-2}
+
+Normalization & The learned weight of each normalization of each decoder layer.
+\tabularnewline\cline{1-2}
+
+Final normalization & The learned weight of the normalization after the last decoder layer.
+\tabularnewline\cline{1-2}
+
+Output head & The weight of the output head, with a row of the hidden size for each token.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+If the Tied Output Head field holds true, then the output head takes the embedding table.
+A snapshot of such a model publishes the embedding table a single time.
+The table then carries the tensor name of the embedding table or that of the output head.
+
+The model also derives these values from the decoder shape:
+
+\begin{modelletters}
+\item The head width from the Head Width field or from the hidden size.
+\item The group count: the count of attention heads over the count of key and value heads.
+\item The attention scale of the reference model, such as the inverse square root of the head width.
+\end{modelletters}
+
+\subsubsection{Operation Completion}\label{sec:model-bind-completion}
+
+Upon completion of the Bind operation, the placement holds the bound model.
+The bound model reads each tensor in resident memory at each model call.
+The bound model stays resident for the life of the guest.
+Every request of the placement reads the same bound model, and each request holds a separate cache.
+Figure~\ref{fig:model-bind-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Bind \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:model-bind-status}
+
+Tensor Outside the Table & A tensor name a module reads names zero entries of the tensor table.
+\tabularnewline\cline{1-2}
+
+Zero Head Count & The count of attention heads equals zero.
+A count of key and value heads of zero takes this status as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Tensor Binding operation completes with the status Tensors Outside the Model.
+The Snapshot Placement operation then completes with the status Snapshot Placement Error.
+The placement then issues the Close operation for the weight files of the tensor inventory.
+The Placement Status of the model service moves to Error.
+
+\subsection{Cache Creation operation}\label{sec:model-cache}
+
+The Cache Creation operation creates the cache of a single request.
+The generation loop issues this operation upon the encoding of the prompt.
+Each request takes a single Cache Creation operation.
+The Cache Creation operation uses the Capacity field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-cache-fields} defines that field.
+
+\begin{spectable}{Cache Creation \textendash{} Capacity}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-cache-fields}
+
+1 & \textbf{Capacity:} this field specifies the count of positions of the cache.
+The generation loop sets this field to the count of prompt tokens plus the token limit.
+A capacity of zero, or over the context length, completes the operation with an error.
+Section~\ref{sec:arch-capacity} describes the capacities of a request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Cache Layout requirements}\label{sec:model-cache-layout}
+
+This section describes the layout of each cache.
+For each decoder layer of the model, a cache holds a key tensor together with a value tensor.
+Figure~\ref{fig:model-cache-layout} defines the extents of each cache tensor, outermost extent first.
+
+\begin{spectable}{Cache Creation \textendash{} Cache Tensor Extents}{|C{50bp}|D{396.48bp}|}{\spechd{Extent} & \spechd{Description}}\label{fig:model-cache-layout}
+
+0 & \textbf{Batch:} a single batch entry.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Key and Value Heads:} the count of key and value heads of the decoder shape.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Positions:} the capacity of the cache.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Head Width:} the head width of the decoder shape.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Each element of a cache tensor takes the Brain Floating Point format of Figure~\ref{fig:ds-element-formats}.
+The operation fills every element of each cache tensor with zero.
+Each position of a key tensor holds the key of the token at that position, once a step writes it.
+The value tensors follow the same rule for the values.
+A cache of $C$ positions takes $4 \cdot L \cdot H \cdot C \cdot W$ bytes in resident memory.
+In that product, $L$ names the count of decoder layers, and $W$ names the head width.
+The letter $H$ stands for the count of key and value heads in the same product.
+The multiplier 4 counts two tensors with two bytes for each element position.
+
+The cache holds the positions in position order, from the first position of the prompt.
+A request reads and writes the positions of the cache of that request alone.
+Two requests of the same model service thus hold two separate caches.
+The count of caches of a model service follows the count of pending requests.
+
+\subsubsection{Operation Completion}\label{sec:model-cache-completion}
+
+Upon completion of the Cache Creation operation, the generation loop holds the request cache.
+The generation loop hands the cache to each Model Run operation of the request.
+The cache of a request carries zero data of other requests.
+The handler compares the prompt tokens plus the token limit with the served context.
+That comparison runs ahead of this operation, as Section~\ref{sec:arch-capacity-reporting} describes.
+Figure~\ref{fig:model-cache-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Cache Creation \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:model-cache-status}
+
+Zero Capacity & The operation receives a Capacity field of zero positions.
+\tabularnewline\cline{1-2}
+
+Capacity Beyond the Context Length & The Capacity field holds a value over the context length of the decoder shape.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the generation of the request ends ahead of the prompt step.
+The request completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+The model service then answers the client with the status code 500 in an error response.
+The placement and the caches of the other requests stay intact.
+
+\subsection{Model Run operation}\label{sec:model-run}
+
+The Model Run operation runs the model over the tokens of a single step.
+The step takes the next positions of the cache.
+The operation writes the keys and values of the step into the cache.
+The answer holds the scores for the last position of the step.
+The generation loop issues this operation for the prompt step and for each decode step.
+The operation uses the Input Tokens field, the Cache field, and the Start Position field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-run-fields} defines each field.
+
+\begin{spectable}{Model Run \textendash{} Step Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-run-fields}
+
+1 & \textbf{Input Tokens:} this field specifies the token identifiers of the step, in prompt order.
+The prompt step takes every token of the prompt.
+Each decode step takes the single token the sampler selects at the step ahead of it.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Cache:} this field specifies the cache of the request.
+The Cache Creation operation supplies the cache.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Start Position:} this field specifies the first cache position of the step.
+The prompt step starts at position zero.
+For a prompt of $P$ tokens, decode step $k$ starts at position $P+k-1$ of the cache.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The step end equals the start position plus the count of input tokens.
+Upon the step, the cache holds every position below the step end.
+The last position of the step sits directly below the step end.
+
+\subsubsection{Step Extent requirements}\label{sec:model-run-extent}
+
+The Model Run operation compares the step with the cache and with the vocabulary.
+That comparison runs ahead of every model call of the step.
+A step runs under these conditions together:
+
+\begin{modelbullets}
+\item The step holds input tokens, with a count over zero.
+
+\item The step end stays within the capacity of the cache.
+
+\item Each input token names a defined token identifier of the vocabulary.
+\end{modelbullets}
+
+A step outside these conditions completes with a status of Figure~\ref{fig:model-run-status}.
+That step issues zero model calls.
+The cache keeps every position of the steps ahead of that step.
+The handler compares the prompt tokens with the vocabulary ahead of the prompt step as well.
+Section~\ref{sec:arch-token-identifiers} describes that comparison.
+The comparison of this section thus holds for every step the generation loop issues.
+For a decode step, the sampler selects each token from the defined token identifiers alone.
+The cache capacity covers the prompt plus the token limit of the request.
+The generation loop issues each decode step within that capacity.
+
+\subsubsection{Step Input requirements}\label{sec:model-run-inputs}
+
+This section describes the inputs the model builds for each step.
+The model builds the inputs in these steps:
+
+\begin{steps}
+\item The model writes the input tokens into a tensor of 64-bit signed integers.
+That tensor holds a single row with a column for each input token.
+\item The model writes the cache positions of the step, from the start position up to the step end.
+\item The model takes the cache positions, with an outer extent, as the position identifiers.
+\item The model writes the attention mask of the step for the cache positions up to the step end.
+\item A model with computed rotation matrices computes the matrices of the step positions.
+\end{steps}
+
+At the end of these steps, the model holds the inputs of every model call of the step.
+The attention mask holds an element for each query position with each key position.
+The query positions cover the positions of the step.
+The key positions cover every position below the step end.
+The mask takes four extents: a batch entry, a head entry, the input tokens, and the step end.
+Figure~\ref{fig:model-run-mask} defines the value of each element.
+
+\begin{specvalues}{Model Run \textendash{} Attention Mask Values}[Definition][120bp]\label{fig:model-run-mask}
+0 & The key position stays at or below the query position.
+For a sliding window layer, the key position also exceeds the query position minus the window.\tabularnewline\cline{1-2}
+
+Smallest finite value & Every other pair of a query position and a key position.
+The value equals the smallest finite value of the Brain Floating Point format.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The attention adds the mask to the attention scores ahead of the normalized exponential function.
+A model with sliding window decoder layers builds two masks, a mask for each attention span.
+Each decoder layer takes the mask of the attention span the decoder shape names for that layer.
+
+\subsubsection{Cache Write requirements}\label{sec:model-run-cache}
+
+Each decoder layer writes the keys and values of the step into the cache tensors of that layer.
+The layer writes the key of each step token at the cache position of that token.
+That position sits on the position extent of the key tensor.
+The layer likewise writes the value of each step token into the value tensor.
+The layer then reads both cache tensors at every position below the step end.
+The attention of the step thus reads the positions of the step together with the positions ahead.
+The positions from the step end to the capacity stay outside the attention of the step.
+The cache keeps every written position for each decode step after the step.
+
+\subsubsection{Operation Completion}\label{sec:model-run-completion}
+
+Upon completion of the Model Run operation, the generation loop holds the scores for the step.
+The cache holds the keys and values of every position below the step end.
+The generation loop moves the start position of the request to the step end.
+The sampler selects the next token from those scores, as Section~\ref{ch:generation-operation-set} defines.
+Figure~\ref{fig:model-run-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Model Run \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:model-run-status}
+
+Zero Input Tokens & The step holds zero token identifiers.
+\tabularnewline\cline{1-2}
+
+Step Beyond the Cache & The step end goes beyond the capacity of the cache.
+\tabularnewline\cline{1-2}
+
+Token Beyond the Vocabulary & An input token names a token identifier at or over the vocabulary size.
+\tabularnewline\cline{1-2}
+
+Model Call Error & A model call operation of the step completes with an error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the generation of the request ends.
+The request then completes with the status Decode Step Error.
+For the prompt step, the model service answers with the status code 500 in an error response.
+A decode step of a whole response takes the same error response.
+For a decode step of an event stream, the event stream ends ahead of the done marker.
+That event stream carries zero error entries.
+
+\section{Model Call Operations}\label{sec:model-calls}
+
+This section describes the model call operations the Model Run operation issues.
+
+A model call carries a single operator call of the reference model to a Machine.
+The Placement picks that Machine.
+The Runtime transfers each model call to the Machine, as Section~\ref{sec:arch-call-placement} describes.
+In the processor model, the central processing unit runs each model call.
+In the offload model, each model call runs through the commands of a device Machine.
+For each step, the Model Run operation issues these model call operations in sequence:
+
+\begin{modelletters}
+\item The Embedding Lookup operation.
+\item A Decoder Layer operation for each decoder layer, in layer order.
+\item The Final Normalization operation.
+\item The Score Computation operation.
+\end{modelletters}
+
+Each model call of the translated code maps to a single statement of the reference model.
+Beside the model call, the translated code names the file and the line of that statement.
+The translated code also names the Machine of the call, with the device commands of the call.
+A reader of the translated code thus reads the source statement of each call from the code.
+The device structure of each call reaches the same reader from the code as well.
+
+In the offload model, the device commands of each model call match the official program.
+That match covers the commands of the official program for the same operation.
+On a Neural Processing Unit Machine, the dot product engine forms the products of each call.
+The direct memory access engine moves the data of each call.
+The tensor unit controller issues the commands of both units.
+Figure~\ref{fig:model-call-parts} defines the parts of the match on a Neural Processing Unit Machine.
+
+\begin{spectable}{Model Call \textendash{} Command Composition Parts}{|L{110bp}|D{336.48bp}|}{\spechd{Part} & \spechd{Definition}}\label{fig:model-call-parts}
+
+Units & The device units of the call: the dot product engine together with the vector unit.
+The units also cover the tensor register file together with the floating point unit.
+The direct memory access engine completes the units.
+\tabularnewline\cline{1-2}
+
+Opcodes and Start Words & The opcode of each command of the tensor unit controller.
+The start word of each run command completes this part.
+\tabularnewline\cline{1-2}
+
+Register Field Values & The value of each field of each register image.
+This part also covers the register load and register set commands of each image.
+\tabularnewline\cline{1-2}
+
+Routes & The main image slot of each image, with the route of the reduce unit.
+The route of the floating point unit and the commit packet complete this part.
+\tabularnewline\cline{1-2}
+
+Tensor Program & The tiling of each tensor and the accumulation of each product.
+\tabularnewline\cline{1-2}
+
+Transfer Descriptors & The structure of each direct memory access descriptor of each data movement.
+\tabularnewline\cline{1-2}
+
+Order & The sequence of the commands of the call.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The match covers every part of Figure~\ref{fig:model-call-parts}.
+A call the official program runs on the device also runs on the device in the offload model.
+The compilation of each model call stays general over the operation kinds and the shapes.
+The compilation also stays general over the numeric formats of the tensors.
+Section~\ref{sec:arch-device-initialization} describes that compilation.
+The stage composition, the launch, and the transfers govern the speed of each step.
+The commands of each operation equal the commands of the official program for that operation.
+
+The translated code marks a model call as function identical under these conditions together:
+
+\begin{modelbullets}
+\item The commands of the call equal the official commands for the same operation, part by part.
+
+\item The model service, run on the node, answers the tokens of the official program.
+\end{modelbullets}
+
+The device program of the call supplies the commands of the call.
+The official program supplies the official commands.
+A model call with a differing part moves to the official commands ahead of the mark.
+Figure~\ref{fig:model-call-kinds} lists the units of each model call kind on a Neural Processing Unit Machine.
+
+\begin{spectable}{Model Call Kinds and Device Units}{|L{110bp}|D{271.68bp}|C{44bp}|}{\spechd{Model Call} & \spechd{Device Units} & \spechd{Reference}}\label{fig:model-call-kinds}
+
+Embedding lookup & Direct memory access gather descriptors, with a table row for each token identifier. &\ref{sec:model-embedding}\tabularnewline\cline{1-3}
+
+Normalization & Vector unit images for the mean of the squares and the inverse square root.
+A third vector unit image forms the product with the learned weight. &\ref{sec:model-norm}\tabularnewline\cline{1-3}
+
+Linear projection & Dot product engine passes that read each input panel with each weight panel.
+Direct memory access descriptors move each panel into place.
+A bias or a residual rides the accumulation pass. &\ref{sec:model-layer}\tabularnewline\cline{1-3}
+
+Rotary embedding & Vector unit images for the products and the sums of each pair.
+A gather moves the rotation matrices of the step positions. &\ref{sec:model-layer}\tabularnewline\cline{1-3}
+
+Cache write & Direct memory access scatter descriptors at the cache positions of the step. &\ref{sec:model-run-cache}\tabularnewline\cline{1-3}
+
+Attention & Dot product engine passes for the products of the queries with the keys.
+A second set of engine passes forms the products with the values.
+Vector unit images carry the mask and the normalized exponential function. &\ref{sec:model-layer}\tabularnewline\cline{1-3}
+
+Gated activation & Vector unit images. &\ref{sec:model-layer}\tabularnewline\cline{1-3}
+
+Residual addition & Vector unit images, or the accumulation pass of the projection ahead of the addition. &\ref{sec:model-layer}\tabularnewline\cline{1-3}
+
+Output head & Dot product engine passes for the last position of the step. &\ref{sec:model-score}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Embedding Lookup operation}\label{sec:model-embedding}
+
+The Embedding Lookup operation maps each input token of a step to a vector of the hidden size.
+The Model Run operation issues this operation ahead of the first decoder layer.
+The operation uses the Input Identifiers field together with the Embedding Table field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-embedding-fields} defines each field.
+
+\begin{spectable}{Embedding Lookup \textendash{} Lookup Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-embedding-fields}
+
+1 & \textbf{Input Identifiers:} this field specifies the tensor of the input tokens of the step.
+Section~\ref{sec:model-run-inputs} defines that tensor.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Embedding Table:} this field specifies the embedding table of the bound model.
+The table holds a row of the hidden size for each token of the vocabulary.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Row Gather requirements}\label{sec:model-embedding-gather}
+
+This section describes the gather of the rows of the embedding table.
+The operation copies the table row at each input identifier into the hidden states.
+The rows follow the input tokens in sequence.
+The hidden states take three extents: a batch entry, the input tokens, and the hidden size.
+Each element of the hidden states takes the Brain Floating Point format.
+A token takes the same row at every position of that token.
+The operation reads the embedding table and writes zero bytes to the table.
+
+In the processor model, the central processing unit copies each row.
+In the offload model, direct memory access gather descriptors move each row on the device.
+Each descriptor names a table row together with the place of that row in the hidden states.
+The official program moves each row through gather descriptors of the same structure.
+The rotary embedding of the decoder layers carries the position of each token.
+The Embedding Lookup operation itself carries zero position data.
+For a tied output head, the Score Computation operation reads the same embedding table.
+Both operations then share the resident bytes of that table.
+
+\subsubsection{Operation Completion}\label{sec:model-embedding-completion}
+
+Upon completion of the Embedding Lookup operation, the Model Run operation holds the hidden states.
+The first decoder layer reads those hidden states.
+The hidden states hold a row of the hidden size for each input token of the step.
+The prompt step thus holds a row for each prompt token.
+Each decode step holds a single row.
+The embedding table stays resident for the life of the guest, and every step reads the same table.
+The hidden states of a step belong to the Model Run operation of that step alone.
+Each step of the request builds separate hidden states.
+Two requests of the model service thus hold separate hidden states.
+The Embedding Lookup operation carries zero operation specific status values.
+The comparison of Section~\ref{sec:model-run-extent} runs ahead of this operation.
+Every input identifier of the operation thus names a row of the embedding table.
+An error of the call completes the Model Run operation with the status Model Call Error.
+
+\subsection{Decoder Layer operation}\label{sec:model-layer}
+
+The Decoder Layer operation runs a single decoder layer over the hidden states of a step.
+That run covers the attention stage and the projection stage of the layer.
+The Model Run operation issues a Decoder Layer operation for each decoder layer, in layer order.
+The Decoder Layer operation uses four fields, with the Hidden States field first.
+The Layer Cache field, the Position Inputs field, and the Layer Modules field follow.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-layer-fields} defines each field.
+
+\begin{spectable}{Decoder Layer \textendash{} Layer Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-layer-fields}
+
+1 & \textbf{Hidden States:} this field specifies the hidden states of the step.
+The Embedding Lookup operation supplies the hidden states of the first decoder layer.
+Each decoder layer supplies the hidden states of the next decoder layer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Layer Cache:} this field specifies the key tensor together with the value tensor of the layer.
+Both tensors belong to the cache of the request.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Position Inputs:} this field specifies the cache positions and the position identifiers.
+The attention mask of the attention span of the layer completes the field.
+For a model with computed rotation matrices, the matrices of the step positions join the field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Layer Modules:} this field specifies the bound modules of the decoder layer.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Layer Sequence requirements}\label{sec:model-layer-sequence}
+
+This section describes the sequence of the model calls of each decoder layer.
+The layer runs these steps in reference order:
+
+\begin{steps}
+\item The input normalization runs over the hidden states.
+\item The attention stage runs over the normalized states.
+\begin{steps}
+\item The query projection, the key projection, and the value projection run over the states.
+\item The rotary embedding turns each query with each key by the position of the token.
+\item The layer writes each key with each value into the layer cache, as Section~\ref{sec:model-run-cache} describes.
+\item The attention scales the products of the queries with the keys of every read position.
+\item The attention adds the mask, then the normalized exponential function forms the weights.
+\item The attention computes the products of the attention weights with the values.
+\item The output projection maps the attention output to the hidden size.
+\end{steps}
+\item The layer adds the attention output to the hidden states of the layer input.
+\item The post-attention normalization normalizes that sum.
+\item The projection stage runs over the normalized states.
+A mixture of experts layer runs the router together with the experts the router selects.
+\item The layer adds the projection output to the sum of the attention output.
+\end{steps}
+
+At the end of these steps, the decoder layer holds the hidden states for the next decoder layer.
+Each step keeps the data types of the reference model.
+Section~\ref{ch:building-block-operation-set} defines each building block of these steps.
+Each model specification defines the decoder layer of that model.
+For example, a model specification names the projections with a bias.
+The first sum forms the residual path of the attention stage.
+The second sum carries the residual path of the projection stage.
+Both residual paths keep the extents of the hidden states.
+The attention of a decoder layer reads the cache tensors of that decoder layer alone.
+The decoder layers of a model share the step inputs of the step.
+
+\subsubsection{Operation Completion}\label{sec:model-layer-completion}
+
+Upon completion of the Decoder Layer operation, the Model Run operation holds the hidden states.
+The layer cache holds the keys and values of the step positions.
+The next decoder layer reads the hidden states of this decoder layer.
+The Final Normalization operation reads the hidden states of the last decoder layer.
+In the offload model, each projection of the layer runs as dot product engine passes.
+Vector unit images carry the normalization steps together with the residual additions.
+The cache write runs as direct memory access scatter descriptors at the step positions.
+The attention runs as dot product engine passes.
+Vector unit images carry the mask and the exponential function of the attention.
+The official program runs each of those model calls on the same units.
+Figure~\ref{fig:model-call-kinds} lists those units for each model call kind.
+The Decoder Layer operation carries zero operation specific status values.
+An error in the layer completes the Model Run operation with the status Model Call Error.
+
+\subsection{Final Normalization operation}\label{sec:model-norm}
+
+The Final Normalization operation normalizes the hidden states of the last decoder layer.
+The Model Run operation issues this operation upon the last Decoder Layer operation of the step.
+The operation uses the Hidden States field together with the Normalization field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-norm-fields} defines each field.
+
+\begin{spectable}{Final Normalization \textendash{} Normalization Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-norm-fields}
+
+1 & \textbf{Hidden States:} this field specifies the hidden states of the last decoder layer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Normalization:} this field specifies the learned weight of the final normalization.
+The normalization floor of the decoder shape completes the field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Normalization requirements}\label{sec:model-norm-rule}
+
+This section describes the normalization of each row of the hidden states.
+The operation computes the mean of the squares of the elements of each row of the hidden states.
+The operation adds the normalization floor to that mean and takes the square root of the sum.
+The operation divides each element of the row by that root.
+The operation then multiplies each element by the learned weight.
+Each row of the step takes the same learned weight.
+The normalized states keep the extents of the hidden states.
+
+The operation keeps the data types of the reference model.
+The reference model forms the mean of the squares in single precision.
+Each model specification names the sequence of the weight product and the final cast.
+That cast yields the Brain Floating Point format.
+A decode step normalizes a single row, and the prompt step normalizes a row for each prompt token.
+The learned weight stays resident for the life of the guest.
+The normalization floor keeps the root over zero for a row of zero elements.
+The final normalization follows the normalization steps of the decoder layers in form.
+Each model specification names the normalization floor of that model through the decoder shape.
+
+\subsubsection{Operation Completion}\label{sec:model-norm-completion}
+
+Upon completion of the Final Normalization operation, the Model Run operation holds the result.
+The Score Computation operation reads that result as the normalized states.
+In the offload model, three vector unit images carry the normalization on the device.
+The first image forms the mean of the squares, and the second image forms the inverse square root.
+The third image forms the product with the learned weight.
+The official program runs each normalization through images with the same field values.
+The normalized states hold a row for each input token of the step.
+The Score Computation operation reads the row of the last position alone.
+Each row of the normalized states follows the input tokens in sequence.
+The normalized states of a step belong to the Model Run operation of that step alone.
+The Final Normalization operation carries zero operation specific status values.
+An error of the call completes the Model Run operation with the status Model Call Error.
+
+\subsection{Score Computation operation}\label{sec:model-score}
+
+The Score Computation operation computes the scores for the last position of a step.
+The Model Run operation issues this operation upon the Final Normalization operation.
+The operation uses the Normalized States field together with the Output Head field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:model-score-fields} defines each field.
+
+\begin{spectable}{Score Computation \textendash{} Score Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:model-score-fields}
+
+1 & \textbf{Normalized States:} this field specifies the normalized states of the step.
+The Final Normalization operation supplies the normalized states.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Output Head:} this field specifies the weight of the output head.
+The score scale of the decoder shape completes the field.
+For a tied output head, the embedding table supplies the weight.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Score requirements}\label{sec:model-score-rule}
+
+This section describes the computation of the scores.
+The operation computes the scores in these steps:
+
+\begin{steps}
+\item The operation takes the row of the normalized states at the last position of the step.
+\item The output head computes a score for each token of the vocabulary from that row.
+\item The operation multiplies each score by a score scale that differs from the unit value.
+\end{steps}
+
+At the end of these steps, the scores hold a score for each token of the vocabulary.
+The prompt step and each decode step thus give scores in a single form.
+The generation loop reads that form for every step of the request.
+Each score takes the Brain Floating Point format.
+The output head runs over the last position alone, and each step computes a single row of scores.
+The prompt step thus computes the scores for the last prompt token alone.
+Each decode step computes the scores for the single token of that step.
+The score of each token equals the product of that row with the output head row of the token.
+The output head holds the vocabulary size in rows, and the scores hold the same count of values.
+A score scale of the unit value leaves each score as the output head computes the score.
+
+\subsubsection{Operation Completion}\label{sec:model-score-completion}
+
+Upon completion of the Score Computation operation, the Model Run operation holds the scores.
+The Model Run operation answers the scores to the generation loop.
+The generation loop reads the scores as a single row over the vocabulary.
+In the offload model, the output head runs as dot product engine passes on the device.
+A vector unit image applies the score scale.
+The official program runs the output head through engine passes of the same composition.
+The scores for a step belong to the generation loop of that request alone.
+The sampler reads the scores for each step once, as Section~\ref{ch:generation-operation-set} defines.
+A request with log probabilities also reads the scores for each selected token.
+The scores keep the vocabulary order of the token identifiers.
+The token identifier of each score equals the place of that score in the row.
+The Score Computation operation carries zero operation specific status values.
+An error of the call completes the Model Run operation with the status Model Call Error.

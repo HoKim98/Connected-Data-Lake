@@ -25,7 +25,7 @@ struct Transaction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Prepared {
     types: Vec<syntax::DataType>,
-    statement: Statement,
+    statement: Arc<Statement>,
     parameters: usize,
 }
 
@@ -90,9 +90,54 @@ impl Engine {
         Ok(results)
     }
 
+    pub fn copy_rows(&mut self, name: &str, columns: &[String], rows: Vec<Vec<Value>>, params: &[Value]) -> SqlResult<StatementResult> {
+        if self.transaction_failed() { return Err(SqlError::new("25P02", "restore the transaction with ROLLBACK or ROLLBACK TO SAVEPOINT")); }
+        let before = self.clone();
+        let result = (|| {
+            if self.transaction.as_ref().is_some_and(|transaction| transaction.read_only) { return Err(SqlError::new("25006", "COPY requires a read-write transaction")); }
+            let name = relation_key(name)?;
+            let original = self.table(&name)?.clone();
+            ensure_distinct_names(columns, "42701", "COPY column")?;
+            let targets = if columns.is_empty() { (0..original.columns.len()).collect() } else { column_indices(&original, columns)? };
+            let mut incoming = Vec::with_capacity(rows.len());
+            for values in rows {
+                if values.len() != targets.len() { return Err(SqlError::new("22P04", "COPY row width requires its target columns")); }
+                let mut row = vec![Value::Null; original.columns.len()];
+                let mut provided = vec![false; row.len()];
+                for (&column, value) in targets.iter().zip(values) {
+                    row[column] = query::coerce(&value, &original.columns[column].data_type)?;
+                    provided[column] = true;
+                }
+                for (column, definition) in original.columns.iter().enumerate() { if !provided[column] { row[column] = self.default_value(definition, params)?; } }
+                incoming.push(row);
+            }
+            let count = incoming.len();
+            if count > 0 {
+                Arc::make_mut(self.catalog.tables.get_mut(&name).expect("COPY table")).rows.extend(incoming);
+                self.check_table(&name, params)?;
+                self.refresh_indexes(&before.catalog)?;
+            }
+            let result = self.command("COPY", count, None, count > 0);
+            if self.transaction.is_none() && self.dirty { self.committed = self.catalog.clone(); }
+            Ok(result)
+        })();
+        if result.is_err() { *self = before; self.abort_statement(); }
+        result
+    }
+
     pub fn execute_statement(&mut self, statement: &Statement, params: &[Value]) -> SqlResult<StatementResult> {
         if self.transaction_failed() && !matches!(statement, Statement::Rollback | Statement::RollbackTo(_)) {
             return Err(SqlError::new("25P02", "restore the transaction with ROLLBACK or ROLLBACK TO SAVEPOINT"));
+        }
+        if let Statement::Query(query) = statement {
+            let result = query::run(&self.catalog, query, params);
+            if result.is_err() { self.abort_statement(); }
+            return result.map(|data| self.command("SELECT", data.rows.len(), Some(data), false));
+        }
+        if let Statement::Execute { name, arguments } = statement {
+            let result = self.execute_prepared(name, arguments, params);
+            if result.is_err() { self.abort_statement(); }
+            return result;
         }
         let before = self.clone();
         let mut result = if self.transaction.as_ref().is_some_and(|t| t.read_only) && writes_catalog(statement) {
@@ -120,6 +165,7 @@ impl Engine {
             }
         }
         match statement {
+            Statement::Copy { .. } => Err(SqlError::new("55000", "COPY FROM STDIN uses the HTTP request data field")),
             Statement::Query(query) => {
                 let data = query::run(&self.catalog, query, params)?;
                 Ok(self.command("SELECT", data.rows.len(), Some(data), false))
@@ -265,19 +311,12 @@ impl Engine {
                 }
                 let parameters = parameter_count(statement);
                 if !types.is_empty() && types.len() < parameters { return Err(SqlError::new("42P02", "declared types require every parameter position")); }
-                self.prepared.insert(name.clone(), Prepared { types: types.clone(), statement: statement.as_ref().clone(), parameters });
+                self.prepared.insert(name.clone(), Prepared { types: types.clone(), statement: Arc::new(statement.as_ref().clone()), parameters });
                 self.session_revision = self.session_revision.wrapping_add(1);
                 Ok(self.command("PREPARE", 0, None, false))
             }
             Statement::Execute { name, arguments } => {
-                let prepared = self.prepared.get(name).cloned().ok_or_else(|| SqlError::new("26000", format!("prepared statement {name} requires PREPARE")))?;
-                let expected = prepared.parameters.max(prepared.types.len());
-                if arguments.len() != expected { return Err(SqlError::new("42601", format!("prepared statement requires {expected} arguments"))); }
-                let values = arguments.iter().enumerate().map(|(index, argument)| {
-                    let value = query::evaluate(&self.catalog, argument, &[], &[], params)?;
-                    match prepared.types.get(index) { Some(kind) => query::coerce(&value, kind), None => Ok(value) }
-                }).collect::<SqlResult<Vec<_>>>()?;
-                self.execute_statement(&prepared.statement, &values)
+                self.execute_prepared(name, arguments, params)
             }
             Statement::Deallocate(name) => {
                 if let Some(name) = name {
@@ -296,6 +335,17 @@ impl Engine {
                 Ok(self.command("EXPLAIN", data.rows.len(), Some(data), false))
             }
         }
+    }
+
+    fn execute_prepared(&mut self, name: &str, arguments: &[Expr], params: &[Value]) -> SqlResult<StatementResult> {
+        let prepared = self.prepared.get(name).cloned().ok_or_else(|| SqlError::new("26000", format!("prepared statement {name} requires PREPARE")))?;
+        let expected = prepared.parameters.max(prepared.types.len());
+        if arguments.len() != expected { return Err(SqlError::new("42601", format!("prepared statement requires {expected} arguments"))); }
+        let values = arguments.iter().enumerate().map(|(index, argument)| {
+            let value = query::evaluate(&self.catalog, argument, &[], &[], params)?;
+            match prepared.types.get(index) { Some(kind) => query::coerce(&value, kind), None => Ok(value) }
+        }).collect::<SqlResult<Vec<_>>>()?;
+        self.execute_statement(&prepared.statement, &values)
     }
 
     fn insert(&mut self, name: &str, columns: &[String], source: &InsertSource, conflict: Option<&syntax::Conflict>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {

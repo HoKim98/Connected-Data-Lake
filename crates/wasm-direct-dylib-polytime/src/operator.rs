@@ -30,9 +30,7 @@ pub(crate) fn binary(
     memory: u64,
 ) -> Option<u64> {
     let base = match usize::try_from(memory) {
-        Ok(0) | Err(_) => {
-            ::polytime_machine_host::global::linear_memory_base()?
-        }
+        Ok(0) | Err(_) => crate::global::linear_memory_base()?,
         Ok(base) => base,
     };
     let mut lend =

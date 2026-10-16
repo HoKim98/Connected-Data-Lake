@@ -68,12 +68,12 @@ use crate::consts::offload::RETAINED_SHOWN;
 #[cfg(feature = "tracing")]
 use crate::consts::offload::TRACED_STEPS;
 use crate::consts::offload::{
-    ADMITTING, ANSWERED_CALLS, CALL_DATA_FAMILIES, CALL_DATA_WORDS,
-    CHANGED_PAGES_BYTES, CPU_ONLY, DEPLOYING, DEVICE_CALLABLE, ENCLOSED_STOPS,
-    FILE_PROBE_BYTES, FILE_WORDS, GUEST_READ_SPAN, HOT_PAGES, OBSERVE_WORKS,
-    OBSERVING, OPENED_SLOTS, OUTCOME_REASON, OWN_PAGES_BYTES, PLANNING,
-    PROFILING, SEAL_LOG, SERVING, SHARED_CAPTURE, STABLE_INPUT_BYTES,
-    WATCH_RENEW_BYTES,
+    ADMITTING, ALLOCATOR_HEADER, ANSWERED_CALLS, CALL_DATA_FAMILIES,
+    CALL_DATA_WORDS, CHANGED_PAGES_BYTES, CPU_ONLY, DEPLOYING, DEVICE_CALLABLE,
+    ENCLOSED_STOPS, FILE_PROBE_BYTES, FILE_WORDS, GUEST_READ_SPAN, HOT_PAGES,
+    OBSERVE_WORKS, OBSERVING, OPENED_SLOTS, OUTCOME_REASON, OWN_PAGES_BYTES,
+    PLANNING, PROFILING, SEAL_LOG, SERVED_RECORD_ANSWERS, SERVING,
+    SHARED_CAPTURE, STABLE_INPUT_BYTES, WATCH_RENEW_BYTES,
 };
 use crate::machine::Settings;
 use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
@@ -1199,6 +1199,9 @@ struct BucketObserved {
     guest: usize,
     /// Candidate calls observed before this bucket's first call.
     sequence: u64,
+    /// The callees of the candidate calls open around this bucket's first
+    /// call.
+    within: BTreeSet<u32>,
 }
 
 /// The argument words one set of a callee's calls names and how the calls
@@ -1546,7 +1549,7 @@ impl Execution {
     /// One answered work of the serving phase: its device calls, the bound
     /// calls that ran their CPU bodies, and the host-to-device bytes of
     /// read-only (constant) and other inputs. The record follows at every
-    /// power-of-two answer.
+    /// power-of-two answer from [`SERVED_RECORD_ANSWERS`] on.
     fn report_served(&self, deployed: &Deployed) {
         let moved = deployed
             .resident
@@ -1575,7 +1578,7 @@ impl Execution {
         );
         *last = [answers, now[1], now[2], now[3], now[4]];
         drop(last);
-        if answers.is_power_of_two() {
+        if answers.is_power_of_two() && answers >= SERVED_RECORD_ANSWERS {
             self.record_phase();
         }
     }
@@ -1673,6 +1676,16 @@ pub(crate) struct OffloadModule {
 impl OffloadModule {
     pub(crate) fn bindings(&self) -> &[OffloadBinding] {
         &self.bindings
+    }
+
+    /// The guest memory the port-class execution serves: its base address
+    /// and bytes.
+    pub(crate) fn guest(&self) -> Option<(u64, u64)> {
+        let execution = self.execution.as_ref()?;
+        let base = execution.guest_base.load(Ordering::Acquire);
+        (base != 0).then(|| {
+            (base, execution.guest_bytes.load(Ordering::Acquire).to_u64())
+        })
     }
 
     /// The guest answered one work: the first answer after candidate calls
@@ -2477,13 +2490,23 @@ impl Execution {
     }
 
     /// Open the first and last page of a host range whose inner pages hold
-    /// no device record.
+    /// no device record, where a neighbor's record closes it: a sealed page
+    /// reads as it stands, so it keeps its seal and the seals of the inputs
+    /// beside it.
     fn open_edges(&self, address: u64, bytes: u64) -> bool {
         let Some((first, last)) = self.pages_of(address, bytes) else {
             return false;
         };
-        let opened = self.open_pages(first, first + 1, protect::EDGE);
-        (last > first + 1 && self.open_pages(last - 1, last, protect::EDGE))
+        let closed = |page: usize| {
+            self.table().is_some_and(|table| {
+                page < table.len() && table.is_closed(page)
+            })
+        };
+        let opened =
+            closed(first) && self.open_pages(first, first + 1, protect::EDGE);
+        (last > first + 1
+            && closed(last - 1)
+            && self.open_pages(last - 1, last, protect::EDGE))
             || opened
     }
 
@@ -3162,6 +3185,26 @@ impl Execution {
             }
             resident.retire(identity);
         }
+        // The allocator takes the range back through its boundary words: the
+        // chunk header below `address` and the header of the chunk from
+        // `end` on. A page there that another record keeps closed brings
+        // that record's bytes back now, so those words take no single step.
+        if let Some(table) = self.table() {
+            let base = self.guest_base.load(Ordering::Acquire);
+            for word in [address.saturating_sub(ALLOCATOR_HEADER), end] {
+                if let Some((page, _)) = self.pages_of(word, ALLOCATOR_HEADER)
+                    && page < table.len()
+                    && table.is_closed(page)
+                {
+                    self.materialize(
+                        dirty,
+                        resident,
+                        base + page.to_u64() * PAGE,
+                        PAGE.to_usize_or_max(),
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -3444,10 +3487,13 @@ unsafe extern "C" fn resident_host_access(
     address: u64,
     bytes: u64,
 ) -> u64 {
-    let options =
-        polytime_machine_host::options::NativeMachineOptions::default();
+    let trapped = || {
+        u64::from(
+            polytime_machine_host::NativeMachine::default().status_trapped,
+        )
+    };
     if context.is_null() {
-        return u64::from(options.status_trapped);
+        return trapped();
     }
     let execution = unsafe { &(*context).execution };
     // Device bytes exist only behind a deployment.
@@ -3516,9 +3562,9 @@ unsafe extern "C" fn resident_host_access(
         Ok(Ok(())) => 0,
         Ok(Err(error)) => {
             ::wasm_direct_core::tracing::warn!("resident host access: {error}");
-            u64::from(options.status_trapped)
+            trapped()
         }
-        Err(_) => u64::from(options.status_trapped),
+        Err(_) => trapped(),
     }
 }
 
@@ -4084,6 +4130,12 @@ fn observe(
                     capture: Capture::default(),
                     guest: memory.expose_provenance(),
                     sequence,
+                    within: profile::enclosing(execution)
+                        .into_iter()
+                        .filter_map(|ordinal| {
+                            execution.profile.records.get(ordinal).copied()
+                        })
+                        .collect(),
                 },
             );
             (key, words)
@@ -6262,11 +6314,9 @@ unsafe fn resident(
     memory: *mut u8,
     context: *const CallContext,
 ) -> u64 {
+    let host = polytime_machine_host::NativeMachine::default();
     if context.is_null() {
-        return u64::from(
-            polytime_machine_host::options::NativeMachineOptions::default()
-                .status_trapped,
-        );
+        return u64::from(host.status_trapped);
     }
     let context = unsafe { &*context };
     let execution = &context.execution;
@@ -6274,13 +6324,11 @@ unsafe fn resident(
     // deployed, runs its source body at once.
     let phase = execution.phase.load(Ordering::Acquire);
     if !matches!(phase, SERVING | OBSERVING | PROFILING) {
-        return polytime_machine_host::library::OFFLOAD_DECLINED;
+        return host.status_declined;
     }
-    let options =
-        polytime_machine_host::options::NativeMachineOptions::default();
     let capacity = execution.capacity;
     if arrival.file.is_null() || memory.is_null() {
-        return u64::from(options.status_trapped);
+        return u64::from(host.status_trapped);
     }
     if phase != SERVING {
         if phase == OBSERVING || phase == PROFILING {
@@ -6357,7 +6405,7 @@ unsafe fn resident(
                 }
             }
         }
-        return polytime_machine_host::library::OFFLOAD_DECLINED;
+        return host.status_declined;
     }
     // A callee no served stage holds runs its CPU body at once.
     let held = execution
@@ -6366,7 +6414,7 @@ unsafe fn resident(
         .is_some_and(|held| held.load(Ordering::Acquire));
     if !held {
         execution.declined.fetch_add(1, Ordering::Relaxed);
-        return polytime_machine_host::library::OFFLOAD_DECLINED;
+        return host.status_declined;
     }
     let started = protect::tracing().then(std::time::Instant::now);
     let result =
@@ -6386,7 +6434,7 @@ unsafe fn resident(
                 answered.remove(&context.callee);
             }
             execution.served.fetch_add(1, Ordering::Relaxed);
-            u64::from(options.status_returned)
+            u64::from(host.status_returned)
         }
         Ok(Ok(Outcome::Answered(reason))) => {
             answered(execution, context.callee);
@@ -6396,7 +6444,7 @@ unsafe fn resident(
                  {reason}",
                 context.callee
             );
-            polytime_machine_host::library::OFFLOAD_DECLINED
+            host.status_declined
         }
         Ok(Ok(Outcome::Declined(reason))) => {
             execution.declined.fetch_add(1, Ordering::Relaxed);
@@ -6414,14 +6462,14 @@ unsafe fn resident(
                     declined + 1
                 );
             }
-            polytime_machine_host::library::OFFLOAD_DECLINED
+            host.status_declined
         }
         Ok(Err(error)) => {
             ::wasm_direct_core::tracing::warn!(
                 "Polytime resident call: {error}"
             );
-            u64::from(options.status_trapped)
+            u64::from(host.status_trapped)
         }
-        Err(_) => u64::from(options.status_trapped),
+        Err(_) => u64::from(host.status_trapped),
     }
 }

@@ -1,24 +1,25 @@
 \chapter{Introduction}\label{ch:introduction}
 
 This introduction presents the PolyASM Python interface.
-The interface lets a Python program run as the guest of wasm-direct.
-The guest image holds a Python interpreter compiled into PolyASM.
+The interface runs a Python program as the guest of a runtime.
+The guest image holds a Python interpreter compiled into PolyASM bytecode.
 The interpreter reads the program and runs it.
 Every service of the operating environment reaches the interpreter over eDMA rings.
-Over those rings, the program reaches the files, the sockets, the standard streams, and the clocks.
-Calls to model servers travel through the gateway of wasm-direct.
+Over those rings, the program reaches files, sockets, standard streams, and clocks.
+Calls to model servers travel through the gateway of the runtime.
 A Python program runs on the guest as written.
+Each device program of the guest reaches a device through that gateway.
 
-Section~\ref{sec:overview} gives an overview of the interface and the family of specifications.
-The scope in Section~\ref{sec:scope} lists the services that this specification defines.
+Section~\ref{sec:overview} summarizes the interface and the family of specifications.
+The scope in Section~\ref{sec:scope} lists the services of this specification.
 The subjects of other definitions follow in Section~\ref{sec:outside}.
 The conventions of Section~\ref{sec:conventions} govern the keywords, the numbers, and the units of data.
 Three sections define the terms of the text, starting with Section~\ref{sec:definitions}.
-The final section, Section~\ref{sec:references}, lists the cited documents.
+Section~\ref{sec:references} lists the documents that this specification names.
 
 \section{Overview}\label{sec:overview}
 
-The PolyASM Python interface lets a Python program reach the services of wasm-direct.
+The PolyASM Python interface lets a Python program reach the services of a runtime.
 This interface serves every Python program through a set of eDMA rings.
 The eDMA Ring Specifications define the mapping of the operations of this document to each ring.
 The ring of the store carries every file of the program.
@@ -28,49 +29,57 @@ Section~\ref{sec:family} shows the family of specifications, and Section~\ref{se
 
 Figure~\ref{fig:family} shows the relationship of the PolyASM Python specifications to each other.
 
-\begin{specdrawing}{PolyASM Python Family of Specifications}\label{fig:family}
+\def\pyintrofamily{%
 \begin{tikzpicture}[spec]
-  \useasboundingbox (0,0) rectangle (468,199.24);
-  \draw[specframe] (1.61,0.36) rectangle (478.77,198.88);
-  \filldraw[specfamily, fill=specfamilygold] (114.79,19.52) rectangle (371.81,65.69);
-  \filldraw[specfamily, fill=specfamilyblue] (114.79,79.54) rectangle (371.81,125.71);
-  \filldraw[specfamily, fill=specfamilygray] (114.79,139.56) rectangle (371.81,185.73);
-  \filldraw[specfamily, fill=specfamilygreen] (14.42,19.52) rectangle (95.85,185.73);
-  \filldraw[specfamily, fill=specfamilygreen] (388.06,19.52) rectangle (469.49,185.73);
-  \node[anchor=base, inner sep=0pt, font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30,39.96) {Python Program Operation Sets};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30,54.48) {Work, Socket, File, Stream, Clock};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30,97.13) {PolyASM Python};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30,119.37) {Specification};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30,160.46) {eDMA Ring Specifications};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30,174.97) {Pipe, Socket, Clock, Time, Store};
-  \node[anchor=base, inner sep=0pt, rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (42.79,101.10) {Polytime};
-  \node[anchor=base, inner sep=0pt, rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (59.70,101.10) {Base};
-  \node[anchor=base, inner sep=0pt, rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (76.62,101.10) {Specification};
-  \node[anchor=base, inner sep=0pt, rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (433.91,102.80) {Gateway Services};
-\end{tikzpicture}
+  \useasboundingbox (0, 0) rectangle (468, 199.24);
+  \draw[specframe] (1.61, 0.36) rectangle (478.77, 198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79, 19.52) rectangle (371.81, 65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79, 79.54) rectangle (371.81, 125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79, 139.56) rectangle (371.81, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42, 19.52) rectangle (95.85, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06, 19.52) rectangle (469.49, 185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30, 39.96) {Python Program Operation Sets};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 54.48) {(e.g., Work, Socket, File, Stream, Clock)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 97.13) {PolyASM Python};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30, 160.46) {eDMA Ring Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 174.97) {(e.g., wasm-direct, wasm-direct-fs)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (42.79, 101.10) {Polytime};
+      \node at (59.70, 101.10) {Base};
+      \node at (76.62, 101.10) {Specification};
+      \node at (433.91, 102.80) {Gateway Services};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{PolyASM Python Family of Specifications\label{fig:family}}
+\pyintrofamily%
 \end{specdrawing}
 
 The structure in Figure~\ref{fig:family} shows how the specifications of the family apply to each other.
 The PolyASM Python Specification, this specification, defines a protocol for Python programs.
-That protocol reaches wasm-direct over the eDMA rings of the guest.
+That protocol reaches the runtime over the eDMA rings of the guest.
 
 The Polytime Base Specification defines the Frontend, the Backend, and the Machine roles.
 The same specification defines the Plugin, the Placement, and the Runtime roles.
-Those roles build the interpreter image and choose the Machine for the guest.
+Those roles carry the interpreter image to the target and select the Machine for the guest.
 
 The Python Program Operation Sets define the data structures, the operations, and the status values.
 The Work, the Socket, and the File operation sets extend this specification.
-The Stream, the Clock, and the Gateway operation sets complete that group.
+The Stream, the Clock, and the Gateway operation sets join them in the same group.
 
 The eDMA Ring Specifications define the binding of the PolyASM Python protocol to each eDMA ring.
-The pipe ring, the socket ring, the clock ring, the time ring, and the store ring make up that set.
+That set holds the rings of the pipe, the socket, the clock, the time, and the store.
 
-The Gateway Services define constructs and guidelines for calls to the gateway of wasm-direct.
+The Gateway Services define constructs and guidelines for calls to the gateway of the runtime.
 A program reaches those services through the packages of the software development kits.
 
 \subsection{Program Run Model}\label{sec:runmodel}
 
-Polytime places the interpreter image on a Machine, and wasm-direct loads the image as the guest.
+The runtime loads the interpreter image as the guest.
+The Placement of Polytime chooses the Machine for each record of the guest.
 The guest then runs the Run work.
 The Run work reads the request line from the standard input of the work.
 The request names the root of the store and the program arguments.
@@ -78,36 +87,37 @@ The request also names the module search path, the environment, and the working 
 The bytes after the request line form the standard input of the program.
 The Run work lists the store into the guest tree before the interpreter starts.
 The interpreter then runs the program file as the main module of Python.
-Each file call, socket call, stream call, and clock call of the interpreter travels over an eDMA ring.
+Each call of the interpreter to a file, a socket, a stream, or a clock travels over an eDMA ring.
 Each eDMA call completes within a blocking wait of the guest.
-The blocking eDMA kind of wasm-direct serves that wait.
+The runtime serves that wait through the blocking ring kind.
 The work writes each changed file back to the store when the program exits.
 The Run work completes when the program exits with status zero.
-The interpreter prints the traceback of a Python error on standard error.
-Any other exit status, and any trap of the guest, ends the run with an error.
+The interpreter prints the stack trace of a Python error on standard error.
+Any other exit status ends the run with an error, and a fault of the guest does the same.
 Programs written for the software development kits of a neural processing unit run as written.
-The packages of those kits call the gateway of wasm-direct over a socket.
+The packages of those kits call the gateway of the runtime over a socket.
 
 \section{Scope}\label{sec:scope}
 
 This specification defines a set of operations and data structures for Python programs.
-Those operations make up the interface of a program to wasm-direct.
-The eDMA rings of wasm-direct carry these operations for the guest.
+Those operations make up the interface of a program to the runtime.
+The eDMA rings of the runtime carry these operations for the guest.
 This specification also defines common aspects of the Python Program Operation Sets.
-The interface carries the following services of wasm-direct:
+The interface carries six services:
 \begin{enumerate}
-\item the work,
-\item the sockets,
-\item the files,
-\item the standard streams,
-\item the clocks, and
-\item the gateway.
+\item Work.
+\item Sockets.
+\item Files.
+\item Standard streams.
+\item Clocks.
+\item Gateway.
 \end{enumerate}
-The text uses the generic term service for a member of this list when the context names the member.
+
+This document uses the generic term service for a member of this list when the context names the member.
 
 \section{Outside Scope}\label{sec:outside}
 
-This specification defines the communication interface of a Python program to wasm-direct alone.
+This specification defines the communication interface of a Python program to the runtime alone.
 The Python Language Reference defines the Python language of the program.
 The design of the interpreter defines the interpreter internals.
 This specification defines rules and behaviors for every implementation alike.
@@ -120,7 +130,7 @@ The specifications that this text cites define their own subjects.
 This section defines the conventions of this specification.
 Section~\ref{sec:keywords} lists the keywords that mark each statement.
 The notation of numbers and strings follows Section~\ref{sec:numbers}.
-Section~\ref{sec:bytes} shows the byte, the word, and the dword.
+Section~\ref{sec:bytes} shows the byte, the word, and the double word.
 
 Every table and every drawing of this specification forms a figure.
 Each figure carries a number and a title at the head of the figure.
@@ -130,23 +140,28 @@ The text names a section by number, as in Section~\ref{sec:numbers}.
 Each figure that lays out a data structure gives each field a row.
 Each row names the field in bold with the abbreviation of the field and a colon.
 The description of the field follows on the same line.
-A field of a single bit names the meaning of both bit values.
+A single-bit field names the meaning of both bit values.
 A figure marks a reserved field with the word Reserved.
 The text spells each operation name as English words with capitals, as in Run work.
-Each statement of this specification takes the present tense.
+Each statement of this specification binds every implementation.
 An implementation follows each such statement as written.
 
 \subsection{Keywords}\label{sec:keywords}
 
 This specification uses the following keywords to mark the level of each statement.
-A statement in the present tense expresses a rule that each implementation follows.
-The keywords mark the statements that give the implementation a choice or set a field aside.
+A statement with zero keywords expresses a rule that each implementation follows.
+The keywords mark the statements that give the implementation a choice or hold a field for extension.
 
 \subsubsection{Optional}
 
 A keyword that describes features that each implementation adds by choice.
 If an implementation adds an optional feature, then the feature works as this specification defines it.
 A program learns of an optional feature from the status of the operation that uses the feature.
+
+\subsubsection{R for Reserved}
+
+A figure writes the letter R as an abbreviation for the word reserved.
+A figure uses that abbreviation where the full word exceeds the space of a cell.
 
 \subsubsection{Required}
 
@@ -155,103 +170,166 @@ A required item holds the same meaning on every Machine that runs the guest.
 
 \subsubsection{Reserved}
 
-A keyword that marks bits, bytes, words, fields, and coded values that this specification sets aside.
+A keyword that marks the bits, bytes, words, fields, and coded values held for extension.
 An extension of this specification or of another specification gives them a use and a meaning.
 A reserved bit, a reserved byte, a reserved word, or a reserved field holds zero.
 A program fills each reserved field with zero bits.
 The receiver of a request acts on the defined fields alone.
 A reserved coded value in a defined field completes the request with an error status.
 Each implementation picks the result of writing a reserved coded value into a field.
-In the request of the Run work, each key outside the defined keys counts as reserved.
-A status value outside the defined values counts as reserved, and a program reads it as an error.
+In the request of the Run work, each key outside the defined keys forms a reserved key.
+The runtime completes a request that carries a reserved key with an error status.
+Each status value outside the defined values forms a reserved value.
+A program reads each reserved status value as an error.
 A figure marks each reserved field with the word Reserved in the description of the field.
 
-\subsection{Numerical Descriptions}\label{sec:numbers}
+\subsection{Numeric Descriptions}\label{sec:numbers}
 
-A 0’s based value counts from zero: the number zero stands for a value of one.
-The remaining values of this specification count from one.
+A zero-based value uses a numbering scheme in which the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
+The remaining values of this specification count from 1, and the number 1 represents 1 item.
 
-A UTF-8 string holds Unicode code points in the encoding of Request for Comments 3629.
-For the string ``Copyright'', the letter ``C'' forms the first byte and the letter ``o'' the second byte.
+Size values use binary units or decimal units.
+Figure~\ref{fig:units} shows the symbols that represent these values.
 
-Hexadecimal numbers, base 16, carry a lower case ``h'' suffix, as in 0FFFh and 7Eh.
-An underscore divides each group of eight digits in a longer hexadecimal number, as in 1E\_DEADBEEFh.
-Binary numbers, base 2, carry a lower case ``b'' suffix, as in 1001b and 10b.
-An underscore divides each group of four digits in a longer binary number, as in 1000\_0101\_0010b.
+\def\pyintrounits{%
+\begin{tikzpicture}[spec, nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 133.73);
+  \fill[specshade] (85.94, -0.06) rectangle (229.25, 10.26);
+  \fill[specshade] (229.97, -0.06) rectangle (382.18, 10.26);
+  \fill[specshade] (85.94, 10.98) rectangle (229.25, 31.74);
+  \fill[specshade] (229.97, 10.98) rectangle (382.18, 31.74);
+  \fill[black] (85.22, -0.78) rectangle (382.90, -0.06);
+  \fill[black] (85.22, 10.26) rectangle (382.90, 10.98);
+  \fill[black] (85.22, 31.74) rectangle (382.90, 32.46);
+  \fill[black] (85.22, 134.49) rectangle (382.90, 135.21);
+  \fill[black] (85.22, -0.78) rectangle (85.94, 135.21);
+  \fill[black] (229.25, -0.78) rectangle (229.97, 135.21);
+  \fill[black] (382.18, -0.78) rectangle (382.90, 135.21);
+  \foreach \x/\y/\t in {157.65/8.34/Decimal, 306.06/8.34/Binary, 121.68/24.66/Symbol, 193.74/19.38/Power,
+      193.73/29.82/(base-10), 272.33/24.66/Symbol, 348.68/19.38/Power, 348.73/29.82/(base-2)}{%
+    \node[font=\bfseries\fontsize{9bp}{10.35bp}\selectfont] at (\x, \y) {\t};
+  }
+  \foreach \y/\d/\e/\b/\p in {42.06/{kilo / k}/3/{kibi / Ki}/10, 54.66/{mega / M}/6/{mebi / Mi}/20,
+      67.41/{giga / G}/9/{gibi / Gi}/30, 80.01/{tera / T}/12/{tebi / Ti}/40,
+      92.61/{peta / P}/15/{pebi / Pi}/50, 105.33/{exa / E}/18/{exbi / Ei}/60,
+      117.93/{zetta / Z}/21/{zebi / Zi}/70, 130.65/{yotta / Y}/24/{yobi / Yi}/80}{%
+    \node at (121.65, \y) {\d};
+    \node at (193.60, \y+0.72) {10\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\e}};
+    \node at (272.25, \y) {\b};
+    \node at (348.57, \y+0.72) {2\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\p}};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Decimal and Binary Units\label{fig:units}}
+\pyintrounits%
+\end{specdrawing}
 
-All other numbers use decimal, base 10.
-A decimal number holds the Western Arabic numerals 0 to 9 with zero ``b'' or ``h'' suffix, as in 175.
-This specification writes decimal numbers by the following conventions:
-\begin{enumerate}
-\item a period divides the integer part and the fractional part of the number,
-\item a comma divides each group of three digits in the integer part, and
-\item the fractional part carries zero commas.
-\end{enumerate}
+The \textasciicircum{} operator marks a power.
+That operator raises a number, a symbol, or an expression to the power after the operator.
+
+The names and paths of this specification hold text in the 8-bit Unicode Transformation Format.
+The byte values 32 through 126 and 128 through 191 make up such text.
+A byte value from 194 through 244 starts each letter of two or more bytes.
+Sections 1 to 3 of Request for Comments 3629 define these values.
+In the string “Copyright” the letter “C” forms the first byte.
+The letter after “C” forms the second byte of that string.
+Every string of a request and every Python path takes that form.
+
+The hexadecimal value 7Eh shows the lowercase “h” suffix of hexadecimal numbers.
+A hexadecimal value of nine or more digits carries an underscore after each group of eight digits.
+
+The binary value 1001b shows the lowercase “b” suffix of binary numbers.
+A binary value of five or more digits carries an underscore after each group of four digits.
+The value 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base.
+A decimal number such as 175 consists of the Western Arabic numerals 0 to 9 with zero suffix letter.
+A dot divides the integer part of a decimal number from the fraction part.
+A comma divides each group of three digits in the integer part.
+The fraction part carries zero commas.
 
 \subsection{Byte, Word, and Dword Relationships}\label{sec:bytes}
 
-Figure~\ref{fig:bytes} shows the relationship of the byte, the word, and the dword.
-A qword, a quadruple word, holds four words.
-This specification lays out each value of two or more bytes in little endian format.
+Figure~\ref{fig:bytes} shows the relationship of the byte, the word, and the double word.
+A quadruple word holds four words, the size of two double words.
+Figure~\ref{fig:bytes} draws the units up to the double word for space.
+This specification stores each value of two or more bytes with the least significant byte first.
 
-\begin{specdrawing}{Byte, Word, and Dword Relationships}\label{fig:bytes}
-\begin{tikzpicture}[spec, line width=0.48bp]
-  \useasboundingbox (0,0) rectangle (468,423.44);
-  \foreach \i in {0,...,7} {
-    \draw (320.47+\i*13.50,23.70) rectangle +(13.50,46.20);
+\def\pyintrobytes{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50, 23.70) rectangle +(13.50, 46.20);
     \pgfmathtruncatemacro\b{7-\i}
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (327.22+\i*13.50,21.78) {\b};
+    \node[anchor=base] at (327.22+\i*13.50, 21.78) {\b};
   }
-  \node[anchor=base west, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (433.90,52.74) {byte};
-  \foreach \i in {0,...,15} {
-    \draw (212.45+\i*13.50,110.01) rectangle +(13.50,46.08);
+  \node[anchor=base west] at (433.90, 52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50, 110.01) rectangle +(13.50, 46.08);
     \pgfmathtruncatemacro\b{15-\i}
     \pgfmathtruncatemacro\t{\b/10}
     \pgfmathtruncatemacro\u{\b-10*\t}
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (219.20+\i*13.50,98.85) {\t};
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (219.20+\i*13.50,108.09) {\u};
+    \node[anchor=base] at (219.20+\i*13.50, 98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50, 108.09) {\u};
   }
-  \node[anchor=base west, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (433.90,138.93) {word};
-  \draw (212.45,171.81) rectangle (320.47,217.89);
-  \draw (320.47,171.81) rectangle (428.50,217.89);
-  \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (266.46,200.73) {byte 1};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (374.48,200.73) {byte 0};
-  \foreach \i in {0,...,31} {
-    \draw (0.02+\i*13.39,257.99) rectangle +(13.39,46.08);
+  \node[anchor=base west] at (433.90, 138.93) {word};
+  \draw (212.45, 171.81) rectangle (320.47, 217.89);
+  \draw (320.47, 171.81) rectangle (428.50, 217.89);
+  \node[anchor=base] at (266.46, 200.73) {byte 1};
+  \node[anchor=base] at (374.48, 200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39, 257.99) rectangle +(13.39, 46.08);
     \pgfmathtruncatemacro\b{31-\i}
     \pgfmathtruncatemacro\t{\b/10}
     \pgfmathtruncatemacro\u{\b-10*\t}
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (6.71+\i*13.39,246.83) {\t};
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (6.71+\i*13.39,256.07) {\u};
+    \node[anchor=base] at (6.71+\i*13.39, 246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39, 256.07) {\u};
   }
-  \node[anchor=base west, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (433.90,287.03) {dword};
-  \draw (0.02,319.79) rectangle (214.26,365.87);
-  \draw (214.26,319.79) rectangle (428.50,365.87);
-  \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (107.14,348.83) {word 1};
-  \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (321.38,348.83) {word 0};
-  \foreach \i/\n in {0/3,1/2,2/1,3/0} {
-    \draw (0.02+\i*107.12,381.59) rectangle +(107.12,46.11);
-    \node[anchor=base, inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont] at (53.58+\i*107.12,410.51) {byte \n};
+  \node[anchor=base west] at (433.90, 287.03) {dword};
+  \draw (0.02, 319.79) rectangle (214.26, 365.87);
+  \draw (214.26, 319.79) rectangle (428.50, 365.87);
+  \node[anchor=base] at (107.14, 348.83) {word 1};
+  \node[anchor=base] at (321.38, 348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12, 381.59) rectangle +(107.12, 46.11);
+    \node[anchor=base] at (53.58+\i*107.12, 410.51) {byte \n};
   }
-\end{tikzpicture}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:bytes}}
+\pyintrobytes%
 \end{specdrawing}
 
 A byte holds eight bits, numbered 7 to 0, with bit 7 at the high end.
-A word holds two bytes: byte 1 holds bits 15:08, and byte 0 holds bits 07:00.
-A dword holds two words: word 1 holds bits 31:16, and word 0 holds bits 15:00.
-A dword also holds four bytes, numbered 3 to 0 from the high end.
-Byte 0 of a word or a dword holds the low eight bits of the value.
+Each word holds two bytes: byte 1 holds bits 15:08, and byte 0 holds bits 07:00.
+Each double word holds two words: word 1 holds bits 31:16, and word 0 holds bits 15:00.
+The four bytes of a double word carry the numbers 3 to 0 from the high end.
+Byte 0 holds the low eight bits of each word and of each double word.
 In memory, byte 0 of a value sits at the lowest address of the value.
-A bit range names the high bit first, as in 31:16, and each bit number carries two digits.
-A bit value stands in single quotes, as in ‘1’ and ‘0’.
+Each bit range names the high bit first, as in 31:16, and each bit number carries two digits.
+The text writes each bit value in single quotes.
 A field of a data structure spans the bits that the field holds.
 Byte offsets of a data structure count from byte 0 at the start of the structure.
 A figure of a data structure lists the fields from the low offset to the high offset.
+Each entry of an eDMA ring holds the values of the entry in the same order.
 
 \section{Definitions}\label{sec:definitions}
 
 This section defines the terms of this specification, each term under a separate heading, in alphabetical order.
 A term of this section keeps the meaning of this section throughout the text.
+
+\subsection{Blocking Ring Model}
+
+The model of communication in which each ring call moves the data of the call and completes in place.
+A clock reading and a store read follow this model.
+Section~\ref{sec:theory-blocking-ring-model} defines the blocking ring model.
+
+\subsection{Completion Ring}
+
+An eDMA ring on which the runtime posts the completion of each call of the guest.
+Each completion ring pairs with a single submission ring.
 
 \subsection{Descriptor}
 
@@ -259,10 +337,26 @@ A number that the guest hands out for a stream, a file, a directory, or a socket
 Descriptors 0, 1, and 2 name the standard streams.
 The guest hands out the lowest free number from 3 for each file, each directory, and each socket.
 
+\subsection{Device Program}
+
+A Python program written for the software development kits of a device.
+The guest runs a device program with the source text intact.
+The calls of a device program reach the gateway of the runtime over sockets.
+Section~\ref{sec:theory-device-programs-over-the-gateway} describes device programs.
+
+\subsection{Gateway}
+
+A service of the runtime for the calls of device programs.
+The gateway runs each such call on a device of the node.
+The gateway serves completions, chat completions, and the device list of the node.
+Each guest reaches the gateway through sockets of the guest.
+Section~\ref{ch:gateway-operation-set} defines the Gateway operations.
+
 \subsection{Guest}
 
-A PolyASM program that wasm-direct loads from an image and runs.
+A PolyASM program that the runtime loads from an image and runs.
 In this specification, the guest holds the Python interpreter and runs the program of a request.
+The guest carries zero device commands, and the gateway runs each device call on a device of the node.
 
 \subsection{Guest Tree}
 
@@ -275,12 +369,29 @@ Each path call of the program reads the guest tree.
 
 A file of PolyASM bytecode that holds a guest.
 The interpreter image holds the Python interpreter and the native modules of the Python standard library.
-The PolyASM toolchain compiles the interpreter into the image.
+The PolyASM compiler builds the interpreter into the image.
 
 \subsection{Interpreter}
 
 The Python interpreter that runs as the guest of a request.
 The interpreter reads the program from the store and runs the program as the main module.
+
+\subsection{Open File Buffer}
+
+The bytes of a stored object, held in guest memory for an open file.
+Reading and writing the open file act on this buffer.
+Syncing or closing the file writes a changed buffer back to the store.
+
+\subsection{Operation Set}
+
+The operations of a single service, defined together in a section of this specification.
+Each service of Section~\ref{sec:scope} holds a single operation set.
+
+\subsection{Polled Call Model}
+
+The model of communication in which each pipe or socket call asks for the bytes of a single move.
+A wait of the program becomes an immediate call followed by a pause.
+Section~\ref{sec:theory-polled-call-model} defines the polled call model.
 
 \subsection{Program}
 
@@ -289,8 +400,8 @@ The program also covers each module that the file imports.
 
 \subsection{Python Path}
 
-A path name of the program, with a slash before each name.
-The Python path /a/b names the store name a/b.
+A path of the program, with a slash before each name.
+The Python path /a/b names the store name a/b in the store.
 A relative Python path joins the working directory first.
 
 \subsection{Request}
@@ -300,11 +411,36 @@ The request names the root of the store, the program arguments, and the module s
 The request also names the environment and the working directory of the program.
 The bytes after the request line form the standard input of the program.
 
+\subsection{Request Key}
+
+A key of the object on the request line, together with the value of that key.
+Five request keys carry the parameters of a program run.
+Section~\ref{ch:data-structures} defines the layout of the request line.
+
 \subsection{Ring}
 
-An eDMA ring of wasm-direct: the channel of a guest for calls to the operating environment.
-Each call travels to wasm-direct on the ring, and the completion of the call returns on the same ring.
-The pipe ring, the socket ring, the clock ring, the time ring, and the store ring serve the interpreter.
+An eDMA ring of the runtime: the channel of a guest for calls to the operating environment.
+Each call travels to the runtime on a submission ring.
+The completion of the call returns on the paired completion ring.
+The rings of the pipe, the socket, the clock, the time, and the store serve the interpreter.
+
+\subsection{Ring Kind}
+
+The protocol layer of the runtime serving the eDMA rings of a guest.
+The guest runs under the blocking ring kind.
+That kind completes each ring call on the calling thread.
+
+\subsection{Runtime}
+
+The program that loads the guest image, serves the eDMA rings of the guest, and runs the works of the guest.
+The runtime keeps the store of the guest under a single directory of the node.
+The specification of the runtime defines the services that serve the rings.
+This runtime serves as a caller of the Runtime of Polytime, the composition of the roles of Polytime.
+
+\subsection{Socket Pair}
+
+Two socket descriptors of the guest, joined through two guest buffers.
+Writing to either descriptor of the pair fills the buffer that the other descriptor reads.
 
 \subsection{Standard Stream}
 
@@ -313,8 +449,8 @@ Descriptors 0, 1, and 2 name the three standard streams, and the pipe ring carri
 
 \subsection{Store}
 
-The file store of wasm-direct that holds every file of the program.
-The request names the root directory of the store on the Machine that runs wasm-direct.
+The file store of the runtime for every file of the program.
+The request names the root directory of the store on the node.
 Section~\ref{sec:storedefs} lists the terms of the store.
 
 \subsection{Store Name}
@@ -322,20 +458,26 @@ Section~\ref{sec:storedefs} lists the terms of the store.
 The name of a file or a directory in the store.
 A slash joins the names of nested directories, and the root of the store carries the zero-length name.
 
+\subsection{Submission Ring}
+
+An eDMA ring on which the guest places each call to the runtime.
+Each submission ring pairs with a single completion ring.
+
 \subsection{Work}
 
-An exported entry point of a guest that wasm-direct runs by namespace and by name.
+A function that a guest image exports for the runtime to run.
+A namespace and a name identify each work.
 This specification defines a single work, the Run work.
 The Run work reads the request line from standard input and lists the store into the guest tree.
 The work then installs the services of this specification into the interpreter.
 The interpreter runs the program as the main module with the arguments of the request.
 Each eDMA call of the work completes within a blocking wait of the guest.
-The blocking eDMA kind of wasm-direct serves each such wait.
+The runtime serves each such wait through the blocking ring kind.
 When the program exits, the work writes each changed file back to the store.
 The Run work completes when the program exits with status zero.
 An exit with another status ends the work with an error.
-A trap of the guest ends the work with an error as well.
-The interpreter prints the traceback of a Python error on standard error before the exit.
+A fault of the guest ends the work with an error as well.
+The interpreter prints the stack trace of a Python error on standard error before the exit.
 The guest runs a single thread, and the work runs a single program for each request.
 A guest image holds the Run work together with the interpreter.
 
@@ -345,6 +487,8 @@ The Python Language Reference defines the following terms.
 This specification uses those terms as that reference defines them.
 Each term keeps the meaning of the Python language on the guest.
 The interpreter follows that reference for every program of a request.
+Each construct of a program keeps the behavior from that reference on every Machine.
+The guest adds the services of the runtime beneath those constructs and leaves the language as written.
 
 \subsection{Main Module}
 
@@ -357,69 +501,76 @@ A Python error that escapes the main module ends the program with status 1.
 
 \subsection{Module Search Path}
 
-The list of directories that the import system of Python searches for modules.
+The list of directories that Python searches for each imported module.
 The request names every entry of the module search path, as a list of Python paths.
 The interpreter keeps that list as written and adds zero entries to the list.
 The directory of the program enters the list when the request names that directory.
-The import system reads each module file from the store over this path.
-Each module file of the path holds Python source in UTF-8 encoding.
+Python reads each module file from the store over this path.
+Each module file of the path holds Python source in the 8-bit Unicode Transformation Format.
 The interpreter compiles each imported module in guest memory and writes zero compiled files.
-The interpreter imports zero site modules at start.
+The interpreter starts with zero modules of local customization.
 The native modules of the standard library live in the interpreter image.
-The pure Python modules of the standard library live in a directory of the store that the path names.
+The pure Python modules of the standard library live in a directory of the store on this path.
 Packages of the software development kits live in another directory of the path.
-The order of the list sets the order of the search, from the first entry to the last entry.
+The list sets the search sequence, from the first entry to the last entry.
 
 \section{Store Specific Definitions Used in This Specification}\label{sec:storedefs}
 
-The store of wasm-direct defines the following terms.
+The store of the runtime defines the following terms.
 This specification uses those terms throughout the text for the files of the program.
 The store keeps each file as a stored object under a store name.
-The store keeps each directory as a listing of entries.
-The Run work reaches the store through the store ring of wasm-direct.
-Opening, reading, writing, renaming, and deleting a file each map to a call of the store ring.
+The store keeps each directory as a directory list of entries.
+The Run work reaches the store through the store ring of the runtime.
+Each open, read, write, rename, and delete of a file maps to a call of the store ring.
 
-\subsection{Listing}
+\subsection{Directory List}
 
-The entries of a directory of the store, each entry with a name and a directory flag.
-The Run work reads a listing for each directory of the store, starting at the root.
-A listing streams the entries through a local work of wasm-direct, and the Run work awaits each listing.
-The guest tree gathers the names of all listings before the interpreter starts.
-A root directory with zero entries yields a listing of zero entries.
+The entries of a directory of the store.
+Each entry of a directory list carries a name together with a directory flag.
+The Run work reads the directory list of each directory of the store, starting at the root.
+Each directory list streams the entries through a local work of the runtime.
+The Run work awaits each directory list.
+The guest tree gathers the names of all directory lists before the interpreter starts.
+A root directory with zero entries yields a directory list of zero entries.
 
 \subsection{Stored Object}
 
 The bytes of a file of the store, kept under a store name.
 Opening a file reads the stored object into guest memory.
 Reading and writing the open file act on that buffer in guest memory.
-A sync or a close of the file writes a changed buffer back as the stored object.
+Syncing or closing the file writes a changed buffer back as the stored object.
 A path call on the same store name writes the buffer back first.
-The status of the file and each listing then reflect the bytes written up to that point.
-The create flag, the exclusive flag, the truncate flag, and the append flag act on the buffer.
+The status of the file and each directory list then reflect the bytes written up to that point.
+The flags for creation, exclusive creation, truncation, and appending act on the buffer.
 A rename of a file moves the stored object to the store name of the target.
-A delete of a file removes the stored object from the store.
+Deleting a file removes the stored object from the store.
 The program serves as the single writer of the store for the length of the run.
 The status of a stored object reports the size of the object in bytes.
 
 \section{References}\label{sec:references}
 
 This specification cites the following documents.
-Each entry names the document and the subject that this specification takes from the document.
+Each entry names a document and the subjects of this specification from that document.
+The specifications of the family carry the names that Figure~\ref{fig:family} shows.
 
-Python Language Reference, Python Software Foundation.
-This reference defines the syntax and the semantics of the programs that the interpreter runs.
-The reference also defines the main module and the module search path of a program.
-
-Request for Comments 3629, Internet Engineering Task Force.
-This document defines the UTF-8 encoding of Unicode for the strings of this specification.
-Every string of a request and every Python path uses that encoding.
-
+{\def\UrlFont{\rmfamily}%
 PolyASM Base Specification.
 This specification defines the PolyASM instruction set, the PolyASM bytecode, and the guest image.
 The interpreter image follows the image format of that specification.
 
 Polytime Base Specification.
-This specification defines the roles that compile the guest image and place the image on a Machine.
-The Frontend of that specification compiles the interpreter into the image.
+This specification defines the roles that carry the guest to the target and choose the Machine.
+The Frontend of that specification reads the interpreter into PolyASM IR\@.
 
-The wasm-direct Base Specification defines the eDMA rings, the works, and the loading of a guest.
+Python Language Reference, Python Software Foundation.
+Available from \url{https://docs.python.org/3/reference}.
+This reference defines the syntax of each program that the interpreter runs.
+The same reference defines the semantics of each of those programs.
+The reference also defines the main module of a program, together with the module search path.
+
+Request for Comments 3629, the 8-bit Unicode Transformation Format.
+Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+This document defines the encoding for the strings of this specification.
+Every string of a request and every Python path uses that encoding.
+
+The runtime specification of the family defines the eDMA rings, the works, and the loading of a guest.\par}

@@ -1,2 +1,1124 @@
-\chapter{Template Operation Set}
-\label{ch:template-operation-set}
+\chapter{Template Operation Set}\label{ch:template-operation-set}
+
+The Template Operation Set defines the operations the chat templates of the serving library carry.
+Section~\ref{sec:tpl-common} describes the template operations common to all chat templates.
+The grammar operations follow in Section~\ref{sec:tpl-grammar}.
+Section~\ref{sec:tpl-reader} describes the reader operations.
+The forms of each chat template follow in Section~\ref{sec:tpl-forms}.
+
+Section~\ref{ch:data-structures} defines the request entry together with the message list.
+The tokenizer of the snapshot follows in Section~\ref{ch:tokenizer-operation-set}.
+This section defines the fields, the answer, and the status values of each template operation.
+
+Each template operation answers alike for every condition of the other requests.
+For example, the reader of a request reads the tokens of that request alone.
+
+\newenvironment{tplletters}{\enumerate}{\endenumerate}%
+\newcommand{\tplnote}[1]{\textsuperscript{#1}}%
+\newcommand{\tplreference}{\cellcolor{specshade}\textbf{Reference}\newline\tplnote{4}}%
+Three parties issue the template operations:
+
+\begin{tplletters}
+\item The placement, at the binding of the snapshot.
+\item The handler, at each request for a chat completion.
+\item The generation loop, at each selection of a token for a request.
+\end{tplletters}
+
+Each party reaches the chat template of the registration of the model service.
+Figure~\ref{fig:tpl-operations} defines all template operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Template Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\tplnote{3} & \spechd{Inputs}\tplnote{1} & \spechd{Answer}\tplnote{2} & \spechd{Operation} & \tplreference}
+\multicolumn{6}{|c|}{\textbf{Common Template Operations}\label{fig:tpl-operations}}\tabularnewline\cline{1-6}
+
+Handler & To the Template & 5 & Prompt Text & Prompt Render: renders the messages into the prompt. &\ref{sec:tpl-render}\tabularnewline\cline{1-6}
+
+Placement & To the Template & 1 & Start Position & Grammar Start: reads the grammar position ahead of a reply. &\ref{sec:tpl-grammar-start}\tabularnewline\cline{1-6}
+
+Handler & To the Template & 1 & Reader of a Reply & Reader Creation: creates the reader of a reply. &\ref{sec:tpl-reader-creation}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Grammar Operations}}\tabularnewline\cline{1-6}
+
+Generation loop & Both Directions & 1 & Admitted Row & Admitted Tokens: marks each token the grammar admits. &\ref{sec:tpl-admitted}\tabularnewline\cline{1-6}
+
+Generation loop & To the Template & 1 & Grammar Position & Grammar Advance: moves beyond the selected token. &\ref{sec:tpl-advance}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Reader Operations}}\tabularnewline\cline{1-6}
+
+Handler & Both Directions & 2 & Visible Text & Token Read: reads the visible text of a token. &\ref{sec:tpl-token-read}\tabularnewline\cline{1-6}
+
+Handler & From the Template & 0 & Visible Text & Reader Finish: reads the bytes the reader holds. &\ref{sec:tpl-finish}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Template: the party moves data to the chat template.
+From the Template: the chat template moves data to the party.
+Both Directions: the party moves data to the chat template, and the answer moves back.
+\item Section~\ref{sec:tpl-common} holds the operations common to all chat templates.
+The grammar operations follow in Section~\ref{sec:tpl-grammar}.
+Section~\ref{sec:tpl-reader} holds the reader operations.}
+\end{spectable}}
+
+\section{Common Template Operations}\label{sec:tpl-common}
+
+This section describes the template operations common to all chat templates.
+
+A chat template holds the rule of a reference model for the text of a conversation.
+The serving library holds each chat template once for every model service.
+The registration of a model service binds a single chat template, as Section~\ref{sec:reg-register-form} describes.
+Each chat template holds the following properties:
+
+\begin{tplletters}
+\item The template presents the Prompt Render, Grammar Start, and Reader Creation operations.
+\item The template renders the text of the published chat template of the reference model.
+\item The prompt text carries each control token in the spelling of an added token of the tokenizer.
+\item The template names zero devices, zero placements, and zero device commands.
+\item The template does the work of the published chat template alone.
+\end{tplletters}
+
+In both models, each template operation runs on the central processing unit.
+The chat template thus adds zero commands to the device programs of a model service.
+The tokenizer reads each control spelling of the prompt as the added token of that spelling.
+Section~\ref{ch:tokenizer-operation-set} describes the added tokens.
+Figure~\ref{fig:tpl-templates} lists the chat templates of the serving library.
+
+\begin{spectable}{Chat Templates}{|L{100bp}|C{70bp}|C{64bp}|D{136.08bp}|C{44bp}|}{\spechd{Chat Template} & \spechd{Grammar} & \spechd{Reasoning Channel} & \spechd{Template Fields} & \spechd{Reference}}\label{fig:tpl-templates}
+
+Turn Marker Template & Open vocabulary & Zero channels & Instruction Text: the instruction content. &\ref{sec:tpl-turn-marker}\tabularnewline\cline{1-5}
+
+Role Header Template & Open vocabulary & Zero channels & Zero template fields. &\ref{sec:tpl-role-header}\tabularnewline\cline{1-5}
+
+Channel Template & Channel grammar & Analysis channel & Zero template fields. &\ref{sec:tpl-channel}\tabularnewline\cline{1-5}
+
+\end{spectable}
+
+The handler issues the Prompt Render operation ahead of the prompt step of a request.
+After the tokenizer encodes the prompt, the handler issues the Reader Creation operation.
+For each generated token, the handler then issues a Token Read operation.
+Figure~\ref{fig:tpl-flow} shows the template operations of a request, from the handler to the chat template.
+
+\def\tpldrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PROMPT STEP OF THE MODEL};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Prompt Render};
+    \node at (222.47,35.85) {Prompt Text};
+    \node at (222.47,64.72) {Reader Creation};
+    \node at (222.47,85.10) {Reader};
+    \node at (222.47,145.86) {Token Read};
+    \node at (222.47,165.44) {Visible Text};
+    \node at (222.47,213.66) {Token Read};
+    \node at (222.47,233.96) {Visible Text};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Prompt encoded};
+    \node at (45.89,102.97) {into tokens};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (78.00,270.61) {HANDLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {CHAT TEMPLATE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each generated token};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Template Operations of a Request\label{fig:tpl-flow}}
+\tpldrawflow%
+\end{specdrawing}
+
+The Reader Finish operation closes the visible text of the reply after the last generated token.
+The Grammar Start operation runs a single time for each placement, ahead of every request.
+A chat template with a grammar also takes the grammar operations at each selection of a token.
+Section~\ref{sec:tpl-grammar} describes those operations.
+
+\subsection{Prompt Render operation}\label{sec:tpl-render}
+
+The Prompt Render operation returns the prompt text of a chat completion request.
+The handler issues this operation at each request for a chat completion.
+Each request takes a single Prompt Render operation.
+The tokenizer encodes the answer into the prompt tokens, as Section~\ref{ch:tokenizer-operation-set} defines.
+Text completion requests take zero Prompt Render operations, as Section~\ref{sec:ds-text-request} describes.
+
+The Prompt Render operation uses the Message List field together with the Add Generation Prompt field.
+The operation also uses the Continue Final Message field together with the Reasoning Level field.
+The Creation Second field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-render-fields} defines each field.
+
+\begin{spectable}{Prompt Render \textendash{} Render Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-render-fields}
+
+1 & \textbf{Message List:} this field specifies the messages of the conversation, in conversation order.
+The list holds 1 to 32 messages, as Section~\ref{sec:ds-message-list} defines.
+Each message holds a role with a content.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Add Generation Prompt:} this field selects the opening of a reply turn at the end of the prompt.
+A set value closes the prompt with the turn opening of the Model Role.
+A clear value closes the prompt with the last message of the conversation.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Continue Final Message:} this field selects the continuation of the last message.
+A set value keeps the last message of the Model Role open at the end of the prompt.
+The model then continues that message in place.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Reasoning Level:} this field specifies the depth of the reasoning channel of the reply.
+The Channel Template reads this field, and every other chat template reserves this field.
+A request with zero copies of the field takes the level medium.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Creation Second:} this field specifies the creation of the request, in whole seconds.
+The value counts the seconds from the epoch of the node clock, as Section~\ref{sec:ds-creation} defines.
+The Channel Template writes the value into the instruction content.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Message Rendering requirements}\label{sec:tpl-render-messages}
+
+This section describes the render of each message into the prompt text.
+Each chat template renders the messages of the Message List field in conversation order.
+A message renders as a turn of the prompt text.
+Each turn holds the following parts in sequence:
+
+\begin{tplletters}
+\item The turn opening, with the role name of the message.
+\item The content of the message.
+\item The turn closing.
+\end{tplletters}
+
+The role name of a turn holds the word of the role in the request form.
+Figure~\ref{fig:ds-message} lists the roles of a message.
+The content keeps the escapes of the request form until the render.
+At the render, each escape becomes the letter of that escape.
+The rendered content holds text in the 8-bit Unicode Transformation Format.
+Section~\ref{sec:tpl-forms} defines the turn opening and the turn closing of each chat template.
+
+Each chat template opens the prompt with an instruction turn.
+For two templates, a first message of the Instruction Role supplies the content of that turn.
+Those templates cover the Turn Marker Template and the Role Header Template.
+Each template form defines the instruction content of every other conversation.
+The rest of the conversation follows the instruction turn, in conversation order.
+A conversation holds a message of the User Role at a position or more.
+
+\subsubsection{Generation Prompt requirements}\label{sec:tpl-render-ends}
+
+This section describes the end of the prompt text.
+That end follows the Add Generation Prompt field together with the Continue Final Message field.
+Figure~\ref{fig:tpl-render-ends} defines the end of the prompt for each pair of values of the two fields.
+A request with zero copies of a field takes the default value of Figure~\ref{fig:ds-defaults}.
+
+\begin{spectable}{Prompt Render \textendash{} Prompt Ends}{|L{140bp}|D{296.48bp}|}{\spechd{Field Values} & \spechd{Prompt End}}\label{fig:tpl-render-ends}
+
+Add Generation Prompt set & The prompt closes with the turn opening of the Model Role.
+The reply starts at the content of that turn.
+\tabularnewline\cline{1-2}
+
+Continue Final Message set & The last message of the Model Role stays open.
+That message closes the prompt with zero turn closings.
+The reply continues the content of that message.
+A last message of another role takes the turn closing.
+\tabularnewline\cline{1-2}
+
+Both fields clear & The prompt closes with the turn closing of the last message.
+\tabularnewline\cline{1-2}
+
+Both fields set & The request stays outside the request form of Figure~\ref{fig:ds-chat}.
+The handler answers the request ahead of the Prompt Render operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+In the first two rows, the other field of the pair holds a clear value.
+The turn opening of the Model Role holds the opening of a turn with the role name of the Model Role.
+The model writes the reply from the end of the prompt.
+
+\subsubsection{Operation Completion}\label{sec:tpl-render-completion}
+
+Upon completion of the Prompt Render operation, the handler holds the prompt text of the request.
+The prompt text holds the turns of the conversation, followed by the prompt end.
+The tokenizer then encodes the prompt text into the prompt tokens.
+A prompt of zero tokens completes the request with the condition Conversation With Zero Tokens.
+Figure~\ref{fig:tpl-render-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Prompt Render \textendash{} Operation Specific Status Values}{|L{110bp}|C{40bp}|D{285.68bp}|}{\spechd{Status} & \spechd{Status Code} & \spechd{Description}}\label{fig:tpl-render-status}
+
+Message Order Outside the Template & 400 & An instruction message follows the first message.
+The Turn Marker Template answers this status.
+A developer message at any position takes this status as well.
+\tabularnewline\cline{1-3}
+
+Conversation With Zero User Messages & 400 & The Message List field holds zero messages of the User Role.
+The error entry names the condition Conversation With Zero Tokens.
+\tabularnewline\cline{1-3}
+
+Stamp Write Error & 500 & The creation stamp completes with an output error.
+The error entry names the condition Decode Step Error.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Each status reaches the client in an error response, as Figure~\ref{fig:ds-specific} defines.
+The request then ends with zero prompt steps and zero caches.
+
+\subsection{Grammar Start operation}\label{sec:tpl-grammar-start}
+
+The Grammar Start operation returns the grammar position ahead of the first generated token.
+The Snapshot Placement operation issues this operation after the Tensor Binding operation.
+Each placement takes a single Grammar Start operation.
+Section~\ref{sec:ckpt-snapshot-process} describes the steps of the placement.
+The placement holds the answer for every request of the guest.
+The grammar start stays fixed for the life of the placement.
+At the setup of each request, the generation loop takes a copy of the grammar start.
+
+The Grammar Start operation uses the Vocabulary field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-start-fields} defines that field.
+
+\begin{spectable}{Grammar Start \textendash{} Start Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-start-fields}
+
+1 & \textbf{Vocabulary:} this field specifies the tokenizer of the snapshot.
+The placement reads the tokenizer file ahead of this operation.
+The template reads the identifier of each control token from the added tokens of the tokenizer.
+The template also encodes each grammar word through the same tokenizer.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Control Token Lookup requirements}\label{sec:tpl-start-lookup}
+
+This section describes the lookup of each control token and each grammar word.
+The template finds the identifier of a control token in the added tokens of the tokenizer.
+The added token with the spelling of that control token supplies the identifier.
+The template encodes each grammar word through the tokenizer.
+The tokens of a grammar word follow the sequence of the encoded text.
+The lookup runs in these steps:
+
+\begin{steps}
+\item The template finds the identifier of every control token of the grammar.
+\item The template takes the lowest of those identifiers as the bound of the text range.
+\item The template encodes each grammar word of Figure~\ref{fig:tpl-channel-words}.
+\item The template places the grammar position at the Channel Marker position.
+\end{steps}
+
+The lookup reads the tokenizer of the snapshot alone and names zero fixed identifiers.
+Two snapshots with other vocabularies thus take the same chat template with zero changes.
+A status at a step ends the lookup at that step.
+
+\subsubsection{Operation Completion}\label{sec:tpl-start-completion}
+
+Upon completion of the Grammar Start operation, the placement holds the grammar start of the chat template.
+A chat template with zero grammars answers the open vocabulary.
+The open vocabulary admits every token of the vocabulary at each generated position.
+The Channel Template answers the start of the channel grammar.
+That answer holds the identifier of each control token, together with the tokens of each grammar word.
+Section~\ref{sec:tpl-channel-grammar} defines the channel grammar.
+Figure~\ref{fig:tpl-start-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Grammar Start \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tpl-start-status}
+
+Control Token Outside the Vocabulary & The added tokens hold zero tokens of a control spelling.
+\tabularnewline\cline{1-2}
+
+Grammar Word With Zero Tokens & The tokenizer encodes a grammar word into zero tokens.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Snapshot Placement operation completes with the status Snapshot Placement Error.
+The Placement Status then moves to Error, as Section~\ref{sec:ckpt-snapshot-completion} describes.
+
+\subsection{Reader Creation operation}\label{sec:tpl-reader-creation}
+
+The Reader Creation operation returns the reader of a single reply.
+The handler issues this operation at each request for a chat completion.
+That issue follows the encoding of the prompt into the prompt tokens.
+The operation follows the comparison of the prompt tokens with the context length.
+Each request takes a single Reader Creation operation.
+The reader serves that request alone, and the reader ends with the request.
+Two requests of a model service hold two readers with zero shared bytes.
+
+The Reader Creation operation uses the Vocabulary field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-creation-fields} defines that field.
+
+\begin{spectable}{Reader Creation \textendash{} Reader Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-creation-fields}
+
+1 & \textbf{Vocabulary:} this field specifies the tokenizer of the placement.
+The reader of the Channel Template reads the identifier of four control tokens from that tokenizer.
+Those tokens hold the Start token, the End token, the Channel token, and the Message token.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Reader Setup requirements}\label{sec:tpl-creation-setup}
+
+This section describes the setup of a reader for each chat template.
+The Turn Marker Template and the Role Header Template set up the same reader.
+That reader holds a buffer of open bytes for the answer text alone.
+The Channel Template sets up the channel reader of Section~\ref{sec:tpl-channel-reader}.
+The channel reader holds these parts:
+
+\begin{tplletters}
+\item The identifiers of the Start token, the End token, the Channel token, and the Message token.
+\item The reader mode, at the Direct mode.
+\item The channel name, with zero bytes.
+\item The open bytes of the answer text, beside the open bytes of the reasoning text.
+\end{tplletters}
+
+The channel reader finds each identifier in the added tokens of the tokenizer.
+The reader names zero fixed identifiers, as the grammar does.
+Every reader starts with zero open bytes in each buffer.
+
+\subsubsection{Operation Completion}\label{sec:tpl-creation-completion}
+
+Upon completion of the Reader Creation operation, the handler holds the reader of the request.
+The reader holds zero bytes and zero visible text.
+The channel reader starts at the Direct mode.
+The handler then issues the prompt step, and the first Token Read operation follows that step.
+The reader stays with the request for every step of the generation.
+The handler releases the reader at the end of the request, with the cache of the request.
+Section~\ref{sec:tpl-reader} defines the reader operations.
+Figure~\ref{fig:tpl-creation-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Reader Creation \textendash{} Operation Specific Status Values}{|L{110bp}|C{40bp}|D{285.68bp}|}{\spechd{Status} & \spechd{Status Code} & \spechd{Description}}\label{fig:tpl-creation-status}
+
+Control Token Outside the Vocabulary & 503 & The added tokens hold zero tokens of a control spelling.
+The error entry names the condition Snapshot Shape Difference.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The status reaches the client in an error response, as Figure~\ref{fig:ds-specific} defines.
+The request then ends ahead of the prompt step, and the cache of the request holds zero positions.
+
+\section{Grammar Operations}\label{sec:tpl-grammar}
+
+This section describes the template operations of a grammar.
+
+A grammar defines the tokens a chat template admits at each generated position.
+Each grammar position names those tokens for the next selection of the sampler.
+The generation loop holds a copy of the grammar start for each request.
+That copy moves with the generated tokens of the request alone.
+For a chat template with zero grammars, the generation loop issues zero grammar operations.
+The Channel Template defines the single grammar of the serving library.
+The grammar adds zero device commands, and every grammar operation runs on the central processing unit.
+A grammar position stays the same for every Admitted Tokens operation ahead of the next advance.
+
+At each selection, the generation loop issues the Admitted Tokens operation ahead of the sampler.
+The sampler selects the next token from the admitted tokens alone.
+After the selection, the generation loop issues the Grammar Advance operation with the selected token.
+Section~\ref{ch:generation-operation-set} describes the selection of each token.
+
+\subsection{Admitted Tokens operation}\label{sec:tpl-admitted}
+
+The Admitted Tokens operation writes the admitted row of the grammar position.
+The admitted row holds a truth value for each token of the vocabulary.
+A true value marks a token the grammar admits at the next position.
+The generation loop issues this operation at each selection of a request.
+
+The Admitted Tokens operation uses the Admitted Row field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-admitted-fields} defines that field.
+
+\begin{spectable}{Admitted Tokens \textendash{} Row Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-admitted-fields}
+
+1 & \textbf{Admitted Row:} this field specifies the row the operation writes.
+The row holds an 8-bit truth value for each token of the vocabulary.
+The generation loop allocates the row for each selection, with the width of the scores.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Admitted Row requirements}\label{sec:tpl-admitted-row}
+
+This section describes the writes of the admitted row.
+The grammar divides the vocabulary into the text range and the control tokens.
+The text range holds every token below the lowest identifier of a control token.
+A grammar position admits the text range, a list of tokens, or both.
+The operation writes the row in these steps:
+
+\begin{steps}
+\item For a position admitting the text range, the operation fills the text range of the row with true values.
+\item The operation fills the rest of the row with false values.
+\item The operation places a true value at the identifier of each listed token.
+\end{steps}
+
+The list of a grammar position holds up to three tokens.
+The third step writes the listed tokens below the width of the row alone.
+The sampler reads the row upon the completion of the operation.
+Each token with a false value takes the score minus infinity ahead of the selection.
+
+\subsubsection{Operation Completion}\label{sec:tpl-admitted-completion}
+
+Upon completion of the Admitted Tokens operation, the admitted row holds the tokens of the grammar position.
+The grammar position stays at the same place.
+The sampler masks the step scores with the row ahead of the selection.
+Each admitted token keeps the score the model writes.
+In both models, the fills and the third step run on the central processing unit.
+The row ends with the selection, and the next selection takes another row.
+Figure~\ref{fig:tpl-admitted-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Admitted Tokens \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tpl-admitted-status}
+
+Row Fill Error & A fill of the row completes with an error.
+\tabularnewline\cline{1-2}
+
+Listed Token Error & The true value of a listed token completes with an error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+Figure~\ref{fig:ds-specific} defines that status code.
+
+\subsection{Grammar Advance operation}\label{sec:tpl-advance}
+
+The Grammar Advance operation moves the grammar position beyond the selected token.
+The generation loop issues this operation after each selection of a request.
+The selected token decides the next grammar position.
+The Grammar Advance operation uses the Selected Token field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-advance-fields} defines that field.
+
+\begin{spectable}{Grammar Advance \textendash{} Advance Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-advance-fields}
+
+1 & \textbf{Selected Token:} this field specifies the token the sampler selects at the position.
+The identifier counts from 0 within the vocabulary.
+The sampler selects a token the admitted row marks with a true value.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Grammar Advance operation, the grammar holds the position after the selected token.
+The next Admitted Tokens operation of the request reads that position.
+A grammar word of two or more tokens moves the position token by token through that word.
+Section~\ref{sec:tpl-channel-grammar} defines the positions of the channel grammar.
+The Grammar Advance operation holds zero operation specific status values.
+
+\section{Reader Operations}\label{sec:tpl-reader}
+
+This section describes the template operations of a reader.
+
+A reader turns the generated tokens of a reply into visible text.
+The visible text of a token holds answer text and reasoning text.
+A chat template with zero reasoning channels writes answer text alone.
+The handler appends the visible text to the response entry, or posts the text in a chunk of the stream.
+Section~\ref{ch:inference-operation-set} describes the responses.
+Each reply holds a single reader from the Reader Creation operation to the Reader Finish operation.
+
+The reader holds the bytes of a token until those bytes complete a letter.
+A letter of the 8-bit Unicode Transformation Format spans 1 to 4 bytes.
+The bytes of a token cover a part of a letter, a whole letter, or two or more letters.
+For each token, the reader posts each letter the held bytes complete.
+The open bytes of a letter stay in the reader for the next token.
+
+\subsection{Token Read operation}\label{sec:tpl-token-read}
+
+The Token Read operation returns the visible text a generated token adds to the reply.
+The handler issues this operation for each generated token of a request for a chat completion.
+A response entry and an event stream take the same Token Read operations.
+The reader reads the tokens in the sequence of the generation, a token at each operation.
+The Token Read operation uses the Vocabulary field together with the Token field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:tpl-read-fields} defines each field.
+
+\begin{spectable}{Token Read \textendash{} Read Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:tpl-read-fields}
+
+1 & \textbf{Vocabulary:} this field specifies the tokenizer of the placement.
+The reader reads the bytes of each token from the tokenizer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Token:} this field specifies the generated token.
+The identifier counts from 0 within the vocabulary.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Letter Assembly requirements}\label{sec:tpl-read-letters}
+
+This section describes the assembly of letters from the bytes of the tokens.
+The tokenizer holds the bytes of each token of the vocabulary.
+Each token holds a run of bytes of text in the 8-bit Unicode Transformation Format.
+The reader assembles the letters in these steps:
+
+\begin{steps}
+\item The reader appends the bytes of the token to the open bytes of the text the token joins.
+\item The reader takes the longest run of full letters from the front of the held bytes.
+\item The reader posts that run as the visible text of the token.
+\item The reader keeps the bytes after that run as the open bytes of the text.
+\end{steps}
+
+For a run of zero letters, the token adds zero visible text.
+The open bytes hold up to 3 bytes of a single letter.
+Each text of the reader holds a separate buffer of open bytes.
+
+\subsubsection{Operation Completion}\label{sec:tpl-read-completion}
+
+Upon completion of the Token Read operation, the handler holds the visible text of the token.
+The answer holds the answer text with the reasoning text.
+Both texts hold zero letters or more.
+A token with zero visible letters adds zero chunks to an event stream.
+The reader keeps the open bytes for the next Token Read operation.
+The handler posts the visible text in the sequence of the tokens.
+A chunk of a stream carries the visible text of a single token.
+Figure~\ref{fig:tpl-read-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Token Read \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:tpl-read-status}
+
+Token Beyond the Vocabulary & The tokenizer holds zero byte entries for the Token field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With the status, the reply ends with an error.
+A whole response receives the status code 500 in an error response.
+An event stream ends after the events posted, as Section~\ref{sec:ds-end-marker} describes.
+
+\subsection{Reader Finish operation}\label{sec:tpl-finish}
+
+The Reader Finish operation returns the visible text of the bytes the reader holds.
+The handler issues this operation after the last generated token of a reply.
+The reply ends at a stop token or at the token limit, as Section~\ref{ch:generation-operation-set} defines.
+Each reply takes a single Reader Finish operation.
+A response entry and an event stream both take the operation.
+The Reader Finish operation reserves all operation specific fields.
+The operation reads the open bytes of each text of the reader.
+For the channel reader, those texts cover the answer text and the reasoning text.
+
+\subsubsection{Held Byte requirements}\label{sec:tpl-finish-bytes}
+
+This section describes the decoding of the open bytes at the end of a reply.
+The open bytes of a text hold the start of a letter with zero closing bytes.
+The reader decodes those bytes in these steps:
+
+\begin{steps}
+\item The reader takes the open bytes of the text.
+\item The reader writes each byte run outside the 8-bit Unicode Transformation Format as a replacement letter.
+\item The reader posts the decoded letters as the rest of the text.
+\end{steps}
+
+The replacement letter takes the replacement code point of the Unicode Standard.
+After the steps, each text of the reader holds zero open bytes.
+The rest of each text then joins the reply in the text of that rest.
+
+\subsubsection{Operation Completion}\label{sec:tpl-finish-completion}
+
+Upon completion of the Reader Finish operation, the handler holds the rest of the visible text.
+The answer joins the visible text of the reply ahead of the finish reason.
+For a response entry, the handler appends the answer to the message of the choice.
+For an event stream, the handler posts the answer ahead of the chunk of the finish reason.
+After the operation, the reader holds zero bytes, and the reply closes.
+The handler issues zero Token Read operations for the reply after the Reader Finish operation.
+The usage of the response counts the generated tokens of the reply, the stop token included.
+The Reader Finish operation holds zero operation specific status values.
+The open bytes of a reply thus reach the client in every response form.
+A reply with zero open bytes takes an answer of zero letters from the operation.
+Section~\ref{ch:inference-operation-set} describes the response entry and the chunks of a stream.
+
+\section{Chat Template Forms}\label{sec:tpl-forms}
+
+This section describes the forms specific to each chat template of the serving library.
+
+Each form defines the control tokens of the template and the turn of each message.
+The form also defines the instruction content, the grammar, and the reader of the template.
+Each control token takes the spelling of the published chat template of the reference model.
+The tokenizer of the snapshot holds each such spelling as an added token.
+The drawings of this section print each spelling within the box of the control token.
+
+\subsection{Turn Marker Template}\label{sec:tpl-turn-marker}
+
+The Turn Marker Template marks the bounds of each turn with two control tokens.
+The template carries zero reasoning channels and zero grammars.
+Figure~\ref{fig:tpl-turn-marker} shows the format of a turn.
+
+\def\tpldrawturnmarker{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (113.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (114.17,18.65) rectangle (159.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (160.28,18.65) rectangle (205.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (206.39,18.65) rectangle (321.39,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (322.50,18.65) rectangle (394.50,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (395.61,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (73.06,37.58) {Turn Start};
+    \node at (73.06,51.88) {\textless\textbar im\_start\textbar\textgreater};
+    \node at (136.67,37.58) {Role};
+    \node at (136.67,51.88) {Name};
+    \node at (182.78,37.58) {Line};
+    \node at (182.78,51.88) {Feed};
+    \node at (263.89,44.73) {Content};
+    \node at (358.50,37.58) {Turn End};
+    \node at (358.50,51.88) {\textless\textbar im\_end\textbar\textgreater};
+    \node at (418.20,37.58) {Line};
+    \node at (418.20,51.88) {Feed};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Turn of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Turn Marker Template \textendash{} Turn Format\label{fig:tpl-turn-marker}}
+\tpldrawturnmarker%
+\end{specdrawing}
+
+The Turn Start token opens each turn, and the role name follows that token.
+A line feed then closes the turn opening.
+The content of the message follows the line feed.
+The Turn End token closes the content, and a second line feed closes the turn.
+
+The template takes a single template field: the Instruction Text.
+The registration of the model service supplies the value of that field.
+For a conversation with an Instruction Role message first, that message supplies the instruction content.
+Every other conversation takes the Instruction Text as the instruction content.
+The template renders the prompt in these steps:
+
+\begin{steps}
+\item The template renders the instruction turn with the role name of the Instruction Role.
+\item For each remaining message, the template renders the turn of that message.
+\begin{steps}
+\item A message of the Instruction Role ends the render with a status.
+\item A message of the Developer Role takes the same status.
+\item A last message of the Model Role with a set Continue Final Message field takes an open turn.
+\end{steps}
+\item The template closes the prompt as Figure~\ref{fig:tpl-render-ends} defines.
+\end{steps}
+
+An open turn holds the turn opening and the content, with zero turn closings.
+A set Add Generation Prompt field closes the prompt with the turn opening of the Model Role.
+That opening holds the Turn Start token, the role name of the Model Role, and the line feed.
+The reader of the Turn Marker Template writes the bytes of every token as answer text.
+That reader holds zero reader modes, and the reasoning text of each token holds zero letters.
+
+\subsection{Role Header Template}\label{sec:tpl-role-header}
+
+The Role Header Template opens each turn with a header naming the role of the turn.
+The template carries zero reasoning channels, zero grammars, and zero template fields.
+Figure~\ref{fig:tpl-role-header} shows the format of a turn.
+
+\def\tpldrawroleheader{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (141.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (142.17,18.65) rectangle (182.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (183.28,18.65) rectangle (281.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (282.39,18.65) rectangle (330.39,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (331.50,18.65) rectangle (377.68,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (378.79,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (87.06,37.58) {Header Start};
+    \node at (87.06,51.88) {\textless\textbar start\_header\_id\textbar\textgreater};
+    \node at (162.17,37.58) {Role};
+    \node at (162.17,51.88) {Name};
+    \node at (232.28,37.58) {Header End};
+    \node at (232.28,51.88) {\textless\textbar end\_header\_id\textbar\textgreater};
+    \node at (306.39,37.58) {Two Line};
+    \node at (306.39,51.88) {Feeds};
+    \node at (354.59,44.73) {Content};
+    \node at (409.79,37.58) {Turn Close};
+    \node at (409.79,51.88) {\textless\textbar eot\_id\textbar\textgreater};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Turn of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Role Header Template \textendash{} Turn Format\label{fig:tpl-role-header}}
+\tpldrawroleheader%
+\end{specdrawing}
+
+The Header Start token opens each turn, and the role name follows that token.
+The Header End token and two line feeds close the header.
+The template trims the spacing at both ends of the content.
+Spacing covers each letter with the space property of the Unicode Standard.
+The Turn Close token then closes the turn.
+Figure~\ref{fig:tpl-role-header-prompt} shows the format of a prompt.
+
+\def\tpldrawroleprompt{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (133.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (134.17,18.65) rectangle (239.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (240.28,18.65) rectangle (345.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (346.39,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (83.06,37.58) {Text Start};
+    \node at (83.06,51.88) {\textless\textbar begin\_of\_text\textbar\textgreater};
+    \node at (186.67,37.58) {Instruction};
+    \node at (186.67,51.88) {Turn};
+    \node at (292.78,37.58) {Message Turns};
+    \node at (292.78,51.88) {(if present)};
+    \node at (393.59,37.58) {Model Role Header};
+    \node at (393.59,51.88) {(if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Prompt of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Role Header Template \textendash{} Prompt Format\label{fig:tpl-role-header-prompt}}
+\tpldrawroleprompt%
+\end{specdrawing}
+
+The Text Start token opens the prompt ahead of the instruction turn.
+The instruction turn holds the preamble of the published chat template ahead of the instruction content.
+That preamble holds two lines of the published template.
+The first line names the knowledge stamp, and the second line names the render stamp.
+A first message of the Instruction Role supplies the instruction content after the preamble.
+For every other conversation, the instruction content holds zero letters.
+Every remaining message then renders as a turn, in conversation order.
+
+A set Continue Final Message field keeps the last message of the Model Role open, with zero Turn Close tokens.
+A set Add Generation Prompt field closes the prompt with the header of the Model Role.
+That header holds the Header Start token, the role name, the Header End token, and two line feeds.
+The reader of the Role Header Template takes the form of the reader of the Turn Marker Template.
+
+\subsection{Channel Template}\label{sec:tpl-channel}
+
+The Channel Template opens each turn with a header naming the role and the channel of the turn.
+The template carries a reasoning channel and the channel grammar, with zero template fields.
+Figure~\ref{fig:tpl-channel} shows the format of a turn.
+
+\def\tpldrawchannel{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (95.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (96.17,18.65) rectangle (140.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (141.28,18.65) rectangle (207.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (208.39,18.65) rectangle (260.39,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (261.50,18.65) rectangle (329.50,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (330.61,18.65) rectangle (387.68,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (388.79,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (64.06,37.58) {Start};
+    \node at (64.06,51.88) {\textless\textbar start\textbar\textgreater};
+    \node at (118.17,37.58) {Role};
+    \node at (118.17,51.88) {Name};
+    \node at (174.28,37.58) {Channel};
+    \node at (174.28,51.88) {\textless\textbar channel\textbar\textgreater};
+    \node at (234.39,37.58) {Channel};
+    \node at (234.39,51.88) {Name};
+    \node at (295.50,37.58) {Message};
+    \node at (295.50,51.88) {\textless\textbar message\textbar\textgreater};
+    \node at (359.15,44.73) {Content};
+    \node at (414.79,37.58) {End};
+    \node at (414.79,51.88) {\textless\textbar end\textbar\textgreater};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Turn of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Channel Template \textendash{} Turn Format\label{fig:tpl-channel}}
+\tpldrawchannel%
+\end{specdrawing}
+
+The Start token opens each turn, and the role name follows that token.
+For a turn of the Model Role, the Channel token follows the role name.
+The channel name then follows the Channel token.
+The Message token then closes the header, and the content follows the Message token.
+The End token closes the turn.
+Each turn of the Model Role in the request carries the final channel.
+Turns of every other role carry zero Channel tokens.
+
+The template writes the instruction content of every conversation.
+Figure~\ref{fig:tpl-channel-instruction} defines the lines of that content.
+The lines join with a line feed at the end of each line but the last.
+
+\begin{spectable}{Channel Template \textendash{} Instruction Lines}{|C{50bp}|D{396.48bp}|}{\spechd{Line} & \spechd{Content}}\label{fig:tpl-channel-instruction}
+
+1 & The identity line of the published chat template.
+\tabularnewline\cline{1-2}
+
+2 & The line of the knowledge cutoff of the published chat template.
+\tabularnewline\cline{1-2}
+
+3 & The stamp label of the published chat template, followed by the creation stamp of the request.
+\tabularnewline\cline{1-2}
+
+4 & A line of zero letters.
+\tabularnewline\cline{1-2}
+
+5 & The reasoning label of the published chat template, followed by the reasoning level of the request.
+\tabularnewline\cline{1-2}
+
+6 & A line of zero letters.
+\tabularnewline\cline{1-2}
+
+7 & The channel line of the published chat template.
+That line names the analysis channel, the commentary channel, and the final channel.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The creation stamp writes the Creation Second as a Gregorian stamp of three numbers joined by hyphens.
+The numbers hold four digits, two digits, and two digits, in that sequence.
+The stamp counts the whole spans of 86,400 seconds from the epoch of the node clock.
+The reasoning level writes the word low, the word medium, or the word high.
+A request with zero copies of the Reasoning Level field takes the word medium.
+The template renders the prompt in these steps:
+
+\begin{steps}
+\item The template renders the instruction turn with the role name of the Instruction Role.
+\item The template renders a developer turn of zero letters with the role name of the Developer Role.
+\item For each message, the template renders the turn of that message, in conversation order.
+\item The template closes the prompt as Figure~\ref{fig:tpl-render-ends} defines.
+\end{steps}
+
+For a set Continue Final Message field, the template takes the End token off the last turn of the Model Role.
+A set Add Generation Prompt field closes the prompt with the Start token, followed by the role name of the Model Role.
+The reply then starts at the Channel token of the first generated header.
+
+\subsubsection{Channel Grammar}\label{sec:tpl-channel-grammar}
+
+The channel grammar admits the headers and the bodies of the generated turns.
+Each generated turn names a channel, and a call turn also names a recipient.
+The Return token closes the turn of the final channel at the end of a reply.
+Figure~\ref{fig:tpl-channel-final} shows the format of that turn.
+
+\def\tpldrawchannelfinal{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (113.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (114.17,18.65) rectangle (184.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (185.28,18.65) rectangle (265.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (266.39,18.65) rectangle (360.79,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (361.90,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (73.06,37.58) {Channel};
+    \node at (73.06,51.88) {\textless\textbar channel\textbar\textgreater};
+    \node at (149.17,37.58) {Channel Name};
+    \node at (149.17,51.88) {final};
+    \node at (225.28,37.58) {Message};
+    \node at (225.28,51.88) {\textless\textbar message\textbar\textgreater};
+    \node at (313.59,44.73) {Content};
+    \node at (401.35,37.58) {Return};
+    \node at (401.35,51.88) {\textless\textbar return\textbar\textgreater};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Final Turn of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Channel Template \textendash{} Final Turn Format\label{fig:tpl-channel-final}}
+\tpldrawchannelfinal%
+\end{specdrawing}
+
+A call turn names the recipient of the call after the commentary channel.
+The Constraint token and the format word follow the recipient.
+The Call token then closes the turn.
+Figure~\ref{fig:tpl-channel-call} shows the format of a call turn.
+
+\def\tpldrawchannelcall{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (95.06,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (96.17,18.65) rectangle (160.17,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (161.28,18.65) rectangle (231.28,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (232.39,18.65) rectangle (276.39,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (277.50,18.65) rectangle (341.50,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (342.61,18.65) rectangle (389.68,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (390.79,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (64.06,37.58) {Channel};
+    \node at (64.06,51.88) {\textless\textbar channel\textbar\textgreater};
+    \node at (128.17,37.58) {Channel and};
+    \node at (128.17,51.88) {Recipient};
+    \node at (196.28,37.58) {Constraint};
+    \node at (196.28,51.88) {\textless\textbar constrain\textbar\textgreater};
+    \node at (254.39,37.58) {Format};
+    \node at (254.39,51.88) {Word};
+    \node at (309.50,37.58) {Message};
+    \node at (309.50,51.88) {\textless\textbar message\textbar\textgreater};
+    \node at (366.15,44.73) {Body};
+    \node at (415.79,37.58) {Call};
+    \node at (415.79,51.88) {\textless\textbar call\textbar\textgreater};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Call Turn of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Channel Template \textendash{} Call Turn Format\label{fig:tpl-channel-call}}
+\tpldrawchannelcall%
+\end{specdrawing}
+
+The grammar spells the channel names through the grammar words of Figure~\ref{fig:tpl-channel-words}.
+The recipient takes grammar words of the same figure.
+
+\begin{spectable}{Channel Template \textendash{} Grammar Words}{|L{110bp}|D{336.48bp}|}{\spechd{Grammar Word} & \spechd{Text}}\label{fig:tpl-channel-words}
+
+Analysis Word & The word analysis.
+\tabularnewline\cline{1-2}
+
+Final Word & The word final.
+\tabularnewline\cline{1-2}
+
+Commentary Word & The word commentary.
+\tabularnewline\cline{1-2}
+
+Recipient Word & A space, followed by the word to.
+\tabularnewline\cline{1-2}
+
+Separator Word & The equals sign.
+\tabularnewline\cline{1-2}
+
+Prefix Word & The word functions.
+\tabularnewline\cline{1-2}
+
+Format Word & The short name of the JavaScript Object Notation, in lowercase letters.
+\tabularnewline\cline{1-2}
+
+Role Word & The role name of the Model Role.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The tokenizer encodes each grammar word into a token or more.
+For a word of two or more tokens, the grammar position walks the tokens of the word in sequence.
+Each such position admits the next token of the word alone.
+The position after the word follows the last token of the word.
+Figure~\ref{fig:tpl-channel-positions} defines each grammar position, with the tokens the position admits.
+
+\begin{spectable}{Channel Template \textendash{} Grammar Positions}{|L{90bp}|D{170bp}|D{165.68bp}|}{\spechd{Position} & \spechd{Admitted Tokens} & \spechd{Next Position}}\label{fig:tpl-channel-positions}
+
+Channel Marker & The Channel token.
+& Channel Name.
+\tabularnewline\cline{1-3}
+
+Channel Name & The first token of the Analysis Word, the Final Word, and the Commentary Word.
+& Message Marker, after the Analysis Word.
+The Final Word takes the same position.
+Commentary Tail, after the commentary word.
+\tabularnewline\cline{1-3}
+
+Commentary Tail & The first token of the Recipient Word, together with the Message token.
+& Recipient Separator, after the recipient word.
+Body, after the Message token.
+\tabularnewline\cline{1-3}
+
+Recipient Separator & The first token of the Separator Word.
+& Recipient Prefix, after the separator word.
+\tabularnewline\cline{1-3}
+
+Recipient Prefix & The first token of the Prefix Word.
+& The Function Start position, after the prefix word.
+\tabularnewline\cline{1-3}
+
+Function Start & Every token of the text range.
+& The Function Name position.
+\tabularnewline\cline{1-3}
+
+Function Name & Every token of the text range, the Constraint token, and the Message token.
+& Format, after the Constraint token.
+Body, after the Message token.
+Function Name, after a text token.
+\tabularnewline\cline{1-3}
+
+Format & The first token of the Format Word.
+& Message Marker, after the format word.
+\tabularnewline\cline{1-3}
+
+Message Marker & The Message token.
+& Body.
+\tabularnewline\cline{1-3}
+
+Body & Every token of the text range, the End token, the Return token, and the Call token.
+& Start Marker, after a closing token.
+Body, after a text token.
+\tabularnewline\cline{1-3}
+
+Start Marker & The Start token.
+& Role.
+\tabularnewline\cline{1-3}
+
+Role & The first token of the Role Word.
+& Channel Marker, after the role word.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The grammar start holds the Channel Marker position.
+The text range holds every token below the lowest identifier of the seven control tokens.
+Those control tokens cover the Channel token, the Message token, and the Constraint token.
+The End token, the Return token, the Call token, and the Start token complete the seven.
+
+\subsubsection{Channel Reader}\label{sec:tpl-channel-reader}
+
+The reader of the Channel Template separates the final channel from the analysis channel.
+The reader writes the final channel as answer text, and the analysis channel as reasoning text.
+The reader holds a reader mode, a channel name, and the open bytes of each text.
+Figure~\ref{fig:tpl-channel-modes} defines each reader mode.
+
+\begin{spectable}{Channel Template \textendash{} Reader Modes}{|L{110bp}|D{336.48bp}|}{\spechd{Reader Mode} & \spechd{Definition}}\label{fig:tpl-channel-modes}
+
+Direct & The reader stands ahead of every header.
+The bytes of each text token join the answer text.
+\tabularnewline\cline{1-2}
+
+Header & The reader stands within a header.
+After the Channel token, the bytes of each text token join the channel name.
+\tabularnewline\cline{1-2}
+
+Content & The reader stands within the body of the final channel.
+The bytes of each text token join the answer text.
+\tabularnewline\cline{1-2}
+
+Reasoning & The reader stands within the body of the analysis channel.
+The bytes of each text token join the reasoning text.
+\tabularnewline\cline{1-2}
+
+Hidden & The reader stands within the body of another channel.
+Each text token adds zero visible letters.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Start token, the End token, and the Channel token move the reader to the Header mode.
+Each of these tokens clears the channel name.
+The Message token moves the reader to the body mode of the channel name.
+A header with zero Channel tokens opens the Content mode as well.
+Every other added token adds zero visible letters and keeps the reader mode.

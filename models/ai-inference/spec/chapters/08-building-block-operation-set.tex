@@ -1,2 +1,1227 @@
-\chapter{Building Block Operation Set}
-\label{ch:building-block-operation-set}
+\chapter{Building Block Operation Set}\label{ch:building-block-operation-set}
+
+The Building Block Operation Set defines the operations the decoder layers issue to the building blocks.
+Section~\ref{sec:bb-common} describes the building block operations common to all decoder layers.
+The building block operations specific to the attention stage follow in Section~\ref{sec:bb-attention}.
+
+Section~\ref{ch:data-structures} defines the tensor entry together with the element formats.
+The tensor table of the bound model follows in Section~\ref{ch:checkpoint-operation-set}.
+This section defines the fields, the answer, and the status values of each building block operation.
+
+Each building block operation keeps the sequence of the reference operator on every Machine.
+Each operation also keeps the element format of each tensor of the reference operator.
+For example, a projection on a device sums the products in the element format of the reference sums.
+
+\newenvironment{blockletters}{\enumerate}{\endenumerate}%
+\newcommand{\blocknote}[1]{\textsuperscript{#1}}%
+\newcommand{\blockreference}{\cellcolor{specshade}\textbf{Reference}\newline\blocknote{4}}%
+Three parties issue the building block operations:
+
+\begin{blockletters}
+\item The binding of the model, at the placement of the snapshot.
+\item The model, at each step of the generation.
+\item The generation loop, at the setup of each request.
+\end{blockletters}
+
+The translated code of each model calls the building blocks in the sequence of the reference model.
+Figure~\ref{fig:bb-operations} defines all building block operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Building Block Operations}{|C{66bp}|C{51.24bp}|C{34bp}|C{51.24bp}|C{182.62bp}|C{44.48bp}|}{\spechd{Building Block} & \spechd{Device Unit}\blocknote{3} & \spechd{Inputs}\blocknote{1} & \spechd{Answer}\blocknote{2} & \spechd{Operation} & \blockreference}
+\multicolumn{6}{|c|}{\textbf{Common Building Block Operations}\label{fig:bb-operations}}\tabularnewline\cline{1-6}
+
+Every block & Processor & 3 & Tensor Views & Block Binding: binds the tensors of a block. &\ref{sec:bb-binding}\tabularnewline\cline{1-6}
+
+Linear Projection & Tensor Unit & 4 & Output & Linear Projection: multiplies an input by a weight. &\ref{sec:bb-projection}\tabularnewline\cline{1-6}
+
+Embedding & Memory Access & 2 & Hidden Rows & Embedding: gathers the row of each token. &\ref{sec:bb-embedding}\tabularnewline\cline{1-6}
+
+Normalization & Vector Unit & 4 & Scaled Rows & Normalization: scales each row of the input. &\ref{sec:bb-normalization}\tabularnewline\cline{1-6}
+
+Rotary Embedding & Processor & 3 & Frequencies & Rotary Frequency: computes each pair frequency. &\ref{sec:bb-frequency}\tabularnewline\cline{1-6}
+
+Rotary Embedding & Vector Unit & 3 & Angle Tables & Rotary Table: computes the cosines and the sines. &\ref{sec:bb-table}\tabularnewline\cline{1-6}
+
+Rotary Embedding & Vector Unit & 4 & Turned Vectors & Rotation: turns the pairs of each head. &\ref{sec:bb-rotation}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Attention Building Block Operations}}\tabularnewline\cline{1-6}
+
+Cache & Memory Access & 3 & Zeroed Tensors & Cache Creation: creates the cache of a layer. &\ref{sec:bb-cache-creation}\tabularnewline\cline{1-6}
+
+Cache & Memory Access & 4 & Position Views & Cache Write: writes the keys and values of a step. &\ref{sec:bb-cache-write}\tabularnewline\cline{1-6}
+
+Key and Value Repetition & Tensor Unit & 2 & Heads & Key and Value Repetition: repeats each head. &\ref{sec:bb-repetition}\tabularnewline\cline{1-6}
+
+Masks & Processor & 3 & Mask Tensor & Mask: builds the causal and window masks. &\ref{sec:bb-mask}\tabularnewline\cline{1-6}
+
+Attention & Tensor and Vector & 6 & Attention Output & Attention: weighs the values of each key. &\ref{sec:bb-attend}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item Device Unit: the unit of the Neural Processing Unit Machine for the operation in the offload model.
+Tensor Unit: the tensor unit. Vector Unit: the vector unit.
+Memory Access: the direct memory access engine.
+Processor: the central processing unit, in both models.
+\item Section~\ref{sec:bb-common} holds the operations common to all decoder layers.
+Section~\ref{sec:bb-attention} holds the operations specific to the attention stage.}
+\end{spectable}}
+
+\section{Common Building Block Operations}\label{sec:bb-common}
+
+This section describes the building block operations common to all decoder layers.
+
+A building block holds the layer computation of a single reference operator.
+The serving library holds each building block once for every model service.
+Each building block holds the following properties:
+
+\begin{blockletters}
+\item The building block runs the steps of the reference operator in the reference sequence.
+\item The building block keeps the element format of each intermediate tensor.
+\item The building block reads the tensors of the snapshot through the tensor table alone.
+\item The building block names zero devices, zero placements, and zero device commands.
+\item The building block does the work of the reference operator alone.
+\end{blockletters}
+
+The Runtime offloads each model call to the Machine the Placement picks.
+The building blocks of the model call run on that Machine.
+In the offload model, each building block runs through the commands of the official program.
+The official program supplies those commands for the same operation.
+That composition covers the units, the opcodes, the start words, and the register field values.
+The tensor program completes that composition, together with the direct memory access descriptors.
+Each building block the official program runs on the device runs on that device in the offload model as well.
+Figure~\ref{fig:bb-units} lists the unit of each building block on the Neural Processing Unit Machine.
+Section~\ref{sec:arch-device-initialization} describes the compilation of each device program.
+
+\begin{spectable}{Building Block Device Units}{|L{110bp}|C{70bp}|D{255.68bp}|}{\spechd{Building Block} & \spechd{Device Unit} & \spechd{Command Composition}}\label{fig:bb-units}
+
+Linear Projection & Tensor Unit & The register file loads each weight panel.
+The tensor unit then sums the products of each row.
+A bias or a residual rides the commit of the sums.
+\tabularnewline\cline{1-3}
+
+Embedding & Memory Access & A gather descriptor moves the row of each token.
+\tabularnewline\cline{1-3}
+
+Normalization & Vector Unit & A statistic program sums the squares and adds the floor.
+An inverse program takes the reciprocal square root.
+A product program applies the inverse together with the weight.
+\tabularnewline\cline{1-3}
+
+Rotary Table & Vector Unit & The vector unit converts the positions and forms the angles.
+The same unit takes the cosine and the sine of each angle.
+\tabularnewline\cline{1-3}
+
+Rotation & Vector Unit & A gather descriptor moves the matrices of the step.
+The vector unit multiplies each pair by the matrix of that pair.
+\tabularnewline\cline{1-3}
+
+Cache Write & Memory Access & A scatter descriptor writes the positions of a prompt step.
+A copy descriptor writes the position of a decode step.
+\tabularnewline\cline{1-3}
+
+Key and Value Repetition & Tensor Unit & A broadcast axis of the attention reads carries the repetition.
+The repetition itself adds zero commands.
+\tabularnewline\cline{1-3}
+
+Masks & Processor & The official program takes the mask as an input.
+The central processing unit builds the mask for both programs.
+\tabularnewline\cline{1-3}
+
+Attention & Tensor and Vector & The tensor unit computes the scaled products of the queries with the keys.
+The vector unit adds the mask and runs the normalized exponential function.
+The tensor unit then multiplies the weights by the values.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Block Binding operation runs at the placement of the snapshot.
+The Rotary Frequency operation runs at the placement as well.
+Both operations run on the central processing unit, a single time for each placement.
+
+\subsection{Block Binding operation}\label{sec:bb-binding}
+
+The Block Binding operation binds a building block to the tensors of the tensor table.
+The binding of the model issues the operation for each building block of each decoder layer.
+That issue runs within the Tensor Binding operation of the placement.
+Each building block takes a single Block Binding operation for each placement.
+Section~\ref{sec:ckpt-binding} describes the Tensor Binding operation.
+
+The Block Binding operation uses the Tensor Table field, the Block Name field, and the Bias field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-binding-fields} defines each field.
+
+\begin{spectable}{Block Binding \textendash{} Binding Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-binding-fields}
+
+1 & \textbf{Tensor Table:} this field specifies the tensor table of the placement.
+The Tensor Binding operation supplies the tensor table.
+Each entry of the tensor table describes a dense tensor in resident memory.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Block Name:} this field specifies the name of the building block within the model.
+The name follows the module path of the reference model.
+For example, the name of a query projection holds the path of the decoder layer first.
+The name of the projection then follows.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Bias:} this field selects the bias tensor of a Linear Projection building block.
+A set value binds the bias tensor.
+A clear value binds zero bias tensors.
+Every other building block reads zero bias tensors.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Tensor Name requirements}\label{sec:bb-binding-names}
+
+This section describes the tensor names each building block binds.
+Each tensor name holds the block name, a dot, and the suffix of the tensor.
+The suffixes follow the tensor names of the reference model.
+Figure~\ref{fig:bb-binding-names} defines the tensors of each building block.
+
+\begin{specvalues}{Block Binding \textendash{} Block Tensors}[Tensors][120bp]\label{fig:bb-binding-names}
+Linear Projection & A weight under the weight suffix.
+The weight holds a row for each output element and a column for each input element.
+With the Bias field set, the block also binds the bias tensor under the bias suffix.
+The bias holds an element for each output element.\tabularnewline\cline{1-2}
+
+Linear Projection with 8-bit weights & A weight in the format Floating Point with 4 Exponent Bits.
+The weight scale tensor under the weight scale suffix holds a scale for each block of the weight.\tabularnewline\cline{1-2}
+
+Embedding & A table under the weight suffix, with a row for each token of the vocabulary.
+The table holds a column for each element of the hidden size.\tabularnewline\cline{1-2}
+
+Normalization & A weight under the block name itself, with an element for each element of the hidden size.
+The configuration of the model supplies the floor of the normalization.\tabularnewline\cline{1-2}
+
+Rotary Embedding & A rotation matrix table under the table suffix.
+The table holds a matrix of two rows by two columns for each position and each pair.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The reference model shares a single rotation matrix table across the decoder layers.
+That sharing covers the decoder layers with the same rotary width.
+The snapshot publishes that table once, in the tensor names of the first decoder layer.
+A rotary embedding with zero tables under the block name binds that published table.
+The block finds the published table by the table suffix and by the rotary width.
+The rotary width of a table equals twice the count of pairs of the table.
+
+\subsubsection{Operation Completion}\label{sec:bb-binding-completion}
+
+Upon completion of the Block Binding operation, the building block holds the tensors of the block.
+The building block reads each tensor in resident memory for the life of the guest.
+The Block Binding operation copies zero bytes of the tensors.
+A weight in the format Floating Point with 4 Exponent Bits selects the 8-bit form.
+Every other weight selects the dense form.
+Section~\ref{sec:bb-projection-forms} defines both forms.
+Figure~\ref{fig:bb-binding-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Block Binding \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-binding-status}
+
+Tensor Outside the Table & The tensor table holds zero entries under a tensor name of the building block.
+\tabularnewline\cline{1-2}
+
+Scale Shape Outside the Blocks & The weight scale tensor holds a shape outside the blocks of the weight.
+For example, a weight extent holds a count outside the multiples of the matching scale extent.
+A weight scale tensor with an extent of zero takes this status as well.
+\tabularnewline\cline{1-2}
+
+Bias with 8-Bit Weights & The Bias field holds a set value for a projection with 8-bit weights.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Tensor Binding operation completes with the status Tensors Outside the Model.
+The Snapshot Placement operation then completes with the status Snapshot Placement Error.
+
+\subsection{Linear Projection operation}\label{sec:bb-projection}
+
+The Linear Projection operation returns the product of an input with the transposed weight.
+For a building block with a bias tensor, the operation adds the bias to each row of the product.
+The model issues the Linear Projection operation for each projection of a decoder layer.
+Each projection of the attention stage takes this operation.
+The projections of the projection block take this operation as well.
+The projection of the scores takes this operation too.
+
+The Linear Projection operation uses the Input field, the Weight field, and the Bias field.
+The Output Format field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-projection-fields} defines each field.
+
+\begin{spectable}{Linear Projection \textendash{} Projection Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-projection-fields}
+
+1 & \textbf{Input:} this field specifies the input tensor, with the input width as the last extent.
+Every other extent counts the rows of the input.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Weight:} this field specifies the weight matrix of the building block.
+The weight holds a row for each output element.
+The Block Binding operation supplies the weight matrix.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Bias:} this field specifies the bias vector of the building block.
+The bias holds an element for each output element.
+A building block with zero bias tensors leaves this field clear.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Output Format:} this field specifies the element format of the output.
+The format Brain Floating Point serves the next building block.
+The format Single Precision Floating Point keeps the sums for a residual of the caller.
+An activation of the caller reads that format as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Projection Form requirements}\label{sec:bb-projection-forms}
+
+This section describes the forms of the Linear Projection operation.
+The element format of the weight selects the form.
+Figure~\ref{fig:bb-projection-forms} defines each form.
+
+\begin{specvalues}{Linear Projection \textendash{} Forms}[Definition][120bp]\label{fig:bb-projection-forms}
+Dense form & The weight holds 16-bit elements.
+Those elements take the format Brain Floating Point.
+The operation sums the products of each row in Single Precision Floating Point.
+The operation then adds the bias to the sums.
+The sums take the element format of the Output Format field.\tabularnewline\cline{1-2}
+
+8-bit form & The weight holds elements of the format Floating Point with 4 Exponent Bits.
+The weight scale tensor holds a scale for each block of the weight.
+The operation maps the input to 8-bit values in blocks.
+The block products sum in Single Precision Floating Point.
+The sum takes the format Brain Floating Point.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+For the 8-bit form, the operation runs these steps:
+
+\begin{steps}
+\item The operation divides the input width into the input blocks of the weight scale tensor.
+\item The operation converts each input block to Single Precision Floating Point.
+\item For each input block of each row, the operation takes the largest absolute value.
+\item The operation divides that value by 448 and adds 0.000001 into the input scale.
+\item The operation divides each element of the block by the input scale of the block.
+\item The operation converts each quotient to the 8-bit format and back.
+\item The operation converts the weight to Single Precision Floating Point.
+\item For each input block, the operation multiplies the block by the matching weight block.
+\item The operation multiplies each block product by the input scale of the block.
+\item The operation multiplies each block product by the scale of the matching weight block.
+\item The operation sums the block products over the input blocks.
+\item The operation converts the sum to Brain Floating Point.
+\end{steps}
+
+The value 448 holds the largest finite value of the format Floating Point with 4 Exponent Bits.
+The added 0.000001 keeps each input scale over zero.
+The sums of the block products take the format Single Precision Floating Point.
+The 8-bit form binds zero bias tensors.
+
+\subsubsection{Operation Completion}\label{sec:bb-projection-completion}
+
+Upon completion of the Linear Projection operation, the model holds the output tensor.
+The output keeps every extent of the input but the last.
+The last extent of the output equals the count of rows of the weight.
+In the offload model, the operation runs on the tensor unit of the Neural Processing Unit Machine.
+Figure~\ref{fig:bb-units} describes the command composition of the operation.
+Figure~\ref{fig:bb-projection-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Linear Projection \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-projection-status}
+
+Input Width Outside the Weight & The last extent of the input differs from the count of columns of the weight.
+\tabularnewline\cline{1-2}
+
+Element Format Outside the Forms & The weight holds an element format outside Figure~\ref{fig:bb-projection-forms}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+Figure~\ref{fig:ds-specific} defines that status code.
+
+\subsection{Embedding operation}\label{sec:bb-embedding}
+
+The Embedding operation returns the row of the embedding table for each token identifier.
+The model issues the Embedding operation at the start of each step of the generation.
+The answer feeds the first decoder layer of the step.
+The Embedding operation uses the Token Identifiers field together with the Embedding Table field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-embedding-fields} defines each field.
+
+\begin{spectable}{Embedding \textendash{} Embedding Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-embedding-fields}
+
+1 & \textbf{Token Identifiers:} this field specifies the token identifiers of the step.
+Each token identifier takes the form of a 64-bit signed integer.
+The tensor holds a single row, with a column for each token of the step.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Embedding Table:} this field specifies the embedding table of the model.
+The table holds a row for each token of the vocabulary.
+The Block Binding operation supplies the table.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Token Identifier Tensor requirements}\label{sec:bb-embedding-ids}
+
+This section describes the token identifier tensor of each step.
+The model builds the tensor in these steps:
+
+\begin{steps}
+\item The model takes the tokens of the step from the generation loop.
+\item The model converts each token identifier to a 64-bit signed integer.
+\item The model places the integers in a tensor of a single row, in the sequence of the tokens.
+\end{steps}
+
+For a prompt step, the row holds every token of the prompt.
+For a decode step, the row holds the token the step before it selects.
+The tokenizer and the request decoding hold every token identifier within the vocabulary.
+Section~\ref{sec:arch-token-identifiers} describes the token identifiers.
+
+\subsubsection{Operation Completion}\label{sec:bb-embedding-completion}
+
+Upon completion of the Embedding operation, the model holds the hidden rows of the step.
+The answer takes the shape of the token identifiers, followed by the hidden size.
+Each hidden row holds elements of the format Brain Floating Point.
+Each hidden row equals the table row of the token, with zero arithmetic on the elements.
+The first decoder layer reads the hidden rows as the residual of the layer.
+The Normalization operation of that layer reads the same rows.
+In the offload model, a gather descriptor of the direct memory access engine moves each table row.
+The descriptor reads the table row at the token identifier as the row index.
+The table stays in the memory of the device for the life of the placement.
+The Embedding operation thus moves the rows of the step alone.
+Each step moves a row for each token of the step.
+A prompt step moves the rows of every prompt token.
+A decode step moves the row of a single token.
+Figure~\ref{fig:bb-embedding-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Embedding \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-embedding-status}
+
+Token Identifier Beyond the Table & A token identifier falls at or over the count of rows of the embedding table.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+
+\subsection{Normalization operation}\label{sec:bb-normalization}
+
+The Normalization operation scales each vector of the input by the reciprocal root-mean-square.
+The root-mean-square comes from the elements of that vector.
+A learned weight then scales each element.
+The model issues the Normalization operation ahead of the attention stage of each decoder layer.
+The model also issues the operation ahead of the projection block of each decoder layer.
+The last Normalization operation of a step runs ahead of the projection of the scores.
+
+The Normalization operation uses the Hidden States field, the Weight field, and the Floor field.
+The Weight Sequence field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-normalization-fields} defines each field.
+
+\begin{spectable}{Normalization \textendash{} Normalization Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-normalization-fields}
+
+1 & \textbf{Hidden States:} this field specifies the input tensor, with the hidden size as the last extent.
+Each row along the last extent forms a vector of the operation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Weight:} this field specifies the weight vector of the building block.
+The weight holds an element for each element of a vector.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Floor:} this field specifies the value the operation adds to the mean of the squares.
+The configuration of the model supplies the floor.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Weight Sequence:} this field specifies the place of the weight in the steps.
+Figure~\ref{fig:bb-normalization-orders} defines each place.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Root-Mean-Square requirements}\label{sec:bb-normalization-steps}
+
+This section describes the normalization of each vector.
+The operation normalizes each vector in these steps:
+
+\begin{steps}
+\item The operation converts the hidden states to Single Precision Floating Point.
+\item The operation squares each element.
+\item The operation takes the mean of the squares of each vector.
+\item The operation adds the floor to each mean.
+\item The operation takes the reciprocal square root of each sum.
+\item The operation multiplies each element by the reciprocal square root of the vector.
+\end{steps}
+
+At the end of these steps, the operation holds the normalized vectors in Single Precision Floating Point.
+The Weight Sequence field then selects the last steps of the operation.
+Figure~\ref{fig:bb-normalization-orders} defines each weight sequence.
+
+\begin{specvalues}{Normalization \textendash{} Weight Sequences}[Definition][120bp]\label{fig:bb-normalization-orders}
+Narrow weight & The conversion runs first.
+The operation converts the normalized vectors to Brain Floating Point.
+The operation then multiplies each element by the weight, in Brain Floating Point.\tabularnewline\cline{1-2}
+
+Wide weight & The weight product runs first.
+The operation multiplies each element by the weight in Single Precision Floating Point.
+The operation then converts the products to Brain Floating Point.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The reference model of each model service names the weight sequence of the model.
+
+\subsubsection{Operation Completion}\label{sec:bb-normalization-completion}
+
+Upon completion of the Normalization operation, the model holds the normalized tensor.
+The normalized tensor holds elements of the format Brain Floating Point.
+The answer takes the shape of the hidden states.
+The input of the operation stays intact for the residual of the decoder layer.
+The projections of the next stage read the normalized tensor.
+In the offload model, the operation runs on the vector unit of the Neural Processing Unit Machine.
+The vector unit runs three programs for each normalization.
+The statistic program sums the squares of each vector and adds the floor.
+The inverse program takes the reciprocal square root through the floating point unit.
+The product program multiplies each element by the inverse and by the weight.
+Each program keeps the field values of the matching program of the official normalization.
+Figure~\ref{fig:bb-units} lists the three programs of the operation.
+Figure~\ref{fig:bb-normalization-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Normalization \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-normalization-status}
+
+Weight Width Outside the Vector & The count of elements of the weight differs from the last extent of the hidden states.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+
+\subsection{Rotary Frequency operation}\label{sec:bb-frequency}
+
+The Rotary Frequency operation returns the frequency of each pair of an attention head.
+The operation also returns the attention scaling of the rotary embedding.
+The binding of the model issues the Rotary Frequency operation at the placement of the snapshot.
+The operation uses the Rotary Width field, the Frequency Base field, and the Scaling field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-frequency-fields} defines each field.
+
+\begin{spectable}{Rotary Frequency \textendash{} Frequency Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-frequency-fields}
+
+1 & \textbf{Rotary Width:} this field specifies the count of elements of a head the rotation turns.
+The operation computes a frequency for each pair, half the rotary width.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Frequency Base:} this field specifies the base of the ratio of two neighboring frequencies.
+The configuration of the model supplies the base.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Scaling:} this field specifies the scaling kind for the frequencies.
+The field also carries the parameters of that scaling kind.
+The configuration of the model supplies the scaling kind.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Scaling Selection requirements}\label{sec:bb-frequency-forms}
+
+This section describes the selection of the scaling kind for each configuration.
+The scaling member of the configuration names the scaling kind.
+A configuration with zero scaling members names the scaling kind in the rotary member.
+The kind member within that member names the scaling kind.
+The frequency base comes from the configuration, or from the scaling member.
+Figure~\ref{fig:bb-frequency-forms} defines each scaling kind.
+
+\begin{specvalues}{Rotary Frequency \textendash{} Scaling Kinds}[Definition][120bp]\label{fig:bb-frequency-forms}
+Default scaling & The configuration names zero scaling kinds.
+The operation answers the default frequencies, with an attention scaling of 1 for every pair.\tabularnewline\cline{1-2}
+
+Band scaling & The kind member names the Llama 3 scaling of the reference model.
+The band scaling takes the stretch ratio, the low frequency ratio, and the high frequency ratio.
+The original context length completes the parameters.
+The stretch ratio and both frequency ratios take 1 as the default value.\tabularnewline\cline{1-2}
+
+Ramp scaling & The kind member names the ramp scaling of the reference model.
+The ramp scaling takes the stretch ratio, the fast bound, and the slow bound.
+The original context length completes the parameters, together with the edge flag.
+The fast bound takes 32 as the default value.
+The slow bound takes 1 as the default value.
+The edge flag holds true by default.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The operation computes the default frequencies in these steps:
+
+\begin{steps}
+\item The operation counts the even numbers from 0 up to the rotary width.
+\item The operation divides each even number by the rotary width into an exponent.
+\item The operation raises the frequency base to each exponent.
+\item The operation takes the reciprocal of each power into the default frequency of the pair.
+\end{steps}
+
+Each of these steps runs in Single Precision Floating Point.
+The long bound equals the original context length over the low frequency ratio.
+The short bound equals the original context length over the high frequency ratio.
+For the band scaling, the operation computes the frequencies in these steps:
+
+\begin{steps}
+\item The operation divides two pi by each default frequency into the wavelength of the pair.
+\item If the two frequency ratios hold the same value, then the smoothing of each pair holds zero.
+\item For other ratios, the smoothing takes the original context length over the wavelength.
+\item The operation subtracts the low frequency ratio from that smoothing.
+\item The operation divides the smoothing by the high frequency ratio minus the low frequency ratio.
+\item The operation divides the default frequency by the stretch ratio into the stretched frequency.
+\item The blend takes the stretched frequency times 1 minus the smoothing.
+\item The operation adds the default frequency times the smoothing to the blend.
+\item A wavelength over the long bound takes the stretched frequency.
+\item A wavelength below the short bound takes the default frequency.
+\item Every other wavelength takes the blend.
+\end{steps}
+
+The band scaling answers an attention scaling of 1 for every pair.
+For the ramp scaling, the operation computes the frequencies in these steps:
+
+\begin{steps}
+\item The operation divides the default frequency by the stretch ratio into the interpolated frequency.
+\item For each bound, the operation divides the original context length by the bound times two pi.
+\item The operation multiplies the natural logarithm of that quotient by the rotary width.
+\item The operation divides the product by twice the natural logarithm of the frequency base.
+\item The fast bound yields the low edge, and the slow bound yields the high edge.
+\item With the edge flag set, the low edge drops to the integer at or below the edge.
+\item With the same flag set, the high edge rises to the integer at or over the edge.
+\item The low edge takes 0 as a floor.
+\item The high edge takes the rotary width minus 1 as a ceiling.
+\item If the two edges hold the same value, then the operation adds 0.001 to the high edge.
+\item For each pair index, the ramp takes the index minus the low edge, over the edge difference.
+\item The operation holds each ramp value within the range from 0 up to 1 inclusive.
+\item The mask of each pair takes 1 minus the ramp.
+\item The frequency takes the interpolated frequency times 1 minus the mask.
+\item The operation adds the default frequency times the mask to that frequency.
+\end{steps}
+
+For a stretch ratio over 1, the attention scaling takes 0.1 times the natural logarithm of the ratio.
+The operation then adds 1 to that attention scaling.
+Every other stretch ratio takes an attention scaling of 1 for every pair.
+
+\subsubsection{Operation Completion}\label{sec:bb-frequency-completion}
+
+Upon completion of the Rotary Frequency operation, the binding holds the frequencies.
+The binding also holds the attention scaling.
+The frequencies take the format Single Precision Floating Point.
+The operation runs on the central processing unit, a single time for each placement.
+Every Rotary Table operation of the placement reads the same frequencies.
+Figure~\ref{fig:bb-frequency-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Rotary Frequency \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-frequency-status}
+
+Base Outside the Model & The configuration holds zero frequency bases, as does the scaling member.
+\tabularnewline\cline{1-2}
+
+Ratio Outside the Model & A band scaling with zero original context lengths takes this status.
+A ramp scaling with zero such lengths takes this status as well.
+The same holds for a ramp scaling with zero stretch ratios.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Configuration Read operation completes with the status Configuration Outside the Model.
+The Snapshot Placement operation then completes with the status Snapshot Placement Error.
+
+\subsection{Rotary Table operation}\label{sec:bb-table}
+
+The Rotary Table operation returns the cosine and the sine of each angle of a step.
+Each angle belongs to a position of the step and to a frequency.
+The model issues the Rotary Table operation for each step, ahead of the first decoder layer.
+The decoder layers of the step share the answer.
+The binding of the model also issues the operation over every position of the context length.
+That issue yields the rotation matrix table of a snapshot with zero published tables.
+
+The Rotary Table operation uses the Frequencies field, the Attention Scaling field, and the Positions field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-table-fields} defines each field.
+
+\begin{spectable}{Rotary Table \textendash{} Table Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-table-fields}
+
+1 & \textbf{Frequencies:} this field specifies the frequencies of the Rotary Frequency operation.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Attention Scaling:} this field specifies the attention scaling of the Rotary Frequency operation.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Positions:} this field specifies the positions of the step, as 64-bit signed integers.
+The tensor holds a single row, with a column for each position.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Cosine and Sine requirements}\label{sec:bb-table-angles}
+
+This section describes the cosine and the sine of each position.
+The operation computes the cosines and the sines in these steps:
+
+\begin{steps}
+\item The operation converts the positions to Single Precision Floating Point.
+\item The operation multiplies each frequency by each position into the angle of the pair.
+\item The operation takes the cosine of each angle and multiplies the cosine by the attention scaling.
+\item The operation takes the sine of each angle and multiplies the sine by the attention scaling.
+\item The operation converts each cosine and each sine to Brain Floating Point.
+\end{steps}
+
+At the end of these steps, the operation holds a cosine and a sine for each position and each pair.
+Each answer takes the shape of a single row, the positions of the step, and the pairs of a head.
+
+\subsubsection{Rotation Matrix Table requirements}\label{sec:bb-table-matrices}
+
+This section describes the rotation matrix table of the binding.
+The binding issues the operation over every position below the context length.
+The binding then builds the table in these steps:
+
+\begin{steps}
+\item The binding multiplies each sine by minus 1 into the opposite sine.
+\item For each position and each pair, the binding places four values in sequence.
+\item The cosine, the opposite sine, the sine, and the cosine form those four values.
+\item The binding reads the four values as a matrix of two rows by two columns.
+\end{steps}
+
+The first row of each matrix holds the cosine and the opposite sine.
+The second row holds the sine and the cosine.
+The table holds a matrix for each position and each pair, in Brain Floating Point.
+The table takes the place of a published table for every decoder layer of the model.
+
+\subsubsection{Operation Completion}\label{sec:bb-table-completion}
+
+Upon completion of the Rotary Table operation, the model holds the angle tables of the step.
+The answer holds the attention scaling within each value.
+Every decoder layer of the step reads the same answer.
+The Rotation operation of each layer builds the matrices of the step from the answer.
+The answer of the binding forms the rotation matrix table of the placement.
+That table stays in resident memory for the life of the guest.
+In the offload model, the operation runs on the vector unit of the Neural Processing Unit Machine.
+The vector unit converts the positions to Single Precision Floating Point.
+The same unit multiplies the frequencies by the positions into the angles.
+The floating point unit of the vector unit takes the cosine and the sine of each angle.
+The vector unit then multiplies by the attention scaling and converts the answer.
+Figure~\ref{fig:bb-units} describes the command composition of the operation.
+The Rotary Table operation carries zero operation specific status values.
+
+\subsection{Rotation operation}\label{sec:bb-rotation}
+
+The Rotation operation turns each pair of the query and key vectors through a rotation matrix.
+The model issues the Rotation operation for the queries of each decoder layer.
+The model issues the operation for the keys of the same layer as well.
+Both issues run ahead of the Cache Write operation of the decoder layer.
+The Rotation operation uses the Vectors field, the Rotation Matrices field, and the Rotary Width field.
+The Pair Layout field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-rotation-fields} defines each field.
+
+\begin{spectable}{Rotation \textendash{} Rotation Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-rotation-fields}
+
+1 & \textbf{Vectors:} this field specifies the vectors of the step the operation turns.
+Those vectors hold the queries in the first issue.
+Those vectors hold the keys in the second issue.
+The last extent holds the heads of each position, each head of the head width.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Rotation Matrices:} this field specifies the rotation matrices of the step.
+The field names the rotation matrix table of the block.
+The angle tables of the Rotary Table operation serve the field as well.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Rotary Width:} this field specifies the count of leading elements of each head the rotation turns.
+The other elements of each head pass with zero change.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Pair Layout:} this field specifies the layout of the pairs of a head.
+Figure~\ref{fig:bb-rotation-pairings} defines each layout.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Matrix Product requirements}\label{sec:bb-rotation-products}
+
+This section describes the products that turn each pair.
+Figure~\ref{fig:bb-rotation-pairings} defines the pairs of each layout.
+
+\begin{specvalues}{Rotation \textendash{} Layouts}[Definition][120bp]\label{fig:bb-rotation-pairings}
+Interleaved pairs & The pairs hold two neighboring elements of the head.\tabularnewline\cline{1-2}
+
+Split pairs & The pairs hold an element of the first half of the rotary width.
+The element at the same place in the second half completes the pair.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The operation turns the pairs in these steps:
+
+\begin{steps}
+\item For a table, the operation gathers the table row of each position of the step.
+\item For angle tables, the operation builds the matrices of the step.
+\item The operation converts the matrices to the element format of the vectors.
+\item The operation splits the rotary width of each head into the pairs of the layout.
+\item For each position and each pair, the operation multiplies the matrix by the pair of each head.
+\item The operation places the turned pairs back in the layout.
+\item The operation joins the turned elements with the passed elements of each head.
+\end{steps}
+
+Section~\ref{sec:bb-table-matrices} defines the matrices the operation builds from the cosines.
+The turned first element takes the cosine times the first element.
+The operation subtracts the sine times the second element from that value.
+The turned second element takes the sine times the first element.
+The operation adds the cosine times the second element to that value.
+The two products of each element accumulate ahead of the conversion to Brain Floating Point.
+The answer keeps the shape of the vectors.
+
+\subsubsection{Operation Completion}\label{sec:bb-rotation-completion}
+
+Upon completion of the Rotation operation, the model holds the turned queries or the turned keys.
+The turned queries feed the Attention operation of the decoder layer.
+The turned keys feed the Cache Write operation of the same layer.
+The values of the decoder layer take zero rotations.
+The rotation keeps the length of each pair.
+The attention products thus depend on the distance of two positions alone.
+In the offload model, the operation runs on the vector unit of the Neural Processing Unit Machine.
+A gather descriptor of the direct memory access engine moves the matrix rows of the step.
+The vector unit then multiplies and adds the two products of each element.
+The descriptors of the joins place each part of a head in the answer.
+Figure~\ref{fig:bb-units} describes the command composition of the operation.
+Figure~\ref{fig:bb-rotation-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Rotation \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-rotation-status}
+
+Rotary Width Outside the Table & Twice the count of pairs of the rotation matrices differs from the rotary width.
+\tabularnewline\cline{1-2}
+
+Head Width Outside the Vectors & The last extent holds a count outside the multiples of the head width.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+
+\section{Attention Building Block Operations}\label{sec:bb-attention}
+
+This section describes the building block operations specific to the attention stage.
+
+The attention stage of each decoder layer holds the queries, the keys, and the values of the step.
+The cache of the request holds the keys and the values of every position ahead of the step.
+Section~\ref{sec:arch-caches} describes the cache of a request.
+Figure~\ref{fig:bb-stage} shows the building blocks of the attention stage.
+The drawing runs from the input at the top to the output at the bottom.
+
+\def\blockdrawstage{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87,15.10) rectangle (412.74,69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87,69.74) rectangle (412.74,124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87,124.37) rectangle (412.74,179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87,179.01) rectangle (412.74,233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73,234.48) rectangle (411.60,289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73,315.97) rectangle (411.60,370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81,32.64) {Normalization of the Input,};
+      \node at (289.81,45.40) {Linear Projection of the Queries,};
+      \node at (289.81,58.17) {Keys, and Values};
+      \node at (289.81,93.74) {Rotary Table of the Step,};
+      \node at (289.81,106.51) {Rotation of the Queries};
+      \node at (289.81,154.85) {Rotation of the Keys};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81,209.56) {Cache Write, Key and Value Repetition};
+      \node at (288.67,258.71) {Attention with the Mask,};
+      \node at (288.67,271.48) {Normalized Exponential Function};
+      \node at (288.67,340.32) {Linear Projection of the Output};
+      \node at (288.67,353.09) {with the Residual of the Decoder Layer};
+    \end{scope}
+    \node at (109.68,32.64) {Attention Stage};
+    \node at (109.68,45.40) {(Each Decoder};
+    \node at (109.68,58.17) {Layer)};
+    \node at (109.68,121.10) {Rotary};
+    \node at (109.68,133.87) {Embedding};
+    \node at (109.68,209.56) {Cache};
+    \node at (109.68,305.67) {Attention};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70,\y) -- (150.66,\y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15,371.74) -- (151.10,371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x,303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Attention Stage Building Blocks\label{fig:bb-stage}}
+\blockdrawstage%
+\end{specdrawing}
+
+For each decoder layer, the attention stage issues these operations in sequence:
+
+\begin{blockletters}
+\item The Normalization operation over the input of the stage.
+\item The Linear Projection operation for the queries, the keys, and the values.
+\item The Rotation operation for the queries and for the keys.
+\item The Cache Write operation.
+\item The Key and Value Repetition operation for the keys and for the values.
+\item The Attention operation.
+\item The Linear Projection operation for the output.
+\end{blockletters}
+
+The model issues the Mask operation once for each step, ahead of the first decoder layer.
+Every decoder layer of the step reads the same mask.
+A model with sliding-window layers issues a second Mask operation for those layers.
+The generation loop issues the Cache Creation operation at the setup of each request.
+That issue runs ahead of the prompt step of the request.
+
+\subsection{Cache Creation operation}\label{sec:bb-cache-creation}
+
+The Cache Creation operation creates the key and value cache of a decoder layer for a request.
+The generation loop issues the Cache Creation operation at the setup of each request.
+Each decoder layer of the model takes a separate cache.
+The operation uses the Key and Value Heads field, the Capacity field, and the Head Width field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-cache-creation-fields} defines each field.
+
+\begin{spectable}{Cache Creation \textendash{} Cache Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-cache-creation-fields}
+
+1 & \textbf{Key and Value Heads:} this field specifies the count of key and value heads of the layer.
+The configuration of the model supplies the count.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Capacity:} this field specifies the count of positions of the cache.
+The capacity equals the count of prompt tokens plus the token limit of the request.
+Section~\ref{sec:arch-capacity} describes the capacity of a cache.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Head Width:} this field specifies the count of elements of each head.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Cache Layout requirements}\label{sec:bb-cache-layout}
+
+This section describes the layout of each cache.
+Each cache holds two tensors of the same shape: the keys plus the values.
+The shape holds a single row, the heads, the positions, and the head width.
+Each element takes the format Brain Floating Point.
+The operation fills every element of both tensors with zero.
+
+Figure~\ref{fig:bb-cache-positions} shows the positions of a single key and value head.
+The drawing shows the cache once the steps of the request reach $E$ positions in all.
+The steps write the first $E$ positions, and every other position holds zero.
+
+\def\blockdrawcache{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (236.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (237.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (134.68,44.73) {Positions the Steps Write};
+    \node[anchor=base, text=white] at (339.10,44.73) {Zeros up to the Capacity};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Position 0};
+    \node at (208.63,13.89) {\textit{E}-1};
+    \node at (240.48,13.89) {\textit{E}};
+    \node at (427.59,14.16) {(\textit{C}-1)};
+    \node at (168.29,89.12) {Cache Head of Capacity \textit{C} Positions};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Cache Positions of a Key and Value Head\label{fig:bb-cache-positions}}
+\blockdrawcache%
+\end{specdrawing}
+
+\subsubsection{Operation Completion}\label{sec:bb-cache-creation-completion}
+
+Upon completion of the Cache Creation operation, the request holds a zeroed cache for each layer.
+The cache stays with the request up to the end of the generation.
+The cache of a request carries zero data of other requests.
+The close of the connection of a request ends the cache of that request.
+The prompt step writes every position of the prompt into the cache.
+Each decode step then writes a single position.
+The Cache Write operation carries each of those writes.
+In the offload model, the cache resides in the memory of the device.
+A fill descriptor of the direct memory access engine writes the zeros.
+The cache then stays in the memory of the device for every step of the request.
+The steps of the request thus move zero cache bytes to the central processing unit.
+Section~\ref{sec:arch-pending} describes the caches of the pending requests.
+Figure~\ref{fig:bb-cache-creation-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Cache Creation \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-cache-creation-status}
+
+Capacity Beyond the Context Length & The capacity goes beyond the context length of the model.
+\tabularnewline\cline{1-2}
+
+Cache Beyond the Memory & The key and value tensors go beyond the free memory for the cache.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the request receives the status code 500 in an error response.
+The generation loop then creates zero caches for the request.
+
+\subsection{Cache Write operation}\label{sec:bb-cache-write}
+
+The Cache Write operation writes the keys and the values of a step into the cache of a layer.
+The operation then returns the keys and the values of every position up to the end of the step.
+The attention stage issues the Cache Write operation upon the Rotation operation of the keys.
+The operation uses the Keys field, the Values field, the Cache Positions field, and the End field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-cache-write-fields} defines each field.
+
+\begin{spectable}{Cache Write \textendash{} Write Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-cache-write-fields}
+
+1 & \textbf{Keys:} this field specifies the turned keys of the step.
+The keys hold a row for each key and value head.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Values:} this field specifies the values of the step.
+The values hold a row for each key and value head.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Cache Positions:} this field specifies the positions of the step, as 64-bit signed integers.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{End:} this field specifies the count of positions the cache holds after the step.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Cache Position requirements}\label{sec:bb-cache-positions}
+
+This section describes the positions each step writes.
+The first position of a step equals the count of positions ahead of the step.
+The step then writes a position for each token of the step.
+The End field equals the first position plus the tokens of the step.
+Figure~\ref{fig:arch-cache-steps} lists the positions of each step of a generation.
+
+The operation writes the cache in these steps:
+
+\begin{steps}
+\item The operation writes the key of each token at the position of that token.
+\item The operation writes the value of each token at the position of that token.
+\item The operation reads the keys of every position below the end.
+\item The operation reads the values of the same positions.
+\end{steps}
+
+The reads take views of the cache and copy zero bytes.
+The writes keep every other position of the cache.
+
+\subsubsection{Operation Completion}\label{sec:bb-cache-write-completion}
+
+Upon completion of the Cache Write operation, the attention stage holds the keys up to the end.
+The attention stage also holds the values up to the end.
+Every write of the operation reaches each step of the request after it.
+In the offload model, a scatter descriptor of the direct memory access engine carries the writes.
+That descriptor writes the positions of a prompt step.
+A copy descriptor at the entry index writes the position of a decode step.
+Figure~\ref{fig:bb-cache-write-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Cache Write \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-cache-write-status}
+
+Position Beyond the Capacity & A cache position falls at or over the capacity of the cache.
+An end over the capacity takes the same status.
+\tabularnewline\cline{1-2}
+
+Head Count Outside the Cache & The keys hold a count of heads outside the key and value heads of the cache.
+The values with such a count take the same status.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+
+\subsection{Key and Value Repetition operation}\label{sec:bb-repetition}
+
+The Key and Value Repetition operation repeats each key and value head for a group of heads.
+That group holds the attention heads that read the key and value head.
+The attention stage issues the operation for the keys upon the Cache Write operation.
+The attention stage issues the operation for the values as well.
+The Key and Value Repetition operation uses the Heads field together with the Group Count field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-repetition-fields} defines each field.
+
+\begin{spectable}{Key and Value Repetition \textendash{} Repetition Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-repetition-fields}
+
+1 & \textbf{Heads:} this field specifies the heads the operation repeats.
+The heads hold the keys of the Cache Write operation in the first issue.
+The heads hold the values in the second issue.
+The shape holds a single row, the heads, the positions, and the head width.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Group Count:} this field specifies the count of attention heads for each key and value head.
+The count equals the attention heads over the key and value heads.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Head Sequence requirements}\label{sec:bb-repetition-order}
+
+This section describes the sequence of the repeated heads.
+The operation places the copies of each key and value head next to each other.
+The copies of the first head come first, and the copies of the second head follow.
+Attention head $h$ thus reads the key and value head at $h$ over the group count.
+That index takes the whole number at or below the quotient.
+The answer holds a single row, the attention heads, the positions, and the head width.
+
+\subsubsection{Operation Completion}\label{sec:bb-repetition-completion}
+
+Upon completion of the Key and Value Repetition operation, the attention stage holds the heads.
+The answer holds a key and value head for each attention head.
+The Attention operation reads the repeated keys for the products with the queries.
+The Attention operation reads the repeated values for the products with the weights.
+A group count of 1 yields the heads of the cache with zero change.
+The cache keeps a single copy of each key and value head.
+The repetition thus adds zero positions to the cache of the request.
+In the offload model, a broadcast axis of the attention reads carries the repetition.
+The tensor unit reads each key and value head once for each attention head of the group.
+The repetition itself then adds zero commands.
+The official program reads the grouped heads through the same broadcast axis.
+Figure~\ref{fig:bb-units} describes the command composition of the operation.
+The Key and Value Repetition operation carries zero operation specific status values.
+
+\subsection{Mask operation}\label{sec:bb-mask}
+
+The Mask operation returns the additive mask of the attention products of a step.
+The mask holds zero for each key a query reads.
+The mask holds the smallest finite Brain Floating Point number for every other key.
+The model issues the Mask operation for each step, ahead of the first decoder layer.
+The Mask operation uses the Cache Positions field, the End field, and the Window field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-mask-fields} defines each field.
+
+\begin{spectable}{Mask \textendash{} Mask Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-mask-fields}
+
+1 & \textbf{Cache Positions:} this field specifies the positions of the queries of the step.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{End:} this field specifies the count of key positions of the step.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Window:} this field specifies the count of positions of the sliding window.
+A mask for the full attention leaves this field clear.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Visible Key requirements}\label{sec:bb-mask-keys}
+
+This section describes the keys each query reads.
+Figure~\ref{fig:bb-mask-kinds} defines each mask.
+
+\begin{specvalues}{Mask \textendash{} Kinds}[Definition][120bp]\label{fig:bb-mask-kinds}
+Causal masks & Each query reads the keys up to the query position.\tabularnewline\cline{1-2}
+
+Window masks & Each query reads the keys of the causal mask within the window.
+A key within the window stands over the position of the query minus the window.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The operation builds the mask in these steps:
+
+\begin{steps}
+\item The operation counts the key positions below the end.
+\item For each query and each key, the operation compares the key position with the query position.
+\item With the Window field set, the operation compares the key with the query position minus the window.
+\item The operation joins the two comparisons for the sliding window.
+\item The operation writes zero for each key the query reads.
+\item The operation writes the smallest finite Brain Floating Point number for every other key.
+\end{steps}
+
+The mask holds a single row, a single head, the queries of the step, and the key positions.
+Every attention head of every decoder layer reads the same mask.
+
+\subsubsection{Operation Completion}\label{sec:bb-mask-completion}
+
+Upon completion of the Mask operation, the model holds the mask of the step.
+The Attention operation of each decoder layer adds the mask to the scaled products.
+A masked key then takes a weight of zero after the normalized exponential function.
+For a prompt step, the mask holds a row for each prompt token.
+For a decode step, the mask holds a single row for the token of the step.
+A model with sliding-window layers holds a second mask for those layers.
+The two masks share the key positions of the step.
+The operation runs on the central processing unit in both models.
+The official program likewise takes the mask as an input of the device program.
+The device program then reads the mask from the memory of the device.
+The rows of the mask follow the queries of the step.
+The columns of the mask follow the key positions of the step.
+The Mask operation carries zero operation specific status values.
+
+\subsection{Attention operation}\label{sec:bb-attend}
+
+The Attention operation weighs the values of each key by the attention weights of the query.
+The attention weights come from the scaled products of the queries with the keys.
+The attention stage issues the Attention operation upon the Key and Value Repetition operation.
+The Attention operation uses the Queries field, the Keys field, the Values field, and the Mask field.
+The Scale field completes the fields of the operation, together with the Sinks field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:bb-attend-fields} defines each field.
+
+\begin{spectable}{Attention \textendash{} Attention Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:bb-attend-fields}
+
+1 & \textbf{Queries:} this field specifies the turned queries of the step.
+The queries hold a row for each attention head.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Keys:} this field specifies the repeated keys of the Key and Value Repetition operation.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Values:} this field specifies the repeated values of the Key and Value Repetition operation.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Mask:} this field specifies the mask of the Mask operation.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Scale:} this field specifies the multiplier of the products of the queries with the keys.
+The configuration of the model supplies the multiplier.
+The reciprocal square root of the head width serves as the default multiplier.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Sinks:} this field specifies the sink value of each attention head.
+A model with zero sink tensors leaves this field clear.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Attention Weight requirements}\label{sec:bb-attend-scores}
+
+This section describes the attention weights of each query and the weighted values.
+The operation runs these steps:
+
+\begin{steps}
+\item The operation multiplies each query by each key and sums the products.
+\item The operation multiplies each sum by the scale into a product of the format Brain Floating Point.
+\item The operation adds the mask to the scaled products.
+\item With the Sinks field set, the operation appends the sink value of the head to each query row.
+\item The operation runs the normalized exponential function over each query row.
+\item With the Sinks field set, the operation drops the weight of the sink value.
+\item The operation multiplies the weights by the values and sums the products over the keys.
+\item The operation lays out the answer by position, then by head.
+\end{steps}
+
+The sums of the first step take the format Single Precision Floating Point.
+The normalized exponential function runs in Brain Floating Point.
+The function subtracts the largest product of each query row ahead of the exponential function.
+The function then divides each exponential value by the sum of the exponential values of the row.
+The answer holds a single row, the positions of the step, and the attention heads times the head width.
+
+\subsubsection{Operation Completion}\label{sec:bb-attend-completion}
+
+Upon completion of the Attention operation, the attention stage holds the attention output of the step.
+The Linear Projection operation for the output reads that answer.
+In the offload model, the operation runs on the tensor unit together with the vector unit.
+Both units belong to the Neural Processing Unit Machine.
+Figure~\ref{fig:bb-units} describes the command composition of the operation.
+Figure~\ref{fig:bb-attend-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Attention \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:bb-attend-status}
+
+Head Width Outside the Keys & The head width of the queries differs from the head width of the keys.
+\tabularnewline\cline{1-2}
+
+Mask Shape Outside the Products & The mask holds a shape outside the queries and the keys of the step.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the step completes with an error.
+The request then receives the status code 500 in an error response.
+Figure~\ref{fig:ds-specific} defines that status code.

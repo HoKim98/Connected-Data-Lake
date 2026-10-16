@@ -95,7 +95,11 @@ fn last_row(logits: Tensor) -> Option<Tensor> {
         // Q2:600 logits  ([rows, vocab])
         // CPU: view metadata.
         logits
+            // Q2:600 logits  ([rows, vocab])
+            // CPU: the view of the logits.
             .view()
+            // Q2:600 logits  ([rows, vocab])
+            // CPU: the rows and the vocabulary width.
             .view(&[rows, width])
             // Q2:600 the last row
             // CPU: view metadata.
@@ -234,6 +238,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             self.logits.view(),
             f64::NEG_INFINITY,
         )
+        // PARAMS:39 the masked scores
+        // CPU: the call's answer.
         .ok()?;
         // PARAMS:39 the masked scores
         Some(scores)
@@ -257,6 +263,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         // PARAMS:105 SamplingParams  (FP32 scores)
         // CPU: one widening per score.
         let mut scores = row
+            // PARAMS:105 SamplingParams  (FP32 scores)
+            // CPU: each score.
             .iter()
             // PARAMS:105 SamplingParams  (FP32 scores)
             // CPU: one widening per score.
@@ -395,6 +403,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             grammar.advance(token);
         }
         self.produced += 1;
+        // COMPLETIONS:161 async for prompt_idx, output in result_generator:
+        // CPU: the token whose decode step runs next.
         self.pending = Some(token);
         // COMPLETIONS:161 async for prompt_idx, output in result_generator:
         // CPU: the step's token and report.

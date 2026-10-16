@@ -1,2 +1,956 @@
-\chapter{TUC Command Set}
-\label{ch:tuc-command-set}
+\chapter{Tensor Unit Controller Command Set}\label{ch:tuc-command-set}
+\def\tucnoteone{\textsuperscript{1}}%
+\def\tucnotetwo{\textsuperscript{2}}%
+\def\tucnotethree{\textsuperscript{3}}%
+
+The Tensor Unit Controller Command Set defines the commands that a core submits to a command ring.
+Section~\ref{sec:tuc-common} describes the commands common to both processing element models.
+The command behaviors specific to the fused processing element model follow in Section~\ref{sec:tuc-fused}.
+Section~\ref{sec:tuc-submission} describes the submission of the commands of a schedule.
+
+Section~\ref{sec:ds-tuc-format} defines the command word with the fields common to all commands of this set.
+The completion of a command and the status of a stage task follow in Section~\ref{sec:ds-completion}.
+This section defines the command specific fields of the command word and of the operand cells.
+Those fields cover the immediate fields, the operand cell fields, and the operands of each command.
+
+Every Tensor Unit Controller command completes at every fill level of the PE queues of the cluster.
+For example, a Wait command completes beside a full PE completion queue.
+
+Each Tensor Unit Controller command enters the command ring through the core of the processing element.
+Figure~\ref{fig:tuc-opcodes} defines all Tensor Unit Controller commands.
+The following subsections provide the definition of each command.
+Figure~\ref{fig:arch-command-support} names the required commands with the optional commands.
+The fields of each image and each descriptor follow the row operation of the command.
+Section~\ref{ch:row-operation-set} defines those fields for each row operation.
+
+The core submits commands once the driver starts the group of the cluster.
+Ahead of the first command, the first core sets up the ring, as Section~\ref{sec:arch-ring-setup} describes.
+
+This Machine carries each row of a stage to commands of a single static schedule.
+A Start command runs the dot product engines, the vector units, and the tensor route.
+A Direct Memory Access command moves each tensor through a direct memory access descriptor.
+The core of the processing element submits the batches of the schedule and waits for each batch.
+That core runs zero compute programs.
+Every command of a row carries the command composition of the official task for the same operation.
+That composition covers the opcode of each command and each Start word.
+The composition also covers the register values of each image and the structure of each descriptor.
+The command sequence within the row belongs to that composition as well.
+
+The Combined Opcode column of Figure~\ref{fig:tuc-opcodes} holds the opcode of each command in decimal form.
+The two Opcode by Field columns hold the opcode bits with the count of operand cells of the command word.
+The column named Command Word Form names the fields that the command word carries beside the opcode.
+
+\begin{spectable}{Opcodes for Tensor Unit Controller Commands}{|C{56bp}|C{50bp}|C{62bp}|C{52bp}|C{133.28bp}|C{50bp}|}{\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Opcode by Field}} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline\cline{1-2}
+\spechd{31:25} & \spechd{24:01} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade} & \cellcolor{specshade}\tabularnewline%
+\spechd{Opcode} & \spechd{Operand Cells\tucnotetwo} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Command Word Form\tucnotethree}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Combined Opcode\tucnoteone}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Command}} & \multirow{-3}{=}{\centering\cellcolor{specshade}\textbf{Reference}}}\label{fig:tuc-opcodes}
+
+0000001b & 1 & Operand and Immediate & 1 & Set Register Immediate. &\ref{sec:tuc-immediate}\tabularnewline\cline{1-6}
+
+0000010b & 2 & Operand & 2 & Set Register. &\ref{sec:tuc-set}\tabularnewline\cline{1-6}
+
+0000100b & 1 & Operand & 4 & Load Registers. &\ref{sec:tuc-load}\tabularnewline\cline{1-6}
+
+0010000b & 0 & Immediate & 16 & Start. &\ref{sec:tuc-start}\tabularnewline\cline{1-6}
+
+0010001b & 0 & Immediate & 17 & Wait. &\ref{sec:tuc-wait}\tabularnewline\cline{1-6}
+
+0010010b & 0 & Opcode & 18 & Interrupt. &\ref{sec:tuc-interrupt}\tabularnewline\cline{1-6}
+
+0010110b & 4 & Operand & 22 & Direct Memory Access. &\ref{sec:tuc-dma}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Opcodes outside this figure stay reserved.
+\item The count of operand cells that the command reads through the operand cell fields.
+\item Operand names the operand cell fields of Figure~\ref{fig:ds-cw}.
+Immediate names the immediate form of Figure~\ref{fig:ds-cwi}.
+Opcode names a command word with zero fields beyond the opcode.}
+\end{spectable}
+
+Figure~\ref{fig:tuc-allowed} lists the commands of the row operations and of the batches of a schedule.
+Each command of a row operation follows the row restrictions of that figure.
+Each command of a batch follows the batch restrictions of the same figure.
+A batch with a Start command closes with a Wait command for the start identifier of that command.
+A batch with a transfer closes with a Wait command for the tag of that transfer.
+
+\begin{spectable}{Row Operations and Batches \textendash{} Tensor Unit Controller Commands Allowed}{|L{110bp}|L{162.84bp}|L{162.84bp}|}{\spechd{Command} & \spechd{Additional Restrictions for a Row Operation} & \spechd{Additional Restrictions for a Batch}}\label{fig:tuc-allowed}
+
+Direct Memory Access & Each transfer in flight carries a tag of that transfer alone. & A Wait command on the tag of each transfer closes the batch.\tabularnewline\cline{1-3}
+
+Interrupt & A row operation issues zero Interrupt commands. & An Interrupt command calls the completion handler of the task.\tabularnewline\cline{1-3}
+
+Load Registers & Each Main image enters the context opposite the context of the Start ahead. & The load of an image stands ahead of each Start reading the image.\tabularnewline\cline{1-3}
+
+Set Register & Each Set Register command follows the load of the written image. & Each Set Register command stands ahead of the Start reading the register.\tabularnewline\cline{1-3}
+
+Set Register Immediate & Each entry of the page table follows the page of the step. & The page table entries of a batch stand ahead of each Start of the batch.\tabularnewline\cline{1-3}
+
+Start & Each Start word equals the Start word of the official task for the same step. & The start identifier of each Start takes a Wait command within the batch.\tabularnewline\cline{1-3}
+
+Wait & Each Wait command stands at the place of the Wait command of the official task. & The Wait commands at the end tie every unit of the batch to the head index.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\section{Common Tensor Unit Controller Commands}\label{sec:tuc-common}
+
+This section describes the Tensor Unit Controller commands common to both processing element models.
+Figure~\ref{fig:tuc-layout} shows the layout of the command word of each command.
+The yellow column names each command, and the shaded fields stay reserved.
+The letter C names the Context bit, and the letter O names the Option bit.
+Each field with the word Cell names an operand cell of the 64 operand cells of the ring.
+
+Each command reads the operands of the operand cell fields in field order.
+The core writes each operand into the operand cell that the field names, ahead of the store of the tail.
+Every operand cell field after the last operand of a command holds `0'.
+The Option bit of every command of this specification holds `0'.
+Section~\ref{sec:ds-tuc-format} defines the fields common to all commands.
+
+The subsections of this section follow the alphabetical order of the command names.
+Each subsection names the fields that the command uses, with the operands of the command.
+The completion of each command closes the subsection of the command.
+
+\def\tucdrawlayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, font=\fontsize{8bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 104);
+  \def\tucfield##1##2##3##4{%
+    \draw[line width=0.48bp] ({116+(31-##2)*11}, ##1) rectangle ({116+(32-##3)*11}, ##1+13);
+    \node[anchor=base] at ({116+(31-##2)*11+(##2-##3+1)*5.5}, ##1+9.3) {##4};}
+  \def\tucheld##1##2##3{%
+    \filldraw[fill=specshade, line width=0.48bp] ({116+(31-##2)*11}, ##1) rectangle ({116+(32-##3)*11}, ##1+13);
+    \node[anchor=base] at ({116+(31-##2)*11+(##2-##3+1)*5.5}, ##1+9.3) {Reserved};}
+  \def\tucname##1##2{%
+    \filldraw[fill=specyellow, line width=0.48bp] (4, ##1) rectangle (116, ##1+13);
+    \node[anchor=base, font=\bfseries\itshape\fontsize{8bp}{9.2bp}\selectfont] at (60, ##1+9.3) {##2};}
+  \begin{scope}[nodes={anchor=base, font=\bfseries\fontsize{7bp}{8bp}\selectfont}]
+    \foreach \b in {31, 25, 24, 19, 18, 16, 15, 13, 12, 7, 6, 1, 0} \node at ({116+(31-\b)*11+5.5}, 9) {\b};
+  \end{scope}
+  \tucname{12}{Set Register Immediate}
+  \tucfield{12}{31}{25}{Opcode}
+  \tucfield{12}{24}{19}{First Cell}
+  \tucfield{12}{18}{0}{Immediate Value}
+  \tucname{25}{Set Register}
+  \tucfield{25}{31}{25}{Opcode}
+  \tucfield{25}{24}{19}{First Cell}
+  \tucfield{25}{18}{13}{Second Cell}
+  \tucheld{25}{12}{1}
+  \tucfield{25}{0}{0}{O}
+  \tucname{38}{Load Registers}
+  \tucfield{38}{31}{25}{Opcode}
+  \tucfield{38}{24}{19}{First Cell}
+  \tucheld{38}{18}{1}
+  \tucfield{38}{0}{0}{O}
+  \tucname{51}{Start}
+  \tucfield{51}{31}{25}{Opcode}
+  \tucfield{51}{24}{24}{C}
+  \tucfield{51}{23}{16}{Start Identifier}
+  \tucfield{51}{15}{0}{Unit Mask}
+  \tucname{64}{Wait}
+  \tucfield{64}{31}{25}{Opcode}
+  \tucfield{64}{24}{24}{C}
+  \tucfield{64}{23}{16}{Selector}
+  \tucfield{64}{15}{0}{Identifier}
+  \tucname{77}{Interrupt}
+  \tucfield{77}{31}{25}{Opcode}
+  \tucheld{77}{24}{0}
+  \tucname{90}{Direct Memory Access}
+  \tucfield{90}{31}{25}{Opcode}
+  \tucfield{90}{24}{19}{First Cell}
+  \tucfield{90}{18}{13}{Second Cell}
+  \tucfield{90}{12}{7}{Third Cell}
+  \tucfield{90}{6}{1}{Fourth Cell}
+  \tucfield{90}{0}{0}{O}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Command Word Layout \textendash{} Tensor Unit Controller Command Set\label{fig:tuc-layout}}
+\tucdrawlayout%
+\end{specdrawing}
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Direct Memory Access command}\label{sec:tuc-dma}
+
+The Direct Memory Access command moves a tensor across card memory, local memory, and slice memory.
+Each operand slot of the command names a descriptor together with the tag of a transfer.
+The engine of each operand slot reads the descriptor of the slot.
+That engine then moves the bytes that the descriptor names.
+Each bit of bits 31:00 of a slot with zero descriptors holds 1, and bits 63:32 hold `0'.
+The engine of that slot moves zero bytes.
+
+The transfer of each operand slot takes the first or the second of two forms.
+
+\begin{archbullets}
+\item A direct transfer: the limits and the byte strides place every fragment.
+
+\item An offset transfer: the index entries offset each fragment of a side.
+\end{archbullets}
+
+Figure~\ref{fig:arch-dma-modes} defines the modes of these forms.
+A gather of rows takes a Source Offset descriptor.
+A scatter of rows takes a Destination Offset descriptor.
+A single offset transfer places up to 32 rows through the 32 index entries of the descriptor.
+
+The Direct Memory Access command uses the four operand cell fields of the command word.
+Every other command specific field stays reserved.
+Figure~\ref{fig:tuc-dma-word} defines the command word.
+The operands of the command follow in Figure~\ref{fig:tuc-dma-operands}.
+
+\begin{specbits}{Direct Memory Access \textendash{} Command Word}\label{fig:tuc-dma-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 22.\tabularnewline\cline{1-2}
+
+24:19 & \textbf{First Operand Cell:} this field specifies the operand cell of operand slot 0.\tabularnewline\cline{1-2}
+
+18:13 & \textbf{Second Operand Cell:} this field specifies the operand cell of operand slot 1.\tabularnewline\cline{1-2}
+
+12:07 & \textbf{Third Operand Cell:} this field specifies the operand cell of operand slot 2.\tabularnewline\cline{1-2}
+
+06:01 & \textbf{Fourth Operand Cell:} this field specifies the operand cell of operand slot 3.\tabularnewline\cline{1-2}
+
+00 & \textbf{Option:} this bit holds `0'.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\begin{spectable}{Direct Memory Access \textendash{} Operands}{|C{60bp}|D{386.48bp}|}{\spechd{Operand} & \spechd{Description}}\label{fig:tuc-dma-operands}
+
+First & \textbf{Descriptor Pointer 0:} the descriptor of operand slot 0 with the tag of the transfer.
+Figure~\ref{fig:ds-dpe} defines this field.\tabularnewline\cline{1-2}
+
+Second & \textbf{Descriptor Pointer 1:} the descriptor of operand slot 1 with the tag of the transfer.
+Figure~\ref{fig:ds-dpe} defines this field.\tabularnewline\cline{1-2}
+
+Third & \textbf{Descriptor Pointer 2:} the descriptor of operand slot 2 with the tag of the transfer.
+Figure~\ref{fig:ds-dpe} defines this field.\tabularnewline\cline{1-2}
+
+Fourth & \textbf{Descriptor Pointer 3:} the descriptor of operand slot 3 with the tag of the transfer.
+Figure~\ref{fig:ds-dpe} defines this field.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Tag requirements}\label{sec:tuc-dma-tags}
+
+If a schedule starts a transfer, then a Wait command for the tag precedes each reader of the transfer.
+For example, take a transfer with the following attributes:
+
+\begin{archbullets}
+\item The transfer moves the inputs of a row into slice memory.
+
+\item The transfer carries tag 2.
+
+\item The Start command of the same row reads those inputs.
+\end{archbullets}
+
+A Wait command on tag 2 then stands after the transfer and ahead of the Start command.
+The Selector field of that Wait command holds 1, and the Identifier field holds 2.
+
+A tag tracks a single transfer in flight.
+A batch thus gives each transfer in flight a tag of the transfer alone.
+The batch also holds a Wait command for each such tag.
+A Wait command on a tag of two transfers binds the head index to a single transfer of the pair.
+The other transfer of the pair then runs with zero binding to the head index.
+The reads of such a batch then meet bytes that the other transfer writes.
+Each schedule of this Machine thus holds a single transfer in flight for each tag.
+The engine runs transfers of different tags side by side.
+Each engine serves the 32 tags of the Tag field of the descriptor pointer.
+The official task orders each transfer with the Wait command of the transfer under the same rule.
+
+\subsubsection{Descriptor requirements}\label{sec:tuc-dma-descriptors}
+
+Each descriptor of the command spans 256 bytes at a boundary of 256 bytes.
+The descriptor sits in the local memory of the processing element of the command.
+The source shape and the destination shape of a descriptor name the same count of bytes.
+The stride of axis 0 gives the width of a fragment, and a fragment spans up to 8,192 bytes.
+An axis with a stride of 0 repeats the same address, and a broadcast thus takes zero copies.
+Section~\ref{sec:ds-descriptor} defines each field of the descriptor.
+
+The descriptors of each row carry the structure of the descriptors of the official task.
+That structure covers the mode, the selected axis, the limits, and the strides of each descriptor.
+The operand slot of each descriptor matches the official task as well.
+The place of each transfer in the command sequence belongs to the same match.
+The addresses of a descriptor follow the tensors of each call.
+At each call, the core resolves those addresses through the relocation groups of the stage.
+Every other field of the descriptor keeps the value that the compilation of the stage writes.
+
+\subsubsection{Command Completion}\label{sec:tuc-dma-completion}
+
+Upon completion of the Direct Memory Access command, the head index moves beyond the command.
+The engines of the operand slots then run the transfers beside the commands that follow.
+The command itself completes ahead of the bytes of the transfers.
+A Wait command with selector 1 on the tag of a transfer marks the completion of those bytes.
+Once the head index passes that Wait command, every byte of the transfer stands in the destination.
+Section~\ref{sec:tuc-wait} defines the Wait command.
+
+A transfer holding the Wait command of the tag through the whole poll budget ends the task.
+The task then reports the Ring Stall status of Figure~\ref{fig:ds-tsv}.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from that status.
+The Direct Memory Access command reports zero status values of the command itself.
+The core reads every completion of the command through the head index of the ring.
+
+Each next Direct Memory Access command with the same tag follows the Wait command of that tag.
+The descriptor of a completed transfer then stands free for the next transfer of the schedule.
+The bytes of the source keep their values through the transfer.
+
+% ---------------------------------------------------------------------------
+\subsection{Interrupt command}\label{sec:tuc-interrupt}
+
+The Interrupt command posts an event to the event ring of the processing element.
+The event ring carries that event from the Tensor Unit Controller toward the core.
+If the Completion Notification Enable property holds 1, then each event raises an interrupt.
+That interrupt names the completion interrupt of the core.
+For each pending event, the core calls the completion handler of the task.
+The core then writes the value of the Event Ring Tail property into the Event Ring Head property.
+
+A row operation issues zero Interrupt commands.
+The core reads the completion of each row through the head index of the ring.
+The Interrupt command serves a task that waits on the completion interrupt of the core.
+For example, the official task places an Interrupt command at the end of a block of commands.
+The event of that command calls the completion handler of the official task.
+Section~\ref{sec:arch-event-ring} describes the event ring model.
+
+All command specific fields stay reserved.
+Figure~\ref{fig:tuc-interrupt-word} defines the command word.
+
+\begin{specbits}{Interrupt \textendash{} Command Word}\label{fig:tuc-interrupt-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 18.\tabularnewline\cline{1-2}
+
+24:00 & Reserved\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsubsection{Event requirements}\label{sec:tuc-interrupt-events}
+
+If an event reports the end of a block of commands, then the Interrupt command follows the block.
+The Interrupt command stands after the Wait commands of that block.
+The Tensor Unit Controller issues the commands of the ring in ring order.
+The Interrupt command thus posts the event once every Wait command of the block completes.
+At that event, every unit of the block holds the completed work of the block.
+
+The event ring holds 16 entries.
+The core consumes the pending events ahead of a full event ring.
+The completion handler of the task runs on the core with the interrupt of the core masked.
+The handler keeps every register of the task and returns to the task at the place of the interrupt.
+The task then continues with the registers that the task held at the interrupt.
+
+The official task places each Interrupt command at the end of a block, after the Wait commands of the block.
+A schedule of this Machine with an event keeps the same placement for each Interrupt command.
+Each event of such a schedule reaches the core at the place of the event of the official task.
+
+\subsubsection{Command Completion}\label{sec:tuc-interrupt-completion}
+
+Upon completion of the Interrupt command, the Tensor Unit Controller posts an event to the event ring.
+The Tensor Unit Controller also moves the head index of the command ring beyond the command.
+The Event Ring Tail property counts the posted event.
+The Event Ring Head property counts the consumed events.
+The difference of the two counts, modulo 16, gives the count of events to consume.
+
+When the Completion Notification Enable property holds 1, the event raises the completion interrupt.
+The core masks the interrupt, handles each pending event, and restores the interrupt mask.
+For each pending event, the core calls the completion handler of the task.
+If the Completion Notification Enable property holds 0, then the Tensor Unit Controller posts zero events.
+The Interrupt command then completes with zero effects beyond the move of the head index.
+The command reports zero status values.
+The core reads the completion of the command through the head index of the ring.
+Every other command of this set completes through the same index.
+
+% ---------------------------------------------------------------------------
+\subsection{Load Registers command}\label{sec:tuc-load}
+
+The Load Registers command copies an image from local memory into the configuration registers of a unit.
+The command reads a single operand: the Register Block operand of Figure~\ref{fig:ds-rbo}.
+That operand names the first register of the block and the length of the block in units of 8 bytes.
+The same operand also names the local memory address of the image.
+A Main image of 1,320 bytes takes a single Load Registers command with a Length of 165 units.
+Each Main context starts at the register address 16,715,776 plus 2,048 times the context number.
+The register address 16,711,936 holds the start of the Sub image of the tensor register file.
+The page table of slice memory starts at the register address 16,712,192 and spans 128 bytes.
+
+The Load Registers command uses the First Operand Cell field.
+Every other command specific field stays reserved.
+Figure~\ref{fig:tuc-load-word} defines the command word.
+The operand of the command follows in Figure~\ref{fig:tuc-load-operand}.
+
+\begin{specbits}{Load Registers \textendash{} Command Word}\label{fig:tuc-load-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 4.\tabularnewline\cline{1-2}
+
+24:19 & \textbf{First Operand Cell:} this field specifies the operand cell of the Register Block operand.\tabularnewline\cline{1-2}
+
+18:01 & Reserved\tabularnewline\cline{1-2}
+
+00 & \textbf{Option:} this bit holds `0'.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\begin{spectable}{Load Registers \textendash{} Operand}{|C{60bp}|D{386.48bp}|}{\spechd{Operand} & \spechd{Description}}\label{fig:tuc-load-operand}
+
+First & \textbf{Register Block:} the first register, the length, and the local memory address of the image.
+Figure~\ref{fig:ds-rbo} defines this field.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Image requirements}\label{sec:tuc-load-images}
+
+If a Start command reads an image, then the load of that image stands ahead of the Start command.
+A load into a context follows the Wait command of each Start reading the image of that context.
+The image sits within the text of the stage, in the local memory of the processing element.
+
+The Start commands of a row take the two contexts of the Main image in turn, as the official task does.
+Each Main image of a step enters the context opposite the context of the Start command ahead.
+The Wait command of that Start command moves beyond the load to stand right ahead of the next Start.
+The Load Registers command of the next image thus runs beside the Start command ahead of it.
+A step that names the second context itself keeps the contexts of the step.
+
+The images of each row carry the register values of the images of the official task.
+Those values cover the fetch, the dot product, and the commit parts of each Main image.
+The vector route and the floating-point route of the vector part belong to the same values.
+Section~\ref{sec:ds-main-image} defines the Main image.
+The Sub image follows in Section~\ref{sec:ds-sub-image}.
+
+\subsubsection{Command Completion}\label{sec:tuc-load-completion}
+
+Upon completion of the Load Registers command, the configuration registers of the block hold the image.
+The Tensor Unit Controller then moves the head index of the command ring beyond the command.
+A Start command after the load reads the registers of the whole image.
+A Set Register command after the load writes a single register of the loaded image in place.
+Every register outside the block keeps the value of that register.
+
+The two contexts of the Main image hold two separate images.
+A load into the first context leaves the image of the second context in place.
+The Start command on the second context thus runs beside the load into the first context.
+The image in local memory stays in place after the load.
+A second load of the same image reads the same bytes of local memory.
+
+The Load Registers command reports zero status values.
+A block beyond the register space of the processing element yields results specific to the card.
+The compilation of each stage places every Register Block operand within the register space.
+The core reads the completion of the load through the head index of the ring.
+Each call of the stage loads the same images in the same sequence.
+
+% ---------------------------------------------------------------------------
+\subsection{Set Register command}\label{sec:tuc-set}
+
+The Set Register command writes a single value of 1 to 8 bytes into the registers of a loaded image.
+The command reads two operands: the value, and the Register Address operand of Figure~\ref{fig:ds-rao}.
+The value fills the first operand, with the lowest byte at the lowest register address.
+The Width field of the Register Address operand gives the count of written bytes.
+
+For example, a grouped product sets the fetch base of each context for each pair of rows.
+The same product sets the commit base of each context for each pair of rows.
+A vector row sets the branch word of a Main image ahead of each Start command of the row.
+
+The Set Register command uses the First Operand Cell field with the Second Operand Cell field.
+Every other command specific field stays reserved.
+Figure~\ref{fig:tuc-set-word} defines the command word.
+The operands of the command follow in Figure~\ref{fig:tuc-set-operands}.
+
+\begin{specbits}{Set Register \textendash{} Command Word}\label{fig:tuc-set-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 2.\tabularnewline\cline{1-2}
+
+24:19 & \textbf{First Operand Cell:} this field specifies the operand cell of the written value.\tabularnewline\cline{1-2}
+
+18:13 & \textbf{Second Operand Cell:} this field specifies the operand cell of the Register Address operand.\tabularnewline\cline{1-2}
+
+12:01 & Reserved\tabularnewline\cline{1-2}
+
+00 & \textbf{Option:} this bit holds `0'.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\begin{spectable}{Set Register \textendash{} Operands}{|C{60bp}|D{386.48bp}|}{\spechd{Operand} & \spechd{Description}}\label{fig:tuc-set-operands}
+
+First & \textbf{Value:} the value of 1 to 8 bytes that the command writes.\tabularnewline\cline{1-2}
+
+Second & \textbf{Register Address:} the width and the address of the written registers.
+Figure~\ref{fig:ds-rao} defines this field.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Write Order requirements}\label{sec:tuc-set-order}
+
+If a Start command reads a written register, then the Set Register command precedes that Start.
+The same Set Register command follows the load of the image of the written register.
+A Set Register command on the image of a context follows the Wait command of each Start on that image.
+A load of an image after a Set Register command replaces the written value.
+The schedule of a stage thus places each Set Register command after the load of the image.
+
+The register address, the value, and the place of each Set Register command match the official task.
+For example, a grouped product sets the fetch base with the commit base for each pair of rows.
+The official task of a grouped product sets the same registers at the same places.
+A value that a call names takes the value of the call through the relocation groups of the stage.
+Every other value keeps the value that the compilation of the stage writes.
+
+\subsubsection{Command Completion}\label{sec:tuc-set-completion}
+
+Upon completion of the Set Register command, the written registers hold the value of the command.
+The Tensor Unit Controller then moves the head index of the command ring beyond the command.
+A Start command after the Set Register command reads the written value.
+Every other register of the image keeps the value of the load of the image.
+
+The Set Register command reports zero status values.
+A Width outside the range of 1 byte to 8 bytes yields results specific to the card.
+The compilation of each stage writes every Width within that range.
+The core reads the completion of the command through the head index of the ring.
+
+The written value stays in the register until the next load of the image.
+A second Set Register command on the same register replaces the value as well.
+A Start command on the same context reads the written value at each start.
+The schedule of a stage thus writes each register once for each value that the Start commands read.
+Each call of the stage submits the same Set Register commands in the same sequence.
+The values of a call reach the operand cells through the relocation groups of the stage.
+
+% ---------------------------------------------------------------------------
+\subsection{Set Register Immediate command}\label{sec:tuc-immediate}
+
+The Set Register Immediate command writes a value of up to 19 bits into a configuration register.
+The command reads a single operand: the Register Address operand of Figure~\ref{fig:ds-rao}.
+The Immediate Value field of the command word holds the written value.
+The command thus writes a small value through a single operand cell.
+
+The Set Register Immediate command uses the First Operand Cell field with the Immediate Value field.
+Every other command specific field stays reserved.
+Figure~\ref{fig:tuc-immediate-word} defines the command word.
+The operand of the command follows in Figure~\ref{fig:tuc-immediate-operand}.
+
+\begin{specbits}{Set Register Immediate \textendash{} Command Word}\label{fig:tuc-immediate-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 1.\tabularnewline\cline{1-2}
+
+24:19 & \textbf{First Operand Cell:} this field specifies the operand cell of the Register Address operand.\tabularnewline\cline{1-2}
+
+18:00 & \textbf{Immediate Value:} this field specifies the value of 19 bits that the command writes.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\begin{spectable}{Set Register Immediate \textendash{} Operand}{|C{60bp}|D{386.48bp}|}{\spechd{Operand} & \spechd{Description}}\label{fig:tuc-immediate-operand}
+
+First & \textbf{Register Address:} the width and the address of the written register.
+Figure~\ref{fig:ds-rao} defines this field.\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Page Table requirements}\label{sec:tuc-immediate-pages}
+
+Each schedule writes the page table of slice memory ahead of the Start commands that use the table.
+The page table setup takes the following commands in order:
+
+\begin{steps}
+\item A Set Register Immediate command writes 1 into the register at address 16,711,728.
+
+\item A Load Registers command places the page table into the registers from address 16,712,192.
+
+\item A Set Register Immediate command writes an entry of the page table.
+\end{steps}
+
+Each entry of the page table links a page of the Main addresses to a physical page of slice memory.
+An entry holds the value 128 plus the physical page.
+The official task writes such an entry at each step of the task.
+Each row of this Machine writes the same entries at the same steps.
+The width of each such Set Register Immediate command holds 1 byte.
+A Start command after the entry reads slice memory through the written entry.
+The page table thus maps the slice memory addresses of each Main image onto the pages of each slice.
+The schedule of a stage writes each entry at compilation, and each call submits the same entries.
+
+\subsubsection{Command Completion}\label{sec:tuc-immediate-completion}
+
+Upon completion of the Set Register Immediate command, the register holds the Immediate Value.
+The Tensor Unit Controller then moves the head index of the command ring beyond the command.
+A Start command after the Set Register Immediate command reads the written value.
+Every other register keeps the value of that register.
+
+The Set Register Immediate command reports zero status values.
+A value beyond 19 bits takes a Set Register command with a Value operand.
+The core reads the completion of the command through the head index of the ring.
+
+The written value stays in the register until the next write of the register.
+A load of the page table replaces each entry of the page table.
+The schedule of a stage thus writes each entry after the load of the page table.
+Each call of the stage submits the same Set Register Immediate commands in the same sequence.
+The Immediate Value of each such command stays the same for every call of the stage.
+A value that a call names takes a Set Register command, as the relocation groups resolve operand cells alone.
+
+% ---------------------------------------------------------------------------
+\subsection{Start command}\label{sec:tuc-start}
+
+The Start command starts the units of a processing element on the images of those units.
+The Unit Mask field names the units, and the Start Identifier field names the Main image of the start.
+The Context bit names the context of the start.
+After the start, the units run beside the commands that follow in the ring.
+A Wait command with selector 0 on the start identifier marks the completion of the work of the units.
+
+The Start command takes zero operands and carries every field in the command word.
+All other command specific fields stay reserved.
+Figure~\ref{fig:tuc-start-word} defines the command word.
+
+\begin{specbits}{Start \textendash{} Command Word}\label{fig:tuc-start-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 16.\tabularnewline\cline{1-2}
+
+24 & \textbf{Context:} this bit specifies the context of the image of the start.
+A value of `0' names the first context, and a value of `1' names the second context.
+A register load Start holds `1' in this bit.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Start Identifier:} this field specifies the start identifier of the command.
+The start identifier also names the Main image of the start.
+A value of 0 names the Main image of the first Main context.
+A value of 1 names the Main image of the second Main context.
+Section~\ref{sec:ds-main-image} defines the register address of each Main context.\tabularnewline\cline{1-2}
+
+15:00 & \textbf{Unit Mask:} this field specifies the units of the start.
+Figure~\ref{fig:arch-mask} defines this field.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsubsection{Unit Mask requirements}\label{sec:tuc-start-mask}
+
+Each bit of the Unit Mask field names a part of the units, as Figure~\ref{fig:arch-mask} defines.
+A part runs at a Start command if the bit of the part holds 1, with a shape in the image of the part.
+The image names a shape through eight limits of 1 or greater.
+For example, the dot product part runs on bit 02 with eight positive limits in the dot product part.
+
+Every Start command with a fetch carries bit 00, the Fetch Transfer bit.
+Bits 00, 01, 02, and 05 make up the unit mask of a product Start.
+A vector Start carries bits 00, 01, 03, and 05 in the unit mask.
+Bits 00, 06, and 08 make up the unit mask of a register load Start, with the Context bit at `1'.
+A Start command with zero bits of the unit mask starts zero units.
+
+The unit mask of each Start command equals the unit mask of the official task for the same step.
+The schedule of a stage writes each Start word in full at compilation.
+At each call, the core submits the same Start words in the same sequence.
+
+Figure~\ref{fig:tuc-start-words} lists the command word of each form of the Start command.
+For start identifier 0, the figure prints each unit mask and each word in decimal form.
+A Start command with start identifier 1 adds 65,536 to the word of the figure.
+
+\begin{spectable}{Start \textendash{} Command Words of the Row Operations}{|L{150bp}|C{130bp}|C{60bp}|C{84.88bp}|}{\spechd{Form} & \spechd{Command Word} & \spechd{Context} & \spechd{Unit Mask}}\label{fig:tuc-start-words}
+
+Product. & 536,870,951 & 0 & 39\tabularnewline\cline{1-4}
+
+Vector. & 536,870,955 & 0 & 43\tabularnewline\cline{1-4}
+
+Product with Epilogue. & 536,870,959 & 0 & 47\tabularnewline\cline{1-4}
+
+Statistic. & 536,871,435 & 0 & 523\tabularnewline\cline{1-4}
+
+Product with Route. & 536,870,967 & 0 & 55\tabularnewline\cline{1-4}
+
+Regrouping. & 536,870,947 & 0 & 35\tabularnewline\cline{1-4}
+
+Route. & 536,870,963 & 0 & 51\tabularnewline\cline{1-4}
+
+Combined. & 536,870,975 & 0 & 63\tabularnewline\cline{1-4}
+
+Register Load. & 553,648,449 & 1 & 321\tabularnewline\cline{1-4}
+
+Register File Load. & 553,648,705 & 1 & 577\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Figure~\ref{fig:row-start-forms} defines each form for the row operations.
+The Context column holds the Context bit of each word.
+
+\subsubsection{Context requirements}\label{sec:tuc-start-context}
+
+The two contexts of the Main image hold two images side by side.
+A Start command on the first context runs beside the load of the second context.
+The Start commands of a row thus take the two contexts in turn.
+The official task turns the Main contexts in the same strict alternation.
+Each next image loads beside the Start command ahead of the image.
+
+The Start Identifier field names the Main image of each start.
+A Wait command with selector 0 on the same identifier holds the ring up to the end of that start.
+A register load Start runs on the Sub image with the Context bit at `1'.
+The Wait command of a register load Start holds the Context bit at `1' as well.
+A row with a step that names the second context keeps the contexts of that step.
+
+The schedule of a stage writes the context of each Start command at compilation.
+Each call of the stage submits the same contexts in the same sequence.
+
+\subsubsection{Command Completion}\label{sec:tuc-start-completion}
+
+Upon completion of the Start command, the units of the unit mask hold the start.
+The Tensor Unit Controller then moves the head index of the command ring beyond the command.
+The units run the images of the start beside the commands that follow in the ring.
+The command itself completes ahead of the work of the units.
+A Wait command with selector 0 on the start identifier marks the completion of that work.
+Once the head index passes that Wait command, every change by the units reaches the commands after it.
+
+The Start command reports zero status values.
+A start holding the Wait command through the whole poll budget ends the task.
+The task then reports the Ring Stall status of Figure~\ref{fig:ds-tsv}.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from that status.
+
+The results of the start stay in slice memory up to the next write of the same bytes.
+A Direct Memory Access command after the Wait command of the start moves those results.
+The schedule of a stage thus places the Wait command of each start ahead of each reader of the results.
+
+% ---------------------------------------------------------------------------
+\subsection{Wait command}\label{sec:tuc-wait}
+
+The Wait command holds the command ring up to the completion of a named work.
+The Selector field of the command names the class of the work.
+For selector 0, the Identifier field names the start identifier of a Start command.
+For selector 1, the Identifier field names the tag of a transfer.
+The ring holds the Wait command and every command after it up to the completion of the work.
+
+The schedule of a stage places a Wait command after the work of each start identifier and each tag.
+The Wait commands at the end of each batch tie each start and each transfer to the head index.
+The completion of a batch thus marks the completion of every unit of the batch.
+
+The Wait command takes zero operands and carries every field in the command word.
+All other command specific fields stay reserved.
+Figure~\ref{fig:tuc-wait-word} defines the command word.
+
+\begin{specbits}{Wait \textendash{} Command Word}\label{fig:tuc-wait-word}
+31:25 & \textbf{Opcode:} this field specifies the opcode of the command, the value 17.\tabularnewline\cline{1-2}
+
+24 & \textbf{Context:} this bit specifies the context of the named start.
+A Wait command on a register load Start holds `1' in this bit.
+Every other Wait command holds `0' in this bit.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Selector:} this field specifies the class of the named work.
+\begin{specsubvalues}
+0 & \textbf{Start Identifier:} the Wait command holds the ring up to the end of the start.\tabularnewline\cline{1-2}
+
+1 & \textbf{Transfer Tag:} the Wait command holds the ring up to the end of the transfer.\tabularnewline\cline{1-2}
+
+2 to 255 & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+15:00 & \textbf{Identifier:} this field specifies the start identifier or the tag of the named work.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsubsection{Selector requirements}\label{sec:tuc-wait-selector}
+
+If the Selector field holds 0, then the Identifier field names a Start command ahead of the Wait.
+If the Selector field holds 1, then the Identifier field holds a tag of the 32 tags of the engine.
+That tag names a transfer of a Direct Memory Access command ahead of the Wait command.
+
+Each Wait command of a row stands at the place of the Wait command of the official task.
+A Wait command after a Start command moves beyond the load of the next image.
+The Wait command then stands right ahead of the next Start command.
+That move lets the next image load beside the Start command ahead of the image.
+A row that reads the result of a row ahead stands behind the Wait command of that result.
+Section~\ref{sec:arch-ordering} defines the command sequence across the units.
+
+At compilation, the schedule of a stage writes both fields of each Wait command.
+Each call of the stage submits the same Wait commands in the same sequence.
+
+\subsubsection{Command Completion}\label{sec:tuc-wait-completion}
+
+Upon completion of the Wait command, the named work stands complete.
+The Tensor Unit Controller then moves the head index of the command ring beyond the command.
+Every change by the named work reaches every command after the Wait command.
+The core polls the head index up to the tail index of the batch.
+
+The core bounds each wait at 1,048,576 polls of the head index.
+When the polls end, the task ends with status 37, and the core answers that status to the node.
+Figure~\ref{fig:tuc-wait-status} defines the task status values of the Wait command.
+The boot report of the processing element keeps the head index, the tail index, and the cells of the ring.
+The node names the pending commands of the task from that report.
+The reply frame of the task carries status 37 to the node in the Status field.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from that status.
+
+\begin{specvalues}{Wait \textendash{} Command Specific Status Values}\label{fig:tuc-wait-status}
+
+37 & \textbf{Ring Stall:} the head index held the cell of a Wait command through the whole poll budget.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{Fused Model Tensor Unit Controller Commands}\label{sec:tuc-fused}
+
+This section describes the Tensor Unit Controller commands specific to the fused processing element model.
+The processing elements of a fused group act together as a single processing element.
+The first core of the group submits every command of the group.
+The cores at the other ordinals wait for events and submit zero commands.
+Section~\ref{sec:arch-fused} describes the fused processing element model.
+
+A command of a fused group keeps the command word of Section~\ref{sec:tuc-common}.
+The command reaches the units of every processing element of the group.
+The Tensor Unit Controller of the first processing element carries the command to those units.
+The following subsections define three commands within a fused group.
+Those commands cover the Direct Memory Access command, the Start command, and the Wait command.
+Every other command keeps the behavior of Section~\ref{sec:tuc-common} within a fused group.
+The fused group thus serves each stage as a single wide processing element.
+Section~\ref{sec:arch-clusters} describes the clusters of a card.
+
+\subsection{Direct Memory Access command over a Fused Group}\label{sec:tuc-fused-dma}
+
+Operand slot P of a Direct Memory Access command runs on the engine at ordinal P of the group.
+Each engine reads the descriptor of the slot of that engine.
+The engines at ordinals 1 to 3 read their descriptors in the local memory of the first processing element.
+Those engines reach that local memory through the window of the first processing element.
+The descriptor pointer of such a slot names a global address within that window.
+Each engine writes the slice memory of the processing element of that engine.
+
+The schedule splits each transfer of 16,384 bytes or more over the engines of the group.
+The split follows the longest axis of the transfer.
+Each part of the split takes the operand slot of the engine that moves the part.
+A tag in two or more slots of a command names the transfers of all those slots.
+A single Wait command for that tag then covers every such slot.
+
+Each bit of bits 31:00 of a slot with zero descriptors holds 1, and bits 63:32 hold `0'.
+The engine at the ordinal of that slot moves zero bytes for the command.
+A single processing element carries a descriptor in operand slot 0 alone.
+Each other slot of such a command holds the value of a slot with zero descriptors.
+
+\subsection{Start command over a Fused Group}\label{sec:tuc-fused-start}
+
+The Start commands of the first core drive the units of every processing element of the group.
+The units of the four processing elements run the images of the start together.
+The images of the start sit in the configuration registers of each processing element of the group.
+Each slice runs the parts of the unit mask on the slice memory of that slice.
+
+The network of a processing element joins the fetch streams of the slices of that processing element.
+A single operand thus reaches every slice of a group of slices through a single fetch.
+Each group of slices holds a power of 2 slices, from 2 slices to 64 slices.
+The index of the first slice of each group divides by that power.
+The Main image of the start names the group of slices through the network fields of the image.
+
+A Start command over a fused group keeps the Start word of the official task for the same step.
+That word holds the same unit mask, the same context, and the same start identifier.
+The official task runs the same Start word over the same fused group of four processing elements.
+
+\subsection{Wait command over a Fused Group}\label{sec:tuc-fused-wait}
+
+A Wait command on a tag completes every slot of the group with that tag.
+Each engine of the group reports the completion of the transfer of the slot of that engine.
+The Wait command completes once the transfers of all slots with the tag complete.
+
+A Wait command on a start identifier completes once every processing element of the group completes the start.
+The head index of the first processing element thus marks the completion of the whole group.
+The rings of the other processing elements of the group stay idle for the life of the group.
+The first core alone reads the Command Ring Head property of the group.
+
+The Wait commands of a fused group stand at the places of the Wait commands of the official task.
+A schedule of a fused group thus holds the same count of Wait commands as the official task.
+Section~\ref{sec:arch-fused-transfers} defines the requirements of fused transfers.
+
+% ---------------------------------------------------------------------------
+\section{Schedule Command Submission}\label{sec:tuc-submission}
+
+This section describes the procedure for submitting the commands of a schedule.
+The first core of a cluster runs this procedure at each stage task of the PE queue of the cluster.
+The text of the stage holds the batch table of the schedule, as Section~\ref{sec:ds-batch} describes.
+The procedure takes the following steps.
+
+\begin{steps}
+\item The first core waits for an idle ring, with the head index equal to the tail index.
+
+\item The first core resolves the fields that the call names, such as the address of each tensor.
+
+\item For each batch entry of the batch table, the first core takes these actions:
+
+\begin{steps}
+\item The first core waits for a ring with the commands of the batch ahead alone.
+
+\item The first core copies the operand cells of the entry into the half of the Half field.
+
+\item The first core writes the command words of the entry into the command cells from the tail.
+
+\item The first core issues a memory barrier and stores the tail of the batch in the Command Ring Tail property.
+\end{steps}
+
+\item At each control header of the batch table, the first core drains the ring and takes the action of the header.
+
+\item At the header with `0' in every bit, the first core drains the ring:
+
+\begin{steps}
+\item The first core reads the Command Ring Head property up to the tail index.
+
+\item The first core bounds that wait at 1,048,576 polls of the head index.
+\end{steps}
+
+\item The first core posts the completion of the task to the completion queue of the cluster.
+\end{steps}
+
+At the end of this procedure, every command of the schedule stands complete.
+The ring then stands idle for the next stage task.
+If the polls of a wait end, then the task ends with status 37, as Figure~\ref{fig:ds-tsv} defines.
+Figure~\ref{fig:ds-bh} defines the action of each control header.
+Section~\ref{ch:stage-operation-set} defines the stage operations that run this procedure.
+
+\subsection{Command Order of a Row}\label{sec:tuc-row-order}
+
+Figure~\ref{fig:tuc-row-order} defines the command sequence of a vector row within a batch.
+Each command of the figure carries the command of the official task at the same place.
+A row of another operation keeps the same parts in the sequence of the official task for that operation.
+Section~\ref{ch:row-operation-set} defines the command sequence of each row operation.
+
+\begin{spectable}{Command Order of a Vector Row}{|C{35.4bp}|L{110bp}|D{290.28bp}|}{\spechd{Step} & \spechd{Command} & \spechd{Description}}\label{fig:tuc-row-order}
+
+1 & Direct Memory Access & The inputs of the row move from card memory into slice memory.\tabularnewline\cline{1-3}
+
+2 & Wait & The ring holds for the tag of each input transfer.\tabularnewline\cline{1-3}
+
+3 & Set Register Immediate & The command writes 1 into the register at address 16,711,728.\tabularnewline\cline{1-3}
+
+4 & Load Registers & The page table enters the registers from address 16,712,192.\tabularnewline\cline{1-3}
+
+5 & Set Register Immediate & An entry of the page table links a Main page to a physical page.\tabularnewline\cline{1-3}
+
+6 & Load Registers & The Main image of the row enters a context.\tabularnewline\cline{1-3}
+
+7 & Set Register & The branch word of the Main image takes the value of the step.\tabularnewline\cline{1-3}
+
+8 & Start & A vector Start runs the vector part of the Main image over the fetched stream.\tabularnewline\cline{1-3}
+
+9 & Wait & The ring holds for the start identifier of the vector Start.\tabularnewline\cline{1-3}
+
+10 & Direct Memory Access & The results move from slice memory into card memory.\tabularnewline\cline{1-3}
+
+11 & Wait & The ring holds for the tag of each transfer of the results.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+\subsection{Command Flow of a Row}\label{sec:tuc-row-flow}
+
+Figure~\ref{fig:tuc-flow} shows a ladder diagram of the command flow of a single row.
+The core stands on the left, and the Tensor Unit Controller stands on the right.
+The core submits each command, and the Tensor Unit Controller moves the head index beyond each command.
+Each start of the row repeats the Start command with the Wait command.
+The last Wait command of the batch brings the head index to the tail index.
+
+\def\tucdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {IMAGES LOADED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Direct Memory Access Command};
+    \node at (222.47,35.85) {Head Index Move};
+    \node at (222.47,64.72) {Load Registers Command};
+    \node at (222.47,85.10) {Head Index Move};
+    \node at (222.47,145.86) {Start Command};
+    \node at (222.47,165.44) {Head Index Move};
+    \node at (222.47,213.66) {Wait Command};
+    \node at (222.47,233.96) {Head Index Reaches Tail};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Transfer of the};
+    \node at (45.89,102.97) {inputs in flight};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {CORE};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {TENSOR UNIT CONTROLLER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each start};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Command Flow of a Row\label{fig:tuc-flow}}
+\tucdrawflow%
+\end{specdrawing}
+
+The flow of Figure~\ref{fig:tuc-flow} stays the same for every call of the stage.
+The core writes the same command words in the same sequence at each call.
+The addresses of the tensors of the call alone change from call to call.
+The relocation groups of the stage carry those addresses into the descriptors of the call.
+The images, the Start words, and the Wait commands keep the values of the compilation of the stage.
+The flow of each row thus matches the flow of the official task for the same operation.

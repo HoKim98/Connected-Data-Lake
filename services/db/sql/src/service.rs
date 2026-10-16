@@ -26,6 +26,10 @@ pub struct Request {
     #[serde(default)]
     pub parameters: Vec<Value>,
     #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub timings: bool,
+    #[serde(default)]
     pub close_session: bool,
 }
 
@@ -37,11 +41,13 @@ pub struct Response {
     pub error: Option<SqlError>,
     pub generation: u64,
     pub transaction: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub execution_ns: Vec<u64>,
 }
 
 impl Response {
     fn failed(error: SqlError) -> Self {
-        Self { results: Vec::new(), error: Some(error), generation: 0, transaction: false }
+        Self { results: Vec::new(), error: Some(error), generation: 0, transaction: false, execution_ns: Vec::new() }
     }
 }
 
@@ -145,8 +151,10 @@ async fn statement(
     session_name: &str,
     sql: &syntax::Statement,
     parameters: &[Value],
+    data: Option<&str>,
+    timings: bool,
     #[cfg(feature = "distributed")] settings: Option<&Settings>,
-) -> SqlResult<(StatementResult, u64, bool)> {
+) -> SqlResult<(StatementResult, u64, bool, Option<u64>)> {
     let (mut database, expected) = read(fs, name).await?;
     database.catalog.name = database_name.into();
     database.catalog.context = context(owner).await?;
@@ -158,10 +166,12 @@ async fn statement(
     });
     let session_revision = session.engine.session_revision();
     let was_transaction = session.engine.in_transaction();
+    let was_failed = session.engine.transaction_failed();
     if !session.engine.in_transaction() {
         session.engine.synchronize(database.catalog.clone())?;
         session.base_generation = database.generation;
     }
+    let started = if timings { Some(builtins::clock::wall_clock_now().await.map_err(storage_error)?.as_nanosecond()) } else { None };
     #[cfg(feature = "distributed")]
     let mut answer = match (sql, settings) {
         (syntax::Statement::Query(query), Some(settings)) if !session.engine.transaction_failed() => {
@@ -173,10 +183,14 @@ async fn statement(
                 Err(error) => { session.engine.abort_statement(); Err(error) }
             }
         }
-        _ => session.engine.execute_statement(sql, parameters),
+        _ => execute_statement(&mut session.engine, sql, parameters, data),
     };
     #[cfg(not(feature = "distributed"))]
-    let mut answer = session.engine.execute_statement(sql, parameters);
+    let mut answer = execute_statement(&mut session.engine, sql, parameters, data);
+    let elapsed = if let Some(started) = started {
+        let finished = builtins::clock::wall_clock_now().await.map_err(storage_error)?.as_nanosecond();
+        Some(u64::try_from(finished.saturating_sub(started)).unwrap_or(0))
+    } else { None };
     let changed = session.engine.has_changes();
     if changed {
         if session.base_generation == database.generation {
@@ -192,17 +206,84 @@ async fn statement(
     }
     let transaction = session.engine.in_transaction();
     let session_state = session.engine.has_session_state();
-    let session_changed = session.engine.session_revision() != session_revision || was_transaction != transaction;
+    let session_changed = session.engine.session_revision() != session_revision || was_transaction != transaction || was_failed != session.engine.transaction_failed();
     if session_state {
         if database.sessions.len() >= SESSIONS {
             return Err(SqlError::new("53300", "Open transaction capacity reached"));
         }
         database.sessions.insert(session_name.into(), session);
     }
-    if transaction || changed || session_changed || (had_session && !session_state) {
+    if (transaction && !matches!(sql, syntax::Statement::Query(_))) || changed || session_changed || (had_session && !session_state) {
         publish(fs, name, &database, expected.as_deref()).await?;
     }
-    answer.map(|result| (result, database.generation, transaction))
+    answer.map(|result| (result, database.generation, transaction, elapsed))
+}
+
+fn execute_statement(engine: &mut Engine, sql: &syntax::Statement, parameters: &[Value], data: Option<&str>) -> SqlResult<StatementResult> {
+    let result = (|| match sql {
+        syntax::Statement::Copy { table, columns, delimiter, quote, header, null } => {
+            let data = data.ok_or_else(|| SqlError::new("55000", "COPY FROM STDIN uses the request data field"))?;
+            let rows = copy_data(data, *delimiter, *quote, *header, null)?;
+            engine.copy_rows(table, columns, rows, parameters)
+        }
+        _ => engine.execute_statement(sql, parameters),
+    })();
+    if result.is_err() { engine.abort_statement(); }
+    result
+}
+
+fn copy_data(data: &str, delimiter: char, quote: Option<char>, header: bool, null: &str) -> SqlResult<Vec<Vec<Value>>> {
+    let mut input = data.chars().peekable();
+    let mut field = String::new();
+    let mut row = Vec::new();
+    let mut rows = Vec::new();
+    let mut quoted = false;
+    let mut within = false;
+    let mut closed = false;
+    let value = |field: &mut String, quoted: bool| {
+        if !quoted && field == null { field.clear(); Value::Null }
+        else {
+            let text = core::mem::take(field);
+            if quote.is_some() { Value::Text(text) }
+            else {
+                let mut result = String::new();
+                let mut chars = text.chars();
+                while let Some(character) = chars.next() {
+                    if character == '\\' {
+                        match chars.next() { Some('t') => result.push('\t'), Some('n') => result.push('\n'), Some('r') => result.push('\r'), Some(character) => result.push(character), None => result.push('\\') }
+                    } else { result.push(character); }
+                }
+                Value::Text(result)
+            }
+        }
+    };
+    while let Some(character) = input.next() {
+        if within {
+            if Some(character) == quote {
+                if input.peek().copied() == quote { input.next(); field.push(character); }
+                else { within = false; closed = true; }
+            } else { field.push(character); }
+        } else if Some(character) == quote && field.is_empty() && !closed {
+            quoted = true;
+            within = true;
+        } else if character == delimiter || character == '\n' || character == '\r' {
+            row.push(value(&mut field, quoted));
+            quoted = false;
+            closed = false;
+            if character != delimiter {
+                if character == '\r' && input.peek() == Some(&'\n') { input.next(); }
+                rows.push(core::mem::take(&mut row));
+            }
+        } else if closed { return Err(SqlError::new("22P04", "COPY CSV closing quote requires a field separator")); }
+        else { field.push(character); }
+    }
+    if within { return Err(SqlError::new("22P04", "COPY CSV field requires its closing quote")); }
+    if !field.is_empty() || !row.is_empty() || quoted {
+        row.push(value(&mut field, quoted));
+        rows.push(row);
+    }
+    if header && !rows.is_empty() { rows.remove(0); }
+    Ok(rows)
 }
 
 async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
@@ -213,7 +294,7 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
     let name = format!("databases/{}/{}", segment(owner), segment(&request.database));
     if request.close_session {
         return match close(fs, &name, &request.session).await {
-            Ok(generation) => Response { results: Vec::new(), error: None, generation, transaction: false },
+            Ok(generation) => Response { results: Vec::new(), error: None, generation, transaction: false, execution_ns: Vec::new() },
             Err(error) => Response::failed(error),
         };
     }
@@ -222,7 +303,7 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
         Err(error) => {
             return match abort_statement(fs, &name, &request.session).await {
                 Ok((generation, transaction)) => Response {
-                    results: Vec::new(), error: Some(error), generation, transaction,
+                    results: Vec::new(), error: Some(error), generation, transaction, execution_ns: Vec::new(),
                 },
                 Err(error) => Response::failed(error),
             };
@@ -233,12 +314,15 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
         Ok(settings) => settings,
         Err(error) => return Response::failed(error),
     };
-    let mut response = Response { results: Vec::new(), error: None, generation: 0, transaction: false };
+    let mut response = Response { results: Vec::new(), error: None, generation: 0, transaction: false, execution_ns: Vec::new() };
+    let mut flush = false;
     for sql in &statements {
-        match statement(fs, &name, &request.database, owner, &request.session, sql, &request.parameters,
+        match statement(fs, &name, &request.database, owner, &request.session, sql, &request.parameters, request.data.as_deref(), request.timings,
             #[cfg(feature = "distributed")] settings.as_ref(),
         ).await {
-            Ok((result, generation, transaction)) => {
+            Ok((result, generation, transaction, elapsed)) => {
+                flush |= !matches!(sql, syntax::Statement::Query(_));
+                if let Some(elapsed) = elapsed { response.execution_ns.push(elapsed); }
                 response.results.push(result);
                 response.generation = generation;
                 response.transaction = transaction;
@@ -253,8 +337,8 @@ async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {
             }
         }
     }
-    if let Err(error) = fs.flush().await {
-        response.error = Some(storage_error(error));
+    if flush {
+        if let Err(error) = fs.flush().await { response.error = Some(storage_error(error)); }
     }
     response
 }

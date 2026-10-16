@@ -1,2 +1,361 @@
-\chapter{Window Operation Set}
-\label{ch:window-operation-set}
+\chapter{Window Operation Set}\label{ch:window-operation-set}
+
+A Window operation names an operation a caller issues to a window run.
+Figure~\ref{fig:wo-operations} lists the Window operations every window run defines.
+The following subsections provide definitions for each operation.
+Section~\ref{sec:arch-support} lists the support level of each operation for each render target kind.
+The following subsections describe the definition for each of these operations.
+
+The window of each window run takes a form specific to the platform of the run.
+A native platform defines each desktop window together with the event loop of each process.
+A browser defines each canvas element together with the animation frames of each page.
+The WebGPU specification defines each surface, each adapter, and each device of a window run.
+
+A caller issues the Run operation on the main thread of a process that holds zero event loops.
+The Status operation follows the completion of the Run operation.
+The session of that completion carries the run status to the caller.
+
+Section~\ref{sec:ds-status} defines the Status Code Group of every status value.
+Section~\ref{sec:ds-window-values} defines the Window Error values of every Window operation.
+This section defines the operation specific fields with the completion fields of each operation.
+
+Figure~\ref{fig:wo-operations} defines all Window operations.
+
+\newenvironment{pvwobullets}{\itemize}{\enditemize}%
+\newenvironment{pvwoletters}{\enumerate}{\endenumerate}%
+\def\pvwonoteone{\textsuperscript{1}}%
+\def\pvwonotetwo{\textsuperscript{2}}%
+\def\pvwonotethree{\textsuperscript{3}}%
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Window Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{199.41bp}|C{44.48bp}|}{\spechd{Scope\pvwonotethree} & \spechd{Event Loop Used} & \spechd{Data Transfer\pvwonoteone} & \spechd{Result\pvwonotetwo} & \spechd{Operation} & \spechd{Reference}}\label{fig:wo-operations}
+
+Process & Created & 01b & Return & Run: opens a window and presents a fragment program in that window. &\ref{sec:wo-run}\tabularnewline\cline{1-6}
+
+Window Run & Reserved & 00b & Return & Status: answers the run status of a window run. &\ref{sec:wo-status}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Data Transfer column names the direction of the data each operation moves.
+00b marks zero transfers.
+01b marks a transfer from main memory to the graphics processor.
+10b marks a transfer from the graphics processor to main memory.
+11b stays reserved.
+\item The Result column names how the result of each operation reaches the caller.
+Return marks an operation that completes at the return of the call.
+\item Scope names the unit each operation acts on.
+Every operation outside this figure stays reserved.}
+\end{spectable}}
+
+A window run holds a window, the surface of that window, and an engine of a graphics processor.
+The Window operations open the window and report the run status of the window run.
+The Window Operation Set has the following key attributes:
+
+\begin{pvwobullets}
+\item A single Run operation opens a single window and presents a single fragment program.
+\item A window run requests the engine of the run from an adapter, with zero engines of the caller.
+\item The window run records every frame, and the caller records zero passes into the run.
+\item Each process creates a single event loop, on the main thread of the process.
+\item A native window run returns to the caller at the close of the window.
+\item A browser canvas run returns to the caller ahead of the first frame.
+\item The run status carries every error of the run, from the opening of the window to the close.
+\item A native window and a browser canvas each present the same fragment program as written.
+\end{pvwobullets}
+
+Figure~\ref{fig:wo-flow} shows a ladder diagram of the Window operations for a browser canvas.
+The caller issues the Run operation, and the run returns the session ahead of the first frame.
+At each turn of the event loop, the caller issues the Status operation on that session.
+The Starting status covers the initialization of the run.
+After that initialization, the Running status carries the count of presented frames.
+The Closed status ends the chain of Status operations with the frame count at the close.
+A native window run returns at the close of the window with the run status of that close.
+
+\def\pvwodrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {ENGINE READY AND RUNNING};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Run Operation};
+    \node at (222.47,35.85) {Session};
+    \node at (222.47,64.72) {Status Operation};
+    \node at (222.47,85.10) {Starting};
+    \node at (222.47,145.86) {Status Operation};
+    \node at (222.47,165.44) {Running and Frame Count};
+    \node at (222.47,213.66) {Status Operation};
+    \node at (222.47,233.96) {Closed and Frame Count};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node[anchor=base east] at (123.13,90.96) {Canvas appended};
+    \node[anchor=base east] at (123.13,102.97) {to the page};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {WINDOW RUN};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {Each turn of the loop};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Window Operation Flow\label{fig:wo-flow}}
+\pvwodrawflow%
+\end{specdrawing}
+
+The Run operation completes a single time for each process.
+The caller issues the Status operation at any turn of the event loop after the return of the Run operation.
+Each Status operation answers the run status that the run holds at that operation.
+The window, the surface, and the engine stay with the run from the Run operation to the close of the run.
+
+\section{Run operation}\label{sec:wo-run}
+
+The Run operation opens a window and presents a fragment program in that window.
+The operation creates the event loop of the process and forms the window run on that loop.
+The window run holds the window, the surface of that window, the engine, and a single renderer.
+The run records each frame of the fragment program into a command encoder of that engine.
+The run then submits the command buffer and presents the frame through the surface.
+
+On a native platform, the Run operation opens a desktop window under the title of the view.
+The event loop of the process then runs on the main thread until the window closes.
+In a browser, the Run operation appends a canvas to the document of the page.
+The operation then hands the event loop to the browser and returns ahead of the first frame.
+Section~\ref{sec:arch-ready-modes} describes these two ready modes.
+
+After the window opens, the run creates the surface and requests the engine of the run.
+The run then prepares the fragment program and configures the surface.
+Section~\ref{sec:arch-init-requested} describes each step of that initialization.
+The run issues the Prepare operation and the Draw operation of the Renderer Operation Set.
+Section~\ref{ch:renderer-operation-set} defines those operations.
+
+The Run operation uses the six fields of the view in Figure~\ref{fig:wo-run-fields}.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Run \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wo-run-fields}
+
+1 & \textbf{Fragment Program:} this field specifies the fragment program that the window run presents.
+The Shader Machine of Polytime holds that program for a PolyASM function.
+Section~\ref{sec:ds-fragment-entry} defines the entry of each fragment.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Title:} this field specifies the title of the window as a Unicode string.
+Section~\ref{sec:ds-strings} describes the processing of that string.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Width:} this field specifies the inner width of the window in pixels.
+The width runs from 1 to the largest 32-bit whole number.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Height:} this field specifies the inner height of the window in pixels.
+The height takes the range of the width.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Software Adapter:} this field specifies the adapter choice of the window run.
+If this field holds 1, then the run requests the software adapter of the central processor.
+If this field holds 0, then the run requests an adapter by the default choice of the graphics interface.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Frame Limit:} this field specifies the count of presented frames that closes the window.
+If this field holds 0, then the run keeps the window open until a close request arrives.
+A limit of 1 frame or more runs up to the largest 64-bit count.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The view belongs to the window run from the Run operation to the close of the run.
+The view holds a single fragment program for the life of the run.
+
+\subsection{View requirements}\label{sec:wo-run-view}
+
+The window run presents a view that meets the following requirements:
+
+\begin{pvwoletters}
+\item The fragment program enters at the vertex stage and at the fragment stage.
+\item The fragment program compiles on the device of the run for the texture format of the surface.
+\item The title holds text in the 8-bit Unicode Transformation Format.
+\item The width and the height each hold 1 pixel or more.
+\item The frame limit holds a count of 0 frames or more.
+\end{pvwoletters}
+
+The platform sets the inner size of the window from the width and the height of the view.
+The run reads the inner size of the window at the end of the initialization.
+The surface configuration follows that inner size, with a floor of 1 pixel.
+A window of zero width or zero height draws zero frames until a resize restores a visible size.
+
+If the fragment program meets a compilation error on the device, then the run ends with the Error status.
+That status carries the Shader value of Figure~\ref{fig:ds-window-values}.
+The message of that value carries the Engine Error of the Prepare operation.
+For example, a fragment program for another texture format meets such an error.
+The Shader Machine of Polytime emits each fragment program for the texture format of the engine.
+
+The clear value of each frame holds zero in the red, the green, and the blue channel.
+The clear value holds 1 in the alpha channel.
+Each fragment that the fragment stage discards keeps that clear value in the frame.
+
+\subsection{Event Loop requirements}\label{sec:wo-run-loop}
+
+The Run operation creates the event loop of the process by the following rules:
+
+\begin{pvwoletters}
+\item The caller issues the Run operation on the main thread of the process.
+\item The process holds zero event loops ahead of the Run operation.
+\item The run sets the polled control flow at the start of the initialization.
+\item The run sets the waiting control flow at the completion of the initialization.
+\end{pvwoletters}
+
+If the platform completes the creation of the event loop with an error, then the run opens zero windows.
+The Run operation then completes with the Event Loop value.
+A second Run operation in the same process completes with the Event Loop value as well.
+Section~\ref{sec:arch-process} describes that action of process scope.
+Section~\ref{sec:arch-control-flow} describes the two control flows.
+
+The event loop delivers the following events of the window to the run:
+
+\begin{pvwobullets}
+\item Resumption: a run with zero engines and zero initializations opens a window and initializes.
+\item Suspension: the run drops the engine and the surface and sets the Starting status.
+\item Close Request: the run sets the Closed status and ends the event loop.
+\item Resize: the run configures the surface for the inner size of the window.
+\item Visibility: the run requests a redraw at the end of an occlusion of the window.
+\item Redraw Request: the run draws a frame and requests the next redraw.
+\end{pvwobullets}
+
+A close request ends the run in any run status, the Starting status included.
+The run reads the events of a resize, a visibility change, and a redraw after the initialization.
+Section~\ref{sec:arch-redraw} describes the redraw chain that these events drive.
+Section~\ref{sec:arch-engine-reset} describes the suspension of the window.
+
+\subsection{Operation Completion}\label{sec:wo-run-completion}
+
+Upon completion of the Run operation, the window run hands the session of the run to the caller.
+A native window run completes the operation at the end of the event loop.
+That completion carries the Closed status with the count of presented frames.
+A native run that ends with the Error status completes the operation with that error.
+A browser canvas run completes the operation ahead of the first frame, with the Starting status.
+The caller then reads each status after that completion through the Status operation.
+Figure~\ref{fig:wo-run-result} defines the fields of the session.
+
+\begin{spectable}{Run \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wo-run-result}
+
+1 & \textbf{Session:} this field holds the session of the window run.
+The session shares the run status with the run.
+The caller issues each Status operation on the session.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Run operation follow in Figure~\ref{fig:wo-run-status}.
+
+\begin{specvalues}{Run \textendash{} Operation Specific Status Values}\label{fig:wo-run-status}
+2 & \textbf{Event Loop:} the platform completed the creation of the event loop with an error.
+The same value reports an error in the run of the event loop.
+A second Run operation in the same process reports this value as well.
+\tabularnewline\cline{1-2}
+5 & \textbf{Window:} the platform completed the creation of the window with an error.
+A native run reports this value in the completion of the Run operation.
+A browser canvas run reports this value through the run status.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Each value of Figure~\ref{fig:wo-run-status} belongs to the Window Error group of Figure~\ref{fig:ds-groups}.
+A native run completes the Run operation with each other Window Error of the run as well.
+Figure~\ref{fig:ds-window-values} defines every value of that group.
+A browser canvas run reports each such error through the run status alone.
+
+\section{Status operation}\label{sec:wo-status}
+
+The run status notifies a caller of the progress, the frame count, and the errors of a window run.
+The run records each event in the run status at that event.
+The Status operation answers the run status of a window run to the caller.
+The caller issues the Status operation on the session that the Run operation hands to the caller.
+The session answers the run status that the run holds at the operation.
+The operation reads the run status and acts on zero other parts of the run.
+
+A browser canvas run writes the run status at each turn of the event loop of the browser.
+The caller of a browser canvas issues the Status operation at any turn of that event loop.
+A native window run holds the main thread of the process until the window closes.
+The caller of a native window issues the Status operation after the return of the Run operation.
+That Status operation answers the Closed status with the count of presented frames.
+
+The session and every clone of the session share a single run status.
+The window run writes that run status, and each session reads it.
+Each Status operation hands a copy of the run status to the caller.
+That copy keeps the frame count of the issue across each frame after the issue.
+
+The Status operation uses zero operation specific fields.
+Every operation specific field stays reserved.
+
+\subsection{Run Status Values}\label{sec:wo-status-values}
+
+The run status names the condition of a window run.
+Figure~\ref{fig:wo-status-values} defines the run status values.
+The window run moves the run status by the following rules:
+
+\begin{pvwobullets}
+\item The Run operation sets the Starting status ahead of the opening of the window.
+\item The end of the initialization moves the run to the Running status.
+\item Each presented frame adds 1 to the frame count of the Running status.
+\item A suspension of the window moves the Running status to the Starting status.
+\item A close request or the frame limit moves the run to the Closed status.
+\item An error of the run moves the run to the Error status.
+\item At the end of the event loop, a run outside the Error status takes the Closed status.
+\end{pvwobullets}
+
+\begin{specvalues}{Status \textendash{} Run Status Values}\label{fig:wo-status-values}
+0 & \textbf{Starting:} the run opens the window, requests the engine, and prepares the fragment program.
+A suspension of the window returns the run to this status.
+\tabularnewline\cline{1-2}
+1 & \textbf{Running:} the run presents frames.
+The status carries the count of presented frames.
+\tabularnewline\cline{1-2}
+2 & \textbf{Closed:} the window stands closed at a close request or at the frame limit.
+The status carries the count of presented frames at the close.
+\tabularnewline\cline{1-2}
+3 & \textbf{Error:} an error ended the run.
+The status carries the Window Error of that error.
+\tabularnewline\cline{1-2}
+4 to 255 & Reserved
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+A run ends with the Closed status or with the Error status.
+A run in either status keeps that status for every Status operation after the end.
+A redraw request that draws zero frames keeps the frame count of the run.
+The frame count persists across each suspension of the window.
+The initialization after a resumption keeps that frame count.
+The count stays at the largest 64-bit whole number after the count reaches that value.
+
+\subsection{Operation Completion}\label{sec:wo-status-completion}
+
+Upon completion of the Status operation, the session hands the run status to the caller.
+The run status holds a value of Figure~\ref{fig:wo-status-values} with the fields of that value.
+Figure~\ref{fig:wo-status-result} defines the fields of the run status.
+
+\begin{spectable}{Status \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:wo-status-result}
+
+1 & \textbf{Run Status:} this field holds a value of Figure~\ref{fig:wo-status-values}.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Frame Count:} this field holds the count of presented frames as a 64-bit value.
+For the Running status and the Closed status, this field carries the count.
+For the Starting status and the Error status, this field stays reserved.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Window Error:} this field holds the Window Error value that ended the run.
+The value carries the message of that error.
+For the Error status, this field carries the error.
+For every other status, this field stays reserved.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Status operation completes with zero operation specific status values.
+Each Window Error of the run reaches the caller through the Window Error field.
+Figure~\ref{fig:ds-window-values} defines every value of that field.
+A native window and a browser canvas report each such error alike.
+The browser reports each error of the asynchronous initialization through the same field.

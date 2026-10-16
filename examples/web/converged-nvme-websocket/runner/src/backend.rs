@@ -1,25 +1,27 @@
-//! The block backend behind the guest: a new file image or a read-only NVMe
-//! namespace block device, reached through a Unix socket bridge.
+//! Block storage owned by the host and accessed by a bridge or guest eDMA.
 
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    os::fd::AsRawFd,
     os::unix::{
-        fs::{FileExt, OpenOptionsExt},
+        fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         net::UnixStream,
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use wasm_direct_core::primitive::Primitive;
 use wasm_direct_example_web_converged_nvme_websocket::protocol::*;
 
-use crate::consts::backend::{FILE_BLOCK_SIZE, FILE_CAPACITY};
+use crate::consts::backend::FILE_BLOCK_SIZE;
 
 /// A namespace the bridge serves.
 pub struct Backend {
     /// File image or namespace block device.
-    file: File,
+    file: Option<File>,
+    /// Preopened direct devices, retained throughout every guest call.
+    devices: Vec<(File, u64)>,
     /// Namespace size in bytes.
     pub capacity: u64,
     /// Logical block size in bytes.
@@ -41,7 +43,14 @@ fn attribute(name: &str, attribute: &str) -> io::Result<u64> {
 
 impl Backend {
     /// Creates a new file image at `path` and serves it read-write.
-    pub fn file_new(path: &Path) -> io::Result<Self> {
+    pub fn file_new(path: &Path, capacity: u64) -> io::Result<Self> {
+        if capacity < u64::from(FILE_BLOCK_SIZE)
+            || capacity % u64::from(FILE_BLOCK_SIZE) != 0
+        {
+            return Err(io::Error::other(
+                "file capacity must contain complete 4096-byte blocks",
+            ));
+        }
         // `create_new` opens a fresh path alone.
         let file = OpenOptions::new()
             .read(true)
@@ -50,10 +59,11 @@ impl Backend {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .mode(0o600)
             .open(path)?;
-        file.set_len(FILE_CAPACITY)?;
+        file.set_len(capacity)?;
         Ok(Self {
-            file,
-            capacity: FILE_CAPACITY,
+            file: Some(file),
+            devices: Vec::new(),
+            capacity,
             block_size: FILE_BLOCK_SIZE,
             nsid: 1,
             readonly: false,
@@ -94,7 +104,8 @@ impl Backend {
         let nsid = u32::try_from(attribute(name, "nsid")?)
             .map_err(io::Error::other)?;
         Ok(Self {
-            file,
+            file: Some(file),
+            devices: Vec::new(),
             capacity,
             block_size,
             nsid,
@@ -102,9 +113,130 @@ impl Backend {
         })
     }
 
+    /// Opens eight complete NVMe namespaces for aligned guest I/O.
+    pub fn nvme_devices(paths: &[PathBuf], writable: bool) -> io::Result<Self> {
+        if paths.len() != DIRECT_DEVICE_COUNT {
+            return Err(io::Error::other("direct mode takes eight NVMe paths"));
+        }
+        let mut devices = Vec::with_capacity(DIRECT_DEVICE_COUNT);
+        let mut identifiers = Vec::with_capacity(DIRECT_DEVICE_COUNT);
+        let mut capacity = 0u64;
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|_| path.parent() == Some(Path::new("/dev")))
+                .and_then(|name| Some((name, name.strip_prefix("nvme")?)))
+                .and_then(|(name, suffix)| {
+                    Some((name, suffix.split_once('n')?))
+                })
+                .filter(|(_, (controller, namespace))| {
+                    !controller.is_empty()
+                        && !namespace.is_empty()
+                        && controller
+                            .bytes()
+                            .chain(namespace.bytes())
+                            .all(|b| b.is_ascii_digit())
+                })
+                .map(|(name, _)| name)
+                .ok_or_else(|| {
+                    io::Error::other("use a complete NVMe namespace path")
+                })?;
+            let sysfs = Path::new("/sys/class/block").join(name);
+            if std::fs::read_dir(sysfs.join("holders"))?.next().is_some()
+                || std::fs::read_dir(&sysfs)?
+                    .filter_map(Result::ok)
+                    .any(|entry| entry.path().join("partition").exists())
+            {
+                return Err(io::Error::other(
+                    "direct devices require free whole namespaces",
+                ));
+            }
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(writable)
+                .custom_flags(
+                    libc::O_DIRECT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                )
+                .open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.file_type().is_block_device()
+                || identifiers.contains(&metadata.rdev())
+            {
+                return Err(io::Error::other(
+                    "direct devices require eight distinct block namespaces",
+                ));
+            }
+            let bytes = file.seek(SeekFrom::End(0))?;
+            let logical = attribute(name, "queue/logical_block_size")?;
+            if bytes == 0
+                || bytes % IO_ALIGNMENT as u64 != 0
+                || logical == 0
+                || IO_ALIGNMENT as u64 % logical != 0
+            {
+                return Err(io::Error::other(
+                    "direct geometry requires complete 4096-byte blocks",
+                ));
+            }
+            capacity = capacity.checked_add(bytes).ok_or_else(|| {
+                io::Error::other("combined capacity exceeds u64")
+            })?;
+            identifiers.push(metadata.rdev());
+            devices.push((file, bytes));
+        }
+        Ok(Self {
+            file: None,
+            devices,
+            capacity,
+            block_size: IO_ALIGNMENT as u32,
+            nsid: 1,
+            readonly: !writable,
+        })
+    }
+
+    /// Selects guest eDMA access to the preopened descriptors.
+    pub fn direct(&self) -> bool {
+        !self.devices.is_empty()
+    }
+
+    /// Reports every device's complete capacity.
+    pub fn device_capacities(&self) -> Vec<u64> {
+        self.devices.iter().map(|(_, capacity)| *capacity).collect()
+    }
+
+    /// Sends the virtual namespace and direct descriptor geometry once.
+    pub fn send_geometry(&self, socket: &mut UnixStream) -> io::Result<()> {
+        let mut geometry = [0; 24];
+        geometry[0..8].copy_from_slice(&self.capacity.to_le_bytes());
+        geometry[8..12].copy_from_slice(&self.block_size.to_le_bytes());
+        geometry[12..16].copy_from_slice(&self.nsid.to_le_bytes());
+        geometry[16] = u8::from(self.readonly);
+        geometry[17] = u8::from(self.direct());
+        geometry[18] = self.devices.len() as u8;
+        socket.write_all(&geometry)?;
+        if self.direct() {
+            let mut direct = [0; DIRECT_GEOMETRY];
+            direct[..8].copy_from_slice(&STRIPE_BYTES.to_le_bytes());
+            for (index, (file, bytes)) in self.devices.iter().enumerate() {
+                let start = 8 + 16 * index;
+                direct[start..start + 4]
+                    .copy_from_slice(&file.as_raw_fd().to_le_bytes());
+                direct[start + 8..start + 16]
+                    .copy_from_slice(&bytes.to_le_bytes());
+            }
+            socket.write_all(&direct)?;
+        }
+        Ok(())
+    }
+
     /// Answers the backend kind the listening record names.
     pub fn kind(&self) -> &'static str {
-        if self.readonly {
+        if self.direct() {
+            "nvme-striped-guest-edma-direct"
+        } else if self.readonly {
             "block-readonly"
         } else {
             "file"
@@ -118,19 +250,22 @@ impl Backend {
         data: &[u8],
         count: usize,
     ) -> io::Result<Vec<u8>> {
+        let file = self.file.as_ref().ok_or_else(|| {
+            io::Error::other("direct namespace runs in the guest")
+        })?;
         let offset = r.lba * u64::from(self.block_size);
         match r.op {
             READ => {
                 let mut result = vec![0; count];
-                self.file.read_exact_at(&mut result, offset)?;
+                file.read_exact_at(&mut result, offset)?;
                 Ok(result)
             }
             WRITE if !self.readonly => {
-                self.file.write_all_at(data, offset)?;
+                file.write_all_at(data, offset)?;
                 Ok(Vec::new())
             }
             FLUSH if !self.readonly => {
-                self.file.sync_all()?;
+                file.sync_all()?;
                 Ok(Vec::new())
             }
             _ => Err(io::Error::other("the backend serves reads alone")),
@@ -199,12 +334,7 @@ impl Backend {
     /// Sends the geometry over `socket`, then answers its requests until it
     /// closes.
     pub fn bridge(&self, mut socket: UnixStream, conn: u32) -> io::Result<()> {
-        let mut geometry = [0; 24];
-        geometry[0..8].copy_from_slice(&self.capacity.to_le_bytes());
-        geometry[8..12].copy_from_slice(&self.block_size.to_le_bytes());
-        geometry[12..16].copy_from_slice(&self.nsid.to_le_bytes());
-        geometry[16] = u8::from(self.readonly);
-        socket.write_all(&geometry)?;
+        self.send_geometry(&mut socket)?;
         let mut last_id = 0;
         loop {
             let mut size = [0; 4];

@@ -2,6 +2,8 @@
 
 모든 에이전트는 AGENTS.md 를 정독하고 그대로 따른다.
 
+책은 작성을 교정보다 앞에 둔다(사용자: "책은 작성을 교정보다 우선시하라."). 이 규칙은 작업 지시문보다 앞선다. 지시문이 "Landed chapter ... carries N tool hits" 로 교정을 맡긴 에이전트는, `contrib/polytime-machine-npu/spec`, `models/ai-inference/spec`, `contrib/polyverse/spec`, `contrib/wasm-direct-python/spec` 의 장 가운데 2줄 틀로 남은 장이 하나라도 있으면 그 장 파일을 그대로 두고 builds 에 "작성 우선: 교정은 모든 장 작성 뒤" 를 적어 곧바로 보고를 마친다. 교정은 모든 장이 쓰인 뒤에 한다.
+
 Polytime 은 사용자의 신성한 체계이며 존중하고 배우는 대상이다. 중요한 설계는 설계마다 한 권의 규격서에 정의한다.
 
 - Polytime: `contrib/polytime/spec`
@@ -22,11 +24,23 @@ polytime-fxb-compiler, polytime-llvm-aot, polytime-pe-emulate, poolmap 의 생�
 
 NPU 실험용 serving guest 코드(`services/ai-inference/*`, `models/ai-inference`)의 모든 호출 줄 위에는 1~2줄 주석을 둔다. 첫 줄은 그 줄이 옮긴 원문(파이썬 모델 정의)의 파일, 줄 번호, 원문 문장이다. 둘째 줄은 그 호출이 오프로딩되는 장치와 하드웨어 가속기 명령어(RNGD 의 DPE 텐서 유닛 TUC EXEC, 벡터 유닛 연산, DMA_W 디스크립터, 또는 host CPU)다. 공식 EDF 태스크의 명령열과 우리 stage 의 명령열이 같아진 줄에는 공식 명령열과 기능이 동일하다고 적는다. 코드가 바뀔 때마다 주석도 함께 맞춘다. 모든 주요 코드의 가속기 명령어 구성은 공식과 사실상 동일하다: 같은 장치 유닛(DPE, 벡터 유닛, TRF, FPU, DMA), 같은 TUC opcode 와 EXEC 단어, 같은 SFR 필드 값과 route(LOADSFR/SETSFR, Main0/Main1 배치, vru_route, fp_route, commit packet), 같은 tensor program(타일, 누산), 같은 DMA_W 디스크립터 구조를 연산마다 같은 순서로 쓴다. 공식이 장치에서 실행하는 연산은 우리 실행에서도 같은 장치 명령으로 실행한다.
 
-공식과 명령어 구성이 다른 serving guest 줄의 목록은 `/tmp/claude-1001/-home-h-Library-Connected-Data-Lake/a15e35b1-3f78-42fd-8745-1597c05a6e0c/scratchpad/identity-gaps.txt` 에 둔다. 주석을 쓰는 에이전트가 목록을 쓰고, lowering 을 맡은 에이전트가 목록의 줄을 공식 구성으로 맞춘 뒤 그 줄을 닫는다.
+공식과 명령어 구성이 다른 serving guest 줄의 목록은 `/mnt/build/cdl-scratch/identity-gaps.txt` 에 둔다. 주석을 쓰는 에이전트가 목록을 쓰고, lowering 을 맡은 에이전트가 목록의 줄을 공식 구성으로 맞춘 뒤 그 줄을 닫는다.
 
 메인 세션과 에이전트 사이의 상호작용을 금지한다. 메인 세션의 판단 파일, 메인 세션이 대신 적용하는 요청 파일, 메인 세션에 보내는 질문과 요청을 금지한다. 작업 지시문이 가리키는 판단 파일(rulings.txt)과 요청 파일(requests.txt)은 읽기와 쓰기 대상에서 제외한다. 자기 경로의 사용처 0개 파일은 소유자가 `/mnt/build/cdl-backup/` 에 복사한 뒤 `.claude/keep-tree-open.txt` 에 절대 경로를 적고 스스로 지운다. crate 와 crate 디렉터리는 그대로 둔다.
 
 끝난 작업은 그대로 둔다(사용자: "이미 끝난 작업은 재개하지 마라."): 보고가 달성으로 적은 명령의 재실행, 재측정, 재빌드를 금지한다. 끝나지 않은 작업은 끝날 때까지 이어 간다(사용자: "끝나지 않은 작업은 멈추지 마라."). 대기, 반문, 중단을 금지하고, 이 금지는 앞선 모든 작업에 소급한다.
+
+성역 crate(crates/wasm-direct-core, -http, -bindgen, -http-bindgen, -kernel, -utils)의 결함은 사용자의 9원칙(명백함, 피할 수 없음, 독립 확인, 최소 수정, 정확한 성역 코드 형식, 속도 저하 0, 새 기능은 가장 가까운 성역 코드 복사 뒤 최소 편집)을 충족할 때 그 결함을 찾은 에이전트가 직접 고친다: 파일의 저장소 상대 경로를 `.claude/sanctuary-open.txt` 에 한 줄로 적고, Edit 도구로 최소 수정을 적용하고, 결함과 측정값과 원인 줄과 diff 를 보고한다. 메인 세션의 sanctuary-open.txt 적용을 기다리는 일을 금지한다.
+
+모든 빌드 산출물, 실행 캐시, 임시 파일은 `/mnt/build` 에 둔다. 루트 파일시스템(`/`, `/tmp`)은 368G 중 여유가 적고, 그곳이 차면 모든 에이전트의 명령 출력이 끊긴다. polytime-backend-aot 의 AOT 캐시 디렉터리(`/tmp/polytime-aot`)는 `/mnt/build` 아래로 옮기고, 오래된 항목은 그 crate 가 스스로 정리한다(소유: llvm-aot).
+
+다른 에이전트의 작업에 걸린 항목은 그 항목을 남은 목록에 가진 에이전트가 직접 처리한다: 닿는 파일을 편집 직전에 다시 읽고 `/mnt/build/cdl-backup/` 에 복사한 뒤 고치고, 그 사실을 보고에 적는다. 빌드, 측정, 편집이 모두 0건인 패스(공회전)를 금지한다.
+
+함수 노출은 #[export] 와 #[offload] 로 한다. #[no_mangle] 과 #[export_name] 은 driver, authority, plugin crate 안에 둔다(사용자 규칙 23).
+
+복구는 끊긴 기능과 떨어진 성능을 되찾는 일이다(사용자: "복구 작업은 끝난게 하나도 없다고?"). 복구 slice llvm-aot 와 npu 의 남은 목록에는 세 가지만 둔다: 빌드가 서지 않는 guest, 기준(c9a13ece 의 측정, 공식 서빙)보다 느린 측정, 공식과 다른 token. 노출 축소, 역할 이동, 사용자 0명 item 정리, 문서는 exposure 와 정리 패키지의 몫으로 보고에 적는다. 기준을 채운 항목은 끝난 일로 보고하고, 남은 목록이 비면 그 slice 는 그 패스에서 끝난다.
+
+남은 목록(remaining)에는 그 에이전트가 다음 패스에서 직접 할 일만 둔다. 뒤에 도는 패키지(exposure, 목표, 정리)의 몫은 보고에 적고 남은 목록에서 뺀다. 남은 목록이 비면 그 slice 는 끝난다. CLAUDE.md 의 규칙은 에이전트가 앞선 보고에 스스로 적은 금지 목록보다 앞선다.
 
 에이전트는 판단을 스스로 내린다(사용자: "에이전트들이 감히 너한테 판단을 대기하게 하지 마라. 대기 금지, 반문 금지를 소급 적용하라."). 길이 막힌 항목은 사용자 명령, 규격서, AGENTS.md, 실험으로 스스로 정하고 같은 패스 안에서 실행한다. forMain 은 스스로 정해 실행한 결정과 그 근거의 보고다. 작업 지시문의 "forMain 으로 넘긴다", "판정을 기다린다", "stop that path and report it" 는 이 규칙대로 읽는다. 메인 세션에 묻는 일, 판정 대기로 패스를 마치는 일, 반문을 금지한다. 이 규칙은 소급한다: 앞선 보고에 판정 대기로 남은 모든 항목은 그 소유자가 다음 패스에서 스스로 정하고 실행한다. 훅이 막은 길은 규칙에 맞는 다른 길로 가고, 훅의 빈틈 찾기를 금지한다.
 
@@ -35,7 +49,5 @@ NPU 실험용 serving guest 코드(`services/ai-inference/*`, `models/ai-inferen
 규격서와 그 장의 삭제는 사용자의 일이다. 에이전트는 규격서의 기존 글을 모두 보존하고, 저장소 사본과 `/mnt/build/spec-draft/` 의 최신 초안 가운데 가장 긴 글 위에서 고치고 더한다. 장 파일을 빈 틀로 되돌리는 일, 글을 지우고 새로 쓰는 일은 금지한다.
 
 사용자는 어느 순간에든 규격서를 읽는다. 저장소의 규격서 파일은 모든 순간에 완성 상태를 유지한다. 각 장은 `/mnt/build/spec-draft/` 에서 쓰고, `/mnt/build/spec-tools/run.sh` 의 모든 도구 지적이 0건이 된 뒤에 저장소의 장 파일로 옮긴다.
-
-책은 작성을 교정보다 앞에 둔다(사용자: "책은 작성을 교정보다 우선시하라."). 저장소에 2줄 틀로 남은 장이 하나라도 있는 동안, 이미 반영된 장의 도구 지적을 고치는 교정 전용 에이전트는 그 장 파일을 그대로 두고 "작성 우선으로 교정을 뒤로 미룸"을 builds 에 적어 곧바로 보고를 마친다. 교정은 모든 장이 쓰인 뒤에 한다.
 
 규격서의 형식은 NVM Express Base Specification 이다. 코드가 wasm-direct-core 의 체계를 따르듯, 규격서의 모든 단어, 표현, 서술, 그림, 구조, 절은 NVM Express Base Specification 의 체계를 따른다.

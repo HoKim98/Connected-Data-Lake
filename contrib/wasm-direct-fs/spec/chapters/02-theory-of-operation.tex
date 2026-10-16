@@ -522,7 +522,7 @@ A root presents a collection of instances, and callers reach files through those
 Callers reach the instances through access paths.
 An access path forms a protocol interface from a caller to an instance.
 An access path spans a single pipe or more that together act as a single protocol interface.
-A gateway that serves two works or more over a single route counts as a single access path.
+A gateway that serves two works or more over a single route provides a single access path.
 
 A root holds a single access path or more.
 The root directory and the access path identify each instance.
@@ -704,7 +704,7 @@ An object holds the bytes of a larger file, and a row carries the bytes of a sma
 A root stands on a storage device of the node.
 Polylogy holds that storage device in the availability of the node.
 Every control of that storage device runs through Polylogy alone.
-For clarity, the examples in this section show zero statistics files.
+The examples in this section show zero statistics files.
 
 Figure~\ref{fig:fs-to-carried} shows the hierarchical relationships of these entities within a basic root.
 That root has the following parts:

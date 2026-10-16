@@ -15,9 +15,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use polytime::backend_aot::{
-    AotBackend, JitBackend, object, options::AotBackendOptions,
-};
+use polytime::backend_aot::{AotBackend, JitBackend};
 use polytime::core::capability::Capabilities;
 use polytime::placement::placement::{Inspected, Journal, Requested};
 use polytime::plugin_loops::LoopsPlugin;
@@ -38,8 +36,6 @@ pub(crate) struct Lowering<'a> {
     pub(crate) settled: &'a Settled,
     /// The loops walk every record is read through.
     pub(crate) loops: &'a LoopsPlugin,
-    /// The ahead-of-time compilation the records are lowered under.
-    pub(crate) options: &'a AotBackendOptions,
     /// The wasm-direct-fs root the stage files go to.
     pub(crate) store: &'a Path,
     /// The PEs each device stage spans.
@@ -54,7 +50,6 @@ pub(crate) fn lower(lowering: &Lowering<'_>) -> Result<()> {
     let &Lowering {
         settled,
         loops,
-        options,
         store,
         pes,
         entries,
@@ -99,15 +94,13 @@ pub(crate) fn lower(lowering: &Lowering<'_>) -> Result<()> {
     let journal = Journal::new();
     let runtime = polytime::Runtime::polyasm(heap_end(&settled.source)?)
         .with_plugin(proving(loops, &image))
-        .with_backend(AotBackend::new(
+        .with_backend(AotBackend::from(
             JitBackend::default()
                 .composed::<(&mut RngdMachine,), Inspected<'_, Requested>>(),
-            options.clone(),
         ))
         .with_placement(Inspected::over(Requested, &journal));
     runtime.transform(&mut image, &Capabilities::default())?;
     let compiled = runtime.compile(&image, &mut (&mut *machine,))?;
-    let shape = object::shape(&compiled.object)?;
     for (cause, records) in &compiled.laid.stopped {
         ::wasm_direct_core::tracing::info!(
             %cause,
@@ -118,8 +111,7 @@ pub(crate) fn lower(lowering: &Lowering<'_>) -> Result<()> {
     ::wasm_direct_core::tracing::info!(
         finished,
         placed = settled.npu.len(),
-        lowered = shape.records.len(),
-        bytes = shape.code_bytes,
+        bytes = compiled.object.len(),
         "the RNGD machine lowers records whole into stage sets"
     );
     Ok(())

@@ -1,2 +1,594 @@
-\chapter{Work Operation Set}
-\label{ch:work-operation-set}
+\chapter{Work Operation Set}\label{ch:work-operation-set}
+
+The Work Operation Set defines the operations that a program submits to the work.
+The same set defines the operations of the Run work before and after the program.
+Section~\ref{sec:work-common} describes Work operations common to all programs.
+Work operations specific to the Run work follow in Section~\ref{sec:work-run}.
+
+The data structures of Section~\ref{ch:data-structures} hold the request line and the keys of the request.
+Section~\ref{ch:error-reporting-and-recovery} defines the status values common to all Work operations.
+Each section below defines the parameters of a single Work operation and the outcome of that operation.
+
+Work operations proceed for every condition of the rings of pipes and sockets.
+For example, a closed socket delays zero Get Working Directory operations.
+
+Figure~\ref{fig:work-ops} defines all Work operations.
+Every guest serves every operation of Figure~\ref{fig:work-ops}.
+
+\begin{spectable}{Work Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common Work Operations}\label{fig:work-ops}}\tabularnewline\cline{1-4}
+
+Argument List & Work to Program & The argument list of the request. &\ref{sec:work-argument-list}\tabularnewline\cline{1-4}
+
+Change Working Directory & Program to Work & The working directory names the directory of the path. &\ref{sec:work-chdir}\tabularnewline\cline{1-4}
+
+Environment & Work to Program & The name and value pairs of the request. &\ref{sec:work-environment}\tabularnewline\cline{1-4}
+
+Exit & Buffers to Store & The guest writes back every changed buffer and ends with a fault. &\ref{sec:work-exit}\tabularnewline\cline{1-4}
+
+Get Working Directory & Work to Program & The Python path of the working directory. &\ref{sec:work-getcwd}\tabularnewline\cline{1-4}
+
+Halt & Zero Transfers & The guest ends with a fault in a single step. &\ref{sec:work-halt}\tabularnewline\cline{1-4}
+
+Process Identifier & Work to Program & The process identifier of the guest. &\ref{sec:work-pid}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Run Work Operations}}\tabularnewline\cline{1-4}
+
+End Work & Buffers to Store & The Run work completes with the exit status of the program. &\ref{sec:work-end}\tabularnewline\cline{1-4}
+
+List Store & Names to Guest Tree & The guest tree holds every name of the store. &\ref{sec:work-list}\tabularnewline\cline{1-4}
+
+Read Request & Caller to Work & The Run work holds the keys of the request. &\ref{sec:work-read}\tabularnewline\cline{1-4}
+
+Start Interpreter & Zero Transfers & The exit status of the program. &\ref{sec:work-start}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Each operation outside this figure forms a reserved operation.
+\item Zero Transfers: the operation moves zero bytes of data.}
+\end{spectable}
+
+The operations of this set name zero descriptors.
+A program reaches each Common Work operation through a Python construct on the guest thread.
+The guest serves those operations in program order.
+Each operation of the Run work completes before the next operation of the Run work starts.
+
+Figure~\ref{fig:work-python} lists the Python construct that reaches each Common Work operation.
+The interpreter maps each construct to the operation upon each call of the construct.
+
+\begin{spectable}{Work Operations and Python Constructs}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Python Construct}}\label{fig:work-python}
+
+Argument List & The argument list that the interpreter presents to the program.{} \tabularnewline\cline{1-2}
+
+Change Working Directory & The function that changes the working directory.{} \tabularnewline\cline{1-2}
+
+Environment & The environment mapping of the program.{} \tabularnewline\cline{1-2}
+
+Exit & The immediate exit function of Python.{} \tabularnewline\cline{1-2}
+
+Get Working Directory & The function that answers the working directory.{} \tabularnewline\cline{1-2}
+
+Halt & The function that sends the abnormal end signal to the process.{} \tabularnewline\cline{1-2}
+
+Process Identifier & The function that answers the process identifier.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\section{Common Work Operations}\label{sec:work-common}
+
+This section describes Work operations common to all programs.
+A program reaches each operation of this section through a Python construct of Figure~\ref{fig:work-python}.
+The interpreter submits the operation upon the call of the construct.
+Each operation completes within that call, with zero pauses of the guest.
+
+Four operations answer with success for every call:
+
+\begin{itemize}
+\item Argument List.
+\item Environment.
+\item Get Working Directory.
+\item Process Identifier.
+\end{itemize}
+
+The Change Working Directory operation completes with a status value of that operation.
+The Exit operation and the Halt operation end the program within the operation.
+
+The operations of this section read the request of the run and the guest tree of the run.
+Each operation reads those entities from guest memory.
+The Change Working Directory operation reaches the store ring for a path that names a stored object.
+The Exit operation reaches the pipe ring for standard output and the store ring for the buffers.
+Every other operation of this section completes with zero ring calls.
+
+The answers of the operations hold bytes of the 8-bit Unicode Transformation Format.
+The interpreter turns each answer into Python objects for the program.
+Each string of an answer becomes a Python string, and each number becomes a Python integer.
+Within a run, each call of an operation answers the same bytes as the call before it.
+A change of the working directory or of the environment by the program changes those bytes.
+
+\subsection{Argument List operation}\label{sec:work-argument-list}
+
+The Argument List operation answers the argument list of the request to the program.
+The argument list holds the strings of the argument key, in request order.
+The first entry names the Python path of the program, as the request writes that path.
+The guest keeps the argument list in guest memory for the length of the run.
+Each Argument List operation of a run answers the same list.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Figure~\ref{fig:work-argument-answer} defines each entry of the argument list.
+Each entry holds the bytes of a string of the request, in the 8-bit Unicode Transformation Format.
+The program reads every entry as text.
+The interpreter presents the same entries as the argument list of the program.
+The Start Interpreter operation sets that list from the argument key.
+
+\begin{spectable}{Argument List – Operation Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:work-argument-answer}
+
+0 & \textbf{Program Path:} this entry holds the Python path of the program.
+The Start Interpreter operation runs the file of this path as the main module.
+\tabularnewline\cline{1-2}
+
+1 to N & \textbf{Program Arguments:} these entries hold the other strings of the argument key, in request order.
+A request with a single argument string answers zero such entries.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Argument List operation, the guest presents the argument list to the program.
+The Argument List operation completes with success for every call.
+A change of the program to the list stays within the Python objects of the program.
+The next Argument List operation answers the list of the request.
+The path of the running program takes the first entry of the list as well.
+
+\subsection{Change Working Directory operation}\label{sec:work-chdir}
+
+The Change Working Directory operation sets the working directory of the program.
+The operation names a Python path, and the guest maps that path to a store name.
+The mapping follows the steps of Section~\ref{sec:arch-tree}.
+A relative path joins the working directory first.
+If the guest tree holds a directory under the store name, then that directory becomes the working directory.
+The root directory of the store stands in the guest tree for every run.
+
+The working directory names a directory of the guest tree.
+Every relative path of the program joins the working directory.
+The operation changes the working directory of the guest alone, and the store keeps every byte.
+The Get Working Directory operation answers the working directory this operation sets.
+A rename of the working directory keeps the store name of the working directory.
+The program then names the target of the rename through a second Change Working Directory operation.
+
+The Change Working Directory operation uses the parameter of Figure~\ref{fig:work-chdir-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Change Working Directory – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:work-chdir-par}
+
+Path & Specifies the Python path of the directory as bytes.
+The bytes form text of the 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Change Working Directory operation, the guest presents the status to the program.
+Upon success, the working directory names the directory of the path.
+An error leaves the working directory at the directory from the start of the operation.
+Figure~\ref{fig:work-chdir-status} defines the status values of the Change Working Directory operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Change Working Directory – Operation Specific Status Values}\label{fig:work-chdir-status}
+
+2 & \textbf{Zero Entities:} the guest tree holds zero files and zero directories under the store name of the path.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Directory Required:} the store name of the path names a stored object of the guest tree.
+The guest reads the status of that object through the store ring before the operation completes.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Parameter Range Error:} the path holds bytes outside the 8-bit Unicode Transformation Format.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Environment operation}\label{sec:work-environment}
+
+The Environment operation answers the environment of the request to the program.
+The environment holds a pair for each member of the environment key.
+Each pair joins the name of the member with the text of the member.
+The guest keeps each member with a value of text.
+A member with another value stays outside the environment.
+A request with zero environment keys answers an environment of zero names.
+An environment key with a value outside the object form answers zero names as well.
+The pairs of the answer follow the byte order of the names.
+
+The guest reads the environment upon the first use and keeps the pairs in guest memory.
+Each change of the program to the environment stays in guest memory.
+A read of the environment after such a change reaches the changed pair.
+The runtime and the caller of the work keep the environment of the request.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Figure~\ref{fig:work-environment-answer} defines each pair of the environment.
+Each name and each value hold text of the 8-bit Unicode Transformation Format.
+A name stands once in the environment.
+
+\begin{spectable}{Environment – Operation Answer}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:work-environment-answer}
+
+0 & \textbf{Name:} this field holds the bytes of the member name.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Value:} this field holds the bytes of the text of the member.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Environment operation, the guest presents the environment pairs to the program.
+The Environment operation completes with success for every call.
+The program reads each setting of the caller from these pairs.
+The caller passes each such setting through the environment key of the request.
+
+\subsection{Exit operation}\label{sec:work-exit}
+
+The Exit operation ends the program with an exit status.
+The immediate exit function of Python reaches this operation.
+The exit function of Python ends the main module, and the End Work operation then ends the run.
+Section~\ref{sec:work-end} defines that operation.
+
+The guest takes the following actions in sequence for each Exit operation.
+
+\begin{steps}
+\item The guest writes the buffered bytes of the guest standard output to the pipe ring.
+\item The guest writes back each changed open file buffer to the store.
+\item The guest flushes the store, and the flush publishes the records of the run.
+\item The guest ends with a fault.
+\end{steps}
+
+The file objects of Python keep the bytes of their own buffers, and those bytes go away with the guest.
+A program flushes each file object of Python before the Exit operation.
+The runtime ends the command with status 101 for each Exit operation.
+That status holds for the exit status 0 as well.
+Section~\ref{sec:arch-abrupt-shutdown} describes that abrupt shutdown.
+
+The Exit operation uses the parameter of Figure~\ref{fig:work-exit-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Exit – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:work-exit-par}
+
+Status & Specifies the exit status of the program as a signed 32-bit integer.
+The guest ends with a fault for every value of this parameter.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Before the guest ends, the guest writes back each changed open file buffer of the program.
+Each written buffer stands in the store as a whole stored object.
+If a write-back or the flush completes with an error, then the guest ends with the same fault.
+Each stored object outside the completed write-backs keeps the bytes of the last write-back.
+
+For example, a program writes bytes to the descriptor of a file and keeps the descriptor open.
+The program then calls the immediate exit function.
+After the run, the store holds the written bytes.
+The Exit operation returns zero answers to the program, and the End Work operation runs zero times.
+
+\subsection{Get Working Directory operation}\label{sec:work-getcwd}
+
+The Get Working Directory operation answers the working directory of the program.
+The answer holds a slash followed by the store name of the working directory.
+For the root directory, the answer holds a single slash.
+The working directory starts at the working directory of the request.
+A request with zero working directory keys starts the program at the root directory.
+The Change Working Directory operation sets the working directory.
+
+The answer forms an absolute Python path.
+The guest maps that path back to the store name of the working directory.
+A path call with the answer thus reaches the working directory.
+The answer holds zero segments of a single dot and zero segments of two dots.
+The guest builds each store name through the steps of Section~\ref{sec:arch-tree}, and those steps drop such segments.
+Each answer holds text of the 8-bit Unicode Transformation Format.
+
+The working directory keeps the store name that the Change Working Directory operation sets.
+A rename of the working directory keeps that store name.
+After the rename, the program names the target directory through a Change Working Directory operation.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Upon completion of the Get Working Directory operation, the guest presents the Python path to the program.
+The Get Working Directory operation completes with success for every call.
+The operation reaches zero rings, and the guest reads the working directory from guest memory.
+
+\subsection{Halt operation}\label{sec:work-halt}
+
+The Halt operation ends the guest in a single step.
+The guest ends with a fault, as Section~\ref{sec:arch-abrupt-shutdown} describes.
+The operation writes back zero open file buffers and flushes the store zero times.
+Each changed open file buffer goes away with the guest.
+Every stored object keeps the bytes of the last write-back of that object.
+The runtime ends the command with status 101 for each Halt operation.
+
+The operation takes zero parameters, and all operation specific fields stay reserved.
+The Halt operation returns zero answers to the program.
+The Run work ends with the fault, and the End Work operation runs zero times for that run.
+The standard streams of the work end with the guest.
+Each socket of the runtime closes with the guest, and the peer of each socket reads the end of the stream.
+
+A program keeps a file across the Halt operation through a write-back before the call.
+The Sync operation writes back each changed buffer of a store name.
+The Close operation writes back the changed buffer of a descriptor.
+Section~\ref{ch:file-operation-set} defines both operations.
+
+For example, a program writes bytes to the descriptor of a file and syncs that descriptor.
+The program then calls the function that sends the abnormal end signal.
+After the run, the store holds the written bytes.
+The next run lists the store and reads those bytes.
+
+\subsection{Process Identifier operation}\label{sec:work-pid}
+
+The Process Identifier operation answers the process identifier of the guest.
+Each guest answers the value 1 for every run.
+Two guests of a node answer the same value, and two runs of a guest answer the same value as well.
+The process identifier names the guest within the guest alone.
+A program reads the name of a run from the argument list or from the environment of the request.
+
+Programs that name scratch files after the process identifier share those names across runs.
+A program that runs beside another program on a single store names each scratch file after the request.
+The argument list and the environment of the request carry such names.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+The guest presents a fixed identity to the program beside the process identifier.
+Figure~\ref{fig:work-identity} lists the identity values of the guest.
+Each value holds for every guest and for every run.
+
+\begin{spectable}{Process Identifier – Guest Identity}{|L{120bp}|D{326.48bp}|}{\spechd{Item} & \spechd{Value}}\label{fig:work-identity}
+
+Process Identifier & The value 1.{} \tabularnewline\cline{1-2}
+
+Platform Name & The name PolyASM in lowercase letters.{} \tabularnewline\cline{1-2}
+
+Thread Count & The value 1, the Thread Count of Figure~\ref{fig:arch-properties}.{} \tabularnewline\cline{1-2}
+
+Path Separator & The slash.{} \tabularnewline\cline{1-2}
+
+Path List Separator & The colon.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Process Identifier operation, the guest presents the value 1 to the program.
+The Process Identifier operation completes with success for every call.
+The operation reaches zero rings.
+
+\section{Run Work Operations}\label{sec:work-run}
+
+This section describes Work operations specific to the Run work.
+The Run work performs these operations in the following sequence.
+
+\begin{steps}
+\item The Read Request operation reads the request line from standard input.
+\item The List Store operation lists the store of the request into the guest tree.
+\item The Start Interpreter operation starts the interpreter and runs the program.
+\item The End Work operation writes back the buffers and completes the Run work.
+\end{steps}
+
+Each operation of the sequence starts upon the success of the operation before it.
+An error of an operation ends the Run work with that error, and the operations after it run zero times.
+The runtime ends the command with status 101 for each Run work ending with an error.
+Figure~\ref{fig:arch-run-flow} shows the flow of the Run work.
+
+The caller names the Run work by the work namespace of the interpreter image and the name of the work.
+The caller names the blocking ring kind in the runtime settings of the command as well.
+The runtime loads the guest image, builds the ring pairs, and starts the Run work.
+The Run work then reads the request from standard input, as Section~\ref{sec:work-read} defines.
+Every operation of this section runs on the single thread of the guest.
+The Run work awaits each ring call of these operations within a blocking wait of the guest.
+The program runs within the Start Interpreter operation alone.
+
+Each error of these operations names a runtime error kind.
+The runtime specification of the family defines each error kind.
+Each figure of this section names the error kinds specific to a single operation.
+A ring call completing with an error ends the Run work with the same error kind.
+
+\subsection{End Work operation}\label{sec:work-end}
+
+The End Work operation ends the Run work after the program ends.
+The operation takes the following actions in sequence.
+
+\begin{steps}
+\item The guest writes back each changed open file buffer to the store, with a store write for each buffer.
+\item The guest flushes the store, and the flush publishes the records of the run.
+\item The Run work completes with the exit status of the program.
+\end{steps}
+
+The End Work operation runs for every exit status of the Start Interpreter operation.
+The write-back and the flush thus reach the store for a program that ends with a Python error.
+Section~\ref{sec:arch-orderly-shutdown} describes that orderly shutdown.
+Figure~\ref{fig:arch-shutdown} lists the events that end a program.
+
+The End Work operation uses the parameter of Figure~\ref{fig:work-end-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{End Work – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:work-end-par}
+
+Exit Status & Specifies the exit status of the program, as the Start Interpreter operation answers that status.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For the exit status 0, the End Work operation completes the Run work with success.
+That outcome holds once the flush completes with success after every write-back.
+In each other outcome, the Run work ends with an error.
+Figure~\ref{fig:work-end-kinds} defines the error kinds specific to the End Work operation.
+The caller reads the outcome of the Run work from the exit status of the command.
+
+\begin{specvalues}{End Work – Operation Specific Error Kinds}\label{fig:work-end-kinds}
+
+25 & \textbf{Other:} the exit status of the program holds a value from 1 upward.
+A write-back error or a flush error for the exit status 0 meets this error kind as well.
+The files of the program then stay as the store holds them.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{List Store operation}\label{sec:work-list}
+
+The List Store operation lists every directory of the store into the guest tree.
+The operation opens the store on the root directory of the request.
+The operation lists the root directory first.
+Each entry of a directory list carries a name together with a directory flag.
+An entry with the directory flag adds a directory name to the guest tree.
+The operation then lists that directory in turn.
+Each other entry adds the store name of a file to the guest tree.
+An entry with zero names of text adds zero names.
+The operation ends once every directory of the store holds a list.
+
+Each directory list streams the entries through a local work of the runtime.
+The Run work awaits each directory list, and the local work runs during that wait.
+The store ring carries each directory list, as Section~\ref{sec:arch-blocking} describes.
+
+The List Store operation uses the parameter of Figure~\ref{fig:work-list-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{List Store – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:work-list-par}
+
+Root & Specifies the node path of the root directory of the store, as the root key of the request names it.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the List Store operation, the guest tree holds every store name.
+A root directory with zero entries yields a guest tree with the root directory alone.
+The list of the root directory completes with the Zero Entities error kind for a store with zero tables.
+The guest tree then holds the root directory alone, and the operation completes with success.
+Each other error of a directory list ends the Run work with the same error kind.
+The specification of the store defines the error kinds of each directory list.
+
+\subsection{Read Request operation}\label{sec:work-read}
+
+The Read Request operation reads the request line from standard input and admits the request.
+The operation reads descriptor 0 through immediate pipe reads of up to the Read Size.
+If a read answers a wait status, then the guest pauses for the Retry Pause and repeats the read.
+The operation reads until standard input holds a line feed or reaches the end.
+The bytes before the first line feed form the request line.
+A standard input that ends before a line feed forms the request line as a whole.
+The bytes after the line feed become the first bytes of the read buffer of standard input.
+The program reads those bytes as the first bytes of program input.
+
+The operation then reads the request line as a single object of the JavaScript Object Notation.
+Request for Comments 8259 defines that notation.
+The object holds the request keys of Figure~\ref{fig:work-read-keys}.
+Section~\ref{ch:data-structures} defines the layout of the request line, with the member name of each key.
+The operation admits a request that holds a root key of text plus an argument key of strings.
+The list of the argument key starts with the Python path of the program.
+Each other key of the request line stands as a reserved key.
+
+\begin{spectable}{Read Request – Request Keys}{|L{90bp}|D{356.48bp}|}{\spechd{Key} & \spechd{Description}}\label{fig:work-read-keys}
+
+Root & Specifies the node path of the root directory of the store as text.
+Each request names a root.{} \tabularnewline\cline{1-2}
+
+Arguments & Specifies the argument list as a list of strings, with the Python path of the program first.{} \tabularnewline\cline{1-2}
+
+Path & Specifies the module search path as a list of Python paths.
+The Start Interpreter operation reads this key.{} \tabularnewline\cline{1-2}
+
+Environment & Specifies the environment as an object with a value of text for each name.
+A request with zero environment keys names an environment of zero names.{} \tabularnewline\cline{1-2}
+
+Working Directory & Specifies the working directory as a Python path.
+A request with zero working directory keys names the root directory.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Read Request operation, the Run work holds the request keys.
+The Run work holds the first bytes of program input as well.
+The guest serves zero calls of the program before this completion.
+Figure~\ref{fig:work-read-kinds} defines the error kinds specific to the Read Request operation.
+An error of a pipe read ends the Run work with the same error kind.
+
+\begin{specvalues}{Read Request – Operation Specific Error Kinds}\label{fig:work-read-kinds}
+
+17 & \textbf{Parameter Range Error:} the request line holds text outside the notation.
+A request with zero root keys of text meets this error kind as well.
+The same error kind follows from a request with zero argument keys of strings.
+An argument key with zero strings meets the same error kind.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Start Interpreter operation}\label{sec:work-start}
+
+The Start Interpreter operation starts the interpreter and runs the program as the main module.
+The operation takes the following actions in sequence.
+
+\begin{steps}
+\item The guest builds the three stream descriptors.
+
+\begin{steps}
+\item Descriptor 0 holds the read buffer of standard input, with the bytes after the request line first.
+\item Descriptors 1 and 2 reach the pipes of standard output and standard error.
+\end{steps}
+\item The guest maps the working directory of the request to a store name, as Section~\ref{sec:arch-tree} describes.
+\item The guest installs the services of this specification into the interpreter.
+\item The guest sets the interpreter settings of Figure~\ref{fig:work-start-settings}.
+\item The interpreter loads the native modules of the standard library from the interpreter image.
+\item The interpreter runs the file of the program path as the main module.
+\end{steps}
+
+The program runs on the single thread of the guest.
+Every call of the program reaches the runtime through the operation sets of this specification.
+
+\begin{spectable}{Start Interpreter – Interpreter Settings}{|L{120bp}|D{326.48bp}|}{\spechd{Setting} & \spechd{Value}}\label{fig:work-start-settings}
+
+Argument List & The argument list of the request.{} \tabularnewline\cline{1-2}
+
+Module Search Path & The Python paths of the path key, in request order, with zero added entries.{} \tabularnewline\cline{1-2}
+
+Program Directory & The directory of the program joins the module search path once the path key names that directory.{} \tabularnewline\cline{1-2}
+
+Local Customization & The interpreter starts with zero modules of local customization.{} \tabularnewline\cline{1-2}
+
+Signal Handlers & The interpreter installs zero signal handlers.{} \tabularnewline\cline{1-2}
+
+Text Mode & The interpreter runs in the 8-bit Unicode Transformation Format mode.{} \tabularnewline\cline{1-2}
+
+Compiled Files & The interpreter compiles each module in guest memory and writes zero compiled files.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Start Interpreter operation uses the parameter of Figure~\ref{fig:work-start-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Start Interpreter – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:work-start-par}
+
+Program Path & Specifies the Python path of the program, the first entry of the argument list.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Start Interpreter operation completes once the main module ends.
+The interpreter then takes the following actions in sequence.
+
+\begin{steps}
+\item The interpreter writes the buffered bytes of standard output and standard error to the pipe ring.
+\item The interpreter runs the exit functions that the program registers.
+\item The interpreter finalizes the modules of the program.
+\end{steps}
+
+The answer of the operation holds the exit status of the program as a 32-bit integer of zero or more.
+Figure~\ref{fig:work-start-exit} defines each exit status.
+The End Work operation takes that exit status.
+
+\begin{specvalues}{Start Interpreter – Exit Status Values}[Description][45bp]\label{fig:work-start-exit}
+
+0 & \textbf{Return:} the main module returns.
+A call of the exit function with the status 0 or with zero status values answers the same value.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Python Error:} a Python error escapes the main module.
+The interpreter prints the stack trace of the error on standard error first.
+A call of the exit function with a status of text answers the same value.
+The interpreter then prints that text on standard error.
+\tabularnewline\cline{1-2}
+
+120 & \textbf{Flush Error:} the main module ends with the status 0, and the last write of standard output completes with an error.
+\tabularnewline\cline{1-2}
+
+Each other value & \textbf{Exit Function Status:} the program calls the exit function with that integer status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Figure~\ref{fig:work-start-kinds} defines the error kinds specific to the Start Interpreter operation.
+Upon such an error kind, the Run work ends before the interpreter starts.
+The End Work operation runs zero times for that run.
+
+\begin{specvalues}{Start Interpreter – Operation Specific Error Kinds}\label{fig:work-start-kinds}
+
+17 & \textbf{Parameter Range Error:} the request holds zero path keys of strings.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}

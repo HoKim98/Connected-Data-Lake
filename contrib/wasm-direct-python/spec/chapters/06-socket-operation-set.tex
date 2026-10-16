@@ -1,2 +1,893 @@
-\chapter{Socket Operation Set}
-\label{ch:socket-operation-set}
+\chapter{Socket Operation Set}\label{ch:socket-operation-set}
+
+The Socket Operation Set defines the operations that a program submits to a socket descriptor.
+The same set defines the operations that open socket descriptors.
+Section~\ref{sec:sock-common} describes Socket operations common to all socket descriptors.
+Socket operations specific to the sockets of the runtime follow in Section~\ref{sec:sock-runtime}.
+Section~\ref{sec:sock-guest} describes Socket operations that the guest serves in guest memory.
+
+The data structures of Section~\ref{ch:data-structures} hold the call entry of each ring call.
+The same section defines the completion slot of each ring call.
+Section~\ref{ch:error-reporting-and-recovery} defines the status values common to all Socket operations.
+Each section below defines the parameters and the outcome of a single Socket operation.
+
+Socket operations on a socket pair proceed for every condition of the socket ring.
+For example, a socket ring with zero ready bytes delays zero Send operations on a socket pair.
+
+Figure~\ref{fig:sock-ops} defines all Socket operations.
+Figure~\ref{fig:arch-support} defines the descriptor kinds that serve each descriptor operation.
+
+\begin{spectable}{Socket Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common Socket Operations}\label{fig:sock-ops}}\tabularnewline\cline{1-4}
+
+Close & Zero Transfers & The descriptor turns free, and the socket ends. &\ref{sec:sock-close}\tabularnewline\cline{1-4}
+
+Local Address & Guest to Program & The local address of the socket entry. &\ref{sec:sock-local}\tabularnewline\cline{1-4}
+
+Peer Address & Guest to Program & The peer address of the socket entry. &\ref{sec:sock-peer}\tabularnewline\cline{1-4}
+
+Receive & Peer to Program & The count of bytes received. &\ref{sec:sock-receive}\tabularnewline\cline{1-4}
+
+Send & Program to Peer & The count of bytes sent. &\ref{sec:sock-send}\tabularnewline\cline{1-4}
+
+Set Blocking & Zero Transfers & The Blocking attribute of the socket entry. &\ref{sec:sock-blocking}\tabularnewline\cline{1-4}
+
+Shutdown & Zero Transfers & The reading half of the socket ends. &\ref{sec:sock-shutdown}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Runtime Socket Operations}}\tabularnewline\cline{1-4}
+
+Accept & Runtime to Guest & A socket descriptor for the next connection. &\ref{sec:sock-accept}\tabularnewline\cline{1-4}
+
+Bind & Program to Runtime & A socket descriptor on the local address. &\ref{sec:sock-bind}\tabularnewline\cline{1-4}
+
+Connect & Program to Runtime & A socket descriptor connected to the peer address. &\ref{sec:sock-connect}\tabularnewline\cline{1-4}
+
+Listen & Zero Transfers & The accept work of the socket starts. &\ref{sec:sock-listen}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Guest Socket Operations}}\tabularnewline\cline{1-4}
+
+Resolve Name & Guest to Program & The Internet addresses of a node name. &\ref{sec:sock-resolve}\tabularnewline\cline{1-4}
+
+Socket Pair & Zero Transfers & Two socket descriptors joined as a socket pair. &\ref{sec:sock-pair}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Each operation outside this figure forms a reserved operation.
+\item Zero Transfers: the operation moves zero bytes of data.}
+\end{spectable}
+
+A program reaches each Socket operation through a Python construct on the guest thread.
+The guest serves those operations in program order.
+Each operation completes before the next operation of the program starts.
+A program names each socket by the guest descriptor and names zero descriptors of the runtime.
+
+Figure~\ref{fig:sock-python} lists the Python construct that reaches each Socket operation.
+The interpreter maps each construct to the operation upon each call of the construct.
+
+\begin{spectable}{Socket Operations and Python Constructs}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Python Construct}}\label{fig:sock-python}
+
+Close & The close method of a socket object, with each close of a socket descriptor.{} \tabularnewline\cline{1-2}
+
+Local Address & The method of a socket object that answers the socket name.{} \tabularnewline\cline{1-2}
+
+Peer Address & The method of a socket object that answers the peer name.{} \tabularnewline\cline{1-2}
+
+Receive & Each method of a socket object that receives bytes, with each read of a socket descriptor.{} \tabularnewline\cline{1-2}
+
+Send & Each method of a socket object that sends bytes, with each write to a socket descriptor.{} \tabularnewline\cline{1-2}
+
+Set Blocking & The methods of a socket object that change the blocking mode and the time limit.{} \tabularnewline\cline{1-2}
+
+Shutdown & The shutdown method of a socket object.{} \tabularnewline\cline{1-2}
+
+Accept & The accept method of a socket object.{} \tabularnewline\cline{1-2}
+
+Bind & The bind method of a socket object.{} \tabularnewline\cline{1-2}
+
+Connect & The connect method of a socket object, with the function that creates a connection.{} \tabularnewline\cline{1-2}
+
+Listen & The listen method of a socket object.{} \tabularnewline\cline{1-2}
+
+Resolve Name & The function that answers the address information of a node name.{} \tabularnewline\cline{1-2}
+
+Socket Pair & The function that creates a socket pair.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A socket object of the program holds the family, the kind, and the time limit of the socket.
+The object holds zero descriptors up to a Connect operation or a Bind operation on the object.
+That operation opens the socket of the runtime and gives the descriptor to the object.
+Figure~\ref{fig:sock-object} lists the values that a socket object takes upon creation.
+
+\begin{spectable}{Socket Object – Creation Values}{|L{120bp}|D{326.48bp}|}{\spechd{Item} & \spechd{Value}}\label{fig:sock-object}
+
+Family & The Internet family of 32-bit addresses, of 128-bit addresses, or the local family.
+The status value 97 completes the creation for each other family.{} \tabularnewline\cline{1-2}
+
+Kind & The stream kind serves connections, and the message kind serves separate messages.
+The status value 94 completes the creation for each other kind.{} \tabularnewline\cline{1-2}
+
+Time Limit & Zero time limits, as Figure~\ref{fig:sock-limits} defines.{} \tabularnewline\cline{1-2}
+
+Descriptor & Zero descriptors, and the object answers minus 1 as the descriptor value.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The status value 22 completes a Connect operation on an object with a descriptor.
+The same status completes a Bind operation on such an object.
+On an object with zero descriptors, the Close operation completes with success.
+The Set Blocking operation on such an object completes with success as well.
+The status value 107 completes each other Socket operation on such an object.
+
+\section{Common Socket Operations}\label{sec:sock-common}
+
+This section describes Socket operations common to all socket descriptors.
+A socket of the runtime and a side of a socket pair serve each operation of this section.
+The guest reads the entry of the descriptor before each operation.
+The status value 9 completes each operation on a free descriptor.
+The status value 88 completes the following operations on a descriptor of another kind:
+
+\begin{itemize}
+\item Local Address.
+\item Peer Address.
+\item Receive.
+\item Send.
+\item Shutdown.
+\end{itemize}
+
+Reads and writes of a socket descriptor reach this section as well.
+A Read operation on a socket descriptor acts as a Receive operation with zero flags.
+In turn, a Write operation on a socket descriptor acts as a Send operation with zero flags.
+The Status operation on a socket descriptor reports the socket kind with the Stream Mode.
+Figure~\ref{fig:sock-example} shows the read buffers of a socket pair and of three sockets.
+
+\def\pysockexample{%
+\begin{tikzpicture}[spec]
+  \def\pysockq##1##2##3{%
+    \filldraw[fill=white, draw=black, line width=1.07bp] (##1, 77.28) rectangle (##2, 101.91);
+    \ifnum##3=1
+      \foreach \y in {91.73, 94.95, 98.69} \draw[line width=1.07bp] (##1, \y) -- (##2, \y);
+    \else
+      \foreach \y in {81.02, 84.24, 87.99} \draw[line width=1.07bp] (##1, \y) -- (##2, \y);
+    \fi
+  }
+  \useasboundingbox (0, 0) rectangle (468, 176.61);
+  \filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+  \node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 16.34) {Guest};
+  \fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+  \fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+  \fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+  \fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+  \node[specpanel, anchor=base, text=black] at (62.94, 36.22) {Socket Pair};
+  \node[specpanel, anchor=base] at (176.97, 36.22) {Socket 5};
+  \node[specpanel, anchor=base] at (290.73, 36.22) {Socket 6};
+  \node[specpanel, anchor=base] at (404.49, 36.22) {Socket \textit{N}};
+  \pysockq{36.58}{45.72}{0}
+  \pysockq{83.91}{92.52}{0}
+  \pysockq{151.15}{159.75}{1}
+  \pysockq{196.87}{206.01}{0}
+  \pysockq{264.64}{273.24}{1}
+  \pysockq{310.36}{318.96}{0}
+  \pysockq{377.59}{386.74}{1}
+  \pysockq{424.39}{433.53}{0}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont}]
+    \node at (41.15, 55.41) {Side 3};
+    \node at (41.15, 64.55) {Read};
+    \node at (41.15, 74.21) {Buffer};
+    \node at (88.22, 55.41) {Side 4};
+    \node at (88.22, 64.55) {Read};
+    \node at (88.22, 74.21) {Buffer};
+    \begin{scope}[nodes={text=white}]
+      \node at (155.45, 55.41) {Socket 5};
+      \node at (155.45, 64.55) {Guest};
+      \node at (155.45, 74.21) {Buffer};
+      \node at (201.44, 55.41) {Socket 5};
+      \node at (201.44, 64.55) {Read};
+      \node at (201.44, 74.21) {Buffer};
+      \node at (268.94, 55.41) {Socket 6};
+      \node at (268.94, 64.55) {Guest};
+      \node at (268.94, 74.21) {Buffer};
+      \node at (314.66, 55.41) {Socket 6};
+      \node at (314.66, 64.55) {Read};
+      \node at (314.66, 74.21) {Buffer};
+      \node at (382.17, 55.41) {Socket \textit{N}};
+      \node at (382.17, 64.55) {Guest};
+      \node at (382.17, 74.21) {Buffer};
+      \node at (428.96, 55.41) {Socket \textit{N}};
+      \node at (428.96, 64.55) {Read};
+      \node at (428.96, 74.21) {Buffer};
+    \end{scope}
+  \end{scope}
+  \filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+  \node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 170.75) {Runtime};
+  \foreach \x in {155.18, 269.21, 383.24} \draw[specsignal] (\x, 104.85) -- (\x, 140.73);
+  \foreach \x in {201.44, 315.47, 428.96} \draw[specsignal] (\x, 140.73) -- (\x, 104.85);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Socket Example, Read Buffer per Descriptor\label{fig:sock-example}}
+\pysockexample%
+\end{specdrawing}
+
+The socket pair holds two read buffers in guest memory and reaches zero rings.
+A Send operation on Side 3 fills the read buffer of Side 4, and the reverse holds as well.
+Each socket of the runtime holds a single read buffer.
+The immediate calls of the socket ring fill that buffer.
+A Send operation on a socket of the runtime names the bytes of the program in a guest buffer.
+The socket ring takes those bytes from guest memory, with zero copies into a read buffer.
+
+\subsection{Close operation}\label{sec:sock-close}
+
+The Close operation ends the socket of a descriptor and frees the descriptor.
+The guest removes the entry of the descriptor first, and that removal frees the descriptor.
+For a socket of the runtime, the guest then closes the runtime descriptor through the pipe ring.
+The peer of that socket reads the end of the stream.
+For a listening socket, the close ends the accept work together with the socket.
+
+For a side of a socket pair, the close drops the read buffer of the side.
+The read buffer of the other side keeps the bytes.
+That other side reads those bytes and then reads the end of the stream.
+Each Send operation on the other side then completes with the Peer Closed status.
+The close of a side reaches zero rings.
+
+The Close operation uses the parameter of Figure~\ref{fig:sock-close-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Close – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-close-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Close operation, the guest presents the status to the program.
+The descriptor stays free for every status of the operation.
+An error of the runtime close completes the Close operation with that error.
+The next operation that opens an entry takes the lowest free descriptor.
+Section~\ref{ch:error-reporting-and-recovery} defines each status of the Close operation.
+
+\subsection{Local Address operation}\label{sec:sock-local}
+
+The Local Address operation answers the local address of a socket descriptor.
+The socket entry holds that address from the operation that opens the entry.
+The guest answers the address from guest memory, and the operation reaches zero rings.
+Figure~\ref{fig:sock-addresses} lists the local address and the peer address of each socket entry.
+
+\begin{spectable}{Local Address – Socket Entry Addresses}{|L{110bp}|D{170bp}|D{155.68bp}|}{\spechd{Socket Entry} & \spechd{Local Address} & \spechd{Peer Address}}\label{fig:sock-addresses}
+
+A connected socket & The zero address. & The address of the Connect operation.{} \tabularnewline\cline{1-3}
+
+A bound socket & The address of the Bind operation. & The zero address.{} \tabularnewline\cline{1-3}
+
+An accepted socket & The local address of the listening socket. & The zero address.{} \tabularnewline\cline{1-3}
+
+A side of a socket pair & An address of the local family with zero bytes. & An address of the local family with zero bytes.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The zero address holds the Internet address of 32 zero bits and the port zero.
+The guest keeps each address as the program names that address.
+A Bind operation with the port zero thus answers the port zero as the local address.
+For such a socket, the runtime alone holds the port from the node.
+
+The Local Address operation uses the parameter of Figure~\ref{fig:sock-local-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Local Address – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-local-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Local Address operation, the guest presents the address to the program.
+The program reads an Internet address as a pair of the address text and the port.
+An address of the local family reaches the program as a byte string of zero bytes.
+The Local Address operation completes with success for every socket descriptor.
+
+\subsection{Peer Address operation}\label{sec:sock-peer}
+
+The Peer Address operation answers the peer address of a socket descriptor.
+For a connected socket, the answer holds the address of the Connect operation.
+Each bound socket and each accepted socket answers the zero address, as Figure~\ref{fig:sock-addresses} shows.
+An Accept operation answers the same zero address with the descriptor of the connection.
+A side of a socket pair answers an address of the local family with zero bytes.
+The guest answers the address from guest memory, and the operation reaches zero rings.
+
+The Peer Address operation uses the parameter of Figure~\ref{fig:sock-peer-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Peer Address – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-peer-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Peer Address operation, the guest presents the address to the program.
+The Peer Address operation completes with success for every socket descriptor.
+A program reads the name of the peer of an accepted connection from the bytes of the peer.
+
+\subsection{Receive operation}\label{sec:sock-receive}
+
+Each Receive operation moves received bytes of a socket descriptor into a buffer of the program.
+The operation takes the bytes of the read buffer of the descriptor first.
+For a socket of the runtime, an immediate call of the socket ring fills the read buffer.
+That call asks for up to the Read Size.
+For a side of a socket pair, the Send operations of the other side fill the read buffer.
+
+With a Blocking attribute of 1 and an Immediate Flag of 0, the operation waits.
+The guest takes the following actions in sequence for each Receive operation.
+
+\begin{steps}
+\item For a socket of the runtime with zero buffered bytes, an immediate call fills the read buffer.
+\item If the read buffer holds bytes, then the guest copies those bytes from the front of the buffer.
+\item That copy takes up to the count of the operation and completes the operation.
+\item Upon the end of the stream with zero bytes buffered, the operation completes with zero bytes.
+\item For an operation that waits, the guest pauses for the Retry Pause and returns to the first action.
+\item Each other operation completes with the Wait Required status.
+\end{steps}
+
+The immediate call answers zero bytes at the end of the stream.
+The guest then marks that end in the read buffer.
+Upon a wait status of the call, the read buffer keeps zero bytes.
+Each other status of the call completes the operation with the same status.
+For a side of a socket pair, the stream ends upon the close of the other side.
+The Shutdown operation on the side ends the stream as well.
+
+Each Receive operation uses the parameters of Figure~\ref{fig:sock-receive-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Receive – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-receive-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that receives the bytes.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the length of the buffer as a count of bytes, from zero upward.{} \tabularnewline\cline{1-2}
+
+Peek Flag & If this flag holds 1, then the copied bytes stay in the read buffer.
+If this flag holds 0, then the guest removes the copied bytes from the read buffer.{} \tabularnewline\cline{1-2}
+
+Immediate Flag & If this flag holds 1, then the operation completes with zero waits.
+If this flag holds 0, then the Blocking attribute governs the waits.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of a Receive operation, the guest presents the received count to the program.
+The buffer of the program holds those bytes from the first byte of the buffer.
+For a count of 1 or more, the answer zero marks the end of the stream.
+Figure~\ref{fig:sock-receive-status} defines the status values of the Receive operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Receive – Operation Specific Status Values}\label{fig:sock-receive-status}
+
+11 & \textbf{Wait Required:} the read buffer holds zero bytes, and the stream continues.
+The operation waits zero times.
+\tabularnewline\cline{1-2}
+
+104 & \textbf{Connection Reset:} the peer resets the connection of a socket of the runtime.
+The immediate call of the socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+107 & \textbf{Connection Required:} the socket of the runtime holds zero connections.
+The immediate call of the socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Send operation}\label{sec:sock-send}
+
+A Send operation moves the bytes of a buffer of the program to the peer of a socket descriptor.
+For a socket of the runtime, the guest takes the following actions in sequence.
+
+\begin{steps}
+\item The guest submits an immediate call of the socket ring with every byte of the operation.
+\item Upon a count in the answer, the operation completes with that count.
+\item For an operation that waits, a wait status pauses the guest for the Retry Pause.
+\item The guest then returns to the first action.
+\item Each other wait status completes the operation with the Wait Required status.
+\end{steps}
+
+The count of the answer covers the bytes that the socket ring takes from the buffer.
+That count covers a part of the bytes for a socket ring with room for that part alone.
+The send-all method of a socket object repeats the operation until the ring takes every byte.
+
+For a side of a socket pair, the guest appends every byte to the read buffer of the other side.
+That append completes in guest memory with zero ring calls.
+The answer then holds the count of the operation.
+On a socket pair, the Send operation completes in place for every flag and every attribute.
+A side holds zero other sides after the close of the other side.
+The Shutdown operation on the side detaches the other side as well.
+For such a side, the Send operation completes with the Peer Closed status.
+
+The Send operation uses the parameters of Figure~\ref{fig:sock-send-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Send – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-send-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that holds the bytes to send.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the count of bytes to send, from zero upward.{} \tabularnewline\cline{1-2}
+
+Immediate Flag & If this flag holds 1, then the operation completes with zero waits.
+If this flag holds 0, then the Blocking attribute governs the waits.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Send operation, the guest presents the count of bytes sent to the program.
+The peer receives those bytes in buffer order.
+Figure~\ref{fig:sock-send-status} defines the status values of the Send operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Send – Operation Specific Status Values}\label{fig:sock-send-status}
+
+11 & \textbf{Wait Required:} the socket ring answers a wait status, and the operation waits zero times.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Peer Closed:} the side of a socket pair holds zero other sides.
+For a socket of the runtime, the socket ring answers the same status after a close by the peer.
+\tabularnewline\cline{1-2}
+
+104 & \textbf{Connection Reset:} the peer resets the connection of a socket of the runtime.
+The immediate call of the socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Set Blocking operation}\label{sec:sock-blocking}
+
+The Set Blocking operation sets the Blocking attribute of a socket descriptor.
+Each socket entry starts with the value 1 in the Blocking attribute.
+Under the value 1, Receive and Send operations wait through pauses of the Retry Pause.
+Under the value 0, a wait completes the operation with the Wait Required status.
+The Accept operation waits for the next connection under both values of the attribute.
+
+Both the blocking mode and the time limit of a socket object govern the attribute.
+The interpreter submits the Set Blocking operation upon each change of either setting.
+The interpreter submits the operation upon the opening of the descriptor of the object as well.
+Figure~\ref{fig:sock-limits} defines the time limits of a socket object, with the waits under each limit.
+
+\begin{spectable}{Set Blocking – Time Limit Values}{|L{120bp}|D{326.48bp}|}{\spechd{Time Limit} & \spechd{Waits of the Socket Object}}\label{fig:sock-limits}
+
+Zero Time Limits & The default of each socket object.
+The Blocking attribute holds the value 1 for this limit.
+Each wait lasts until the descriptor turns ready.{} \tabularnewline\cline{1-2}
+
+Zero Seconds & The Blocking attribute holds the value 0 for this limit.
+Each operation with zero ready bytes completes with the Wait Required status.{} \tabularnewline\cline{1-2}
+
+Positive Seconds & The Blocking attribute holds the value 0 for this limit.
+Before each receive, the interpreter waits for the readable event through the Poll operation.
+Upon expiry of the time limit, the interpreter raises the timeout error of Python.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A socket of the runtime reports the writable event at every visit of a poll.
+The time limit of a socket object thus bounds the waits for received bytes alone.
+Under positive seconds, each Send operation repeats the immediate call until the ring takes bytes.
+A listening socket reports the readable event at every visit of a poll.
+The Accept operation then waits for the next connection.
+An accepted socket takes the time limit of the listening socket.
+Figure~\ref{fig:sock-events} lists the events that a poll reports for each socket entry.
+
+\begin{spectable}{Set Blocking – Socket Poll Events}{|L{170bp}|D{276.48bp}|}{\spechd{Socket Entry} & \spechd{Events Reported}}\label{fig:sock-events}
+
+A socket of the runtime with buffered bytes & The readable event and the writable event.{} \tabularnewline\cline{1-2}
+
+A socket of the runtime with zero buffered bytes & The writable event.
+After the end of the stream, the readable event, the writable event, and the closed event.{} \tabularnewline\cline{1-2}
+
+A listening socket & The readable event, at every visit.{} \tabularnewline\cline{1-2}
+
+A side of a socket pair with buffered bytes & The readable event and the writable event.{} \tabularnewline\cline{1-2}
+
+A side with zero buffered bytes and an open other side & The writable event.{} \tabularnewline\cline{1-2}
+
+A side with zero buffered bytes and zero other sides & The readable event and the closed event.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The poll reports each event of Figure~\ref{fig:sock-events} that the program requests.
+The poll reports the closed event for every request.
+For the readable event, the poll fills the read buffer of a socket of the runtime first.
+That fill takes a single immediate call, for a read buffer with zero bytes alone.
+
+The Set Blocking operation uses the parameters of Figure~\ref{fig:sock-blocking-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Set Blocking – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-blocking-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Blocking & If this field holds 1, then the operations of the descriptor wait for bytes.
+If this field holds 0, then those operations complete with zero waits.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Set Blocking operation, the entry holds the attribute of the operation.
+The Set Blocking operation completes with success for every socket descriptor.
+The operation reaches zero rings, and every ring call of the socket stays an immediate call.
+
+\subsection{Shutdown operation}\label{sec:sock-shutdown}
+
+The Shutdown operation ends the reading half of a socket descriptor.
+The guest serves the reading half alone, and the writing half stays open.
+For a socket of the runtime, the guest marks the end of the stream in the read buffer.
+Each Receive operation then takes the buffered bytes first and answers zero bytes at the end.
+The socket of the runtime stays open, and each Send operation moves bytes to the peer.
+The operation reaches zero rings, and the peer keeps the connection.
+
+For a side of a socket pair, the guest detaches the side from the other side.
+The side then reads the bytes of the read buffer and the end of the stream.
+Each Send operation on the side then completes with the Peer Closed status.
+
+The Shutdown operation uses the parameters of Figure~\ref{fig:sock-shutdown-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Shutdown – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-shutdown-par}
+
+Descriptor & Specifies the socket descriptor of the guest as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Half & Specifies the half of the socket: the reading half, the writing half, or both halves.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Shutdown operation, the guest presents the status to the program.
+A Shutdown operation for the reading half completes with success.
+Figure~\ref{fig:sock-shutdown-status} defines the status values of the Shutdown operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Shutdown – Operation Specific Status Values}\label{fig:sock-shutdown-status}
+
+22 & \textbf{Parameter Range Error:} the half holds a value outside the three halves.
+\tabularnewline\cline{1-2}
+
+95 & \textbf{Half Outside the Supported Set:} the operation names the writing half or both halves.
+The socket keeps both halves open.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Runtime Socket Operations}\label{sec:sock-runtime}
+
+This section describes Socket operations specific to the sockets of the runtime.
+Each operation of this section reaches the socket ring.
+The Connect operation takes a single call of the socket ring.
+The Bind operation takes a single call of the same ring.
+The blocking ring kind completes each such call in place.
+The Listen operation takes a call of the socket ring and starts the accept work.
+The Accept operation takes the next connection of that work.
+
+The socket ring carries Internet addresses of 32 bits alone.
+Section~\ref{ch:data-structures} defines the format of the socket address of each ring call.
+A program names an Internet address of 32 bits in each Connect operation.
+The program names the same form of address in each Bind operation.
+An address of 128 bits ends the guest with a fault in either operation.
+Section~\ref{sec:arch-abrupt-shutdown} describes that abrupt shutdown.
+The status value 97 completes either operation for an address of the local family.
+
+Figure~\ref{fig:sock-listen-flow} gives a ladder diagram of the flow of a listening socket.
+
+\def\pysocklisten{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {ACCEPT WORK PENDING};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (315.58, 149.62) -- (129.38, 154.70);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Listen};
+    \node at (222.47, 35.85) {Listen Completion};
+    \node at (222.47, 64.72) {Accept Stream};
+    \node at (222.47, 85.10) {Serving Work};
+    \node at (222.47, 145.86) {First Connection};
+    \node at (222.47, 165.44) {Second Connection};
+    \node at (222.47, 213.66) {Close};
+    \node at (222.47, 233.96) {Close Completion};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Accept work};
+    \node at (45.89, 102.97) {named in the slot};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {RUNTIME};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 176.00) {For Each Connection};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40) to[controls={(342, 146.40) and (348.01, 150)}] (348.01, 165)
+    -- (348.01, 182) to[controls={(348.01, 196) and (342, 200.36)}] (319.49, 200.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Listening Socket Flow\label{fig:sock-listen-flow}}
+\pysocklisten%
+\end{specdrawing}
+
+The guest submits the Listen call, and the runtime completes that call in place.
+The guest then submits the Accept Stream call.
+The answer of that call names the serving work of the runtime.
+In the figure, the gray band marks the pending accept work.
+The runtime posts each connection into the completion slot of the accept work.
+Each Accept operation of the program takes a single connection from that slot.
+A Close operation on the listening socket closes the runtime descriptor and ends the accept work.
+
+\subsection{Accept operation}\label{sec:sock-accept}
+
+The Accept operation takes the next connection of a listening socket.
+The guest waits on the completion slot of the accept work until the runtime posts a connection.
+The wait holds the thread of the guest, and the guest serves zero other calls during the wait.
+That wait holds for each value of the Blocking attribute and of the time limit.
+The guest then opens a socket entry for the runtime descriptor of the connection.
+That entry takes the lowest free descriptor from 3 upward.
+
+The runtime posts the connections into the slot in arrival order.
+Each Accept operation takes the connection in the slot.
+For a status in the slot, the Accept operation completes with that status.
+After that status, the slot waits for the next connection.
+
+The Accept operation uses the parameter of Figure~\ref{fig:sock-accept-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Accept – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-accept-par}
+
+Descriptor & Specifies the descriptor of the listening socket as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Accept operation, the guest presents the descriptor of the connection.
+The guest presents the zero address as the address of the connection.
+The accepted socket takes the local address of the listening socket, as Figure~\ref{fig:sock-addresses} shows.
+The interpreter wraps the descriptor in a socket object.
+That object takes the family, the kind, and the time limit of the listening socket.
+Figure~\ref{fig:sock-accept-status} defines the status values of the Accept operation.
+
+\begin{specvalues}{Accept – Operation Specific Status Values}\label{fig:sock-accept-status}
+
+22 & \textbf{Parameter Range Error:} the socket holds zero accept works.
+A socket outside the listening sockets meets this status.
+The same status follows from a socket whose Listen operation completed with an error.
+\tabularnewline\cline{1-2}
+
+88 & \textbf{Socket Required:} the descriptor names a side of a socket pair or an entry outside the sockets.
+\tabularnewline\cline{1-2}
+
+103 & \textbf{Connection Aborted:} the accept work of the listening socket ends.
+Each Accept operation after that end meets the same status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Bind operation}\label{sec:sock-bind}
+
+The Bind operation opens a socket of the runtime on a local address.
+The operation names the socket kind and the address.
+The stream kind maps to the Bind Stream call.
+The message kind maps to the Bind Message call.
+The blocking ring kind completes that call in place.
+The answer of the call holds the runtime descriptor of the socket.
+The guest opens a socket entry for that descriptor, with the lowest free descriptor from 3 upward.
+A bound socket of the stream kind serves the Listen operation.
+
+The Bind operation uses the parameters of Figure~\ref{fig:sock-bind-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Bind – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-bind-par}
+
+Kind & Specifies the socket kind.
+The stream kind serves connections, and the message kind serves separate messages.{} \tabularnewline\cline{1-2}
+
+Address & Specifies the local address as an Internet address of 32 bits and a port.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Bind operation, the guest presents the descriptor to the program.
+The socket entry holds the address of the operation as the local address.
+The same entry holds the zero address as the peer address.
+Figure~\ref{fig:sock-bind-status} defines the status values of the Bind operation.
+
+\begin{specvalues}{Bind – Operation Specific Status Values}\label{fig:sock-bind-status}
+
+1 & \textbf{Permission Required:} the runtime holds zero permissions for the port of the address.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Parameter Range Error:} the socket object holds a descriptor.
+\tabularnewline\cline{1-2}
+
+97 & \textbf{Address Family Outside the Supported Set:} the address names the local family.
+\tabularnewline\cline{1-2}
+
+98 & \textbf{Address in Use:} another socket of the node holds the address.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+99 & \textbf{Address Outside the Node:} the address names zero interfaces of the node.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Connect operation}\label{sec:sock-connect}
+
+The Connect operation opens a socket of the runtime connected to a peer address.
+The operation names the socket kind and the address of the peer.
+The stream kind maps to the Connect Stream call.
+The message kind maps to the Connect Message call.
+The blocking ring kind completes that call in place.
+For the stream kind, the call completes upon the connection or upon a status.
+For the message kind, the call fixes the peer address of the socket.
+Each Send operation on such a socket then reaches that peer.
+
+The answer of the call holds the runtime descriptor of the socket.
+The guest opens a socket entry for that descriptor, with the lowest free descriptor from 3 upward.
+The Connect operation reads zero time limits, and the connection completes within the ring call.
+
+The function that creates a connection resolves the node name first.
+That resolution takes a Resolve Name operation.
+The function then submits a Connect operation for each address of the answer in turn.
+The first success ends that sequence.
+For the local node name, the answer holds the address of 32 bits before the address of 128 bits.
+If the first address completes with an error, then the second address ends the guest with a fault.
+A program names each peer by a numeric Internet address of 32 bits.
+
+The Connect operation uses the parameters of Figure~\ref{fig:sock-connect-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Connect – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-connect-par}
+
+Kind & Specifies the socket kind.
+The stream kind serves connections, and the message kind serves separate messages.{} \tabularnewline\cline{1-2}
+
+Address & Specifies the peer address as an Internet address of 32 bits and a port.{} \tabularnewline\cline{1-2}
+
+Time Limit & Specifies the time limit of the socket object.
+The ring call holds zero time limits for every value of this parameter.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Connect operation, the guest presents the descriptor to the program.
+The socket entry holds the zero address as the local address.
+The same entry holds the address of the operation as the peer address.
+Figure~\ref{fig:sock-connect-status} defines the status values of the Connect operation.
+
+\begin{specvalues}{Connect – Operation Specific Status Values}\label{fig:sock-connect-status}
+
+22 & \textbf{Parameter Range Error:} the socket object holds a descriptor.
+\tabularnewline\cline{1-2}
+
+97 & \textbf{Address Family Outside the Supported Set:} the address names the local family.
+\tabularnewline\cline{1-2}
+
+101 & \textbf{Network Isolated:} the routes of the node reach the network of the peer on zero paths.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+110 & \textbf{Timed Out:} the connection reaches the time limit of the node.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+111 & \textbf{Zero Listeners:} the address holds zero listening sockets.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+113 & \textbf{Peer Isolated:} the routes of the node reach the peer on zero paths.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Listen operation}\label{sec:sock-listen}
+
+The Listen operation starts the accept work of a bound socket.
+The guest marks the socket entry with the Listening attribute first.
+The guest then submits the Listen call with the queue length of the operation.
+Upon success of that call, the guest submits the Accept Stream call for the runtime descriptor.
+The answer names the serving work, and the socket entry keeps the accept stream of that work.
+That work stays pending from this operation to the close of the socket.
+Section~\ref{sec:arch-pending} defines that pending work.
+A listening socket fills zero read buffers.
+Each poll reports the readable event for a listening socket.
+
+The Listen operation uses the parameters of Figure~\ref{fig:sock-listen-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Listen – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-listen-par}
+
+Descriptor & Specifies the descriptor of the bound socket as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Queue Length & Specifies the count of pending connections that the runtime keeps for the socket.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Listen operation, the guest presents the status to the program.
+An error of either call completes the Listen operation with that error.
+The socket entry then keeps the Listening attribute and holds zero accept streams.
+Each Accept operation on that socket completes with the Parameter Range Error status.
+Figure~\ref{fig:sock-listen-status} defines the status values of the Listen operation.
+
+\begin{specvalues}{Listen – Operation Specific Status Values}\label{fig:sock-listen-status}
+
+88 & \textbf{Socket Required:} the descriptor names a side of a socket pair or an entry outside the sockets.
+\tabularnewline\cline{1-2}
+
+98 & \textbf{Address in Use:} another socket of the node listens on the address.
+The socket ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Guest Socket Operations}\label{sec:sock-guest}
+
+This section describes Socket operations that the guest serves in guest memory.
+Each operation of this section completes with zero ring calls.
+The answers of these operations stay the same on every Machine that holds the guest.
+
+\subsection{Resolve Name operation}\label{sec:sock-resolve}
+
+The Resolve Name operation answers the Internet addresses of a node name and a port.
+The guest resolves each node name in guest memory.
+A numeric address answers that address alone.
+The local node name answers two addresses of the local node, the 32-bit address first.
+With the Passive Flag, zero node names answer the zero addresses, the 32-bit address first.
+With a Passive Flag of 0, zero node names answer the two addresses of the local node.
+
+The status value 38 completes the operation for each other node name.
+The guest matches the local node name with equal treatment of uppercase and lowercase letters.
+The guest then keeps the addresses of the family of the operation, in list order.
+The status value 97 completes the operation for a family with zero kept addresses.
+
+The Resolve Name operation uses the parameters of Figure~\ref{fig:sock-resolve-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Resolve Name – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:sock-resolve-par}
+
+Node Name & Specifies the node name as text, or zero node names.{} \tabularnewline\cline{1-2}
+
+Port & Specifies the port of each answered address.{} \tabularnewline\cline{1-2}
+
+Family & Specifies the family of the answer.
+The guest serves the 32-bit family, the 128-bit family, and both families together.{} \tabularnewline\cline{1-2}
+
+Passive Flag & If this flag holds 1, then zero node names name the zero addresses.
+If this flag holds 0, then zero node names name the addresses of the local node.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Resolve Name operation, the guest presents the address list.
+Each address of the list carries the port of the operation.
+Figure~\ref{fig:sock-resolve-status} defines the status values of the Resolve Name operation.
+
+\begin{specvalues}{Resolve Name – Operation Specific Status Values}\label{fig:sock-resolve-status}
+
+38 & \textbf{Operation Outside the Supported Set:} the guest resolves zero addresses for the node name.
+\tabularnewline\cline{1-2}
+
+97 & \textbf{Address Family Outside the Supported Set:} the family of the operation keeps zero addresses.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Socket Pair operation}\label{sec:sock-pair}
+
+The Socket Pair operation opens two socket descriptors joined as a socket pair.
+The guest takes the lowest free descriptor for the first side.
+The guest then takes the next lowest free descriptor for the second side.
+Each side holds a read buffer and the descriptor of the other side.
+Each side starts with the value 1 in the Blocking attribute.
+The Send operation on a side appends the bytes to the read buffer of the other side.
+The interpreter wraps each side in a stream socket object of the local family.
+
+The single thread of the guest serves both sides of the pair.
+During a wait of a Receive operation on a side, the guest runs zero Send operations.
+A program sends the bytes to a side before a Receive operation that waits on that side.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Upon completion of the Socket Pair operation, the guest presents both descriptors.
+The first descriptor names the first side.
+The Socket Pair operation completes with success for every call.
+For example, a program with three open descriptors opens a socket pair.
+Descriptors 3 and 4 then name the two sides.
+For each Send operation on descriptor 3, the read buffer of descriptor 4 receives the bytes.

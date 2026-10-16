@@ -13,10 +13,7 @@ use super::*;
 use polyasm_format::{port, syscall::PointerWidth};
 use polytime::{
     Laying, Runtime,
-    backend_aot::{
-        AotBackend, Laid,
-        options::{AotBackendOptions, Stopping},
-    },
+    backend_aot::{AotBackend, Laid},
     backend_jit::{
         JitBackend,
         allocation::{self, Allocated, Allocating, RegisterMap},
@@ -191,13 +188,10 @@ fn backend() -> AotBackend<JitBackend> {
         },
         ..JitBackend::default()
     };
-    AotBackend::new(
-        jit,
-        AotBackendOptions {
-            stopping: Stopping::Strict,
-            ..AotBackendOptions::default()
-        },
-    )
+    AotBackend {
+        strict: true,
+        ..AotBackend::from(jit)
+    }
 }
 
 impl Program {

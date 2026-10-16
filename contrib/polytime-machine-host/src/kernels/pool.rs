@@ -47,16 +47,7 @@ thread_local! {
 static THREADS: OnceLock<usize> = OnceLock::new();
 static POOL: OnceLock<&'static Shared> = OnceLock::new();
 
-/// Fixes how many threads a row spreads over, ahead of the first row.
-///
-/// Answers whether the count took hold: the first row fixes the count it
-/// reads, and every later call keeps that one.
-pub(crate) fn set_threads(count: ::core::num::NonZeroUsize) -> bool {
-    THREADS.set(count.get()).is_ok()
-}
-
-/// How many threads a row spreads over: the count [`set_threads`] fixed, or
-/// every hardware thread of the host.
+/// How many threads a row spreads over: every hardware thread of the host.
 pub(crate) fn threads() -> usize {
     *THREADS.get_or_init(|| {
         ::std::thread::available_parallelism()

@@ -1,11 +1,12 @@
 //! Every constant this crate defines.
 //!
 //! Isolated here so that a value has one declaration and one place to read why
-//! it holds. Every one of them is the default of a flag in [`crate::options`]:
-//! a tuning value is a constant like any other, so it is declared here and
-//! pointed at from the flag rather than written into the flag as a literal.
+//! it holds. Every one of them is the default of a setting of
+//! [`crate::AotBackend`]: a tuning value is a constant like any other, so it
+//! is declared here and pointed at from the setting rather than written into
+//! the setting as a literal.
 
-use crate::options::Stopping;
+use ::core::time::Duration;
 
 /// Whether a call naming a record in this image is bound directly.
 ///
@@ -103,22 +104,12 @@ pub const RECORD_CAPACITY: u32 = 1 << 20;
 /// it.
 pub const RECORD_SCRATCH: usize = 1_048_576;
 
-/// What a compilation does at a record a walk stops.
+/// Whether the first record a walk stops ends the compilation.
 ///
-/// [`Stopping::Fallback`], because a record left out keeps its place as a
-/// record: it is stepped where it stands, so one body the machine leaves
-/// unspelled costs that body its compilation alone.
-pub const STOPPING: Stopping = Stopping::Fallback;
-
-/// Virtual bytes the body of an uncompiled record occupies.
-///
-/// Two, which is what the one instruction that stops every entry frames
-/// to: an opcode tag and its terminator. A record left out of one pass keeps
-/// its place as a record, and this is the width of that stand-in.
-pub const STUB_ADVANCE: u16 = 2;
-
-/// Target triple the records are compiled for.
-pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+/// False, because a record left out keeps its place as a record: it is
+/// stepped where it stands, so one body the machine leaves unspelled costs
+/// that body its compilation alone.
+pub const STRICT: bool = false;
 
 /// The file name a linked shared object is kept under, inside the directory
 /// its parts' stamp names.
@@ -152,4 +143,22 @@ pub const RUNTIME_LIBRARIES: &[&str] = &["-lc", "-lgcc"];
 
 /// The directory every linked object is kept in, under the stamp of its
 /// parts.
-pub const DIRECTORY: &str = "/tmp/polytime-aot";
+///
+/// It stands on the build disk: the root filesystem holds every agent's
+/// command output, and an object per guest build fills it.
+pub const DIRECTORY: &str = "/mnt/build/polytime-aot";
+
+/// The directory on the root filesystem a build of this crate kept its
+/// objects in.
+///
+/// A link sweeps it under the rule [`DIRECTORY`] stands under, so the objects
+/// a process left there leave once they stand unread for [`KEPT_FOR`] and the
+/// root filesystem keeps its room.
+pub const ROOT_FILESYSTEM_DIRECTORY: &str = "/tmp/polytime-aot";
+
+/// How long an entry of [`DIRECTORY`] stands unread before a link removes it.
+///
+/// 86 400 seconds: a read refreshes the entry, so an object a guest still
+/// opens stays, and the object of a build no compilation names again, or the
+/// scratch of a link that stopped midway, leaves at the next link.
+pub const KEPT_FOR: Duration = Duration::from_secs(86_400);

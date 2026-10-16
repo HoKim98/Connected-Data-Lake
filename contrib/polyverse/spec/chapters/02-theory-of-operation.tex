@@ -1,2 +1,645 @@
-\chapter{Theory of Operation}
-\label{ch:theory-of-operation}
+\chapter{Theory of Operation}\label{ch:theory-of-operation}
+\newenvironment{pvtobullets}{\itemize}{\enditemize}%
+
+The Polyverse interface addresses the needs of graphics apps that present PolyASM functions.
+Those functions run on graphics processors for native windows, browser canvases, and app textures.
+The interface provides optimized draw recording and frame presentation paths.
+It includes support for parallel operation through a fragment invocation for each pixel.
+The interface also supports compute dispatches over partitions of invocations, up to the device limits.
+Polyverse works within the engine of an app.
+Polyverse also opens windows with an engine that Polyverse requests.
+
+The interface has the following key attributes:
+
+\begin{pvtobullets}
+\item Zero copies of a frame to main memory in the draw path or the presentation path.
+\item A single render pass with a single draw of three vertices for each frame.
+\item A single compilation of each fragment program for each texture format, at preparation.
+\item Support for the compute dispatches and the draws of a frame in the same submission.
+\item All information to shade a pixel comes from the pixel coordinates and the fragment memory.
+\item Efficient operation sets for each engine, each renderer, and each window.
+\item Support for native windows and browser canvases with the same shader program.
+\item Support for the engine of an app, with the device plus the queue of that engine.
+\item Status reporting for each window run through run statuses.
+\item Support for the software adapter of the central processor.
+\end{pvtobullets}
+
+This specification defines a set of fields that configure a presentation and report the status of it.
+These fields take a render target specific form.
+For example, a draw into a texture view takes the fields of a draw.
+A window run takes the fields of a view.
+The following list gives examples of features that these fields define:
+
+\begin{pvtobullets}
+\item The fragment program plus the texture format of a renderer.
+\item The clear value of each draw.
+\item The title, the width, and the height of a window.
+\item The software adapter choice plus the frame limit of a window run.
+\item The run status of a window run.
+\end{pvtobullets}
+
+This specification defines two models for presentation on a graphics processor.
+The two models consist of an engine model plus a window model.
+Every presentation relies on the underlying graphics interface for reliable command and data delivery.
+A graphics interface forms an abstract protocol layer over the physical attachment of each processor.
+Figure~\ref{fig:to-models} shows a taxonomy of presentation models, along with examples.
+Each Polyverse presentation follows a single model of these two.
+The window model has a native window subtype plus a browser canvas subtype.
+
+In the engine model, the app owns the engine, the command encoders, and the render targets.
+Polyverse records each frame into a command encoder of the app.
+In the window model, Polyverse owns the engine, the window, and the surface of that window.
+Polyverse records each frame into a command encoder of that engine and presents the frame.
+The two subtypes of the window model differ in how the event loop drives each frame.
+In the native window subtype, the event loop of the process runs on the main thread.
+In the browser canvas subtype, the animation frames of the page drive each frame.
+This specification names both subtypes the window model where a description applies to both.
+
+An app holds engines, as Section~\ref{sec:to-entities} describes.
+Each engine holds a device plus a queue of a graphics processor.
+Each renderer exposes a prepared program of an engine to the app through draws.
+A window run holds a single engine with a single window.
+
+\def\pvtomodels{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 11.84) {Polyverse Presentation Models};
+  \draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+  \draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+  \draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 70.06) {Engine};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31, 81.36) {Frames Draw into Texture};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31, 92.23) {Views of the App};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 67.96) {Window / Native};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41, 79.26) {Frames Present on the Surface};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41, 90.11) {of a Native Window};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 67.96) {Window / Browser};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 79.26) {Frames Present on the Surface};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17, 90.11) {of a Browser Canvas, Driven};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 100.98) {by Animation Frames};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 149.40) {Example Engine};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 162.06) {Engine of an App};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 149.40) {Example Interfaces};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 160.70) {Vulkan, Metal};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 172.93) {Direct3D 12};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 149.40) {Example Interface};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17, 160.70) {WebGPU};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17, 172.93) {(Secure Context)};
+  \end{scope}
+  \draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+  \draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+  \draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Presentation Models\label{fig:to-models}}
+\pvtomodels%
+\end{specdrawing}
+
+The adapter and the device of an engine define the capabilities and settings of that engine.
+The limits of the device bound each partition and each dispatch of that engine.
+
+A render target holds a texture view that a draw writes.
+Each render target has an associated texture format that a renderer uses to draw into it.
+The Renderer Operation Set operates on every render target.
+In the engine model, the app creates and drops render targets through the device of the engine.
+
+The Polyverse interface rests on a paired command encoder and queue mechanism.
+The app or Polyverse records passes into a command encoder.
+The queue of the engine runs each finished command buffer on the graphics processor.
+
+Polyverse defines Engine operations, Renderer operations, and Window operations.
+Figure~\ref{fig:to-sets} shows these three operation types.
+
+\def\pvtosets{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 121.22);
+  \filldraw[specset, fill=specdeepnavy] (58.24, 1.69) rectangle (413.72, 37.35);
+  \filldraw[specset, fill=specmidblue] (57.55, 38.47) rectangle (156.75, 74.13);
+  \filldraw[specset, fill=specmidblue] (156.75, 38.47) rectangle (313.82, 74.13);
+  \filldraw[specset, fill=specmidblue] (314.51, 38.47) rectangle (413.72, 74.13);
+  \filldraw[specset, fill=specpaleblue] (156.75, 74.13) rectangle (205.45, 127.63);
+  \filldraw[specset, fill=specpaleblue] (207.46, 74.13) rectangle (261.64, 127.63);
+  \filldraw[specset, fill=specpaleblue] (265.13, 74.13) rectangle (313.82, 127.63);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\fontsize{11.5bp}{13.8bp}\selectfont}]
+    \node at (235.98, 22.92) {Polyverse Operation Sets};
+    \node at (107.15, 52.71) {Engine}; \node at (107.15, 67.03) {Operation Set};
+    \node at (235.29, 52.71) {Renderer}; \node at (235.29, 67.03) {Operation Set};
+    \node at (364.12, 52.71) {Window}; \node at (364.12, 67.03) {Operation Set};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{8.64bp}{10.4bp}\selectfont}]
+    \node at (181.10, 93.01) {Texture}; \node at (181.10, 103.76) {View}; \node at (181.10, 114.51) {Target};
+    \node at (234.55, 93.01) {Window}; \node at (234.55, 103.76) {Surface}; \node at (234.55, 114.51) {Target};
+    \node at (289.48, 93.01) {Canvas}; \node at (289.48, 103.76) {Surface}; \node at (289.48, 114.51) {Target};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Types of Polyverse Operation Sets\label{fig:to-sets}}
+\pvtosets%
+\end{specdrawing}
+
+The Engine Operation Set covers engine management and compute work.
+Examples include the request of an engine, the compilation of kernels, and the upload of partitions.
+Engine operations also record dispatches and schedule downloads of partitions.
+
+The Renderer Operation Set works with a render target.
+This specification defines the Renderer operations in Section~\ref{ch:renderer-operation-set}.
+Figure~\ref{fig:to-sets} shows three kinds of render targets.
+These kinds include app texture views, native window surfaces, and browser canvas surfaces.
+
+The Window Operation Set applies to the window model alone.
+Window operations open a window, request an engine, and report the run status to the app.
+A window run reports the run status from the opening of the window, before the engine exists.
+
+\section{Engine Model}\label{sec:to-engine-model}
+
+In the engine model, the app owns the device plus the queue of the engine.
+The app prepares renderers, up to the limits of the device.
+The count of renderers follows the count of fragment programs and texture formats of the app.
+For example, four fragment programs for a single texture format take four renderers.
+Each renderer records the draws of a single fragment program, with zero locks across renderers.
+Figure~\ref{fig:to-renderers} provides a graphical representation of the renderer mechanism.
+That figure shows a 1:1 mapping of renderers to render targets.
+The figure also shows the compute work of the engine beside the draws of the renderers.
+
+\def\pvtorenderers{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 176.61);
+  \filldraw[fill=specpanel, draw=black, line width=0.54bp] (0.81, 0.97) rectangle (467.15, 116.09);
+  \node[anchor=base, inner sep=0pt, text=white, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 16.34) {App};
+  \fill[specpanelA] (8.61, 25.33) rectangle (117.26, 113.15);
+  \fill[specpanelB] (122.64, 25.33) rectangle (231.29, 113.15);
+  \fill[specpanelC] (236.67, 25.33) rectangle (344.78, 113.15);
+  \fill[specpanelD] (350.16, 25.33) rectangle (458.81, 113.15);
+  \node[specpanel, anchor=base, text=black] at (62.94, 36.22) {Compute};
+  \node[specpanel, anchor=base] at (176.97, 36.22) {Renderer 1};
+  \node[specpanel, anchor=base] at (290.73, 36.22) {Renderer 2};
+  \node[specpanel, anchor=base] at (404.49, 36.22) {Renderer \textit{N}};
+  \def\specq##1##2##3{\filldraw[fill=white, draw=black, line width=1.07bp] (##1, 77.28) rectangle (##2, 101.91);
+    \ifnum##3=1 \foreach \y in {91.73, 94.95, 98.69} \draw[line width=1.07bp] (##1, \y) -- (##2, \y);
+    \else \foreach \y in {81.02, 84.24, 87.99} \draw[line width=1.07bp] (##1, \y) -- (##2, \y); \fi}
+  \specq{36.58}{45.72}{1}\specq{83.91}{92.52}{0}
+  \specq{151.15}{159.75}{1}\specq{196.87}{206.01}{0}
+  \specq{264.64}{273.24}{1}\specq{310.36}{318.96}{0}
+  \specq{377.59}{386.74}{1}\specq{424.39}{433.53}{0}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\spectahomafont\fontsize{8.07bp}{9.7bp}\selectfont}]
+    \node at (41.15, 55.41) {Compute}; \node at (41.15, 64.55) {Command}; \node at (41.15, 74.21) {Encoder};
+    \node at (88.22, 55.41) {Partition}; \node at (88.22, 64.55) {Storage}; \node at (88.22, 74.21) {Buffer};
+    \begin{scope}[nodes={text=white}]
+      \node at (155.45, 55.41) {Draw}; \node at (155.45, 64.55) {Command}; \node at (155.45, 74.21) {Encoder 1};
+      \node at (201.44, 55.41) {Texture}; \node at (201.44, 64.55) {View}; \node at (201.44, 74.21) {Target 1};
+      \node at (268.94, 55.41) {Draw}; \node at (268.94, 64.55) {Command}; \node at (268.94, 74.21) {Encoder 2};
+      \node at (314.66, 55.41) {Texture}; \node at (314.66, 64.55) {View}; \node at (314.66, 74.21) {Target 2};
+      \node at (382.17, 55.41) {Draw}; \node at (382.17, 64.55) {Command}; \node at (382.17, 74.21) {Encoder \textit{N}};
+      \node at (428.96, 55.41) {Texture}; \node at (428.96, 64.55) {View}; \node at (428.96, 74.21) {Target \textit{N}};
+    \end{scope}
+  \end{scope}
+  \filldraw[fill=specbar, draw=black, line width=0.54bp] (0.81, 140.73) rectangle (467.15, 176.60);
+  \node[anchor=base, inner sep=0pt, font=\bfseries\itshape\fontsize{12.92bp}{15.5bp}\selectfont] at (233.98, 170.75) {Graphics Processor};
+  \foreach \x in {41.69, 155.18, 269.21, 383.24} \draw[specsignal] (\x, 104.85) -- (\x, 140.73);
+  \foreach \x in {87.41, 201.44, 315.47, 428.96} \draw[specsignal] (\x, 140.73) -- (\x, 104.85);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Renderer Example, 1:1 Mapping\label{fig:to-renderers}}
+\pvtorenderers%
+\end{specdrawing}
+
+A command encoder records passes into a command buffer for the graphics processor.
+The app submits each finished command buffer to the queue of the engine.
+The queue runs the command buffers of each submission in submission order.
+A single submission carries the dispatches with the draws of a frame.
+
+Each draw forms a render pass with a single draw call of three vertices.
+The draw clears the render target to the clear value and draws the full-screen triangle.
+The fragment stage then runs the prepared program for each pixel of the render target.
+Each pixel of the frame ends on the graphics processor, with zero copies to main memory.
+
+A render target holds a texture view with a fixed texture format.
+Each draw writes a complete frame into the render target.
+A renderer draws into every render target of the texture format of that renderer.
+The passes after the draw read the frame from that texture within the same submission.
+The device compiles each fragment program a single time, at the preparation of the renderer.
+Every draw reuses that prepared program, with zero shader compilation in the draw path.
+In the engine model, the app also compiles kernels and uploads partitions on the same engine.
+Section~\ref{sec:to-compute} describes that compute work.
+
+\section{Window Model}\label{sec:to-window-model}
+
+The window model has the following differences from the engine model:
+
+\begin{pvtobullets}
+\item Polyverse requests the engine of the window run from an adapter of the graphics interface.
+\item Polyverse opens the window and creates the surface of that window.
+\item The default configuration of the adapter for that surface gives the texture format.
+\item The surface presents frames with vertical synchronization, in the automatic presentation mode.
+\item Each frame takes the next texture of the surface as the render target of that frame.
+\item Polyverse records each frame into an encoder of the engine and submits the command buffer.
+\item The event loop of the platform drives each frame through redraw requests.
+\item A run status carries the progress of the window run to the app.
+\item A frame limit closes the window after that count of presented frames.
+\end{pvtobullets}
+
+\subsection{Windows and Graphics Interfaces}\label{sec:to-layering}
+
+The window model follows the protocol layering in Figure~\ref{fig:to-layering}.
+This specification defines the core aspects of the architecture that hold for every graphics interface.
+A graphics interface specification describes the specialization of each graphics interface.
+That specification also describes how the services of Polyverse map onto each graphics interface.
+The scope of the Polyverse family covers the layers over the native graphics interface.
+The engine of a window run takes the same device and queue form as the engine of an app.
+The Renderer Operation Set thus serves both models with the same prepared programs.
+On a native platform, the graphics interface runs over Direct3D 12, Metal, or Vulkan.
+A browser serves the WebGPU interface to the pages of a secure context.
+The shader program reaches every graphics interface as the same text.
+
+\def\pvtolayering{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 381.43);
+  \filldraw[specstack, fill=speclayerA] (166.87, 15.10) rectangle (412.74, 69.74);
+  \filldraw[specstack, fill=speclayerB] (166.87, 69.74) rectangle (412.74, 124.37);
+  \filldraw[specstack, fill=speclayerC] (166.87, 124.37) rectangle (412.74, 179.01);
+  \filldraw[specstack, fill=speclayerD] (166.87, 179.01) rectangle (412.74, 233.65);
+  \filldraw[specstack, fill=speclayerE] (165.73, 234.48) rectangle (411.60, 289.12);
+  \filldraw[specstack, fill=speclayerF] (165.73, 315.97) rectangle (411.60, 370.60);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{10.83bp}{13bp}\selectfont}]
+    \begin{scope}[nodes={text=white}]
+      \node at (289.81, 32.64) {Polyverse Architecture, Frame Interface};
+      \node at (289.81, 45.40) {Engine, Renderer \& Window Operation Sets,};
+      \node at (289.81, 58.17) {Run Statuses};
+      \node at (289.81, 93.74) {Surface Specific Settings,};
+      \node at (289.81, 106.51) {Render Target Specific Features/Specialization};
+      \node at (289.81, 154.85) {Graphics Interface Binding Services};
+    \end{scope}
+    \begin{scope}[nodes={text=specdark}]
+      \node at (289.81, 209.56) {Graphics Interface};
+      \node at (288.67, 258.71) {Native Graphics Interface};
+      \node at (288.67, 271.48) {(Vulkan, Metal, Direct3D 12, or a Browser)};
+      \node at (288.67, 340.32) {Graphics Processor};
+      \node at (288.67, 353.09) {(Dedicated, Integrated, or Software Adapter)};
+    \end{scope}
+    \node at (109.68, 32.64) {Polyverse};
+    \node at (109.68, 45.40) {(Window};
+    \node at (109.68, 58.17) {Model)};
+    \node at (109.68, 121.10) {Graphics Interface};
+    \node at (109.68, 133.87) {Specification};
+    \node at (109.68, 209.56) {Graphics Interface};
+    \node at (109.68, 305.67) {Graphics Processor};
+  \end{scope}
+  \foreach \y in {15.10, 69.74, 179.01, 233.65} \draw[draw=speclayerrule, line width=0.57bp] (68.70, \y) -- (150.66, \y);
+  \draw[draw=speclayerrule, line width=0.57bp] (69.15, 371.74) -- (151.10, 371.74);
+  \foreach \x in {279.54, 288.66, 297.78} \fill (\x, 303.76) circle[radius=1.8bp];
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Polyverse Window Layering\label{fig:to-layering}}
+\pvtolayering%
+\end{specdrawing}
+
+\subsection{Surfaces for Windows}\label{sec:to-surfaces}
+
+A window run presents frames through a single surface.
+A surface forms the chain of presentable textures of a window or a canvas.
+The surface links the window of the platform to the device of the engine.
+A surface configuration names the texture format, the width, the height, and the presentation mode.
+Polyverse takes the texture format from the default configuration of the adapter for that surface.
+The width and the height follow the inner size of the window, with a floor of a single pixel.
+The presentation mode follows vertical synchronization, in the automatic mode of the interface.
+
+Each frame takes the next texture of the surface.
+The graphics interface answers that request with a texture or with a surface status.
+If the surface answers with a texture, then the window run draws the frame into that texture.
+A texture with a reconfiguration request leads the run to draw the frame and reconfigure the surface.
+On a timeout or an occluded window, the run proceeds to the next redraw request.
+A configuration change of the surface leads the run to reconfigure the surface for the next frame.
+For a lost surface, the run creates a replacement surface for the same window.
+A surface error of the graphics interface ends the run with the Error status.
+A resize of the window reconfigures the surface to the inner size of the window.
+A minimized window draws zero frames until a resize restores a visible size.
+
+\subsection{Adapter Selection}\label{sec:to-adapters}
+
+Polyverse defines an adapter selection that a window run uses to pick the graphics processor.
+The adapter selection provides a window run with the following capabilities:
+
+\begin{pvtobullets}
+\item Selection of an adapter compatible with the surface of the window.
+\item Selection of the software adapter on request of the view.
+\item A device request with the default limits of the graphics interface.
+\item Zero vendor specific features in that device request.
+\item Error reporting for the adapter and the device through the run status.
+\end{pvtobullets}
+
+In the engine model, the engine of the app comes from the adapter selection of the app.
+The app picks the adapter and the device by a method specific to that app.
+The Engine Operation Set also requests a standalone engine for compute work, by the same selection.
+A standalone engine requests the device with zero surfaces.
+The view of a window run carries the software adapter choice to the adapter selection.
+The software adapter runs the graphics interface on the central processor.
+
+\subsection{Frames and Data Transfer}\label{sec:to-frames}
+
+A frame forms the Polyverse unit of information exchange in the window model.
+A frame consists of a texture of the surface with the command buffer that draws into that texture.
+The command buffer holds a single render pass with the draw of that frame.
+The texture holds the pixels of the frame at the size of the surface configuration.
+Every pixel of a frame stays on the graphics processor from the draw to the presentation.
+
+A window run moves each frame through the following steps:
+
+\begin{steps}
+\item The event loop delivers a redraw request for the window.
+\item The run takes the next texture of the surface and creates a texture view of that texture.
+\item The run records the draw of the frame into a command encoder of the engine.
+\item The run submits the finished command buffer to the queue of the engine.
+\item The run notifies the window ahead of the presentation and presents the frame.
+\item The run counts the frame and requests the next redraw.
+\end{steps}
+
+Partitions carry the data that moves from main memory to the graphics processor and back.
+Section~\ref{sec:to-compute} describes that transfer.
+
+\subsection{Secure Contexts}\label{sec:to-secure}
+
+A browser serves the WebGPU interface to the pages of a secure context.
+The browser canvas subtype thus requires a page within a secure context.
+A window run on a page outside a secure context ends with the Error status.
+The browser appends the canvas of the window run to the document of the page.
+The window run returns to the app before the first frame.
+The event loop of the browser drives each step after that return.
+The browser polls the initialization of the run once in each turn of the event loop.
+The app reads the run status of the session at each turn of the event loop.
+The run status carries each error of the asynchronous initialization.
+In the native window subtype, the window run returns to the app when the window closes.
+A process creates a single event loop, on the main thread of the process.
+
+\section{Polyverse Presentation Model}\label{sec:to-presentation-model}
+
+This section describes the presentation model of Polyverse.
+
+\subsection{Presentation Entities}\label{sec:to-entities}
+
+The Polyverse presentation model includes the following entities:
+
+\begin{pvtobullets}
+\item Adapters: the graphics processors of the platform, plus the software adapter.
+\item Engines: the device and queue pairs of each adapter.
+\item The renderers of each engine, each with a single prepared program.
+\item Kernels: the compute programs that the device of an engine compiled.
+\item Partitions: the storage buffers of invocations on an engine.
+\item Render targets: the texture views that each draw writes.
+\end{pvtobullets}
+
+These entities nest as Figure~\ref{fig:to-hierarchy} shows:
+
+\begin{pvtobullets}
+\item Each engine belongs to a single adapter.
+\item A single engine holds each renderer and each kernel.
+\item Every prepared program belongs to a single renderer and serves a single texture format.
+\item The prepared program holds a single fragment program.
+\item A partition belongs to the engine whose device created the storage buffer of that partition.
+\end{pvtobullets}
+
+\def\pvtohierarchy{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+  \filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+  \filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+  \filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+  \filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 164.01) {Fragment};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 175.21) {Program};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Prepared Program};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Renderer};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Engine};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Adapter};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Basic Presentation Hierarchy\label{fig:to-hierarchy}}
+\pvtohierarchy%
+\end{specdrawing}
+
+A fragment program holds a PolyASM function as a shader program of the Shader Machine.
+A Frontend of Polytime carries the PolyASM IR of that function to the Shader Machine.
+The Frontend carries that program in the form that a Backend of Polytime defines.
+The fragment program carries an entry point for the vertex stage and for the fragment stage.
+For the vertex stage, the entry point produces the full-screen triangle from the vertex index alone.
+For the fragment stage, the entry point loads integer registers 0 and 1 with the pixel coordinates.
+That entry point also loads floating registers 0 and 1 with the normalized coordinates.
+The return form of the program names the returned values that supply each pixel.
+The scalar form writes floating register 0 to the three primary channels, with full opacity.
+The structure form takes four floating values from the linear memory of the fragment.
+Each memory access beyond the linear memory of a fragment discards that pixel.
+The PolyASM function names zero devices, and the guest stays plain Rust for every render target.
+
+\subsection{Operation Sets}\label{sec:to-operation-sets}
+
+Polyverse operations act on presentation entities, and each entity takes a single operation set.
+For example, Renderer operations draw a prepared program into a render target.
+Engine operations compile kernels and dispatch them over partitions of invocations.
+Window operations open a window and report the run status of that window.
+
+The source of the texture view sets the class of a render target.
+A texture view of the app takes the Renderer Operation Set alone.
+The surface of a window takes the Window Operation Set.
+The window run draws into that surface through the Renderer Operation Set.
+The engine of a renderer stays fixed from the preparation of the renderer to the end of it.
+The app issues operations to an entity, and the operation set of that entity defines each operation.
+The Engine operation of the Renderer Operation Set gives the app the device and the queue.
+That access lets the app add compute work to the submission of a frame.
+
+\subsection{Presentation Examples}\label{sec:to-examples}
+
+Figure~\ref{fig:to-single} illustrates a window run that has a single instance of each entity.
+
+\def\pvtosingle{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 288.05);
+  \filldraw[specnest, fill=specouter] (143.10, 0.62) rectangle (328.35, 294.88);
+  \filldraw[specnest, fill=specdomain] (161.56, 37.40) rectangle (309.76, 271.89);
+  \draw[specnest] (235.70, 28.21) -- (235.70, 54.87);
+  \filldraw[specnest, fill=specrose] (180.15, 46.60) rectangle (291.30, 74.18);
+  \filldraw[specnest, fill=specgroup] (180.15, 96.25) rectangle (291.30, 248.90);
+  \filldraw[specnest, fill=specset] (190.68, 103.15) rectangle (280.77, 230.51);
+  \filldraw[specnest, fill=white] (198.74, 121.25) rectangle (272.71, 212.12);
+  \draw[specnest] (235.73, 74.18) -- (235.73, 121.26);
+  \filldraw[specnest, fill=specset] (206.93, 0.62) rectangle (264.52, 28.21);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 17.50) {Window};
+    \node[font=\speccalibrifont\fontsize{10.46bp}{12.6bp}\selectfont] at (235.72, 63.53) {Surface};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 164.01) {Fragment};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 175.21) {Program};
+    \node[font=\speccalibrifont\fontsize{9.25bp}{11.1bp}\selectfont] at (235.72, 223.89) {Prepared Program};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 242.31) {Renderer};
+    \node[font=\speccalibrifont\fontsize{9.23bp}{11.1bp}\selectfont] at (235.72, 265.32) {Engine};
+    \node[font=\speccalibrifont\fontsize{12.31bp}{14.8bp}\selectfont] at (235.72, 287.42) {Window Run};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Single-Window Run\label{fig:to-single}}
+\pvtosingle%
+\end{specdrawing}
+
+\begin{pvtobullets}
+\item The window run consists of a single window plus a single engine.
+\item The engine holds the surface of the window with a single renderer.
+\item That renderer holds a single prepared program.
+\item The prepared program holds a single fragment program for the texture format of the surface.
+\item Each frame of the run flows from the surface through the renderer into a surface texture.
+\end{pvtobullets}
+
+A window run of either subtype follows this hierarchy.
+In the engine model, the app holds the engine, and the renderer draws into texture views of the app.
+An app engine with two fragment programs holds two renderers, each with a separate prepared program.
+
+\section{Extended Capabilities Theory}\label{sec:to-extended}
+
+This section describes the extended capabilities of Polyverse.
+
+\subsection{Compute Work and Shared Submissions}\label{sec:to-compute}
+
+This section summarizes compute work and shared submissions.
+Compute work names dispatches of a compute program over the invocations of a partition.
+A shared submission carries the dispatches with the draws of a frame in a single queue submission.
+A compute program carries a compute entry point with a fixed workgroup width.
+Binding 0 of the program holds a storage array of invocations.
+Each invocation reads and writes the element of that invocation alone.
+A kernel holds a compute program compiled on the device of an engine for reuse across dispatches.
+A partition holds a set of invocations in a single storage buffer of the engine.
+The workgroup count of a dispatch equals the invocation count over the workgroup width, rounded up.
+The last workgroup bounds each invocation index by the length of the array.
+Figure~\ref{fig:to-partition} shows the format of a partition.
+
+\def\pvtopartition{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Invocation 0};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Invocations 1 to \textit{N}-1 (if present)};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (142.63, 13.89) {387};
+    \node at (166.48, 13.89) {388};
+    \node at (395.59, 14.16) {(388\textit{N}-1)};
+    \node at (150.29, 89.12) {Partition of \textit{N} Invocations, 388\textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Partition Format\label{fig:to-partition}}
+\pvtopartition%
+\end{specdrawing}
+
+An invocation holds 32 integer registers of 8 bytes and 32 floating registers of 4 bytes.
+The return status of 4 bytes closes the invocation.
+Each value travels with the least significant byte first.
+The return status names the end of the invocation.
+That end takes a return, an out-of-range memory access, or a restore before a spill.
+Figure~\ref{fig:to-invocation} shows the format of an invocation.
+
+\def\pvtoinvocation{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (358.33, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (359.44, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Integer Registers};
+    \node[anchor=base, text=white] at (260.87, 44.73) {Floating Registers};
+    \node[anchor=base, text=white] at (400.12, 44.73) {Status};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (142.63, 13.89) {255};
+    \node at (166.48, 13.89) {256};
+    \node at (338.67, 13.89) {383};
+    \node at (362.52, 13.89) {384};
+    \node at (427.59, 14.16) {387};
+    \node at (168.29, 89.12) {Invocation of 388 Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Invocation Format\label{fig:to-invocation}}
+\pvtoinvocation%
+\end{specdrawing}
+
+The upload of a partition writes each register of each invocation with the least significant byte first.
+A download reads the partition back after the queued dispatches complete.
+The download delivers the decoded invocations to a callback of the app.
+A native event loop polls the device for that callback, and a browser drives the callback itself.
+Every dispatch keeps the partition on the graphics processor, and the app chooses each download.
+A browser and a server with the same compute program each upload a separate partition.
+The app carries the network transport of each partition.
+The app also schedules partitions over a cluster.
+
+Figure~\ref{fig:to-shared} shows an engine of an app that holds a kernel with a renderer.
+The kernel dispatches a compute program over a partition in a storage buffer.
+The renderer draws a fragment program into a texture view.
+Both record passes into the same command encoder.
+The queue runs the finished command buffer as a single submission.
+The app orders the passes of the encoder, and the queue runs the passes in that order.
+The app reaches the device and the queue of the renderer through the Engine operation.
+
+\def\pvtoshared{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (130.49, 36.25) rectangle (336.76, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (233.63, 13.83) -- (233.63, 49.70);
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (223.78, 9.55) {Queue};
+  \draw[speclink] (204.48, 116.96) -- (204.48, 161.81);
+  \draw[speclink] (305.37, 116.96) -- (305.37, 161.81);
+  \draw[speclink] (193.27, 161.81) -- (318.82, 161.81);
+  \draw[speclink] (256.05, 161.81) -- (256.05, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (137.22, 58.67) -- (137.22, 49.70) -- (327.79, 49.70) -- (327.79, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (137.22, 58.67) rectangle (226.90, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (238.11, 58.67) rectangle (327.79, 103.51);
+    \foreach \x in {137.22, 182.06, 238.11, 282.95} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (137.22, 119.21) rectangle (182.06, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (238.11, 119.21) rectangle (282.95, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (233.63, 170.77) rectangle (278.47, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 78.67) {Kernel};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (182.06, 89.48) {Compute Program};
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 78.67) {Renderer};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (282.95, 89.48) {Fragment Program};
+    \node at (159.64, 114.15) {Dispatch}; \node at (204.48, 114.15) {Encoder};
+    \node at (260.53, 114.15) {Draw}; \node at (305.37, 114.15) {Encoder};
+    \node at (159.64, 133.00) {Storage}; \node at (159.64, 142.57) {Buffer};
+    \node at (260.53, 133.00) {Texture}; \node at (260.53, 142.57) {View};
+    \node at (256.05, 184.72) {Command}; \node at (256.05, 194.32) {Buffer};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Engine with a Kernel and a Renderer in a Single Submission\label{fig:to-shared}}
+\pvtoshared%
+\end{specdrawing}
+
+\subsection{Heterogeneous Adapter Behavior}\label{sec:to-heterogeneous}
+
+The presentation characteristics of a fragment program vary with the following properties:
+
+\begin{pvtobullets}
+\item The adapter of the engine, such as a dedicated graphics processor or the software adapter.
+\item The graphics interface of the render target, such as the WebGPU interface of a browser.
+\end{pvtobullets}
+
+Presentation characteristics include the frame time plus the frame count per second.
+The same shader program produces the same pixels on every adapter, within the floating precision.
+A window run with the software adapter runs every fragment on the central processor.
+The view of the window run selects that adapter.
+The software adapter serves platforms with zero graphics processors, such as a server with zero displays.
+An engine reports the limits of the device, such as the size of a storage buffer binding.
+Each upload and each dispatch stays within those limits.
+The app sizes partitions by the limits of the device of each engine.
+Section~\ref{ch:error-reporting-and-recovery} describes the error reporting of each adapter.

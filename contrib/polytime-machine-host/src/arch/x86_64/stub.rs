@@ -923,7 +923,7 @@ impl Emission<'_> {
         });
         stub.place(RegisterImmediate {
             destination: scratch(),
-            value: self.options.status_trapped,
+            value: self.status_trapped,
         });
         stub.answer();
         Ok(stub.finish())
@@ -956,7 +956,7 @@ impl Emission<'_> {
         // the call site handed them over, so the body runs as a direct call.
         stub.compare(RegisterComparison {
             register: scratch(),
-            value: crate::library::OFFLOAD_DECLINED.low_half(),
+            value: self.status_declined.low_half(),
         });
         let answered = stub.jump_when(Condition::NotEqual);
         stub.continue_in_record(command.record);
@@ -983,7 +983,7 @@ impl Emission<'_> {
         });
         stub.place(RegisterImmediate {
             destination: scratch(),
-            value: self.options.status_trapped,
+            value: self.status_trapped,
         });
         stub.answer();
         Ok(stub.finish())
@@ -1282,7 +1282,7 @@ impl Emission<'_> {
                 stub.set_if_unequal(scratch());
                 stub.compare(RegisterComparison {
                     register: first_scratch,
-                    value: self.options.status_returned,
+                    value: self.status_returned,
                 });
                 stub.place(RegisterImmediate {
                     destination: first_scratch,

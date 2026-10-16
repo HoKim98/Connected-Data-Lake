@@ -5,7 +5,7 @@ use wasm_direct_core::{
 
 use crate::sys::linux::Result;
 
-pub use crate::consts::sys::linux::syscall::*;
+pub(crate) use crate::consts::sys::linux::syscall::*;
 
 cfg_select! {
     target_arch = "aarch64" => {
@@ -16,7 +16,10 @@ cfg_select! {
         ///
         /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
-        pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
+        pub(crate) unsafe fn call(
+            number: usize,
+            arguments: [usize; 6],
+        ) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
             let result: isize;
             // SAFETY: Register assignment follows the Linux aarch64 syscall
@@ -45,7 +48,10 @@ cfg_select! {
         ///
         /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
-        pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
+        pub(crate) unsafe fn call(
+            number: usize,
+            arguments: [usize; 6],
+        ) -> isize {
             use ::wasm_direct_core::primitive::Primitive;
 
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
@@ -74,7 +80,10 @@ cfg_select! {
         ///
         /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
-        pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
+        pub(crate) unsafe fn call(
+            number: usize,
+            arguments: [usize; 6],
+        ) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
             let result: isize;
             // SAFETY: Register assignment follows the Linux riscv64 syscall
@@ -103,7 +112,10 @@ cfg_select! {
         ///
         /// The caller must uphold the memory and resource terms of
         /// `number` and every supplied argument.
-        pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
+        pub(crate) unsafe fn call(
+            number: usize,
+            arguments: [usize; 6],
+        ) -> isize {
             let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
             let result: isize;
             // SAFETY: Register assignment follows the Linux x86_64 syscall
@@ -131,7 +143,7 @@ cfg_select! {
 /// Reads one raw system call answer as the value it returned, or as the error
 /// its negated `errno` names.
 #[inline]
-pub fn decode(result: isize) -> Result<usize> {
+pub(crate) fn decode(result: isize) -> Result<usize> {
     if (-4_095..0).contains(&result) {
         Err(Error::from_kind(error_kind(result.unsigned_abs())))
     } else {

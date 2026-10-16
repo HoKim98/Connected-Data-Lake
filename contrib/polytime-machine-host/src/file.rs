@@ -50,14 +50,6 @@ pub enum Region {
 }
 
 impl Region {
-    /// Every region, in the order the file lays them out.
-    pub const ALL: [Self; 4] = [
-        Self::Integer,
-        Self::Floating,
-        Self::Vector,
-        Self::IndirectDispatch,
-    ];
-
     /// How many bytes this region occupies.
     #[inline]
     pub const fn bytes(self) -> usize {
@@ -72,7 +64,7 @@ impl Region {
 
     /// Where this region ends.
     #[inline]
-    pub const fn end(self) -> usize {
+    pub(crate) const fn end(self) -> usize {
         self.offset() + self.bytes()
     }
 
@@ -103,7 +95,7 @@ impl Region {
     /// reach it without a word; narrowing at compile time stops the build
     /// instead.
     #[inline]
-    pub const fn slot(self) -> u32 {
+    pub(crate) const fn slot(self) -> u32 {
         match u32::try_from(self.offset() / usize::from(WORD_BYTES)) {
             Ok(slot) => slot,
             Err(_) => panic!(
@@ -116,6 +108,6 @@ impl Region {
 
 /// How many bytes the whole guest register file occupies.
 #[inline]
-pub const fn register_file_bytes() -> usize {
+pub(crate) const fn register_file_bytes() -> usize {
     Region::IndirectDispatch.end()
 }

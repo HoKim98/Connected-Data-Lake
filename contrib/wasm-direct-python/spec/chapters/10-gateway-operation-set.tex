@@ -1,2 +1,867 @@
-\chapter{Gateway Operation Set}
-\label{ch:gateway-operation-set}
+\chapter{Gateway Operation Set}\label{ch:gateway-operation-set}
+
+The Gateway Operation Set defines the operations that a device program submits to the gateway of the runtime.
+Section~\ref{sec:gw-common} describes Gateway operations common to all model services.
+Gateway operations that answer a stream of events follow in Section~\ref{sec:gw-stream}.
+Section~\ref{sec:gw-node} describes Gateway operations that answer the devices of the node.
+
+The Socket Operation Set of Section~\ref{ch:socket-operation-set} carries the bytes of each Gateway operation.
+The data structures of Section~\ref{ch:data-structures} hold the call entry of each ring call.
+Section~\ref{ch:error-reporting-and-recovery} defines the status values common to all Socket operations.
+Each section below defines the parameters and the outcome of a single Gateway operation.
+
+Gateway operations of a guest proceed for every condition of the other guests of the gateway.
+For example, a pending stream of events on a guest delays zero Device List operations of the other guests.
+
+Figure~\ref{fig:gw-ops} defines all Gateway operations.
+Every guest serves every operation of Figure~\ref{fig:gw-ops}.
+
+\begin{spectable}{Gateway Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common Gateway Operations}\label{fig:gw-ops}}\tabularnewline\cline{1-4}
+
+Chat Completion & Both Directions & The answer object of the next message of a conversation. &\ref{sec:gw-chat}\tabularnewline\cline{1-4}
+
+Text Completion & Both Directions & The answer object of the continuation of a prompt. &\ref{sec:gw-text}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Streamed Gateway Operations}}\tabularnewline\cline{1-4}
+
+Chat Completion Stream & Both Directions & A stream object with a chunk object for each event. &\ref{sec:gw-chat-stream}\tabularnewline\cline{1-4}
+
+Close Stream & Zero Transfers & The connection of the stream ends. &\ref{sec:gw-close-stream}\tabularnewline\cline{1-4}
+
+Text Completion Stream & Both Directions & A stream object with a chunk object for each event. &\ref{sec:gw-text-stream}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Node Gateway Operations}}\tabularnewline\cline{1-4}
+
+Device List & Gateway to Program & A device object for each card of the neural processing unit. &\ref{sec:gw-devices}\tabularnewline\cline{1-4}
+
+Initialize & Zero Transfers & The device package stands ready. &\ref{sec:gw-init}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Each operation outside this figure forms a reserved operation.
+\item Both Directions: the program moves the request to the gateway, and the gateway moves the answer back.
+\item Zero Transfers: the operation moves zero bytes of data.}
+\end{spectable}
+
+A program reaches each Gateway operation through a Python construct on the guest thread.
+The guest serves those operations in program order.
+Each operation completes before the next operation of the program starts.
+A program names each gateway by an address.
+The program names zero devices, zero placements, and zero device commands.
+
+The packages of the software development kits carry the Gateway operations.
+Those packages live in a directory of the module search path, as Section~\ref{sec:pydefs} describes.
+The constructs live in three packages:
+
+\begin{itemize}
+\item The language model package.
+\item The OpenAI client package.
+\item The device package.
+\end{itemize}
+
+The language model package holds the model object, and the client package holds the client object.
+The device package holds the device object.
+The kits of the neural processing unit define the language model package, together with the device package.
+The OpenAI interface defines the client package.
+Each package carries the signatures of the official package of the same name.
+A device program for the official packages thus runs on the guest with the source text intact.
+
+Figure~\ref{fig:gw-python} lists the Python construct that reaches each Gateway operation.
+The package maps each construct to the operation upon each call of the construct.
+
+\begin{spectable}{Gateway Operations and Python Constructs}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Python Construct}}\label{fig:gw-python}
+
+Chat Completion & The create method that a client object holds for chat completions.
+The stream argument of the call holds false.
+The chat method of a model object submits a Chat Completion operation for each conversation.{} \tabularnewline\cline{1-2}
+
+Text Completion & The create method that a client object holds for text completions.
+The stream argument of the call holds false.
+The generate method of a model object submits a Text Completion operation for each prompt.{} \tabularnewline\cline{1-2}
+
+Chat Completion Stream & The create method that a client object holds for chat completions.
+The stream argument of the call holds true.
+The same method of an asynchronous client object reaches this operation as well.{} \tabularnewline\cline{1-2}
+
+Close Stream & The close method of a stream object, with the end of each block that holds the stream object.{} \tabularnewline\cline{1-2}
+
+Text Completion Stream & The create method that a client object holds for text completions.
+The stream argument of the call holds true.
+The stream generate method of a model object submits a single operation of this kind.{} \tabularnewline\cline{1-2}
+
+Device List & The list function of the device package.{} \tabularnewline\cline{1-2}
+
+Initialize & The initialize function of the device package.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A client object of the program holds the address of the gateway, the key, and the time limit.
+The object holds zero connections outside the operations of the object.
+Each operation of the object opens a connection to the gateway.
+The operation closes that connection upon the answer.
+Figure~\ref{fig:gw-client} lists the values that a client object takes upon creation.
+
+\begin{spectable}{Client Object – Creation Values}{|L{120bp}|D{326.48bp}|}{\spechd{Item} & \spechd{Value}}\label{fig:gw-client}
+
+Base Address & The base address argument of the creation.
+With zero such arguments, the base address pair of the environment of the program.
+With zero such pairs, the default address of Figure~\ref{fig:gw-default}.{} \tabularnewline\cline{1-2}
+
+Key & The key argument of the creation.
+With zero such arguments, the key pair of the environment of the program.
+With zero such pairs, a key of zero bytes.{} \tabularnewline\cline{1-2}
+
+Time Limit & The time limit argument of the creation, or 600 seconds by default.
+Each connection of the object takes this limit as the time limit of the socket object.{} \tabularnewline\cline{1-2}
+
+Retry Count & The retry count argument of the creation, or 2 by default.
+The object keeps the count and submits each operation a single time.{} \tabularnewline\cline{1-2}
+
+Head Fields & The media format of the notation for the body and for the answer.
+A key with a length of 1 or more adds the credentials field of the head.
+That field carries the bearer form of the key.
+The default head argument of the creation adds each pair of that argument.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The base address names the node, the port, and the path prefix of every request of the object.
+A base address with zero node names reaches the local node.
+A base address with zero ports reaches the port 80 of the node.
+The Environment operation of Section~\ref{sec:work-environment} answers the pairs of the environment.
+Figure~\ref{fig:gw-default} defines the default address of the packages.
+
+\begin{spectable}{Default Gateway Address}{|L{120bp}|D{326.48bp}|}{\spechd{Part} & \spechd{Value}}\label{fig:gw-default}
+
+Node & The 32-bit Internet address of the local node.{} \tabularnewline\cline{1-2}
+
+Port & The port 8,000.{} \tabularnewline\cline{1-2}
+
+Path Prefix & The prefix of the interface for the client object and the model object.
+The device package takes a path prefix of zero bytes.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A model object of the program names a served model of the gateway.
+The object holds a client object with the endpoint of the model object as the base address.
+That client object holds a key of five capital letters.
+Each request of the model object carries that key in the credentials field.
+Figure~\ref{fig:gw-model} lists the values that a model object takes upon creation.
+
+\begin{spectable}{Model Object – Creation Values}{|L{120bp}|D{326.48bp}|}{\spechd{Item} & \spechd{Value}}\label{fig:gw-model}
+
+Model Name & The served model name argument of the creation.
+For a list of served model names, the first name of the list.
+With zero such arguments, the text of the model identifier argument.{} \tabularnewline\cline{1-2}
+
+Endpoint & The endpoint argument of the creation.
+With zero such arguments, the default address of Figure~\ref{fig:gw-default}.{} \tabularnewline\cline{1-2}
+
+Seed & The seed argument of the creation, or zero seeds by default.
+A model object with a seed carries the seed in each request.{} \tabularnewline\cline{1-2}
+
+Settings of the Kit & The devices, the parallel sizes, the tokenizer, and each other keyword argument.
+The object keeps these settings as given.
+Each request carries zero settings of this item.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The model object names zero devices in each request.
+The Placement of Polytime chooses the Machine of each stage of the served model.
+Section~\ref{sec:theory-heterogeneous-device-behavior} describes that placement.
+The class method that loads an artifact creates a model object with the same arguments.
+The end of a block that holds the model object calls the close method of the client object.
+That method completes with zero Socket operations.
+Each request closes the connection of the request within the operation of the request.
+
+The packages present the answers of the gateway to the program as Python objects.
+Figure~\ref{fig:gw-taxonomy} shows a taxonomy of the Gateway operations, along with examples.
+A whole answer carries every generated token of a request in a single body.
+An event stream carries each generated token in a separate event.
+A node answer carries the devices that Polylogy observes on the node.
+
+\def\pygwtaxonomy{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 11.84) {PolyASM Python Gateway Operations};
+  \draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+  \draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+  \draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 70.06) {Whole Answer};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31, 81.36) {Each Request Takes};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31, 92.23) {a Single Answer Body};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 67.96) {Event Stream};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41, 79.26) {Each Generated Token};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41, 90.11) {Takes a Separate Event};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 67.96) {Node Answer};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 79.26) {Polylogy Reports};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17, 90.11) {the Devices of the Node};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 100.98) {through the Gateway};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 149.40) {Example Construct};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 162.06) {Generate Method};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 149.40) {Example Constructs};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 160.70) {Stream Generate Method};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 172.93) {Stream Argument of True};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 149.40) {Example Constructs};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17, 160.70) {List Function};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17, 172.93) {(Core Statuses)};
+  \end{scope}
+  \draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+  \draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+  \draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Gateway Operations\label{fig:gw-taxonomy}}
+\pygwtaxonomy%
+\end{specdrawing}
+
+\section{Common Gateway Operations}\label{sec:gw-common}
+
+This section describes Gateway operations common to all model services.
+A program reaches each operation of this section through a Python construct of Figure~\ref{fig:gw-python}.
+The package submits the operation upon the call of the construct.
+Each operation completes within that call.
+
+Each operation of this section takes the following actions in sequence.
+
+\begin{steps}
+\item The package opens a connection to the node and the port of the base address.
+\begin{steps}
+\item A Resolve Name operation answers the addresses of the node name, as Section~\ref{sec:sock-resolve} describes.
+\item A Connect operation opens a socket descriptor connected to the first address that answers.
+\end{steps}
+\item The package sends the request through Send operations.
+\begin{steps}
+\item The request line names the method, followed by the path of the request form after the prefix.
+\item The head carries the head fields of the client object, together with the length of the body.
+\item The body holds a single object of the JavaScript Object Notation.
+\end{steps}
+\item Receive operations read the start line of the answer, followed by the head.
+\item The package reads the body of the answer through Receive operations.
+\item The package closes the connection through a Close operation.
+\item The package reads the body as a single object of the notation.
+The package then presents the answer object to the program.
+\end{steps}
+
+Request for Comments 8259 defines the notation of the body.
+Request for Comments 9112 defines the lines and the head of each message.
+Each Gateway operation of this section uses the posting method that Request for Comments 9110 defines.
+The Device List operation uses the retrieval method of the same document.
+
+Figure~\ref{fig:gw-flow} gives a ladder diagram of the flow of a Gateway operation.
+
+\def\pygwflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {GENERATION IN PROGRESS};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (315.58, 149.62) -- (129.38, 154.70);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (315.58, 217.42) -- (129.38, 223.13);
+  \draw[specmsg] (129.13, 238.03) -- (315.80, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Connect};
+    \node at (222.47, 35.85) {Connection};
+    \node at (222.47, 64.72) {Request};
+    \node at (222.47, 85.10) {Start Line and Head};
+    \node at (222.47, 145.86) {First Event};
+    \node at (222.47, 165.44) {Next Event};
+    \node at (222.47, 213.66) {Closing Event};
+    \node at (222.47, 233.96) {Close};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Status code};
+    \node at (45.89, 102.97) {read by the package};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (95.18, 270.61) {GUEST};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 176.00) {For Each Token};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40) to[controls={(342, 146.40) and (348.01, 150)}] (348.01, 165)
+    -- (348.01, 182) to[controls={(348.01, 196) and (342, 200.36)}] (319.49, 200.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Gateway Operation Flow\label{fig:gw-flow}}
+\pygwflow%
+\end{specdrawing}
+
+The guest submits the Connect call, and the runtime completes that call in place.
+The guest then sends the request, and the gateway answers the start line and the head.
+In the figure, the gray band marks the generation of the model service.
+For a whole answer, the body follows the head as a single part.
+For an event stream, the gateway sends an event for each generated token, as the brace shows.
+The closing event ends the stream, and the package closes the connection.
+
+The time limit of the client object governs each Receive operation of the connection.
+Figure~\ref{fig:sock-limits} defines the waits of a socket object under positive seconds.
+Before each receive, the interpreter waits for the readable event through the Poll operation.
+Upon expiry of the time limit, the interpreter raises the timeout error of Python.
+The package raises the connection error in the place of a timeout of the start line or of the head.
+
+A program relates each answer to the request of the same connection.
+The package submits a single request on each connection.
+Each Gateway operation thus answers through a connection of that operation alone.
+Section~\ref{sec:theory-device-programs-over-the-gateway} describes the gateways that two guests share.
+
+\subsection{Gateway Status Codes}\label{sec:gw-status}
+
+The start line of each answer carries a status code of three decimal digits.
+Request for Comments 9110 defines the status codes.
+For a status code from 200 to 399, the package presents the answer object to the program.
+For a status code of 400 or more, the package takes the following actions in sequence.
+
+\begin{steps}
+\item The package reads the whole body as text in the 8-bit Unicode Transformation Format.
+\item The package closes the connection through a Close operation.
+\item The package reads the body as an object of the notation.
+For text outside the notation, the package keeps the text as the body.
+\item The package raises the status error of the package with the status code and the body.
+\end{steps}
+
+The message of the status error names the status code, followed by the text of the body.
+An error object of the body carries the message and the error class of the condition.
+The same object carries the parameter of the condition, together with the code.
+The specification of AI inference serving defines the error object.
+Figure~\ref{fig:gw-status} defines the status codes that the gateway answers for the operations of this section.
+
+\begin{specvalues}{Gateway Operations – Status Codes}[Description][44bp]\label{fig:gw-status}
+
+200 & \textbf{Success:} the model service answers the request.
+The body holds the answer object of the request form.
+\tabularnewline\cline{1-2}
+
+400 & \textbf{Request Outside the Request Form:} the body holds text outside the fields of the request form.
+A count of generated tokens over 4,096 gives the same status.
+\tabularnewline\cline{1-2}
+
+404 & \textbf{Model Outside the Service:} the model field names a model outside the model service.
+A path outside every route of the gateway gives the same status, with a body of zero bytes.
+\tabularnewline\cline{1-2}
+
+413 & \textbf{Request Beyond the Bound:} the body of the request exceeds 65,536 bytes.
+The prompt tokens plus the token limit beyond 8,192 positions give the same status.
+\tabularnewline\cline{1-2}
+
+500 & \textbf{Decode Step Error:} a decode step of the generation completed with an error.
+\tabularnewline\cline{1-2}
+
+503 & \textbf{Snapshot Placement Pending:} another request places the snapshot of the served model.
+The same status covers a snapshot that differs from the decoder shape of the model.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The specification of AI inference serving defines each condition of Figure~\ref{fig:gw-status}.
+A program reads the status code of a status error from the status code attribute of the error.
+
+An error of a Socket operation before the start line raises the connection error of the package.
+The message of the connection error names the method, the path, and the error of the Socket operation.
+The connection error and the status error both belong to the error class of the package.
+Figure~\ref{fig:gw-errors} lists the errors that the packages raise for the operations of this section.
+
+\begin{spectable}{Gateway Operations – Package Errors}{|L{120bp}|D{326.48bp}|}{\spechd{Error} & \spechd{Condition}}\label{fig:gw-errors}
+
+Connection Error & A Socket operation of the request completes with an error, before the start line.
+For example, the status value 111 of a Connect operation raises this error.{} \tabularnewline\cline{1-2}
+
+Status Error & The start line carries a status code of 400 or more.
+The error carries the status code, the answer, and the body.{} \tabularnewline\cline{1-2}
+
+Timeout Error & A wait for the body of the answer reaches the time limit of the client object.
+A wait for an event of a stream raises the same error.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Log Probability Report}\label{sec:gw-logprobs}
+
+This section describes the log probabilities that a model object presents for each generated token.
+A sampling parameters object with a log probability count asks for the log probability report.
+For the Chat Completion operation, the body holds the log probability field with true.
+That body holds the top log probability count of the object as well.
+For the Text Completion operation, the body holds the log probability count of the object.
+The specification of AI inference serving defines the report of each request form.
+
+The model object reads the report into a mapping for each generated token.
+The mapping holds a single pair of the token identifier with a log probability object.
+That object holds the log probability, the rank, and the text of the token.
+The rank counts 1 plus the top candidates with a higher log probability.
+The selected token of the greatest log probability thus takes the first rank.
+A report with zero entries presents the Python constant for zero values in the place of the mappings.
+
+For the chat request form, the report holds an entry for each generated token.
+Each entry holds the token text, the log probability, and the top candidates of the step.
+For the text request form, the report holds a list of token texts with a list of log probabilities.
+A list of top candidate mappings follows the two lists.
+The model object pairs each entry with the generated token identifier at the same position.
+For example, a report of two entries for a reply of two tokens yields two mappings.
+The first mapping names the first generated token, and the second mapping names the second token.
+
+\subsection{Chat Completion operation}\label{sec:gw-chat}
+
+The Chat Completion operation requests the next message of a conversation from a model service.
+The package sends the request to the path of chat completion requests.
+The body names the model, the messages of the conversation, and each request field of the call.
+The model service renders the conversation through the chat template of the model.
+The answer object then holds the reply of the model.
+
+The chat method of a model object submits a Chat Completion operation for each conversation.
+A list of messages forms a single conversation.
+A list of lists of messages forms a conversation for each inner list.
+The method adds the sampling fields of the sampling parameters object to the body of each request.
+The method then adds the fields of Figure~\ref{fig:gw-chat-model}.
+
+\begin{spectable}{Chat Completion – Model Object Fields}{|L{140bp}|D{306.48bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:gw-chat-model}
+
+Return Token Identifiers & True, for every request of the model object.{} \tabularnewline\cline{1-2}
+
+Seed & The seed of the model object, for a model object with a seed.{} \tabularnewline\cline{1-2}
+
+Add Generation Prompt & The argument of the method for the generation prompt, or true by default.{} \tabularnewline\cline{1-2}
+
+Final Message Continuation & The argument of the method for the final message, or false by default.{} \tabularnewline\cline{1-2}
+
+Template & The template argument of the method, for a call with that argument.{} \tabularnewline\cline{1-2}
+
+Template Arguments & The arguments of the method for the template, for a call with those arguments.{} \tabularnewline\cline{1-2}
+
+Tool List & The argument of the method for the tool list, for a call with that argument.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The model service defines the request fields that the service accepts.
+The specification of AI inference serving defines those fields for each request form.
+
+The Chat Completion operation uses the parameters of Figure~\ref{fig:gw-chat-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Chat Completion – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-chat-par}
+
+Model & Specifies the served model name as text.
+The model service compares this name with the served model name in full.
+The service compares the name with the part after the organization as well.{} \tabularnewline\cline{1-2}
+
+Messages & Specifies the messages of the conversation as a list of objects.
+Each object holds a role and a content.
+The request form defines the four role names.{} \tabularnewline\cline{1-2}
+
+Stream & Specifies false for this operation, and the body carries zero stream fields.
+A call with the value true submits the Chat Completion Stream operation.{} \tabularnewline\cline{1-2}
+
+Extra Body & Specifies an object whose members join the body after the parameters of the call.{} \tabularnewline\cline{1-2}
+
+Request Fields & Specifies each other keyword argument of the call as a member of the body.
+The package sends each such argument that holds a value.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Chat Completion operation, the package presents the answer object to the program.
+The program reads each member of the answer object as an attribute of the object.
+A member outside the answer reads as the Python constant for zero values.
+Each object of the notation within the answer becomes an answer object as well.
+Figure~\ref{fig:gw-chat-answer} defines the members of the answer object.
+
+\begin{spectable}{Chat Completion – Answer Object Members}{|L{120bp}|D{326.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:gw-chat-answer}
+
+Identifier & The completion identifier of the request, with the chat prefix.{} \tabularnewline\cline{1-2}
+
+Object & The kind name of a chat completion.{} \tabularnewline\cline{1-2}
+
+Created & The creation second of the request.{} \tabularnewline\cline{1-2}
+
+Model & The served model name in full.{} \tabularnewline\cline{1-2}
+
+Choices & A list of a single choice.
+The choice holds the index 0, the message of the reply, and the finish reason.
+The message holds the role, the content, and the reasoning of the reply.
+For a request with the log probability fields, the choice holds the log probability report.{} \tabularnewline\cline{1-2}
+
+Token Identifiers & For a request with the token identifier field, the prompt token identifiers.
+The choice of such a request holds the generated token identifiers.{} \tabularnewline\cline{1-2}
+
+Usage & The count of prompt tokens, the count of completion tokens, and the total of both counts.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The chat method of a model object presents a request output object for each conversation.
+Each request output object holds the completion identifier of the request.
+The object holds a completion output object for each choice as well.
+A completion output object holds the index, the content of the message, and the token identifiers.
+That object holds the finish reason too.
+For a request with the log probability fields, the object holds the report of Section~\ref{sec:gw-logprobs}.
+Each request output object marks the request as finished.
+
+The Chat Completion operation completes with the status codes of Figure~\ref{fig:gw-status}.
+Figure~\ref{fig:gw-chat-status} defines the status codes specific to the Chat Completion operation.
+
+\begin{specvalues}{Chat Completion – Operation Specific Status Codes}[Description][44bp]\label{fig:gw-chat-status}
+
+400 & \textbf{Conversation of Zero Tokens:} the prompt of the chat template holds zero tokens.
+A conversation outside the forms of the chat template gives the same status.
+Prompt text outside the vocabulary of the model gives the same status as well.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Text Completion operation}\label{sec:gw-text}
+
+The Text Completion operation requests the continuation of a prompt from a model service.
+The package sends the request to the path of text completion requests.
+The body names the model, the prompt, and each request field of the call.
+The model service continues the prompt as given, with zero chat templates.
+The answer object then holds the text of the continuation.
+
+The generate method of a model object submits a Text Completion operation for each prompt.
+The method turns a prompt of text into a list of a single prompt.
+The method turns a single list of token identifiers into a list of a single list.
+The method submits the prompts of text first and the lists of token identifiers after them.
+The method adds the sampling fields of the sampling parameters object to the body of each request.
+The body takes the token identifier field of Figure~\ref{fig:gw-chat-model}, together with the seed.
+
+Figure~\ref{fig:gw-sampling} lists the values that a sampling parameters object takes upon creation.
+The object carries the keyword arguments and the defaults of the official package.
+
+\begin{spectable}{Sampling Parameters Object – Creation Values}{|L{140bp}|L{120bp}|D{165.68bp}|}{\spechd{Item} & \spechd{Default Value} & \spechd{Body of the Request}}\label{fig:gw-sampling}
+
+Count of Sequences & 1. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Candidate Count & Zero values. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Repetition Penalty & 1.0. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Temperature & 1.0. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Top Probability & 1.0. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Top Count & Minus 1, the count that keeps every token. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Probability Floor & 0.0. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Stop Token Identifiers & A list of zero token identifiers. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Through Stop Tokens & False. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Beam Search & False. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+Length Penalty & 1.0. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+Beam Stop Rule & False. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+Largest Token Count & 16. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Least Token Count & 0. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Control Token Removal & True. & A sampling field.{} \tabularnewline\cline{1-3}
+
+Log Probability Count & Zero values. & The log probability fields of Section~\ref{sec:gw-logprobs}.{} \tabularnewline\cline{1-3}
+
+Prompt Log Probability Count & Zero values. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+Output Kind & The kind carrying the whole text. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+Structured Outputs & Zero values. & Kept within the object.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The body of each request carries each sampling field that holds a value.
+The model service defines the sampling fields that the service accepts.
+A model object with zero sampling parameters objects takes an object with every default.
+
+The Text Completion operation uses the parameters of Figure~\ref{fig:gw-text-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Text Completion – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-text-par}
+
+Model & Specifies the served model name as text.{} \tabularnewline\cline{1-2}
+
+Prompt & Specifies the prompt as text or as a list of token identifiers.{} \tabularnewline\cline{1-2}
+
+Stream & Specifies false for this operation, and the body carries zero stream fields.
+A call with the value true submits the Text Completion Stream operation.{} \tabularnewline\cline{1-2}
+
+Extra Body & Specifies an object whose members join the body after the parameters of the call.{} \tabularnewline\cline{1-2}
+
+Request Fields & Specifies each other keyword argument of the call as a member of the body.
+The package sends each such argument that holds a value.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Text Completion operation, the package presents the answer object to the program.
+The answer object holds the members of Figure~\ref{fig:gw-chat-answer}.
+The Object member holds the kind name of a text completion.
+The completion identifier carries the text prefix.
+The choice holds the text of the continuation in the place of the message.
+For a request with the token identifier field, the choice holds the prompt token identifiers too.
+
+The generate method of a model object presents a request output object for each prompt.
+For a prompt of text, the request output object holds that text as the prompt.
+That object takes the prompt token identifiers of the choice.
+For a list of token identifiers, the object holds that list as the prompt token identifiers.
+Each completion output object holds the text of the choice in the place of the content of a message.
+
+The Text Completion operation completes with the status codes of Figure~\ref{fig:gw-status}.
+Figure~\ref{fig:gw-text-status} defines the status codes specific to the Text Completion operation.
+
+\begin{specvalues}{Text Completion – Operation Specific Status Codes}[Description][44bp]\label{fig:gw-text-status}
+
+400 & \textbf{Prompt of Zero Tokens:} the prompt holds zero tokens.
+A token identifier beyond the vocabulary of the model gives the same status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\section{Streamed Gateway Operations}\label{sec:gw-stream}
+
+This section describes Gateway operations that answer a stream of events.
+Each operation of this section sends the stream field with true in the body of the request.
+The gateway then answers the start line, the head, and an event for each generated token.
+The answer names the media format of Server-Sent Events.
+Each event of the stream carries a chunk object of the notation.
+A closing event with the done marker ends the stream.
+The specification of AI inference serving defines the format of each event.
+
+The package reads each line of the body of a stream through Receive operations.
+The package takes the following actions for each line, in sequence.
+
+\begin{steps}
+\item The package removes the space bytes at both ends of the line, together with the line end bytes.
+\item The package keeps each line that starts with the field name data.
+The package proceeds to the next line for each other line.
+\item The package removes the field name data and the colon.
+The package then removes the space bytes at both ends of the rest.
+\item The done marker ends the stream, and the package closes the connection.
+\item The package reads each other line as a single object of the notation.
+The package presents that object to the program as a chunk object.
+\end{steps}
+
+The end of the body ends the stream as well, and the package closes the connection.
+The stream object sends the request at the first step of the loop over the stream object.
+The status codes of Figure~\ref{fig:gw-status} complete the first step of the loop, before the first event.
+After the first event, a condition of the generation ends the stream with an error event.
+That event carries an error object of the notation.
+The program reads that object as a chunk object.
+
+A stream object presents the chunk objects to the program in event order.
+The program takes each chunk object through a loop over the stream object.
+Each step of the loop reads the event of that step from the connection.
+The model service thus decodes each token ahead of the read of the event of the token.
+
+An asynchronous client object presents an asynchronous stream object.
+The program takes each chunk object through an asynchronous loop over that object.
+Before each event, the package yields to the event loop of Python a single time.
+The guest runs a single thread.
+The reads of the stream occur within the asynchronous functions of the program.
+
+\subsection{Chat Completion Stream operation}\label{sec:gw-chat-stream}
+
+The Chat Completion Stream operation requests the next message of a conversation as a stream of events.
+The package sends the request to the path of chat completion requests.
+The body holds the parameters of the Chat Completion operation, with the stream field set to true.
+Each chunk object carries the part of the message that a single generated token adds.
+
+The Chat Completion Stream operation uses the parameters of Figure~\ref{fig:gw-chat-par}.
+The Stream parameter holds true for this operation.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Chat Completion Stream operation, the package presents the stream object to the program.
+The stream object opens the connection of the operation at the first step of the loop.
+Figure~\ref{fig:gw-chunk} defines the members of each chunk object.
+
+\begin{spectable}{Chat Completion Stream – Chunk Object Members}{|L{120bp}|D{326.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:gw-chunk}
+
+Identifier & The completion identifier of the request, the same for every chunk of the stream.{} \tabularnewline\cline{1-2}
+
+Object & The kind name of a chat completion chunk.{} \tabularnewline\cline{1-2}
+
+Created & The creation second of the request, the same for every chunk of the stream.{} \tabularnewline\cline{1-2}
+
+Model & The served model name in full.{} \tabularnewline\cline{1-2}
+
+Choices & A list of a single choice with the index 0 and the delta of the message.
+The delta of the first chunk holds the role of the reply.
+Each delta after the first delta holds the text that the token adds to the content of the message.
+The last choice holds the finish reason.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A program reads the text of each chunk from the content of the delta of the first choice.
+For a chunk with zero text, the content holds the Python constant for zero values.
+For example, a program prints the content of each chunk with text.
+The same program prints zero characters for each other chunk.
+The Chat Completion Stream operation completes with the status codes of Figure~\ref{fig:gw-chat-status}.
+
+\subsection{Close Stream operation}\label{sec:gw-close-stream}
+
+The Close Stream operation ends the stream of a stream object and closes the connection of the stream.
+The package closes the connection through a Close operation of the socket descriptor.
+The gateway then reads the end of the stream on the connection.
+The stream object presents zero chunk objects after the operation.
+
+The end of a block that holds the stream object submits the Close Stream operation.
+For an asynchronous stream object, the end of an asynchronous block submits the operation.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Upon completion of the Close Stream operation, the connection of the stream stands closed.
+The Close Stream operation completes with success for every stream object.
+A stream that reaches the done marker closes the connection within the stream itself.
+For such a stream, the Close Stream operation reaches zero Socket operations.
+A stream object holds zero connections before the first step of the loop.
+For such an object, the operation reaches zero Socket operations as well.
+
+\subsection{Text Completion Stream operation}\label{sec:gw-text-stream}
+
+The Text Completion Stream operation requests the continuation of a prompt as a stream of events.
+The package sends the request to the path of text completion requests.
+The body holds the parameters of the Text Completion operation, with the stream field set to true.
+Each chunk object carries the text that a single generated token adds to the continuation.
+
+The stream generate method of a model object submits a single Text Completion Stream operation.
+The prompt of the request holds the prompt token identifiers of the call.
+For a call with zero such identifiers, the prompt holds the prompt text of the call.
+The body carries the fields of the generate method of Section~\ref{sec:gw-text}.
+The method presents the text of each choice of each chunk object with a length of 1 or more.
+The method runs as an asynchronous generator under an asynchronous client object of the endpoint.
+
+The Text Completion Stream operation uses the parameters of Figure~\ref{fig:gw-text-par}.
+The Stream parameter holds true for this operation.
+The operation reserves all other operation specific fields.
+
+Upon completion of the Text Completion Stream operation, the package presents the stream object to the program.
+Each chunk object holds the members of Figure~\ref{fig:gw-chunk}.
+The Object member holds the kind name of a text completion.
+The choice of each chunk holds the text of the token in the place of the delta.
+The Text Completion Stream operation completes with the status codes of Figure~\ref{fig:gw-text-status}.
+
+\section{Node Gateway Operations}\label{sec:gw-node}
+
+This section describes Gateway operations that answer the devices of the node.
+The node service of Polylogy serves these operations through the gateway.
+Polylogy forms the single path of the guest to the hardware of the node.
+Each answer of these operations comes from the status that Polylogy reads.
+Each operation alters zero devices, and each operation names zero leases and zero placements.
+
+\subsection{Device List operation}\label{sec:gw-devices}
+
+The Device List operation answers a device object for each card that Polylogy reports.
+The package sends the request with the retrieval method to the path of the device list.
+The request carries a head field for the media format of the notation and a body of zero bytes.
+The connection takes a time limit of 60 seconds.
+The package then closes the connection and reads the answer.
+
+The answer holds a list of machine entries, with the local machine first.
+Each machine entry holds the peer name of the machine and the status of the machine.
+The peer name of the local machine holds zero bytes.
+The status holds a list of the functions of the machine on the bus of the node.
+The package keeps each function of the device class of the card, in list order.
+The package then names each kept function in that order.
+Each name holds the abbreviation of the neural processing unit in lowercase letters.
+The index of the function follows the abbreviation.
+
+The Device List operation uses the parameter of Figure~\ref{fig:gw-devices-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Device List – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:gw-devices-par}
+
+Endpoint & Specifies the base address of the node service as text.
+With zero endpoints, the default address of Figure~\ref{fig:gw-default}.
+An endpoint with zero ports reaches the port 80 of the node.
+The path of the device list joins the path of the endpoint.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Device List operation, the package presents a list of device objects to the program.
+Each device object answers the device information object and the core statuses of the card.
+Figure~\ref{fig:gw-device-info} defines the values of the device information object.
+
+\begin{spectable}{Device List – Device Information Values}{|L{120bp}|D{326.48bp}|}{\spechd{Item} & \spechd{Value}}\label{fig:gw-device-info}
+
+Name & The abbreviation of the neural processing unit in lowercase letters.
+The index of the card in the device list follows the abbreviation.{} \tabularnewline\cline{1-2}
+
+Architecture & The architecture of the card.{} \tabularnewline\cline{1-2}
+
+Core Count & The count of processing elements that Polylogy reports, or 8 by default.{} \tabularnewline\cline{1-2}
+
+Memory Node & The memory node of the card that Polylogy reports, or the Python constant for zero values.{} \tabularnewline\cline{1-2}
+
+Bus Address & The bus address of the function, or text of zero bytes.{} \tabularnewline\cline{1-2}
+
+Serial Number & The serial number that Polylogy reports, or text of zero bytes.{} \tabularnewline\cline{1-2}
+
+Card Identifier & The identifier of 128 bits that Polylogy reports, or text of zero bytes.
+Request for Comments 9562 defines the format of that identifier.{} \tabularnewline\cline{1-2}
+
+Firmware Level & The firmware level in the report of Polylogy, or text of zero bytes.{} \tabularnewline\cline{1-2}
+
+Peer & The peer name of the machine of the card.
+Text of zero bytes names the local machine.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The availability of each function reports the lease of the card.
+A function with zero availability values holds the free availability.
+Figure~\ref{fig:gw-core-status} defines the core statuses and the health for each value of the availability.
+
+\begin{spectable}{Device List – Core Status Values}{|L{90bp}|D{200bp}|D{135.68bp}|}{\spechd{Availability} & \spechd{Core Statuses} & \spechd{Health}}\label{fig:gw-core-status}
+
+Free & The busy count of Polylogy marks the cores from 0 upward as occupied.
+Each core after them stands available. & True.{} \tabularnewline\cline{1-3}
+
+Held & Every core stands occupied. & True.{} \tabularnewline\cline{1-3}
+
+Faulted & Every core stands occupied. & False.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A program reads the core statuses as a list of a processing element status for each core.
+Each such status holds the index of the core and the status of the core.
+For example, take a free card with 2 busy cores.
+Cores 0 and 1 of that card stand occupied, and cores 2 to 7 stand available.
+
+For each status code outside the success code 200, the package raises the runtime error of Python.
+The message of that error names the method, the path, the status code, and the text of the body.
+An error of a Socket operation raises the error of that operation.
+Figure~\ref{fig:gw-devices-status} defines the status codes of the Device List operation.
+
+\begin{specvalues}{Device List – Operation Specific Status Codes}[Description][44bp]\label{fig:gw-devices-status}
+
+200 & \textbf{Success:} the body holds the list of machine entries.
+\tabularnewline\cline{1-2}
+
+404 & \textbf{Path Outside the Gateway:} the gateway holds zero node services for the path.
+\tabularnewline\cline{1-2}
+
+500 & \textbf{Node Service Error:} the node service reads the status of the machines with an error.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+A machine entry of a peer with an error holds the error object in the place of the status.
+The package keeps zero functions of such an entry.
+The device list of the other machines stays the same.
+
+\subsection{Initialize operation}\label{sec:gw-init}
+
+The Initialize operation readies the device package for the Device List operation.
+Polylogy holds the condition of every device of the node.
+The device package keeps zero device records of the package.
+The operation thus completes with zero Socket operations.
+The operation takes zero parameters, and all operation specific fields stay reserved.
+
+Upon completion of the Initialize operation, the device package stands ready.
+The Initialize operation completes with success for every call.
+A program calls the initialize function a single time or more, in any order with the list function.
+Each call completes with the same outcome.
+
+For example, a device program calls the initialize function and then the list function.
+The program names the endpoint of the node service as the first program argument.
+For each device object, the program reads the name from the device information object.
+For each processing element status of the card, the program reads the status of the core.
+The program then prints the names of the devices and the available cores of each card.
+Each available core prints as the name of the card and the index of the core.
+The program reaches the gateway through the Device List operation alone.
+That program runs on every node that holds the gateway and the node service of Polylogy.

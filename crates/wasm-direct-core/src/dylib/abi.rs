@@ -778,6 +778,42 @@ impl GuestModuleContext {
     }
 }
 
+#[cfg(feature = "runtime")]
+impl GuestModuleContext {
+    /// Clears the memory layout.
+    ///
+    /// # Safety
+    ///
+    /// The guest pointers of the cleared memory layout stay unmapped.
+    #[inline]
+    pub unsafe fn clear_memory(&self) {
+        // SAFETY: This method is thread-local.
+        unsafe {
+            let memory = self.memory.as_mut_unchecked();
+
+            // free
+            memory.base = ::core::ptr::null();
+        }
+    }
+
+    /// Configures the memory layout until [`GuestModuleContext::clear_memory`].
+    ///
+    /// # Safety
+    ///
+    /// The memory layout must stay valid until the memory is cleared.
+    #[inline]
+    pub unsafe fn set_memory(&self, base: *const u8, layout: GuestLayout) {
+        // SAFETY: This method is thread-local.
+        unsafe {
+            let memory = self.memory.as_mut_unchecked();
+
+            // set
+            memory.base = base;
+            memory.layout = layout;
+        }
+    }
+}
+
 cfg_select! {
     any(
         feature = "dylib-wasm-wamr",

@@ -149,7 +149,6 @@ pub mod fs;
 pub mod mmap;
 #[cfg(all(not(target_os = "none"), not(target_os = "unknown")))]
 pub mod signal;
-#[cfg(feature = "sys")]
 pub mod sys;
 pub mod thread;
 

@@ -252,7 +252,7 @@ impl Emission<'_> {
         stub.word(0xf900_027f);
         stub.immediate(Immediate {
             destination: Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         });
         stub.returns();
         let end = stub.offset();
@@ -290,7 +290,7 @@ impl Emission<'_> {
         );
         stub.immediate(Immediate {
             destination: Register::X0,
-            value: u64::from(self.options.status_trapped),
+            value: u64::from(self.status_trapped),
         });
         stub.returns();
         Ok(stub.finish())
@@ -587,7 +587,7 @@ impl Emission<'_> {
                 stub.word(0x1a9f_07ea);
                 stub.immediate(Immediate {
                     destination: Register::X11,
-                    value: u64::from(self.options.status_returned),
+                    value: u64::from(self.status_returned),
                 });
                 stub.word(0x6b0b_001f);
                 stub.immediate(Immediate {

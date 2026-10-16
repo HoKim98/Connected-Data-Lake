@@ -1,2 +1,379 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+\newenvironment{pverbullets}{\itemize}{\enditemize}%
+\newenvironment{pverletters}{\enumerate}{\endenumerate}%
+\newenvironment{pversteps}{\steps}{\endsteps}%
+
+This section describes the error reporting and recovery mechanism of Polyverse.
+It also describes how a caller recovers an engine, a renderer, and a window run from an error.
+Section~\ref{sec:ds-status} defines the status values that each error carries.
+
+Section~\ref{sec:er-operation} describes the handling of errors at operations and command encoders.
+The handling of errors at invocations and frames follows in Section~\ref{sec:er-frame}.
+Section~\ref{sec:er-memory} describes the handling of memory errors.
+The handling of internal device errors follows in Section~\ref{sec:er-internal}.
+Section~\ref{sec:er-fatal} describes the engine fatal status condition.
+The handling of a device loss follows in Section~\ref{sec:er-loss}.
+
+\section{Operation and Encoder Error Handling}\label{sec:er-operation}
+
+A serious error condition, such as a draw into a foreign target, marks the command encoder.
+For such an error, the caller drops the associated command encoder.
+The drop of a command encoder discards every pass of the encoder.
+The drop also releases the resources associated with that encoder.
+The caller then continues with a second encoder on the device of the engine.
+
+The finish of such an encoder reports the error through the device of the engine.
+A submission holding the command buffer of that encoder runs zero command buffers.
+The caller records every pass of that submission into the second encoder.
+
+For serious error conditions of a window run, the window run ends with the Error status.
+Section~\ref{sec:arch-init-errors} lists the errors that end a window run at the initialization.
+The caller then presents the fragment program through a Run operation of a separate process.
+Section~\ref{sec:arch-replacement} describes that separate process.
+The caller resets the engine at a loss of the device of the engine, as Section~\ref{sec:er-fatal} describes.
+
+For every other operation error, the command encoder and the queue of the engine stay intact.
+The engine thus continues to process the operations of the caller.
+The caller decides on a retry of the operation that ended with the error.
+The status value of the completion names the cause of the error.
+Figure~\ref{fig:ds-engine-values} defines each status value of an engine.
+An Extent value names a limit of the device, and a retry within that limit completes.
+A Compilation value names an error of the program text.
+A retry with the same program text ends with the same Compilation value.
+A Mapping value names a mapping error, and a retry records a separate copy of the partition.
+An Adapter value or a Device value names an error of the adapter.
+A retry with the Software Adapter field set to 1 selects a separate adapter.
+
+\section{Invocation and Frame Error Handling}\label{sec:er-frame}
+
+An invocation ending ahead of a return from the function carries an Exit Status value.
+That value names the end of the invocation, as Figure~\ref{fig:ds-exit-values} defines.
+
+At a decoding error of a download, the engine hands zero invocations to the callback.
+A byte count beyond the last complete invocation gives an example of such an error.
+An Exit Status field outside Figure~\ref{fig:ds-exit-values} gives a second example.
+For downloads that complete with such errors, the caller reads the Status field alone.
+Figure~\ref{fig:eo-download-result} defines the Status field.
+
+An invocation ending with Address Beyond Memory keeps the entry value in each register.
+An invocation ending with Restore Before Spill keeps the entry values likewise.
+The caller reads the Exit Status field ahead of the registers of each invocation.
+
+The fragment stage discards each fragment ending with Address Beyond Memory.
+A fragment ending with Restore Before Spill takes the same discard.
+The pixel of such a fragment keeps the clear value of the draw.
+Every other fragment of the draw writes the pixel of that fragment into the frame.
+
+Each graphics interface specification describes the error handling of that interface.
+
+\section{Memory Error Handling}\label{sec:er-memory}
+
+On native graphics interfaces, memory errors stop the processing of the running operation.
+The exhaustion of device memory gives an example of such an error.
+The recovery from these serious errors takes the action of the caller.
+
+A mapping error occurs when the device ends the staging copy of a download ahead of the mapping.
+A loss of the device gives an example of such an end.
+When this occurs, the engine completes the download with the Mapping value.
+Figure~\ref{fig:eo-download-status} defines the Mapping value.
+
+An upload whose storage buffer exceeds the free memory of the device raises a memory error.
+The device reports that error through the error handler of the device.
+The caller then drops partitions of the engine, or the caller uploads a smaller partition.
+An upload beyond a size limit of the device completes with the Extent value.
+Section~\ref{sec:eo-upload} defines those size limits.
+
+\section{Internal Device Error Handling}\label{sec:er-internal}
+
+A device level error during an operation reaches the caller through the device of the engine.
+A draw into a cross-format target gives an example of such an error.
+That operation leaves partial contents in the render target and the partition.
+The caller reads those contents for error reporting alone.
+The caller then retries the operation or reports the error to the layer over the caller.
+
+Each adapter reports the errors of each device of that adapter in the same form.
+The Kernel operation collects each error that the device reports for the program.
+Each such error completes the operation with the Compilation value.
+Section~\ref{sec:eo-kernel-program} describes those errors.
+The preparation of a fragment program collects the errors of the device likewise.
+The device hands each other device error to the error handler of the device.
+Native adapters, browser adapters, and the software adapter each report through that handler.
+In a browser, the event loop of the browser delivers each such error to the handler.
+
+\section{Engine Fatal Status Condition}\label{sec:er-fatal}
+
+At a serious error condition, the device of an engine stops the passes of the queue.
+The graphics interface then reports a loss of the device.
+This loss shows the caller a serious error condition on the device.
+At this condition, the caller resets the engine and initializes the engine a second time.
+
+The loss of a device reaches the caller through the loss notification of the device.
+The pending operations of the engine reach zero completions.
+At timeout conditions or at two device errors or more, the caller reads the loss notification.
+That notification carries the reason and the message of the loss.
+
+If the device of any engine of an adapter reports a loss, then the caller resets that engine.
+The caller of a handed engine drops each renderer and each kernel of the engine.
+The caller also drops each partition and each clone of that engine.
+The caller then takes a replacement device from the graphics engine of the caller.
+That replacement device carries a replacement queue.
+The caller hands that device and that queue to Polyverse as the engine.
+The caller then initializes the engine, as Section~\ref{sec:arch-init-handed} describes.
+For a standalone engine, the caller drops the engine.
+The caller then issues a second Request operation.
+
+For a window run, the loss of the device ends the run with the Error status.
+Section~\ref{sec:arch-requested} lists the events that end the engine of a window run.
+The caller then issues the Run operation in a separate process.
+Section~\ref{sec:arch-replacement} describes that process.
+
+A second loss on the same adapter leads the caller to request an engine from a separate adapter.
+The Software Adapter field of the Request operation selects the software adapter for that request.
+Section~\ref{sec:eo-request} defines the Request operation.
+
+The software adapter runs every fragment and every invocation on the central processor.
+The frame time of such an engine exceeds the frame time of a graphics processor.
+The software adapter draws the same pixels within the floating precision.
+Section~\ref{sec:to-heterogeneous} describes the behavior of each adapter.
+
+A caller pacing each frame to the refresh of the display recovers on a graphics processor.
+That caller takes the software adapter for compute work and for the texture views of a server.
+
+\section{Device Loss Handling}\label{sec:er-loss}
+
+At a device loss, each pending operation of the engine reaches zero completions.
+Section~\ref{sec:arch-pending} defines the pending draws of an engine.
+The caller recovers through a replacement engine on the same adapter or on a separate adapter.
+Every recovery through such an engine follows the procedures and requirements in this section.
+These procedures keep a single result for each pending operation of the lost engine.
+
+Caller recovery from the loss of a device consists of three functional components:
+
+\begin{pverbullets}
+\item The caller determines the loss of a device, as Section~\ref{sec:er-loss-detect} describes.
+\item Section~\ref{sec:er-loss-end} describes how the caller determines the end of engine processing.
+\item The retry of pending operations after the loss follows in Section~\ref{sec:er-retry}.
+\end{pverbullets}
+
+These functional components interact.
+Caller detection of the loss comes first.
+The caller then determines the end of engine processing of the pending operations.
+If a pending operation writes a render target or a partition, then the retry waits for that end.
+Section~\ref{sec:er-loss-end} describes that end.
+That wait orders every result of the first run ahead of each result of the retry.
+
+\subsection{Caller Loss of a Device}\label{sec:er-loss-detect}
+
+A caller determines the loss of a device upon these events:
+
+\begin{pverbullets}
+\item The graphics interface reports the loss through the loss notification.
+\item A download of the engine completes with the Mapping value.
+\item A window run of the engine ends with the Error status at an error of the device.
+\item The platform reports the removal of the graphics processor through a method of the platform.
+An external graphics processor detached from the platform gives an example of such a removal.
+\end{pverbullets}
+
+The device detects a loss at a separate moment from the caller.
+As Section~\ref{sec:er-loss-end} explains, the device takes added time to stop the passes of the queue.
+
+\subsection{End of Engine Processing of Pending Operations}\label{sec:er-loss-end}
+
+This section describes how a caller determines the end of engine processing after a device loss.
+At the detection of a loss, the pending operations of the engine hold zero completions.
+The pending operations of an engine include the following:
+
+\begin{pverbullets}
+\item A draw or a dispatch in a submitted command buffer with passes left to run.
+\item A download ahead of the run of the completion callback of the download.
+\item A Kernel operation or a Request operation ahead of the completion of the operation.
+\item The preparation of a fragment program ahead of the completion of the preparation.
+\end{pverbullets}
+
+The Download operation hands the result to a callback of the caller.
+That callback runs after the loss of the device that started the operation.
+After such a loss, a native event loop polls the lost device to run each pending callback.
+A browser drives each pending callback through the event loop of the browser.
+
+After a device loss, the caller determines the end of engine processing in the following steps:
+
+\begin{pversteps}
+\item Stop each submission to the queue of the lost engine.
+For a window run, the end of the redraw chain stops those submissions.
+Section~\ref{sec:arch-redraw-end} describes that end.
+\item Wait for the device to report the loss through any of the following:
+
+\begin{pversteps}
+\item The loss notification of the device names the reason of the loss.
+\item A pending download of the engine completes with the Mapping value.
+\item The platform reports the removal of the graphics processor through a method of the platform.
+\end{pversteps}
+\item Wait for the pending callbacks of the lost engine through any of the following:
+
+\begin{pversteps}
+\item If the engine holds pending downloads, then wait for each download callback.
+\item If the engine holds zero pending downloads, then the wait of step 2 also ends step 3.
+\end{pversteps}
+\end{pversteps}
+
+The wait of step 3 ends for every engine.
+Each download callback runs a single time, with the invocations or with the status of the download.
+Figure~\ref{fig:eo-download-fields} defines that callback.
+On a native platform, each poll of the lost device runs the pending callbacks of that device.
+In a browser, the event loop of the browser runs those callbacks.
+After step 3, the lost engine holds zero pending operations.
+The caller then holds every result of the lost engine.
+
+\subsection{Operation Retry After Device Loss}\label{sec:er-retry}
+
+At a device loss, each pending operation of the engine reaches zero completions.
+Section~\ref{sec:arch-pending} defines the pending draws of an engine.
+The caller requests a replacement engine on the same adapter or on a separate adapter.
+The caller then recovers from the loss by retrying the pending operations on that engine.
+Each retry of a pending operation follows the procedures and requirements in this section.
+These procedures keep each render target and each partition to the result of a single run.
+
+Each renderer, each kernel, and each partition belongs to the device of the lost engine.
+Each texture view of the caller belongs to that device as well.
+Section~\ref{sec:arch-adapters} describes that resource boundary.
+The caller thus builds each such entity a second time on the replacement engine.
+The caller uploads each partition from an invocation list of the caller.
+The invocation list of the last download gives an example of such a list.
+
+For operation retry purposes, each pending operation takes a single category of three.
+The three categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior and from the writes of the operation.
+Section~\ref{sec:er-idempotent} defines the repeat behavior of an operation.
+Section~\ref{sec:er-categories} defines each category together with the requirements of each retry.
+
+\subsubsection{Idempotent Operations}\label{sec:er-idempotent}
+
+An idempotent operation leaves the same contents on the engine after every run.
+That operation returns the same results on every run with zero intervening operations.
+Every operation changes ancillary objects of the engine, such as the objects of a compilation.
+These ancillary changes keep the operation idempotent.
+The results include the status value and each value the operation hands to the caller.
+The results also include each change of the operation to a render target or a partition.
+The status values of a device loss form a separate class outside those results.
+
+For example, the Download operation of a specific partition stays idempotent.
+That operation hands the same invocations with a successful status on every run.
+Similarly, a Draw operation writes the same frame into the render target on every run.
+The Draw operation thus stays idempotent as well.
+Each draw clears the target, and the full-screen triangle then covers every pixel.
+Section~\ref{sec:arch-ordering} describes that clear.
+
+A Request operation stays repeat-sensitive, as a second run hands the caller a second engine.
+Similarly, a Dispatch operation stays repeat-sensitive.
+The record of a second run reads the registers that the first run writes.
+Section~\ref{sec:eo-dispatch} describes those registers.
+A second run over the same partition thus hands the caller separate registers.
+
+\subsubsection{Operation Retry Categories and Requirements}\label{sec:er-categories}
+
+A pending operation takes a single category of three:
+
+\begin{pverbullets}
+\item Immediate Retry: an idempotent operation changing zero render targets and zero partitions.
+The Kernel operation gives an example of such an operation.
+Section~\ref{sec:er-immediate} defines this category.
+\item Delayed Retry: an idempotent operation writing a render target or a partition.
+Each retry and each report of such an operation waits for the end of engine processing.
+The Draw operation gives an example of such an operation.
+Section~\ref{sec:er-delayed} defines this category.
+\item Caller-Decided Retry: a repeat-sensitive operation, such as the Dispatch operation.
+An idempotent operation whose result reaches other callers takes this category as well.
+The recovery from such an operation follows from the extent of the processing of that operation.
+Section~\ref{sec:er-caller} defines this category.
+\end{pverbullets}
+
+Each category section defines the caller requirements for that category.
+Those requirements keep render targets and partitions intact under a retry.
+
+\paragraph{Immediate Retry Operations}\label{sec:er-immediate}
+
+A pending operation takes the Immediate Retry category if that operation:
+
+\begin{pverletters}
+\item Stays idempotent, as Section~\ref{sec:er-idempotent} defines.
+\item Changes ancillary objects of the engine alone, such as the objects of a compilation.
+\end{pverletters}
+
+The Immediate Retry operations include the following:
+
+\begin{pverbullets}
+\item The Kernel operation and the preparation of a fragment program.
+\item The Download operation, over a partition that the caller builds on the replacement engine.
+\item The Engine operation of a renderer and the Status operation of a window run.
+\end{pverbullets}
+
+Another category serves each operation that writes a render target or a partition.
+Section~\ref{sec:er-delayed} defines the Delayed Retry category.
+The Caller-Decided Retry category follows in Section~\ref{sec:er-caller}.
+
+A caller retries an Immediate Retry operation at the loss of the device.
+That retry comes ahead of the end of engine processing of the operation.
+A Download retry reads a partition that the caller builds on the replacement engine.
+Section~\ref{sec:er-caller} describes that build.
+For recovery, the caller also handles such an operation under the rules of another category.
+
+\paragraph{Delayed Retry Operations}\label{sec:er-delayed}
+
+A pending operation takes the Delayed Retry category if that operation:
+
+\begin{pverletters}
+\item Stays idempotent, as Section~\ref{sec:er-idempotent} defines.
+\item Writes a render target or a partition, such as the render target of a Draw operation.
+\end{pverletters}
+
+A partition or a render target that other callers read takes the Caller-Decided Retry category.
+Section~\ref{sec:er-caller} defines that category.
+
+A caller treats each pending Delayed Retry operation as holding ordering requirements.
+The recording order of each submission sets those requirements.
+Section~\ref{sec:arch-ordering} describes that order.
+The caller reports the status of each such operation to the layer over the caller.
+That report comes after the end of engine processing of the operation and of each retry.
+The status values of a device loss follow the same rule.
+A report ahead of that end hands the layer over the caller two results for a single operation.
+
+The caller meets this rule by delaying the submission of each retry.
+That retry waits for the end of processing of every run ahead of it.
+The caller then reports each completion as it arrives, with zero added delay.
+
+For recovery, the caller also handles such an operation under the Caller-Decided Retry rules.
+A caller following these rules keeps each render target and each partition intact under a retry.
+
+\paragraph{Caller-Decided Retry Operations}\label{sec:er-caller}
+
+A pending operation takes the Caller-Decided Retry category under two conditions.
+First, the operation changes a render target, a partition, or the engines of the caller.
+Second, the operation meets a condition of the following list:
+
+\begin{pverletters}
+\item The operation stays repeat-sensitive, such as the Dispatch operation.
+\item The operation writes a partition that other callers read.
+A partition that the caller carries over the network to a cluster gives an example.
+\end{pverletters}
+
+A render target that other callers read follows the same rule.
+A caller retries such an operation after the caller determines the recovery action.
+A retry of such an operation yields results differing from the first run, or repeats those results.
+The layer over the caller determines the recovery action.
+That layer holds the extent of the processing of the operation ahead of the loss.
+The same layer orders the operations of each submission.
+
+For a chain of dispatches over a partition, the caller uploads the list of the last download.
+That upload goes to the replacement engine.
+The caller then records each dispatch after that download in recording order.
+For a Request operation, the caller keeps a single standalone engine and drops each other engine.
+For a Run operation, the caller issues the Run operation in a separate process.
+
+A caller treats each pending Caller-Decided Retry operation as holding ordering requirements.
+The layer over the caller sets those requirements.
+The caller reports the status of each such operation to that layer.
+That report comes after the end of engine processing of the operation and of each retry.
+The status values of a device loss follow the same rule.
+
+A caller following these rules keeps each render target and each partition intact under a retry.
+That caller also keeps the count of engines and windows that the caller requests.

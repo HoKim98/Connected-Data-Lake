@@ -23,8 +23,11 @@
 //! The guest's running state lives here too: [`value`] carries the widths its
 //! registers take, and [`sys::linux`] holds the host's own environment, the
 //! half of `trait Machine<P>: Environment` this machine owns. [`options`]
-//! spells every tuning decision once, as a `clap` struct with a long name, an
-//! environment variable and a default.
+//! spells every emission decision once, as a `clap` struct with a long name,
+//! an environment variable and a default. The status words a body answers are
+//! settings a caller reads, so they are fields of the machine itself:
+//! [`Default`] builds the machine of this host with every setting at its
+//! default, and [`TryFrom`] builds one over the storage a caller lends.
 //!
 //! # `const_convert`
 //!
@@ -41,7 +44,6 @@
 #![feature(decl_macro)]
 #![feature(macro_attr)]
 #![feature(macro_metavar_expr_concat)]
-#![feature(thread_local)]
 #![no_std]
 
 extern crate alloc;
@@ -52,12 +54,12 @@ pub mod consts;
 pub mod executable;
 pub mod file;
 mod fixed;
-pub mod global;
+mod global;
 #[cfg(feature = "kernels")]
 pub mod kernels;
 pub mod library;
 pub mod native;
-pub mod options;
+mod options;
 pub mod portable;
 mod private;
 pub mod raw;
@@ -88,23 +90,17 @@ cfg_select! {
     _ => {}
 }
 
+pub(crate) use self::native::NativeDataBindings;
 pub use self::{
-    file::Region,
-    library::{
-        elementary_symbol_prefix, host_call_symbol_prefix,
-        linear_memory_base_symbol, operator_symbol_prefix,
-    },
     native::{
-        NativeDataBindings, NativeEntryStub, NativeIndirectStub,
-        NativeMachineInput, NativeMachineOutput, NativeManifestLengthStub,
-        NativeManifestPointerStub, NativeRecordStub, NativeStub, NativeStubAbi,
-        NativeStubRelocation, NativeStubTarget, NativeTrapStub,
+        NativeEntryStub, NativeIndirectStub, NativeMachineInput,
+        NativeManifestLengthStub, NativeManifestPointerStub, NativeRecordStub,
+        NativeStub, NativeStubRelocation, NativeStubTarget, NativeTrapStub,
     },
-    options::{HostMachineOptions, NativeMachineOptions},
     portable::{
         hostcall::{PortableHost, UnsupportedPortableHost},
         memory::PortableGuestMemory,
     },
-    record::{Kind, Transfer, Waiting},
+    record::Waiting,
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };

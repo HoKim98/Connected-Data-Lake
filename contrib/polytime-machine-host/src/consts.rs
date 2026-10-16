@@ -10,7 +10,7 @@
 use core::mem;
 
 use ::polyasm_format::syscall;
-use ::wasm_direct_core::{atomic::AccessMode, primitive::Primitive};
+use ::wasm_direct_core::primitive::Primitive;
 
 /// The host alignment one indivisible access of the widest PolyASM atomic width
 /// needs, and therefore the alignment both memory bases carry.
@@ -59,16 +59,6 @@ pub(crate) const REGISTER_NAME_WIDTH: u8 =
         None => u8::MAX,
     };
 
-/// The single discipline every atomic PolyASM access shares: one sequentially
-/// consistent total order over the whole fixed guest memory.
-///
-/// PolyASM's atomics carry no per-access ordering, so there is one ordering
-/// and it is the strongest one. That makes a guest's observed interleaving the
-/// same on every host: a weaker default lets two hosts disagree about an order
-/// the guest leaves open, and a guest stays portable under one order alone.
-/// Naming it once keeps every access site on that one.
-pub(crate) const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
-
 /// Bits a thirty-two-bit runtime value carries.
 ///
 /// A [`crate::value::Value`] holds every width in one `u64`, so a narrow type
@@ -110,7 +100,7 @@ pub(crate) const UNSEATED_WINDOW: usize = mem::size_of::<u8>();
 /// stated apart from [`WORD_BYTES`] because the two are different facts that
 /// happen to be powers of the same two: a scalar slot is as wide as a guest
 /// word and a vector slot as wide as a vector.
-pub const VECTOR_BYTES: u8 = 16;
+pub(crate) const VECTOR_BYTES: u8 = 16;
 
 /// Bytes one guest register occupies in the file and in a frame.
 ///
@@ -121,7 +111,7 @@ pub const VECTOR_BYTES: u8 = 16;
 /// A slot too wide to name in a byte is an access no width here spells, so
 /// the unreachable arm answers [`u8::MAX`]: the layout stops where it is
 /// computed, at its own stride.
-pub const WORD_BYTES: u8 =
+pub(crate) const WORD_BYTES: u8 =
     match ::polyasm_format::executable::STACK_SLOT_BYTES.try_to_u8() {
         Some(bytes) => bytes,
         None => u8::MAX,
@@ -239,7 +229,7 @@ pub(crate) mod kernels {
 pub(crate) mod library {
     /// What every elementary host entry is named under: the prefix, then the
     /// registry name of the row it answers.
-    pub const ELEMENTARY_SYMBOL_PREFIX: &str =
+    pub(crate) const ELEMENTARY_SYMBOL_PREFIX: &str =
         crate::library::elementary_symbol_prefix!();
 
     /// The host entry a dedicated `EpipeRunHost` instruction calls.
@@ -263,22 +253,6 @@ pub(crate) mod library {
     /// opens only in a process that publishes the base.
     pub const LINEAR_MEMORY_BASE_SYMBOL: &str =
         crate::library::linear_memory_base_symbol!();
-
-    /// What the objects of a guest library are linked with.
-    ///
-    /// `-nostdlib` keeps the startup objects out. The library leaves the linear
-    /// memory base and the host operations undefined, and the loader resolves
-    /// them at open time: `-z now` binds every one of them when the library
-    /// opens. `-Bsymbolic` binds the library's own symbols to its own
-    /// definitions, which a stub's instruction-relative reference into the
-    /// register file requires. The stack is marked non-executable explicitly.
-    pub const LINKER_ARGUMENTS: &[&str] = &[
-        "-shared",
-        "-nostdlib",
-        "-Wl,-Bsymbolic",
-        "-Wl,-z,noexecstack",
-        "-Wl,-z,now",
-    ];
 
     cfg_select! {
         target_arch = "aarch64" => {
@@ -314,11 +288,6 @@ pub(crate) mod library {
     /// The driver knows where this host's linker lives and which flavour it is.
     pub const LINKER_PROGRAM: &str = "cc";
 
-    /// The status a resident offload entry answers when the call stays with its
-    /// source body: the call site then enters the callee record as an ordinary
-    /// call, so a call the runtime declines runs on the CPU.
-    pub const OFFLOAD_DECLINED: u64 = 0x4445_434c;
-
     /// What every operator host entry is named under: the prefix, then the
     /// registry name of the row it answers.
     ///
@@ -327,7 +296,7 @@ pub(crate) mod library {
     /// memory: it reads the descriptor at that guest address, answers the
     /// operator over the guest memory the calling thread maps, and returns the
     /// status word the call the row is answers in guest register zero.
-    pub const OPERATOR_SYMBOL_PREFIX: &str =
+    pub(crate) const OPERATOR_SYMBOL_PREFIX: &str =
         crate::library::operator_symbol_prefix!();
 
     /// The host entry a dedicated `RuntimeWorkAbort` instruction calls, with
@@ -419,6 +388,11 @@ pub(crate) mod options {
     /// The bytes at the top of linear memory the guest stack takes at most.
     pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
 
+    /// The status a resident offload entry answers when the call stays with
+    /// its source body: the call site then enters the callee record as an
+    /// ordinary call, so a call the runtime declines runs on the CPU.
+    pub(crate) const STATUS_DECLINED: u64 = 0x4445_434c;
+
     /// The status a body answers when it ran to its end.
     pub(crate) const STATUS_RETURNED: u32 = 0;
 
@@ -436,11 +410,11 @@ pub(crate) mod options {
 
 pub(crate) mod raw {
     /// Record number that MemoryCopy calls name for the bulk-copy routine.
-    pub const BULK_COPY_RECORD: u32 = u32::MAX;
+    pub(crate) const BULK_COPY_RECORD: u32 = u32::MAX;
 
     /// Status an operator routine answers for a row it leaves to the call the
     /// row carries (`Aarch64Operator`).
-    pub const OPERATOR_DECLINED: u64 = 0x5a;
+    pub(crate) const OPERATOR_DECLINED: u64 = 0x5a;
 
     /// Page-log bytes: one per granule of the 32-bit guest address space.
     pub const PAGE_LOG_BYTES: u64 = 1 << (32 - PAGE_LOG_GRANULE_SHIFT);
@@ -453,31 +427,11 @@ pub(crate) mod raw {
     pub const PAGE_LOG_REGISTER: u8 = 23;
 
     /// Register each page-log mark computes its granule index in.
-    pub const PAGE_LOG_SCRATCH: u8 = 24;
+    pub(crate) const PAGE_LOG_SCRATCH: u8 = 24;
 }
 
 pub(crate) mod sys {
     pub(crate) mod linux {
-        use ::wasm_direct_core::primitive::SignedPrimitive;
-
-        /// The directory descriptor that means "resolve relative to the
-        /// current directory".
-        ///
-        /// Linux spells it as the negative sentinel -100 in a signed
-        /// descriptor field, so it is written as a negative `isize`
-        /// reinterpreted rather than as the large unsigned number it becomes.
-        /// Passing it to `openat` is what makes `openat` behave as `open`,
-        /// which is the one way to open a path on the architectures whose
-        /// table has no `open`.
-        pub(crate) const AT_FDCWD: usize = (-100_isize).to_unsigned();
-
-        /// The Linux clock id for the monotonic clock.
-        ///
-        /// Monotonic over `CLOCK_REALTIME`, because what this lane measures is
-        /// elapsed time and an administrator or NTP steps a realtime clock
-        /// backwards. One is the kernel's own value for it.
-        pub(crate) const CLOCK_MONOTONIC: usize = 1;
-
         /// The `madvise` advice that asks for transparent huge pages over a
         /// range.
         pub(crate) const MADV_HUGEPAGE: usize = 14;
@@ -489,15 +443,6 @@ pub(crate) mod sys {
         /// value is the kernel's x86-64 one, spelled here as a literal from
         /// the kernel table.
         pub(crate) const MAP_ANONYMOUS: usize = 0x20;
-
-        /// The `mmap` flag that demands the requested address and fails if it
-        /// is taken.
-        ///
-        /// Plain `MAP_FIXED` unmaps whatever holds the address, which lets a
-        /// reservation destroy live memory; this flag fails instead. That
-        /// failure is what makes reserving the guest's fixed address space
-        /// safe to attempt.
-        pub(crate) const MAP_FIXED_NOREPLACE: usize = 0x10_0000;
 
         /// The `mmap` flag that reserves no swap for the mapping.
         ///
@@ -514,50 +459,6 @@ pub(crate) mod sys {
         /// a shared one publishes the guest's address space to anything that
         /// maps the same object.
         pub(crate) const MAP_PRIVATE: usize = 0x02;
-
-        /// The nanoseconds in one second.
-        ///
-        /// `clock_gettime` answers a `timespec` of separate seconds and
-        /// nanoseconds, and this lane reports one nanosecond count, so the two
-        /// fields are folded with this factor.
-        pub(crate) const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
-
-        /// The `openat` flag that closes the descriptor across an `exec`.
-        ///
-        /// Set on every descriptor this lane opens, so a descriptor stays out
-        /// of every child process. Written in octal as the kernel's own header
-        /// writes it.
-        pub(crate) const O_CLOEXEC: usize = 0o2_000_000;
-
-        /// The `openat` flag that creates the file if it is absent.
-        ///
-        /// Paired with [`WRITE_MODE`], which supplies the permissions a newly
-        /// created file is given.
-        pub(crate) const O_CREAT: usize = 0o100;
-
-        /// The `openat` access mode for reading only.
-        ///
-        /// Zero, because the access mode occupies the low two bits of the flag
-        /// word and read-only is the absence of both. It is named so an open's
-        /// intent reads at the call site.
-        pub(crate) const O_RDONLY: usize = 0;
-
-        /// The `openat` flag that truncates an existing file to zero length.
-        ///
-        /// Used with [`O_WRONLY`] so that writing a path replaces its contents
-        /// whole.
-        pub(crate) const O_TRUNC: usize = 0o1_000;
-
-        /// The `openat` access mode for writing only.
-        ///
-        /// One, the second of the two low bits of the flag word.
-        pub(crate) const O_WRONLY: usize = 1;
-
-        /// The `mmap` protection bit that permits instruction fetch.
-        ///
-        /// Four, the third of the protection bits. The lane that generates
-        /// host instructions maps its code with it.
-        pub(crate) const PROT_EXEC: usize = 0x04;
 
         /// The `mmap` protection word that permits nothing.
         ///
@@ -576,19 +477,6 @@ pub(crate) mod sys {
         /// Withheld from the extent the guest marked non-writable, which is
         /// how the hardware enforces the guest's non-writable data.
         pub(crate) const PROT_WRITE: usize = 0x02;
-
-        /// The mode word an open that creates no file hands the kernel.
-        ///
-        /// `openat` reads its fourth argument only when `O_CREAT` is set, so
-        /// an open that creates nothing passes a word the kernel skips.
-        pub(crate) const UNREAD_MODE: usize = 0;
-
-        /// The permission bits a file created by this lane is given.
-        ///
-        /// Octal 666 is read and write for everyone, which the process umask
-        /// then narrows; it is the mode a plain `creat` uses. The mode offers
-        /// no execute bit, because this lane writes data and no programs.
-        pub(crate) const WRITE_MODE: usize = 0o666;
 
         pub(crate) mod executable {
             use ::wasm_direct_core::primitive::U64Primitive;
@@ -625,128 +513,44 @@ pub(crate) mod sys {
         pub(crate) mod syscall {
             cfg_select! {
                 target_arch = "x86_64" => {
-                    /// The `clock_gettime` system call number.
-                    pub const CLOCK_GET_TIME: usize = 228;
-
-                    /// The `close` system call number.
-                    pub const CLOSE: usize = 3;
-
-                    /// The `exit_group` system call number.
-                    ///
-                    /// `exit_group` over `exit`, because the whole process
-                    /// goes along with the calling thread.
-                    pub const EXIT_GROUP: usize = 231;
-
                     /// The `madvise` system call number.
-                    pub const MADVISE: usize = 28;
-
-                    /// The `mlock` system call number.
-                    pub const MLOCK: usize = 149;
+                    pub(crate) const MADVISE: usize = 28;
 
                     /// The `mmap` system call number.
-                    pub const MMAP: usize = 9;
+                    pub(crate) const MMAP: usize = 9;
 
                     /// The `mprotect` system call number.
-                    pub const MPROTECT: usize = 10;
+                    pub(crate) const MPROTECT: usize = 10;
 
                     /// The `munmap` system call number.
-                    pub const MUNMAP: usize = 11;
-
-                    /// The `openat` system call number.
-                    ///
-                    /// `openat` over `open`, because the generic numbering the
-                    /// other architectures use carries `openat` alone; passing
-                    /// `AT_FDCWD` as the directory gives it the same meaning.
-                    pub const OPEN_AT: usize = 257;
-
-                    /// The `read` system call number.
-                    ///
-                    /// Zero, because `read` is the first entry of the x86-64
-                    /// table.
-                    pub const READ: usize = 0;
-
-                    /// The `write` system call number.
-                    pub const WRITE: usize = 1;
+                    pub(crate) const MUNMAP: usize = 11;
                 }
                 any(target_arch = "aarch64", target_arch = "riscv64") => {
-                    /// The `clock_gettime` system call number.
-                    ///
-                    /// Both architectures use the generic
-                    /// `asm-generic/unistd.h` numbering, so they share one
-                    /// value where x86-64 takes its own.
-                    pub const CLOCK_GET_TIME: usize = 113;
-
-                    /// The `close` system call number.
-                    pub const CLOSE: usize = 57;
-
-                    /// The `exit_group` system call number.
-                    pub const EXIT_GROUP: usize = 94;
-
-                    /// The `riscv_flush_icache` system call number.
-                    #[cfg(target_arch = "riscv64")]
-                    pub const FLUSH_INSTRUCTION_CACHE: usize = 259;
-
                     /// The `madvise` system call number.
-                    pub const MADVISE: usize = 233;
-
-                    /// The `mlock` system call number.
-                    pub const MLOCK: usize = 228;
+                    pub(crate) const MADVISE: usize = 233;
 
                     /// The `mmap` system call number.
-                    pub const MMAP: usize = 222;
+                    pub(crate) const MMAP: usize = 222;
 
                     /// The `mprotect` system call number.
-                    pub const MPROTECT: usize = 226;
+                    pub(crate) const MPROTECT: usize = 226;
 
                     /// The `munmap` system call number.
-                    pub const MUNMAP: usize = 215;
-
-                    /// The `openat` system call number.
-                    pub const OPEN_AT: usize = 56;
-
-                    /// The `read` system call number.
-                    pub const READ: usize = 63;
-
-                    /// The `write` system call number.
-                    pub const WRITE: usize = 64;
+                    pub(crate) const MUNMAP: usize = 215;
                 }
                 target_arch = "arm" => {
-                    /// The `clock_gettime64` system call number.
-                    pub const CLOCK_GET_TIME: usize = 403;
-
-                    /// The `close` system call number.
-                    pub const CLOSE: usize = 6;
-
-                    /// The `exit_group` system call number.
-                    pub const EXIT_GROUP: usize = 248;
-
-                    /// The private `cacheflush` system call number.
-                    pub const FLUSH_INSTRUCTION_CACHE: usize = 0x000f_0002;
-
                     /// The `madvise` system call number.
-                    pub const MADVISE: usize = 220;
-
-                    /// The `mlock` system call number.
-                    pub const MLOCK: usize = 150;
+                    pub(crate) const MADVISE: usize = 220;
 
                     /// The `mmap2` system call number, whose offset counts
                     /// pages; every mapping here passes offset zero.
-                    pub const MMAP: usize = 192;
+                    pub(crate) const MMAP: usize = 192;
 
                     /// The `mprotect` system call number.
-                    pub const MPROTECT: usize = 125;
+                    pub(crate) const MPROTECT: usize = 125;
 
                     /// The `munmap` system call number.
-                    pub const MUNMAP: usize = 91;
-
-                    /// The `openat` system call number.
-                    pub const OPEN_AT: usize = 322;
-
-                    /// The `read` system call number.
-                    pub const READ: usize = 3;
-
-                    /// The `write` system call number.
-                    pub const WRITE: usize = 4;
+                    pub(crate) const MUNMAP: usize = 91;
                 }
                 _ => {
                     ::core::compile_error!(

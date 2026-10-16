@@ -1,2 +1,589 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+
+This section describes the error reporting and recovery mechanism of this Machine.
+It also describes how the card reports an error and how the Runtime recovers from the error.
+
+This Machine carries the Polytime target of a card.
+Every row of a stage runs as commands of the card.
+The core of a processing element submits those commands.
+A command status carries each error of the card to the Runtime.
+A card report carries such an error as well.
+An error arises at five points of the card:
+
+\begin{archbullets}
+\item The command ring, where the head index of a Tensor Unit Controller holds a fixed place.
+
+\item The stage task, where a guard of the stage or the task itself ends the call.
+
+\item The queues of the card, where a completion entry names a command outside the posted commands.
+
+\item The card itself, where the management processor reports a fault.
+
+\item The PCIe link of the card, where the node receives zero completions from the card.
+\end{archbullets}
+
+Section~\ref{sec:err-command} describes the handling of command errors and queue errors.
+The error reports of the card follow in the subsections of that section.
+Section~\ref{sec:err-data} describes the handling of card memory errors and data errors.
+The handling of memory errors follows in Section~\ref{sec:err-memory}.
+Section~\ref{sec:err-internal} describes the handling of internal card errors.
+The fatal status condition of a card follows in Section~\ref{sec:err-fatal}.
+Section~\ref{sec:err-loss} describes the handling of a communication loss with a card.
+
+\section{Command and Queue Error Handling}\label{sec:err-command}
+
+A faulted PE queue marks a serious error condition of a cluster.
+Upon such a condition, the queues of the cluster stop serving commands.
+The Runtime then ends every session of the card.
+The close of the sessions stops every pending stage task of the card.
+That close also releases each group of the card with the completion queue of the group.
+The Runtime then opens the card a second time to continue with operation.
+That opening resets the card through the lease of the card in Polylogy.
+The driver starts each group of the card with every resident stage loaded.
+
+For serious error conditions of management commands, the Runtime resets the card.
+That reset runs as a Card Level Reset, as Section~\ref{sec:arch-card-reset} describes.
+A faulted management queue marks such a condition, as Section~\ref{sec:ds-mgmt-cqe} describes.
+The Runtime also resets the card upon a Stop Group command with an error status.
+The elements of such a group stay faulted up to that reset, as Figure~\ref{fig:mgmt-restrictions} defines.
+
+Every other command error leaves the queues of the card in service.
+The driver and the card thus continue to process commands.
+The Runtime decides on a retry of a command with an error status.
+The task status of a call names the action of the Runtime for the call.
+A call with an error status returns to the Runtime, and the Placement picks the Machine of the call.
+
+Figure~\ref{fig:err-interactions} describes the handling of an error at each point of the card.
+The figure names the reporting party, the report kind, and the card condition after the error.
+
+\begin{spectable}{Error Handling Interactions}{|L{62bp}|L{56bp}|L{62bp}|L{52bp}|D{127.2bp}|C{44.08bp}|}{\spechd{Error Point} & \spechd{Party} & \spechd{Report Kind} & \spechd{Card After the Error} & \spechd{Recovery} & \spechd{Reference}}\label{fig:err-interactions}
+
+Guard miss. & First core. & Task Status. & Intact. & The Runtime takes the call back with the bytes of each port.
+&\ref{sec:err-data}\tabularnewline\cline{1-6}
+
+Task error. & First core. & Task Status. & Intact. & The call goes back to the Runtime.
+&\ref{sec:err-internal}\tabularnewline\cline{1-6}
+
+Ring stall. & First core. & Task Status, Boot Report. & Intact. & The next task of the cluster starts from an idle ring.
+&\ref{sec:err-internal}\tabularnewline\cline{1-6}
+
+Core exception. & Core. & Error Code, Boot Report. & Intact. & The boot report keeps the fault address of the exception.
+&\ref{sec:err-memory}\tabularnewline\cline{1-6}
+
+Copy fault. & Driver. & Error Code. & Intact. & The Runtime receives the call with the error code.
+&\ref{sec:err-memory}\tabularnewline\cline{1-6}
+
+Queue fault. & Driver. & Error Code. & Reset. & The Runtime opens the card a second time through the lease of the card.
+&\ref{sec:err-command}\tabularnewline\cline{1-6}
+
+Card fault. & Management processor. & Card Health, Hardware Error Word. & Reset. & Polylogy resets the card through the lease of the card.
+&\ref{sec:err-fatal}\tabularnewline\cline{1-6}
+
+Card loss. & Driver. & Error Code, Boot Report. & Lost. & The Runtime retries each pending stage task under the category of the task.
+&\ref{sec:err-loss}\tabularnewline\cline{1-6}
+
+\end{spectable}
+
+\subsection{Status Field Definition}\label{sec:err-status}
+
+The completion of a command carries the status of the command.
+Section~\ref{sec:ds-status} defines that status.
+A value of 0 names a successful completion with zero error conditions.
+For a command with two or more error conditions, the completing party reports a single code.
+Each status value takes a code of Figure~\ref{fig:ds-sv} or a task status of Figure~\ref{fig:ds-tsv}.
+
+The card and the driver report each error through a report kind.
+Figure~\ref{fig:err-kinds} specifies the report kinds and the descriptions of those kinds.
+
+\begin{spectable}{Report Kinds}{|L{90bp}|D{301.6bp}|C{44.08bp}|}{\spechd{Kind} & \spechd{Description} & \spechd{Reference}}\label{fig:err-kinds}
+
+Error Code & The driver or the first core completes a command with a code of Figure~\ref{fig:ds-sv}.
+These codes follow the error codes of the Linux Kernel Documentation.
+&\ref{sec:ds-status}\tabularnewline\cline{1-3}
+
+Task Status & The first core ends a stage task with a value of Figure~\ref{fig:ds-tsv}.
+The reply frame of the task carries that value.
+&\ref{sec:ds-status}\tabularnewline\cline{1-3}
+
+Boot Report & Each processing element writes the words of the core and of the command ring at an error.
+The node reads those words through the window of the third Base Address Register.
+&\ref{sec:err-boot-report}\tabularnewline\cline{1-3}
+
+Ring Report & The first core writes the cells of the command ring for a task with an error status.
+&\ref{sec:err-ring-report}\tabularnewline\cline{1-3}
+
+Card Health & The management processor reports the health of the card through a management command.
+&\ref{sec:mgmt-health}\tabularnewline\cline{1-3}
+
+Hardware Error Word & The doorbell memory of the card carries the faults of the card in a single word.
+&\ref{sec:mgmt-locations}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Figure~\ref{fig:err-actions} defines the recovery action of the Runtime for each status value.
+Each task status value ends the stage task at the batch of the error.
+Each error code completes the command at the party reporting the code.
+
+\begin{spectable}{Status Values \textendash{} Recovery Actions}{|C{35.4bp}|D{190bp}|D{210.28bp}|}{\spechd{Value} & \spechd{Error Condition} & \spechd{Recovery Action}}
+
+\multicolumn{3}{|c|}{\label{fig:err-actions}\textbf{Task Status Values}}\tabularnewline\cline{1-3}
+
+1 & \textbf{Guard Miss:} an integer of the call stands outside the range of a guard of the stage.
+& The Runtime takes the call back with the bytes of each port.
+Section~\ref{sec:err-data} describes those bytes.\tabularnewline\cline{1-3}
+
+3 & \textbf{Task Error:} a part of the task reaches the error exit of the task.
+& The call goes back to the Runtime, and the admission removes the bucket of a captured call.\tabularnewline\cline{1-3}
+
+37 & \textbf{Ring Stall:} the head of the command ring holds a fixed place through the whole poll budget.
+& The node names the pending commands of the task from the boot report.
+The next task of the cluster starts from an idle ring.\tabularnewline\cline{1-3}
+
+\multicolumn{3}{|c|}{\textbf{Error Codes}}\tabularnewline\cline{1-3}
+
+5 & \textbf{Input and Output Error:} the core takes an exception, or a queue of the card stands faulted.
+& For an exception, the Runtime receives the call back.
+For a faulted queue, the Runtime opens the card a second time.\tabularnewline\cline{1-3}
+
+14 & \textbf{Bad Address:} a copy of node memory for the command faulted.
+& The call returns to the Runtime with the error code.\tabularnewline\cline{1-3}
+
+16 & \textbf{Device Busy:} the target of the command serves another owner.
+& The Placement selects a free cluster or a free card from the availability.\tabularnewline\cline{1-3}
+
+22 & \textbf{Argument Outside Encoding:} a field of the command holds a value outside the defined encoding.
+& The Runtime receives the call with the error code.\tabularnewline\cline{1-3}
+
+90 & \textbf{Message Too Long:} the reply of the command exceeds the capacity of the request.
+& The call goes back to the Runtime with the error code.\tabularnewline\cline{1-3}
+
+110 & \textbf{Timed Out:} the completion of the command missed the time limit of the request.
+& The Runtime determines a loss of communication with the card.
+Section~\ref{sec:err-loss-detect} describes that loss.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Each returned call keeps the guest of the call intact.
+The Placement then names the Machine of that call from the Machines of the Runtime.
+Section~\ref{sec:sos-run-completion} defines the action of the Runtime at each task status.
+
+\subsection{Boot Report}\label{sec:err-boot-report}
+
+The boot report describes the condition of a processing element at an error.
+The report also describes a stage task with an error status.
+The node reads the boot report after an error status or at the end of a wait bound.
+Each processing element holds a single boot report.
+
+The boot report sits in the message area of each processing element.
+The node reads that area through the window of the third Base Address Register.
+That area keeps the words of the report across a reset of the PCIe function.
+The area keeps those words across a restart of the virtual machine of the card as well.
+The driver writes 0 into each word at the placement of the boot image of the element.
+Section~\ref{sec:arch-card-initialization} describes that placement.
+
+The boot report forms a data structure of 64 bytes, as Figure~\ref{fig:err-boot-report} defines.
+The exception handler of the core writes the exception words of the report.
+The first core writes the ring words of the report at the reply of a task with an error status.
+
+\begin{specbytes}{Boot Report Data Structure}[52bp]\label{fig:err-boot-report}
+07:00 & \textbf{Exception Syndrome:} this field indicates the last exception syndrome.
+The exception handler of the core writes this field.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Fault Address:} this field indicates the address of the faulted access at the last core exception.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Boot Stage:} this field indicates the last boot step of the core.
+The boot image of the core writes this field at each step.\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Exception Return Address:} this field indicates the instruction address at the last core exception.\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Command Ring Head:} this field indicates the Command Ring Head property at the reply of the task.
+Figure~\ref{fig:arch-head} defines that property.\tabularnewline\cline{1-2}
+
+47:40 & \textbf{Command Ring Tail:} this field indicates the Command Ring Tail property at the reply of the task.
+Figure~\ref{fig:arch-tail} defines that property.\tabularnewline\cline{1-2}
+
+55:48 & \textbf{Controller Word:} this field indicates the double word at offset 0 of the Tensor Unit Controller.\tabularnewline\cline{1-2}
+
+63:56 & \textbf{Fusion:} this field indicates the Fusion property of the Tensor Unit Controller.
+Figure~\ref{fig:arch-fusion} defines that property.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Equal Command Ring Head and Command Ring Tail fields name a task with zero pending commands.
+Every other pair of values names the pending commands from the head index up to the tail index.
+Section~\ref{sec:arch-pending} defines the pending commands.
+
+Upon an exception outside a stage task, the core keeps the exception words.
+That core then waits for events and runs zero tasks up to the next boot of the core.
+Upon an exception during a stage task, the core ends the task with the Input and Output Error code.
+
+\subsection{Ring Report}\label{sec:err-ring-report}
+
+The ring report describes the command ring of the first processing element after an error.
+The first core writes that report together with the ring words of the boot report.
+The ring report sits in the message area of the first processing element.
+The node reads the ring report for a boot report with differing head and tail fields.
+
+The ring report forms a data structure of 816 bytes, as Figure~\ref{fig:err-ring-report} defines.
+Each field takes the byte order of Section~\ref{sec:intro-byte-word}.
+
+\begin{specbytes}{Ring Report Data Structure}[52bp]\label{fig:err-ring-report}
+255:00 & \textbf{Command Cells:} this field indicates the 64 command cells of the command ring.
+Figure~\ref{fig:arch-command-cells} defines the layout of this field.\tabularnewline\cline{1-2}
+
+767:256 & \textbf{Operand Cells:} this field indicates the 64 operand cells of the command ring.
+Figure~\ref{fig:arch-operand-cells} defines the layout of this field.\tabularnewline\cline{1-2}
+
+775:768 & \textbf{Event Ring Head:} this field indicates the Event Ring Head property in bits 31:00.\tabularnewline\cline{1-2}
+
+783:776 & \textbf{Event Ring Tail:} this field indicates the Event Ring Tail property in bits 31:00.\tabularnewline\cline{1-2}
+
+815:784 & \textbf{Interrupt Words:} this field indicates four interrupt words of the core, 8 bytes each.
+Each interrupt word holds the value in bits 31:00.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+The command cells from the head index up to the tail index hold the pending commands of the task.
+The opcode of each command cell names the command, as Section~\ref{ch:tuc-command-set} defines.
+The operand indices of each command name the operand cells of the command.
+
+\section{Card Memory and Data Error Handling}\label{sec:err-data}
+
+An integer outside the guards of a stage ends the task with the Guard Miss task status.
+Section~\ref{sec:ds-guards} defines the guard records of a stage.
+
+A task with an error status leaves partial tensors in the output blocks of the task.
+The Runtime takes zero bytes of such output blocks as the answer of the call.
+For a Guard Miss call, the Runtime copies the card bytes of each call port to guest memory.
+Each tensor of the call held on the card for writing then leaves the card.
+The Machine the Placement picks thus reads and writes guest memory alone.
+
+Four Guard Miss calls of a record in a row end the serving of that record on the card.
+Each call of that record after those four calls runs on the Machine the Placement names.
+Section~\ref{sec:sos-run-completion} describes that end of the serving.
+
+The admission of a stage replays each captured call of a bucket on the card.
+A captured call with an error status removes the bucket of the call from the serving.
+Section~\ref{sec:sos-admit-requirements} describes the removal of a bucket.
+The error handling specific to each stage operation follows in Section~\ref{ch:stage-operation-set}.
+
+\section{Memory Error Handling}\label{sec:err-memory}
+
+For the PCIe link of a card, a fault on a copy of node memory ends the command.
+A fault of the core on an address of a stage ends the stage task as well.
+These serious errors end the command, and the recovery takes the action of the Runtime.
+
+A copy fault occurs when the Runtime hands the driver a node address outside the process memory.
+When this occurs, the driver completes the command with the Bad Address error code.
+The call of the command then goes back to the Runtime.
+
+A core fault occurs when a stage task reaches an address outside the core translation tables.
+When this occurs, the exception handler ends the task with the Input and Output Error code.
+The boot report of the processing element keeps the fault address, as Figure~\ref{fig:err-boot-report} defines.
+
+An Element Transfer command to a destination outside the peer region ends with an encoding error.
+That error takes the Argument Outside Encoding code.
+A source outside the window of the processing element ends the transfer with the same code.
+Figure~\ref{fig:peq-transfer-status} defines the status values of the Element Transfer command.
+
+\section{Internal Card Error Handling}\label{sec:err-internal}
+
+A card level error during a stage task ends the task with an error status.
+A ring stall, a task error, or a core exception marks such an error.
+The transfers of that task hold partial bytes.
+The Runtime reads those bytes for error reporting alone.
+The Runtime runs the call a second time, or reports the error to the caller of the Runtime.
+
+The core bounds each wait on the command ring by the poll budget of Section~\ref{sec:tuc-wait-completion}.
+If the head index holds a fixed place to the end of the budget, then the task ends with the Ring Stall status.
+The first core then writes the ring report together with the ring words of the boot report.
+The node names the pending commands of the task from those reports.
+The next stage task of the cluster starts from an idle ring through a Ring Level Reset.
+Section~\ref{sec:arch-ring-reset} describes the Ring Level Reset.
+
+The official task of the card holds a command composition for each operation.
+This Machine holds a command composition for the same operation on the same card.
+A difference of the two compositions marks an error of this Machine.
+This Machine closes that error at the row operation of the difference.
+A gap in the run duration of a stage across the two compositions marks such a difference.
+Section~\ref{sec:arch-types} defines the match of the row commands with the official task.
+
+\section{Card Fatal Status Condition}\label{sec:err-fatal}
+
+On a serious error condition, the management processor reports a fault in the card health.
+The Card Health field of the Get Card Health command carries that fault.
+Figure~\ref{fig:mgmt-health-answer} defines that field.
+The hardware error word of the doorbell memory carries the faults of the card as well.
+A fault shows the Runtime a serious error condition of the card.
+Upon this condition, the Runtime resets the card and starts each group a second time.
+
+The card reports the fault condition through these words alone, with zero interrupts.
+Upon a Timed Out status or repeated errors, the driver reads the hardware error word.
+That reading shows a serious error condition of the card.
+Figure~\ref{fig:mgmt-hardware-error} defines the hardware error word.
+
+A Power Sense fault keeps the card in service at a lower clock of the processing elements.
+The Placement weighs that clock as a cost of the card, as Section~\ref{sec:to-skewed} describes.
+The Memory Training fault ends the bind of the card with the Input and Output Error code.
+The Clock Lock fault ends that bind with the same code.
+
+A processing element turns faulted at an error status of a group command for the element.
+The element stays faulted up to a Card Level Reset, as Section~\ref{ch:management-command-set} describes.
+
+For a card with a fault, the Runtime resets the card through the lease of the card in Polylogy.
+The lease resets the PCIe function, and that reset runs as a Card Level Reset.
+Section~\ref{sec:arch-card-reset} describes the Card Level Reset.
+
+If the fault holds after that reset, then the Runtime starts a machine reset through Polylogy.
+The machine reset runs a power cycle of the chassis under the hardware lock of the node.
+The Polylogy Base Specification describes the machine reset.
+
+A power cycle of the chassis takes down the PCIe link of every card of the node.
+That power cycle ends every grant of the node, together with each virtual machine of the node.
+The Runtime starts that power cycle once every other grant of the node ends.
+After the power cycle, each card returns to the availability for the next grant.
+
+\section{Communication Loss Handling}\label{sec:err-loss}
+
+If the node loses communication with a card, then the node receives zero completions from it.
+That loss covers each stage task the node posts to the card ahead of the loss.
+The Placement offers another card for those tasks, or the Runtime reaches the card a second time.
+Each recovery through such a card follows the procedures and requirements in this section.
+These procedures keep card memory and guest memory intact under the recovery.
+
+Runtime recovery from a communication loss with a card consists of three functional components:
+
+\begin{archbullets}
+\item Detection of the loss, as Section~\ref{sec:err-loss-detect} describes.
+
+\item The end of card processing of the pending stage tasks, as Section~\ref{sec:err-loss-end} describes.
+
+\item Retry of the pending stage tasks after the loss, as Section~\ref{sec:err-retry} describes.
+\end{archbullets}
+
+These functional components interact.
+Detection of the loss comes first.
+The Runtime then determines the end of card processing of the pending stage tasks.
+A retry of a task writing card memory waits for the end of card processing of the first run.
+Section~\ref{sec:err-loss-end} describes that end.
+That wait orders every write of the first run ahead of the retry.
+
+\subsection{Node Communication Loss with a Card}\label{sec:err-loss-detect}
+
+This section describes how a Runtime detects the loss of a card.
+A Runtime determines the loss upon each of these events:
+
+\begin{archbullets}
+\item A command of the card completes with the Timed Out code at the end of the wait bound.
+Section~\ref{sec:peq-node-access} describes that wait bound.
+
+\item The driver marks a queue of the card faulted, such as the PE queue of a cluster.
+
+\item Polylogy reports the Faulted availability for the card, such as at a link down of the PCIe function.
+\end{archbullets}
+
+The card detects a loss at a separate moment from the Runtime.
+As Section~\ref{sec:err-loss-end} explains, the card takes added time to stop the commands of a task.
+
+\subsection{End of Card Processing of Pending Commands}\label{sec:err-loss-end}
+
+This section describes how a Runtime determines the end of card processing after a loss.
+At the detection of the loss, the pending stage tasks of the card hold zero completions at the node.
+Section~\ref{sec:arch-pending} defines the pending commands of a stage task.
+
+An Element Transfer of a core runs on the worker of the node beside the task of the core.
+Such a transfer continues after the loss of communication with the card.
+The driver stops the group of the core to end such a transfer.
+The transfer then completes with the Operation Canceled status of Figure~\ref{fig:peq-transfer-status}.
+
+A Runtime losing a card performs the following steps:
+
+\begin{steps}
+\item End every session of the card, together with the file of each group.
+
+\item Wait for an event of the following list:
+
+\begin{steps}
+\item If the first core polls the command ring, then wait for the Ring Stall task status.
+
+\item If the Runtime waits on a PE queue completion, then wait for the end of the wait bound.
+
+\item Receive the Faulted availability of the card from Polylogy.
+\end{steps}
+
+\item Recover the card through the lease of the card in Polylogy:
+
+\begin{steps}
+\item Polylogy resets the PCIe function of the card.
+That Card Level Reset ends every pending command of the card.
+
+\item For a card outside the availability after that reset, Polylogy runs a power cycle of the chassis.
+The hardware lock of the node covers that power cycle.
+\end{steps}
+\end{steps}
+
+The wait of step 2 ends within the poll budget of the core or within the wait bound.
+The poll budget covers 1,048,576 polls of the head index of the command ring.
+The wait bound covers 120 seconds of the wait for a single command.
+The wait of step 2 thus ends for every card.
+
+The boot report and the ring report keep the ring words and cells across the reset of the third step.
+The Runtime names the pending commands of each stage task from those reports.
+Figure~\ref{fig:err-flow} shows a ladder diagram of the recovery of a card after a loss.
+
+\def\errdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {CARD RESET THROUGH THE LEASE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Run Frame};
+    \node at (222.47,35.85) {Reply Frame with an Error Status};
+    \node at (222.47,64.72) {Boot Report Read};
+    \node at (222.47,85.10) {Ring Words and Cells};
+    \node at (222.47,145.86) {Start Group Command};
+    \node at (222.47,165.44) {Group Started};
+    \node at (222.47,213.66) {Run Frame of the Retry};
+    \node at (222.47,233.96) {Reply Frame};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Tasks named from};
+    \node at (45.89,102.97) {the boot report};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {RUNTIME};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {CARD};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each pending task};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Card Recovery Flow\label{fig:err-flow}}
+\errdrawflow%
+\end{specdrawing}
+
+\subsection{Command Retry After Communication Loss}\label{sec:err-retry}
+
+If the Runtime loses communication with a card, then the pending tasks hold zero completions.
+The Placement places the calls on another Machine, or the Runtime reaches the card a second time.
+The Runtime then recovers from the loss by retrying the pending stage tasks.
+Every Runtime retry of a pending task follows the procedures and requirements in this section.
+These requirements keep card memory and guest memory intact under a retry.
+Card memory includes each tensor that a stage writes in place.
+
+For command retry purposes, every pending stage task takes a single retry category of three.
+The categories carry the names Immediate Retry, Delayed Retry, and Caller-Decided Retry.
+The category follows from the repeat behavior of the task and from the writes of the task.
+Section~\ref{sec:err-retry-categories} defines these categories and the requirements of each category.
+
+\subsubsection{Idempotent Commands}\label{sec:err-retry-idempotent}
+
+Card processing of an idempotent command produces the same card memory contents on every run.
+That command returns the same results on every run with zero intervening commands.
+Every command changes ancillary counts of the card, such as the tick counters of the core.
+These ancillary changes keep the command idempotent.
+The results include the status, the reply frame, and every write of the command to card memory.
+
+For example, a Run command of a stage reading input blocks and writing output blocks stays idempotent.
+That command writes the same output tensors on every run with the same inputs.
+Similarly, a stage writing a fixed row of a tensor in place writes the same bytes on every run.
+That stage also stays idempotent.
+
+A stage adding a sum into the tensor it reads yields a repeat-sensitive command.
+A second run of that stage adds the sum a second time.
+Similarly, a stage of two clusters adds 1 to the meeting word of each cluster at each barrier.
+Section~\ref{sec:arch-clusters} describes that barrier.
+A second run of such a stage adds 1 a second time.
+That stage also yields a repeat-sensitive command.
+
+\subsubsection{Command Retry Categories and Requirements}\label{sec:err-retry-categories}
+
+This section defines the three command retry categories.
+For command retry purposes, a pending command takes a single category of three:
+
+\begin{archbullets}
+\item Immediate Retry: an idempotent command with zero writes beyond the output blocks of the call.
+A Run command of a stage with zero mutable aliases takes this category.
+Section~\ref{sec:err-retry-immediate} defines this category.
+
+\item Delayed Retry: an idempotent command writing card memory beyond the output blocks of the call.
+A Run command of a stage writing a tensor in place takes this category.
+Section~\ref{sec:err-retry-delayed} defines this category.
+
+\item Caller-Decided Retry: a repeat-sensitive command, or a command reaching another card or cluster.
+The recovery from such a command depends on the processed extent of the command.
+Section~\ref{sec:err-retry-caller} defines this category.
+\end{archbullets}
+
+Each category section describes the Runtime requirements for retrying a pending command.
+Those requirements keep card memory and guest memory intact under a retry.
+
+\paragraph{Immediate Retry Commands}\label{sec:err-retry-immediate}
+
+A pending command takes the Immediate Retry category if that command:
+
+\begin{archletters}
+\item Stays idempotent.
+
+\item Changes ancillary counts alone, such as the tick counters of the core.
+\end{archletters}
+
+For an Immediate Retry command, the stage entry names zero Mutable Aliases.
+Figure~\ref{fig:ds-sef} defines that field of the stage entry.
+The stage also holds zero barriers across clusters and zero Element Transfer commands.
+
+The Runtime retries an Immediate Retry command at the loss, ahead of the end of card processing.
+For recovery purposes, the Runtime handles such a command under the rules of the other categories.
+
+\paragraph{Delayed Retry Commands}\label{sec:err-retry-delayed}
+
+A pending command takes the Delayed Retry category if that command:
+
+\begin{archletters}
+\item Stays idempotent.
+
+\item Writes card memory beyond the output blocks of the call, such as a tensor written in place.
+\end{archletters}
+
+The writes of a Delayed Retry command stay within the blocks of the stage on a single cluster.
+
+The Runtime handles such a command under the ordering requirements of the caller of the Runtime.
+The Runtime thus reports each result of such a command after the end of card processing.
+That report covers the errors of the communication loss as well.
+That end covers the first run of the command and every retry of the command.
+
+The Runtime meets these requirements by holding the retry up to the end of processing of the first run.
+That end covers every retry ahead of the held retry as well.
+The Runtime then reports each completion at the receipt of the completion entry.
+
+At the choice of the Runtime, a Delayed Retry command takes the rules of a Caller-Decided Retry command.
+
+\paragraph{Caller-Decided Retry Commands}\label{sec:err-retry-caller}
+
+A pending command takes the Caller-Decided Retry category if the command changes card memory.
+Such a command also meets a condition of the following list:
+
+\begin{archletters}
+\item The command stays repeat-sensitive.
+
+\item The command writes the memory of another card or another cluster, such as through an Element Transfer.
+\end{archletters}
+
+The Runtime retries such a command after the caller of the Runtime decides on the retry.
+A retry of such a command yields results differing from the first run, or repeats those results.
+Such a retry also reaches the other cards of the group a second time.
+The caller of the Runtime alone holds the extent of the processing of the command ahead of the loss.
+That caller also holds the ordering requirements of the commands.
+
+The Runtime reports each result of such a command after the end of card processing.
+That end covers the first run of the command and every retry of the command.

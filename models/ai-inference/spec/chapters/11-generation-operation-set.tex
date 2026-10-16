@@ -1,2 +1,1095 @@
-\chapter{Generation Operation Set}
-\label{ch:generation-operation-set}
+\chapter{Generation Operation Set}\label{ch:generation-operation-set}
+
+The Generation Operation Set defines the operations of the generation loop and of the sampler.
+The serving library holds both parts for every model service.
+Section~\ref{sec:gen-common} describes the generation operations common to all model services.
+The selection operations of the sampler follow in Section~\ref{sec:gen-selection}.
+Section~\ref{sec:gen-report} describes the report operations.
+
+Section~\ref{ch:data-structures} defines the request entry together with the sampling parameters.
+The model operations of each step follow in Section~\ref{ch:model-operation-set}.
+This section defines the fields, the answer, and the status values of each generation operation.
+
+Each generation operation answers alike for every condition of the other requests.
+For example, the draws of a request follow the seed of that request alone.
+
+\newenvironment{genletters}{\enumerate}{\endenumerate}%
+\newcommand{\gennote}[1]{\textsuperscript{#1}}%
+\newcommand{\genreference}{\cellcolor{specshade}\textbf{Reference}\newline\gennote{4}}%
+Three parties issue the generation operations:
+
+\begin{genletters}
+\item The handler, at each request reaching the placement.
+\item The handler, at each generated token of a request.
+\item The Generation Step operation, at each selection of a token.
+\end{genletters}
+
+Each party reaches the generation of a single request.
+Figure~\ref{fig:gen-operations} defines all generation operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Generation Operations}{|C{66bp}|C{45.60bp}|C{34bp}|C{51.24bp}|C{188.26bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\gennote{3} & \spechd{Inputs}\gennote{1} & \spechd{Answer}\gennote{2} & \spechd{Operation} & \genreference}
+\multicolumn{6}{|c|}{\textbf{Common Generation Operations}\label{fig:gen-operations}}\tabularnewline\cline{1-6}
+
+Handler & To the Loop & 7 & Generation of the Request & Generation Creation: runs the prompt step of a request. &\ref{sec:gen-creation}\tabularnewline\cline{1-6}
+
+Handler & To the Loop & 2 & Sampled Generation & Sampling Setup: binds the sampling parameters of a request. &\ref{sec:gen-setup}\tabularnewline\cline{1-6}
+
+Handler & From the Loop & 0 & Token or Finish Reason & Generation Step: answers the next token of a request. &\ref{sec:gen-step}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Selection Operations}}\tabularnewline\cline{1-6}
+
+Generation Step & Both Directions & 2 & Selected Identifier & Greedy Selection: selects the token of the highest score. &\ref{sec:gen-greedy}\tabularnewline\cline{1-6}
+
+Generation Step & Both Directions & 7 & Shaped Row & Score Shaping: applies the token floor and the penalty. &\ref{sec:gen-shaping}\tabularnewline\cline{1-6}
+
+Generation Step & Both Directions & 3 & Selected Identifier & Token Draw: draws a token under the sampling parameters. &\ref{sec:gen-draw}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Report Operations}}\tabularnewline\cline{1-6}
+
+Generation Step & Both Directions & 3 & Report Entry & Probability Report: reports the log probability of a token. &\ref{sec:gen-report-op}\tabularnewline\cline{1-6}
+
+Generation Step & Both Directions & 4 & Report Entry & Greedy Report: reports a token of the Plain Greedy policy. &\ref{sec:gen-greedy-report}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Loop: the party moves data to the generation loop.
+From the Loop: the generation loop moves data to the party.
+Both Directions: the party moves data to the sampler, and the answer moves back.
+\item Section~\ref{sec:gen-common} holds the operations common to all model services.
+The selection operations follow in Section~\ref{sec:gen-selection}.
+Section~\ref{sec:gen-report} holds the report operations.}
+\end{spectable}}
+
+\section{Common Generation Operations}\label{sec:gen-common}
+
+This section describes the generation operations common to all model services.
+
+A generation holds the decoding data of a single request.
+The serving library holds the generation loop once for every model service.
+The handler creates a generation for each request.
+The handler then issues the Generation Step operation for each token.
+Each generation holds the following parts:
+
+\begin{genletters}
+\item The cache of the request, from the Cache Creation operation.
+\item The step end, the count of cache positions the steps of the request write.
+\item The score row for the last position of the last step.
+\item The pending token, the token whose decode step runs at the following Generation Step operation.
+\item A copy of the grammar start, for a chat template with a grammar.
+\item The stop tokens, the token limit, and the count of generated tokens.
+\item The sampling parameters, the draw counter, and the penalty set.
+\item The report table, for a request asking for log probabilities.
+\end{genletters}
+
+Each generation names zero devices, zero placements, and zero device commands.
+In both models, the selection operations and the report operations run on the central processing unit.
+The sampler of the official serving program selects each token on the central processing unit as well.
+Each model call of the prompt step and of each decode step runs through the Model Run operation.
+In the offload model, those model calls run through the commands of a device Machine.
+Section~\ref{sec:model-calls} describes those commands.
+Figure~\ref{fig:gen-calls} lists the Machine of each call of the generation loop.
+
+\begin{spectable}{Generation Calls and Machines}{|L{110bp}|D{271.68bp}|C{44bp}|}{\spechd{Call} & \spechd{Machine in the Offload Model} & \spechd{Reference}}\label{fig:gen-calls}
+
+Model calls of the prompt step & The device Machine of each model call, through the stage of the prompt step.
+The stage holds the commands of the official program for the same step. &\ref{sec:gen-creation}\tabularnewline\cline{1-3}
+
+Model calls of each decode step & The device Machine of each model call, through the stage of the decode step.
+The stage holds the commands of the official program for the same step. &\ref{sec:gen-step}\tabularnewline\cline{1-3}
+
+Admitted Tokens operation & The central processing unit of the node. &\ref{sec:tpl-admitted}\tabularnewline\cline{1-3}
+
+Greedy Selection operation & The central processing unit of the node. &\ref{sec:gen-greedy}\tabularnewline\cline{1-3}
+
+Score Shaping operation & The central processing unit of the node. &\ref{sec:gen-shaping}\tabularnewline\cline{1-3}
+
+Token Draw operation & The central processing unit of the node. &\ref{sec:gen-draw}\tabularnewline\cline{1-3}
+
+Report operations & The central processing unit of the node. &\ref{sec:gen-report}\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Each call of the generation loop maps to a single statement of the official serving program.
+Beside the call, the serving library names the file and the line of that statement.
+The serving library also names the Machine of the call, with the device commands of a model call.
+A reader of the serving library thus reads the source statement of each call from the code.
+The device of each call reaches the same reader from the code as well.
+Each call the official program runs on the device also runs on the device in the offload model.
+Each call the official program runs on the central processing unit runs there in the offload model.
+
+The handler issues the Generation Creation operation upon the encoding of the prompt.
+The Sampling Setup operation follows the Generation Creation operation.
+For each generated token, the handler then issues a Generation Step operation.
+Figure~\ref{fig:gen-flow} shows the generation operations of a request.
+The drawing runs from the handler to the generation loop.
+
+\def\gendrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {PROMPT IN THE CACHE};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Generation Creation};
+    \node at (222.47,35.85) {Generation};
+    \node at (222.47,64.72) {Sampling Setup};
+    \node at (222.47,85.10) {Sampled Generation};
+    \node at (222.47,145.86) {Generation Step};
+    \node at (222.47,165.44) {Selected Token};
+    \node at (222.47,213.66) {Generation Step};
+    \node at (222.47,233.96) {Finish Reason};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Prompt step};
+    \node at (45.89,102.97) {scores held};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (78.00,270.61) {HANDLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {GENERATION LOOP};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each generated token};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Generation Operations of a Request\label{fig:gen-flow}}
+\gendrawflow%
+\end{specdrawing}
+
+The Generation Step operation answers a token for each generated token of the reply.
+At the end of the reply, the Generation Step operation answers the finish reason.
+The handler then closes the reply through the Reader Finish operation of Section~\ref{sec:tpl-finish}.
+Section~\ref{sec:gen-selection} describes the selection of each token.
+
+\subsection{Generation Creation operation}\label{sec:gen-creation}
+
+The Generation Creation operation returns the generation of a single request.
+The handler issues this operation upon the comparison of the prompt tokens with the served context.
+Each request takes a single Generation Creation operation.
+The operation creates the cache of the request.
+The operation then runs the prompt step over the prompt tokens.
+Upon completion, the generation holds the score row for the last prompt position.
+
+The Generation Creation operation uses the Model field, the Prompt Tokens field, and the Token Limit field.
+The operation also uses the Grammar Start field together with the Vocabulary Width field.
+The Stop Tokens field together with the Candidate Count field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-creation-fields} defines each field.
+
+\begin{spectable}{Generation Creation \textendash{} Creation Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-creation-fields}
+
+1 & \textbf{Model:} this field specifies the model of the placement.
+The placement binds the model to the tensor table, as Section~\ref{sec:model-bind} describes.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Prompt Tokens:} this field specifies the token identifiers of the prompt, in prompt order.
+The tokenizer supplies the tokens of a prompt of text.
+The list holds a token or more.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Token Limit:} this field specifies the largest count of generated tokens.
+The handler sets the field to the active value of the Largest Token Count field.
+Figure~\ref{fig:ds-defaults} defines the default value of that field.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Grammar Start:} this field specifies the grammar start of the chat template.
+The Grammar Start operation of the placement supplies that start.
+A chat template with zero grammars supplies the zero value.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Vocabulary Width:} this field specifies the count of tokens of the tokenizer.
+The selection over the open vocabulary covers each score below this count.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Stop Tokens:} this field specifies the stop tokens of the request.
+The placement supplies the stop tokens of the snapshot.
+With true in the Through Stop Tokens field, the list holds zero stop tokens.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Candidate Count:} this field specifies the count of candidate tokens for each report entry.
+A request asking for log probabilities supplies the count of that request.
+Every other request supplies the zero value.
+The generation of such a request writes zero report entries.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Prompt Step requirements}\label{sec:gen-creation-prompt}
+
+This section describes the prompt step of each generation.
+The operation runs the prompt step in these steps:
+
+\begin{steps}
+\item The operation issues the Cache Creation operation.
+The capacity equals the count of prompt tokens plus the token limit.
+\item The operation issues the Model Run operation with every prompt token at the start position zero.
+\item The operation takes the score row for the last position of the step.
+\end{steps}
+
+The answer of a run holds a score row for each position of the step.
+A model also answers with a single row for the last position.
+For an answer of two or more rows, the operation copies the last row into a separate row.
+Each score takes the Brain Floating Point format of Figure~\ref{fig:ds-element-formats}.
+The row holds a score for each token of the output head of the model.
+The prompt step writes every prompt position into the cache.
+Section~\ref{sec:model-run-cache} describes the cache writes.
+The step end of the generation then equals the count of prompt tokens.
+
+\subsubsection{Operation Completion}\label{sec:gen-creation-completion}
+
+Upon completion of the Generation Creation operation, the handler holds the generation of the request.
+The generation holds the score row for the last prompt position, with zero generated tokens.
+The generation holds zero pending tokens.
+Up to the Sampling Setup operation, the generation selects each token with the Plain Greedy policy.
+The draw counter starts from the seed of value 0, and the penalty set holds zero tokens.
+Figure~\ref{fig:gen-creation-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Generation Creation \textendash{} Operation Specific Status Values}{|L{110bp}|C{40bp}|D{285.68bp}|}{\spechd{Status} & \spechd{Status Code} & \spechd{Description}}\label{fig:gen-creation-status}
+
+Capacity Beyond the Count Range & 500 & The prompt tokens plus the token limit pass the largest count of the guest.
+\tabularnewline\cline{1-3}
+
+Cache Creation Error & 500 & The Cache Creation operation completes with a status of Figure~\ref{fig:model-cache-status}.
+\tabularnewline\cline{1-3}
+
+Prompt Step Error & 500 & The Model Run operation of the prompt step completes with a status.
+Figure~\ref{fig:model-run-status} defines each such status.
+\tabularnewline\cline{1-3}
+
+Score Row Error & 500 & The answer of the prompt step holds zero extents.
+A copy of the last row that completes with an error takes the same status.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+With each status, the request completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+The model service answers the client with the status code 500 in an error response.
+The request then ends with zero generated tokens.
+The cache of the request ends with the request.
+The placement and the caches of the other requests stay intact.
+
+\subsection{Sampling Setup operation}\label{sec:gen-setup}
+
+The Sampling Setup operation binds the sampling parameters of a request to the generation of that request.
+The handler issues this operation upon the completion of the Generation Creation operation.
+Each request takes a single Sampling Setup operation, ahead of the first Generation Step operation.
+The operation uses the Sampling Parameters field together with the Prompt Tokens field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-setup-fields} defines each field.
+
+\begin{spectable}{Sampling Setup \textendash{} Setup Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-setup-fields}
+
+1 & \textbf{Sampling Parameters:} this field specifies the active value of each sampling parameter.
+Figure~\ref{fig:ds-sampling} defines the sampling parameters.
+The handler supplies the seed of the request in this field, as Section~\ref{sec:ds-seed} describes.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Prompt Tokens:} this field specifies the token identifiers of the prompt.
+The field holds the Prompt Tokens field of the Generation Creation operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Selection Policy requirements}\label{sec:gen-setup-policy}
+
+This section describes the selection policy of each Generation Step operation.
+The temperature, the repetition penalty, and the token floor select the policy of each step.
+Figure~\ref{fig:gen-policies} defines each selection policy.
+
+\begin{spectable}{Sampling Setup \textendash{} Selection Policies}{|L{80bp}|D{170bp}|D{185.68bp}|}{\spechd{Policy} & \spechd{Condition} & \spechd{Selection}}\label{fig:gen-policies}
+
+Plain Greedy & A temperature below 0.00001 and a repetition penalty equal to 1.0 for the request.
+The count of generated tokens stands at or over the token floor.
+& The Greedy Selection operation over the model scores.
+\tabularnewline\cline{1-3}
+
+Shaped Greedy & A temperature below 0.00001 for the request.
+A repetition penalty or a token floor stays in force.
+& The Score Shaping operation, followed by the greedy form of the Token Draw operation.
+\tabularnewline\cline{1-3}
+
+Draw & A temperature of 0.00001 or more.
+& The Score Shaping operation, followed by the draw form of the Token Draw operation.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A repetition penalty over or below 1.0 stays in force for every step of the request.
+A token floor stays in force for each step with a count of generated tokens below the floor.
+For a repetition penalty of 1.0, a request moves from the Shaped Greedy policy to the Plain Greedy policy.
+That move occurs at the step where the count of generated tokens reaches the token floor.
+The setup runs in these steps:
+
+\begin{steps}
+\item The draw counter starts from the seed of the request.
+For a seed of the zero value, the counter starts from zero.
+\item For a repetition penalty in force, the operation fills the penalty set with each prompt token.
+\item The operation keeps the sampling parameters in the generation.
+\end{steps}
+
+For a repetition penalty of 1.0, the penalty set holds zero tokens for every step of the request.
+
+\subsubsection{Operation Completion}\label{sec:gen-setup-completion}
+
+Upon completion of the Sampling Setup operation, the generation holds the sampling parameters.
+The draw counter holds the seed, with zero draws.
+For a repetition penalty in force, the penalty set holds each distinct prompt token.
+The prompt step scores stay in the generation for the first Generation Step operation.
+The Sampling Setup operation holds zero operation specific status values.
+
+Every request takes the Sampling Setup operation, the greedy requests included.
+A greedy request with zero copies of the Seed field takes the seed zero.
+The seed of a request that draws tokens comes from the request, or from the random source of the node.
+Section~\ref{sec:ds-seed} describes that source.
+Two requests with equal fields and equal seeds thus hold equal draw counters ahead of the first step.
+The penalty set of a request covers the tokens of that request alone.
+The generations of two requests thus share zero tokens of a penalty set.
+The sampling parameters stay fixed for the life of the generation.
+Each Generation Step operation reads the same sampling parameters.
+
+\subsection{Generation Step operation}\label{sec:gen-step}
+
+The Generation Step operation returns the following generated token of a request.
+At the end of the generation, the operation returns the finish reason of the request.
+The handler issues this operation for each generated token of a request.
+A response entry and an event stream take the same Generation Step operations.
+For a response entry, the handler issues the operations in sequence up to the answer of a finish reason.
+For an event stream, the handler posts the event of each token ahead of the following operation.
+The Generation Step operation reserves all operation specific fields.
+The operation reads and writes the generation of the request alone.
+
+\subsubsection{Step Sequence requirements}\label{sec:gen-step-sequence}
+
+This section describes the sequence of each Generation Step operation.
+The operation runs in these steps:
+
+\begin{steps}
+\item At the token limit, the operation answers the reason length.
+\item For a pending token, the operation runs the decode step of that token.
+\item For a chat template with a grammar, the operation issues the Admitted Tokens operation.
+The operation then masks the score row with the admitted row.
+\item The operation selects a token through the selection policy of Figure~\ref{fig:gen-policies}.
+\item A stop token ends the operation with the answer of the reason stop.
+\item For a request asking for log probabilities, the operation issues a report operation.
+\item With a repetition penalty in force, the operation adds the selected token to the penalty set.
+\item For a chat template with a grammar, the operation issues the Grammar Advance operation.
+\item The operation adds 1 to the count of generated tokens.
+\item The selected token becomes the pending token.
+\item The operation answers the selected token, together with the report entry of that token.
+\end{steps}
+
+In the decode step, the operation issues the Model Run operation with the pending token at the step end.
+The operation then takes the score row for the position of the pending token.
+The step end then grows by 1 position.
+The masked score row holds the score of each admitted token.
+Every other token of the masked row takes minus infinity.
+The masked row spans every score of the row.
+For a chat template with zero grammars, the selection covers the scores below the vocabulary width.
+The count of row scores bounds that width.
+The decode step of a selected token runs at the following Generation Step operation.
+Each decode step thus starts at the position after the last written position of the cache.
+Section~\ref{sec:model-run} defines the start position of each decode step.
+
+The report operation of a step follows the selection policy of that step.
+For the Plain Greedy policy with zero grammars, the step issues the Greedy Report operation.
+Every other step issues the Probability Report operation.
+The Grammar Advance operation takes the selected token, as Section~\ref{sec:tpl-advance} describes.
+
+\subsubsection{Finish requirements}\label{sec:gen-step-finish}
+
+This section describes the end of each generation.
+Two conditions end a generation, as Figure~\ref{fig:gen-finish} defines.
+The first condition the operation meets ends the generation.
+
+\begin{spectable}{Generation Step \textendash{} Finish Reasons}{|L{110bp}|D{336.48bp}|}{\spechd{Finish Reason} & \spechd{Condition}}\label{fig:gen-finish}
+
+Length & The count of generated tokens equals the token limit.
+The operation compares the count ahead of the decode step of the pending token.
+The last generated token thus takes zero decode steps.
+\tabularnewline\cline{1-2}
+
+Stop & The selected token names a stop token of the generation.
+The stop token joins zero generated tokens and zero report entries.
+The stop token takes zero decode steps and zero grammar advances.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+A token limit of zero ends the generation at the first Generation Step operation.
+That generation holds zero generated tokens.
+With true in the Through Stop Tokens field, the stop tokens of the request hold zero tokens.
+The token limit then ends the generation of that request.
+For the first generated tokens, the token floor holds every stop token out of the selection.
+Section~\ref{sec:gen-shaping} describes the token floor.
+The finish reason reaches the response as the reason stop or the reason length.
+Figure~\ref{fig:ds-chat-choice} defines that field of the response.
+
+\subsubsection{Operation Completion}\label{sec:gen-step-completion}
+
+Upon completion of the Generation Step operation, the handler holds the answer of the step.
+Figure~\ref{fig:gen-step-answers} defines the forms of that answer.
+
+\begin{spectable}{Generation Step \textendash{} Answer Forms}{|L{110bp}|D{336.48bp}|}{\spechd{Answer} & \spechd{Definition}}\label{fig:gen-step-answers}
+
+Token & The selected token.
+For a request asking for log probabilities, the answer also holds the report entry of the token.
+The handler reads the visible text of the token through the Token Read operation.
+Section~\ref{sec:tpl-token-read} describes that operation.
+\tabularnewline\cline{1-2}
+
+Finish Reason & The reason stop or the reason length.
+The handler then issues the Reader Finish operation and closes the reply.
+The handler issues zero Generation Step operations after this answer.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The generation keeps the cache, the score row, and the draw counter for the following step.
+The count of generated tokens reaches the usage of the response as the completion token count.
+Figure~\ref{fig:gen-step-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Generation Step \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gen-step-status}
+
+Decode Step Error & The Model Run operation of the decode step completes with a status.
+Figure~\ref{fig:model-run-status} defines each such status.
+\tabularnewline\cline{1-2}
+
+Admitted Row Error & The Admitted Tokens operation completes with a status of Figure~\ref{fig:tpl-admitted-status}.
+\tabularnewline\cline{1-2}
+
+Selection Error & A selection operation of the step completes with a status of Section~\ref{sec:gen-selection}.
+\tabularnewline\cline{1-2}
+
+Log Probability Error & A report operation of the step completes with a status of Section~\ref{sec:gen-report}.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the generation of the request ends.
+The request then completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+A whole response receives the status code 500 in an error response.
+An event stream ends after the events posted, with zero error entries.
+Section~\ref{sec:ds-end-marker} describes that end of the stream.
+The placement and the caches of the other requests stay intact.
+
+\section{Selection Operations}\label{sec:gen-selection}
+
+This section describes the selection operations of the sampler.
+
+The sampler selects each generated token from the step scores.
+The Generation Step operation issues the selection operations of the selection policy.
+Each selection operation reads the score row of a single step.
+A selection operation writes zero scores into the score row of the model.
+The selection operations of two requests share zero data.
+The draw counter of a request moves with the draws of that request alone.
+
+The Plain Greedy policy takes the Greedy Selection operation alone.
+The Shaped Greedy policy takes the Score Shaping operation, then the greedy form of the Token Draw operation.
+The Draw policy takes the Score Shaping operation, then the draw form of the Token Draw operation.
+Section~\ref{sec:gen-setup-policy} defines each policy.
+The selected token of each operation names a defined token identifier of the vocabulary.
+For a chat template with a grammar, the selected token names a token of the admitted row.
+Each selection operation runs on the central processing unit of the node.
+The sampler of the official serving program runs each selection there as well.
+The step scores reach the sampler from the device Machine upon the completion of the step.
+
+\subsection{Greedy Selection operation}\label{sec:gen-greedy}
+
+The Greedy Selection operation returns the token of the highest score.
+The Generation Step operation issues this operation under the Plain Greedy policy.
+Figure~\ref{fig:gen-policies} defines that policy.
+The operation uses the Scores field together with the Selection Width field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-greedy-fields} defines each field.
+
+\begin{spectable}{Greedy Selection \textendash{} Selection Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-greedy-fields}
+
+1 & \textbf{Scores:} this field specifies the score row for the last position of the step.
+Each score takes the Brain Floating Point format.
+For a chat template with a grammar, the field holds the masked score row.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Selection Width:} this field specifies the count of scores the selection covers.
+For a masked score row, the width covers every score of the row.
+For every other row, the width equals the vocabulary width.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Highest Score requirements}\label{sec:gen-greedy-highest}
+
+This section describes the selection of the highest score.
+The operation compares the scores below the selection width in token order.
+The selected token holds the highest score of those scores.
+For two or more tokens of the highest score, the operation selects the token of the lowest identifier.
+The operation reads each score in the Brain Floating Point format, as the model writes the score.
+The selection thus reads the model scores with zero conversions.
+The Plain Greedy policy takes zero draws from the draw counter.
+
+\subsubsection{Operation Completion}\label{sec:gen-greedy-completion}
+
+Upon completion of the Greedy Selection operation, the Generation Step operation holds the selected token.
+The token names a defined token identifier below the selection width.
+The score row stays intact for the report operation of the step.
+The draw counter keeps the count of draws of the request.
+For a chat template with a grammar, the selected token holds a true value in the admitted row.
+The selection of the highest score follows the highest score search of the official serving program.
+That search selects the first token of the highest score in token order as well.
+Two generations over equal score rows thus select equal tokens under the Plain Greedy policy.
+The Greedy Selection operation runs on the central processing unit of the node.
+Figure~\ref{fig:gen-greedy-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Greedy Selection \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gen-greedy-status}
+
+Selection Width of Zero & The Selection Width field holds zero scores.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the Generation Step operation completes with the status Selection Error.
+The request then completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+
+\subsection{Score Shaping operation}\label{sec:gen-shaping}
+
+The Score Shaping operation returns the shaped score row of a step.
+The Generation Step operation issues this operation under the Shaped Greedy policy and the Draw policy.
+Figure~\ref{fig:gen-policies} defines both policies.
+The operation applies the token floor together with the repetition penalty.
+The Token Draw operation then selects a token from the shaped scores.
+The Score Shaping operation uses the Scores field, the Selection Width field, and the Stop Tokens field.
+The operation also uses the Generated Count field, the Token Floor field, and the Penalty Set field.
+The Repetition Penalty field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-shaping-fields} defines each field.
+
+\begin{spectable}{Score Shaping \textendash{} Shaping Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-shaping-fields}
+
+1 & \textbf{Scores:} this field specifies the score row for the last position of the step.
+For a chat template with a grammar, the field holds the masked score row.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Selection Width:} this field specifies the count of scores the selection covers.
+Figure~\ref{fig:gen-greedy-fields} defines the width.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Stop Tokens:} this field specifies the stop tokens of the generation.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Generated Count:} this field specifies the count of generated tokens of the request.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Token Floor:} this field specifies the active value of the Token Floor field of the request.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Penalty Set:} this field specifies the tokens the repetition penalty covers.
+The set holds each prompt token and each generated token of the request, a token once.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Repetition Penalty:} this field specifies the active value of the Repetition Penalty field.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Penalty Sequence requirements}\label{sec:gen-shaping-sequence}
+
+This section describes the sequence of the penalties.
+The operation runs these steps:
+
+\begin{steps}
+\item The operation widens each score of the selection to 32 bits.
+\item Below the token floor, the operation sets the score of each stop token to minus infinity.
+\item For a penalty in force, the operation divides each penalty set score over 0 by the penalty.
+\item For a penalty in force, the operation multiplies each penalty set score at or below 0 by the penalty.
+\end{steps}
+
+The widening gives each score below the selection width the Single Precision Floating Point format.
+The second step runs for a generated count below the token floor.
+A penalty set score names the score of a token of the penalty set.
+The widening places the 16 bits of each score at the high half of a 32-bit value, with zero low bits.
+Each widened score thus equals the model score.
+A penalty over 1.0 lowers the score of each token of the penalty set.
+A penalty below 1.0 raises the score of each token of the set.
+The operation changes the scores below the selection width alone.
+A stop token at or over that width leaves every score intact.
+A token of the penalty set at or over that width leaves every score intact as well.
+
+\subsubsection{Operation Completion}\label{sec:gen-shaping-completion}
+
+Upon completion of the Score Shaping operation, the Generation Step operation holds the shaped scores.
+The shaped scores hold a score for each token below the selection width.
+Each shaped score takes the Single Precision Floating Point format.
+The model scores stay intact for the report operation of the step.
+The penalty set stays intact as well.
+The Generation Step operation adds the selected token to the penalty set after the report operation.
+A token joins the penalty set once, and each repeated selection of the token keeps the set intact.
+The penalty thus applies once to the score of a token, for every count of selections of that token.
+The token floor holds back each stop token up to the step where the generated count reaches the floor.
+From that step, the stop tokens keep the model scores.
+The Score Shaping operation runs on the central processing unit of the node.
+The Score Shaping operation holds zero operation specific status values.
+
+\subsection{Token Draw operation}\label{sec:gen-draw}
+
+The Token Draw operation returns the token the sampling parameters select from the shaped scores.
+The Generation Step operation issues this operation upon the completion of the Score Shaping operation.
+The operation takes the greedy form for a temperature below 0.00001 in the request.
+Every other temperature takes the draw form.
+The Token Draw operation uses the Shaped Scores field, the Sampling Parameters field, and the Draw Counter field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-draw-fields} defines each field.
+
+\begin{spectable}{Token Draw \textendash{} Draw Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-draw-fields}
+
+1 & \textbf{Shaped Scores:} this field specifies the answer of the Score Shaping operation.
+A score of minus infinity marks a token outside the draw.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Sampling Parameters:} this field specifies the temperature, the top count, and the top probability.
+The probability floor of the request completes the field.
+Figure~\ref{fig:ds-sampling} defines these parameters.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Draw Counter:} this field specifies the draw counter of the generation.
+The Sampling Setup operation starts the counter from the seed of the request.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Greedy Form requirements}\label{sec:gen-draw-greedy}
+
+This section describes the greedy form of the Token Draw operation.
+In the greedy form, the operation selects the token of the highest shaped score.
+The comparison runs in token order, and the first token of the highest score takes the selection.
+A shaped score of minus infinity enters the comparison as the lowest score.
+With minus infinity at every token, the first token takes the selection.
+The greedy form takes zero draws from the draw counter.
+
+\subsubsection{Filter requirements}\label{sec:gen-draw-filters}
+
+This section describes the filters of the draw form.
+The draw form builds the kept list of tokens and draws a single token from that list.
+The kept list starts with every token below the selection width, in vocabulary order.
+The operation applies the filters in the sequence of Figure~\ref{fig:gen-draw-filters}.
+Each filter reads the list the filter ahead of it leaves.
+
+\begin{spectable}{Token Draw \textendash{} Filter Sequence}{|L{80bp}|D{110bp}|D{255.68bp}|}{\spechd{Filter} & \spechd{Condition} & \spechd{Action}}\label{fig:gen-draw-filters}
+
+Admission & Every draw.
+& The list keeps each token with a shaped score over minus infinity.
+Each kept token takes the quotient of the shaped score by the temperature.
+\tabularnewline\cline{1-3}
+
+Top Count & A top count holds a value over 0 and below the count of kept tokens.
+& The list keeps the top count of tokens of the highest scores.
+For equal scores, the token of the lower identifier stays in the list.
+\tabularnewline\cline{1-3}
+
+Sorting & A top probability below 1 holds for the request.
+& The list takes the sequence of descending score.
+For equal scores, the token of the lower identifier comes first.
+\tabularnewline\cline{1-3}
+
+Weights & Every draw.
+& Each kept token takes a weight: the exponential of the score minus the highest kept score.
+The token of the highest kept score thus takes the weight 1 in the list.
+\tabularnewline\cline{1-3}
+
+Top Probability & A top probability below 1 holds for the request.
+& The list keeps the shortest leading run of tokens whose weights reach the bound.
+The bound equals the top probability times the sum of every weight of the list.
+\tabularnewline\cline{1-3}
+
+Probability Floor & A probability floor over 0 holds for the request.
+& The list keeps each token with a weight at or over the probability floor.
+\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The weight of a token equals the probability of the token over the highest probability of the list.
+The probability floor thus compares each probability with the highest probability of the list.
+For a top probability of 1, the list keeps the vocabulary order.
+A top count filter then leaves the list in an implementation specific order.
+The draw form then selects a single token in these steps:
+
+\begin{steps}
+\item The operation sums the weights of the kept list.
+\item The operation takes a unit draw from the draw counter.
+The target equals the unit draw times the sum.
+\item The operation walks the kept list in list order.
+\item The first token with a weight over the target takes the selection.
+\item Each token the walk passes lowers the target by the weight of that token.
+\end{steps}
+
+For a walk beyond every kept token, the last token of the list takes the selection.
+Each draw form takes a single unit draw from the draw counter.
+
+\subsubsection{Draw Sequence requirements}\label{sec:gen-draw-sequence}
+
+This section describes the draw sequence of each generation.
+The draw counter holds a single 64-bit value.
+The seed of the request sets the first value of the counter.
+Each unit draw advances the counter and mixes the advanced counter into a 64-bit draw value.
+The operation forms each draw value in these steps:
+
+\begin{steps}
+\item The operation adds the increment of Figure~\ref{fig:gen-draw-constants} to the counter.
+The sum keeps the low 64 bits.
+\item The operation takes the advanced counter as the draw value.
+\item The operation shifts a copy of the draw value right by 30 bits.
+The draw value takes the exclusive or of the value with that copy.
+The operation then multiplies the draw value by the first multiplier, and the product keeps the low 64 bits.
+\item The operation repeats the third step for a shift of 27 bits together with the second multiplier.
+\item The draw value takes the exclusive or with a copy of the draw value shifted right by 31 bits.
+\end{steps}
+
+Each constant of the draw sequence spans 64 bits.
+Figure~\ref{fig:gen-draw-constants} defines the increment in decimal form.
+
+\begin{specbits}{Token Draw \textendash{} Increment}\label{fig:gen-draw-constants}
+63:32 & \textbf{High Half:} the value 2,654,435,769 in decimal form.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Half:} the value 2,135,587,861 in decimal form.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The counter advances by the increment at each unit draw.
+Figure~\ref{fig:gen-draw-first} defines the first multiplier.
+
+\begin{specbits}{Token Draw \textendash{} First Multiplier}\label{fig:gen-draw-first}
+63:32 & \textbf{High Half:} the value 3,210,233,709 in decimal form.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Half:} the value 484,763,065 in decimal form.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The third step of the draw sequence multiplies by the first multiplier.
+Figure~\ref{fig:gen-draw-second} defines the second multiplier.
+
+\begin{specbits}{Token Draw \textendash{} Second Multiplier}\label{fig:gen-draw-second}
+63:32 & \textbf{High Half:} the value 2,496,678,331 in decimal form.
+\tabularnewline\cline{1-2}
+31:00 & \textbf{Low Half:} the value 321,982,955 in decimal form.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The fourth step of the draw sequence multiplies by the second multiplier.
+Each constant equals the high half times 4,294,967,296, plus the low half.
+The unit draw takes the high bits of the draw value, as Figure~\ref{fig:gen-draw-value} defines.
+
+\begin{specbits}{Token Draw \textendash{} Draw Value}\label{fig:gen-draw-value}
+63:40 & \textbf{Unit Bits:} the 24 bits of the unit draw.
+The unit draw equals this field divided by 16,777,216, in the Single Precision Floating Point format.
+The unit draw thus holds a value at or over 0 and below 1 in each draw.
+\tabularnewline\cline{1-2}
+39:00 & \textbf{Low Bits:} the unit draw reads zero bits of this field.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The greedy form and the Plain Greedy policy take zero unit draws, and the counter stays the same.
+Two generations with the same seed and the same scores thus select the same tokens.
+The handler draws the seed of a request with zero copies of the Seed field.
+Section~\ref{sec:ds-seed} describes that draw.
+
+\subsubsection{Draw Example}\label{sec:gen-draw-example}
+
+Figure~\ref{fig:gen-draw-example} shows an example of the draw form.
+The request names a temperature of 1.0 and a top probability of 0.7 for the draws.
+A probability floor of 0.4 completes the sampling parameters of the example.
+The shaped scores hold four scores over minus infinity.
+
+\begin{spectable}{Token Draw Example}{|C{35.4bp}|D{200bp}|D{200.28bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Condition} & \spechd{Kept List}}\label{fig:gen-draw-example}
+0 & The shaped scores hold 2.0 at token 7 and 1.3069 at token 3 in the row.
+Tokens 5 and 12 hold the score 0.6137 each.
+& The four tokens in vocabulary order.
+\tabularnewline\cline{1-3}
+1 & The sorting filter runs for the top probability of the request.
+& Token 7 first, then token 3, then token 5, then token 12 last.
+\tabularnewline\cline{1-3}
+2 & The weights filter gives token 7 the weight 1 and token 3 the weight 0.5 in the list.
+Tokens 5 and 12 take the weight 0.25 each.
+& The same four tokens, with a weight sum of 2 in all.
+\tabularnewline\cline{1-3}
+3 & The top probability filter keeps the leading run that reaches the bound.
+& Tokens 7 and 3 alone.
+\tabularnewline\cline{1-3}
+4 & The probability floor keeps each weight at or over the floor.
+& Tokens 7 and 3, with a weight sum of 1.5 in all.
+\tabularnewline\cline{1-3}
+5 & The unit draw of 0.75 sets the target to 1.125 for the walk.
+& Token 7 passes, and the target falls to 0.125 for the walk.
+\tabularnewline\cline{1-3}
+6 & The weight of token 3 exceeds the target.
+& Token 3 takes the selection.
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 0, the temperature of 1.0 keeps each quotient equal to the shaped score of the token.
+The kept list holds the four tokens.
+
+At step 1, the sorting filter places token 7 first.
+Tokens 5 and 12 hold equal scores, and token 5 comes first.
+
+At step 2, each weight equals the exponential of the score minus the highest score.
+The weights of the four tokens sum to 2 in all.
+
+At step 3, the bound equals the top probability times the weight sum, or 1.4 in all.
+The leading run of tokens 7 and 3 reaches a weight sum of 1.5 in all.
+
+At step 4, each weight of the list reaches the probability floor.
+The kept list holds two tokens with a weight sum of 1.5 in all.
+
+At step 5, the target equals the unit draw times the weight sum.
+The weight of token 7 stays at or below the target of the walk.
+
+At step 6, the weight of token 3 exceeds the target of 0.125 for the walk.
+Token 3 takes the selection.
+
+\subsubsection{Operation Completion}\label{sec:gen-draw-completion}
+
+Upon completion of the Token Draw operation, the Generation Step operation holds the selected token.
+The draw counter holds the advanced value, for the following draw of the request.
+The shaped scores end with the step.
+The model scores stay intact for the report operation of the step.
+The selected token names a token below the selection width.
+For a chat template with a grammar, the selected token holds a true value in the admitted row.
+The filters of the draw form follow the sampler of the official serving program.
+That sampler applies the temperature, the top count, the top probability, and the probability floor.
+Both samplers apply those filters in the sequence of Figure~\ref{fig:gen-draw-filters}.
+The draw sequence of Section~\ref{sec:gen-draw-sequence} supplies the unit draws of the serving library.
+The Token Draw operation runs on the central processing unit of the node.
+Figure~\ref{fig:gen-draw-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Token Draw \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gen-draw-status}
+
+Score Outside the Numbers & In the greedy form, a shaped score holds a value of Standard 754 outside the real numbers.
+Both infinities stand as numbers for this status.
+In the draw form, a quotient of a kept score by the temperature takes this status for such a value.
+\tabularnewline\cline{1-2}
+
+Kept List With Zero Tokens & In the draw form, every shaped score holds minus infinity.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Generation Step operation completes with the status Selection Error.
+The draw counter keeps the value of the last unit draw ahead of the status.
+
+\section{Report Operations}\label{sec:gen-report}
+
+This section describes the report operations of the sampler.
+
+A report entry holds the log probability of a selected token, together with the candidate tokens.
+The candidate tokens hold the tokens of the highest probabilities at the step.
+The Generation Step operation issues the report operations for a request asking for log probabilities.
+The handler writes each report entry into the log probability report of the response.
+Figure~\ref{fig:ds-report-entry} defines the format of each entry.
+Each report reads the model scores ahead of the temperature, the token floor, and the penalty.
+
+Two report operations cover the selection policies.
+The Greedy Report operation covers the Plain Greedy policy with zero grammars.
+The Probability Report operation covers every other step.
+Both operations compute the probabilities through the same steps.
+Both operations list the candidates through the same steps as well.
+The two operations differ in the score row and in the search of the highest score.
+
+The report table holds an exponential value for each value of the Brain Floating Point format.
+The table thus holds 65,536 entries.
+The report table stays with the generation for every report of the request.
+Each report sets the entries of the score values of the row.
+At the end of each report, the table returns those entries to zero.
+The report operations run on the central processing unit of the node.
+The sampler of the official serving program reports each log probability there as well.
+
+\subsection{Probability Report operation}\label{sec:gen-report-op}
+
+The Probability Report operation returns the report entry of a selected token.
+The Generation Step operation issues this operation after the selection of each generated token.
+A stop token takes zero report operations.
+The Probability Report operation uses the Score Row field, the Selected Token field, and the Candidate Count field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-report-fields} defines each field.
+
+\begin{spectable}{Probability Report \textendash{} Report Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-report-fields}
+
+1 & \textbf{Score Row:} this field specifies the scores the report covers, in the Brain Floating Point format.
+For a chat template with a grammar, the row holds every masked score.
+For every other step, the row holds the scores below the vocabulary width.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Selected Token:} this field specifies the token the selection operation selects.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Candidate Count:} this field specifies the count of candidate tokens of the entry.
+The field holds 0 to 20 candidates, as Figure~\ref{fig:ds-limits} defines.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Probability requirements}\label{sec:gen-report-probability}
+
+This section describes the probability of each token of the row.
+The operation computes the probabilities in these steps:
+
+\begin{steps}
+\item The operation finds the highest score of the row.
+\item For each distinct score value of the row, the operation computes an exponential value.
+That value equals the exponential of the score minus the highest score.
+The value takes the Single Precision Floating Point format.
+\item The operation sums the exponential values of the row in 16 lanes.
+\begin{steps}
+\item The token at each position of a full group of 16 tokens joins the lane of that position.
+\item The operation adds the lanes in lane order.
+\item The operation adds the values of the tokens after the last full group, in token order.
+\item The operation adds the two sums.
+\end{steps}
+\item For each distinct score value, the operation converts the exponential value to the Brain Floating Point format.
+\item The operation divides that value by the sum.
+The quotient then takes the Brain Floating Point format as the probability.
+\item The log probability of a token equals the natural logarithm of the probability of that token.
+\end{steps}
+
+Each conversion to the Brain Floating Point format takes the nearest value.
+For two nearest values, the conversion takes the value of an even last bit.
+These steps follow the probability boundaries of the sampler of the official serving program.
+The probabilities of a row thus equal the probabilities of the official program for the same scores.
+Two tokens of the same score take the same probability.
+A token of probability zero takes the log probability minus infinity.
+The handler reports minus 9,999 for that value, as Figure~\ref{fig:ds-report-entry} defines.
+
+\subsubsection{Candidate requirements}\label{sec:gen-report-candidates}
+
+This section describes the candidate tokens of each report entry.
+For a Candidate Count of zero, the entry holds zero candidates.
+For every other count, the operation lists the candidates in these steps:
+
+\begin{steps}
+\item The operation keeps the candidate count of tokens of the highest probabilities.
+For equal probabilities, the token of the lower identifier stays.
+\item The operation sorts the kept tokens by descending probability.
+\item The entry lists the selected token first, with the log probability of that token.
+\item The entry then lists each remaining kept token, up to the candidate count in all.
+The selected token takes a single place in the list.
+\end{steps}
+
+The entry thus holds the candidate count of candidates, with the selected token as the first candidate.
+For a row with a token count below the candidate count, the count of the row bounds the candidates.
+Each candidate takes the natural logarithm of the probability of that candidate.
+
+\subsubsection{Operation Completion}\label{sec:gen-report-completion}
+
+Upon completion of the Probability Report operation, the Generation Step operation holds the report entry.
+The entry holds the selected token, the log probability of that token, and the candidates.
+The report table returns each entry the report sets to zero for the following report.
+The handler writes the text and the bytes of each token of the entry through the Token Entry operation.
+Section~\ref{sec:tok-entry} describes that operation.
+Figure~\ref{fig:gen-report-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Probability Report \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gen-report-status}
+
+Score Outside the Numbers & A score of the row holds a value of Standard 754 outside the real numbers.
+Both infinities stand as numbers for this status.
+\tabularnewline\cline{1-2}
+
+Highest Score at an Infinity & The highest score of the row holds an infinity.
+\tabularnewline\cline{1-2}
+
+Sum Outside the Range & The sum of the exponential values holds zero, or a value beyond the finite range.
+\tabularnewline\cline{1-2}
+
+Token Beyond the Row & The Selected Token field names a position at or over the count of row scores.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Generation Step operation completes with the status Log Probability Error.
+The request then completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+The selected token of the step joins zero responses.
+
+\subsection{Greedy Report operation}\label{sec:gen-greedy-report}
+
+The Greedy Report operation returns the report entry of a token of the Plain Greedy policy.
+The Generation Step operation issues this operation for a step of that policy with zero grammars.
+The selection of such a step covers the scores below the vocabulary width.
+The report of such a step covers every score of the model.
+The Greedy Report operation uses the Score Row field, the Selected Token field, and the Selection Width field.
+The Candidate Count field completes the fields of the operation.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:gen-greedy-report-fields} defines each field.
+
+\begin{spectable}{Greedy Report \textendash{} Report Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:gen-greedy-report-fields}
+
+1 & \textbf{Score Row:} this field specifies every score of the model for the step.
+The row includes the scores at or over the vocabulary width.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Selected Token:} this field specifies the token of the Greedy Selection operation.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Selection Width:} this field specifies the selection width of the Greedy Selection operation.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Candidate Count:} this field specifies the count of candidate tokens of the entry.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Highest Score Search requirements}\label{sec:gen-greedy-report-search}
+
+This section describes the search of the highest score of the row.
+The selected token holds the highest score below the selection width.
+The operation thus finds the highest score of the row from two parts:
+
+\begin{genletters}
+\item The score of the selected token.
+\item The scores at or over the selection width.
+\end{genletters}
+
+The operation reads zero other scores below the selection width for this search.
+The operation then computes the probabilities of every score of the row.
+Section~\ref{sec:gen-report-probability} defines those steps.
+The candidates follow the steps of Section~\ref{sec:gen-report-candidates}.
+The scores at or over the vocabulary width thus join the sum of the exponential values.
+Those scores also join the candidates.
+The sampler of the official serving program reports a greedy selection over the same row.
+
+\subsubsection{Operation Completion}\label{sec:gen-greedy-report-completion}
+
+Upon completion of the Greedy Report operation, the Generation Step operation holds the report entry.
+The entry holds the selected token, the log probability of that token, and the candidates.
+The entry takes the format of the entry of the Probability Report operation.
+The report table returns each entry the report sets to zero for the following report.
+The handler writes each token of the entry through the Token Entry operation of Section~\ref{sec:tok-entry}.
+A candidate at or over the vocabulary width names a token beyond the vocabulary of the tokenizer.
+The Token Entry operation answers such a token with a status, as Figure~\ref{fig:tok-entry-status} defines.
+Figure~\ref{fig:gen-greedy-report-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Greedy Report \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:gen-greedy-report-status}
+
+Token Beyond the Selection Width & The Selected Token field names a token at or over the selection width.
+A selection width over the count of row scores takes the same status.
+\tabularnewline\cline{1-2}
+
+Score Outside the Numbers & A score at or over the selection width holds a value of Standard 754 outside the real numbers.
+Both infinities stand as numbers for this status.
+\tabularnewline\cline{1-2}
+
+Highest Score at an Infinity & The highest score of the row holds an infinity.
+\tabularnewline\cline{1-2}
+
+Sum Outside the Range & The sum of the exponential values holds zero, or a value beyond the finite range.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the Generation Step operation completes with the status Log Probability Error.
+The request then completes with the status Decode Step Error of Figure~\ref{fig:ds-specific}.
+The selected token of the step joins zero responses.

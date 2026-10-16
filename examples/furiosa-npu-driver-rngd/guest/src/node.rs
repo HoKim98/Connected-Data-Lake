@@ -475,7 +475,7 @@ pub fn p2pmem_extent(bar4_len: u64) -> Outcome<u64> {
 }
 
 /// Kernel boundary for the checked P2PMEM extent.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_p2pmem_extent(bar4_len: u64) -> i64 {
     match p2pmem_extent(bar4_len) {
         Ok(size) => i64::try_from(size).unwrap_or(i64::from(OUTSIDE)),
@@ -546,7 +546,7 @@ pub fn parse_bdf(input: &[u8; 16]) -> Outcome<Bdf> {
 /// # Safety
 /// `input` points to sixteen readable bytes and each output points to a
 /// writable `u32`, with no overlapping mutable ranges.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_node_parse_bdf(
     input: *const u8,
     domain: *mut u32,
@@ -758,7 +758,7 @@ unsafe fn put_number(value: u32, buffer: *mut u8, capacity: usize) -> i32 {
 }
 
 /// Carries [`count_nodes`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_count(chip: u32) -> i32 {
     match count_nodes(chip) {
         Ok(count) => i32::try_from(count).unwrap_or(NO_ROOM),
@@ -774,7 +774,7 @@ pub extern "C" fn rngd_node_count(chip: u32) -> i32 {
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_node_name(
     chip: u32,
     index: usize,
@@ -854,7 +854,7 @@ unsafe fn put_suffix(node: &Node, buffer: *mut u8, capacity: usize) -> i32 {
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_node_suffix(
     index: usize,
     buffer: *mut u8,
@@ -873,7 +873,7 @@ pub unsafe extern "C" fn rngd_node_suffix(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_node_class(
     index: usize,
     buffer: *mut u8,
@@ -892,7 +892,7 @@ pub unsafe extern "C" fn rngd_node_class(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_node_directory(
     buffer: *mut u8,
     capacity: usize,
@@ -903,13 +903,13 @@ pub unsafe extern "C" fn rngd_node_directory(
 }
 
 /// Carries the minors one class reserves to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_minors() -> u32 {
     MINORS
 }
 
 /// Carries one node's role ordinal to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_role(index: usize) -> i32 {
     match node(index) {
         Ok(node) => node.role.ordinal(),
@@ -918,7 +918,7 @@ pub extern "C" fn rngd_node_role(index: usize) -> i32 {
 }
 
 /// Carries one node's ioctl table base to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_base(chip: u32, index: usize) -> i64 {
     if state(chip).is_err() {
         return i64::from(NO_ADDRESS);
@@ -930,7 +930,7 @@ pub extern "C" fn rngd_node_base(chip: u32, index: usize) -> i64 {
 }
 
 /// Carries one node's ioctl table length to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_commands(index: usize) -> i32 {
     match node(index) {
         Ok(node) => i32::try_from(node.commands).unwrap_or(NO_ROOM),
@@ -940,7 +940,7 @@ pub extern "C" fn rngd_node_commands(index: usize) -> i32 {
 
 /// Carries one node's BAR index to the kernel half, or [`NO_ADDRESS`] for a
 /// node that addresses no BAR.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_bar(index: usize) -> i32 {
     match node(index) {
         Ok(node) if node.bar == NO_BAR => NO_ADDRESS,
@@ -950,7 +950,7 @@ pub extern "C" fn rngd_node_bar(index: usize) -> i32 {
 }
 
 /// Carries one node's element bitmap to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_elements(index: usize) -> i32 {
     match node(index) {
         Ok(node) => i32::from(node.elements),
@@ -959,19 +959,19 @@ pub extern "C" fn rngd_node_elements(index: usize) -> i32 {
 }
 
 /// Carries [`publish`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_publish(chip: u32) -> i32 {
     answer(publish(chip))
 }
 
 /// Carries [`withdraw`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_withdraw(chip: u32) -> i32 {
     answer(withdraw(chip))
 }
 
 /// Carries [`open`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_open(
     chip: u32,
     index: usize,
@@ -981,7 +981,7 @@ pub extern "C" fn rngd_node_open(
 }
 
 /// Carries [`release`] to the kernel half, answering the openers that remain.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_release(chip: u32, index: usize) -> i32 {
     match release(chip, index) {
         Ok(remaining) => i32::try_from(remaining).unwrap_or(NO_ROOM),
@@ -990,7 +990,7 @@ pub extern "C" fn rngd_node_release(chip: u32, index: usize) -> i32 {
 }
 
 /// Carries [`occupancy`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_occupancy(chip: u32) -> i32 {
     match occupancy(chip) {
         Ok(bitmap) => i32::try_from(bitmap).unwrap_or(NO_ROOM),
@@ -999,7 +999,7 @@ pub extern "C" fn rngd_node_occupancy(chip: u32) -> i32 {
 }
 
 /// Carries [`openers`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_openers(chip: u32, index: usize) -> i32 {
     match openers(chip, index) {
         Ok(count) => i32::try_from(count).unwrap_or(NO_ROOM),
@@ -1008,7 +1008,7 @@ pub extern "C" fn rngd_node_openers(chip: u32, index: usize) -> i32 {
 }
 
 /// Carries [`admit`] to the kernel half, answering the admitted length.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_window(
     index: usize,
     extent: u64,
@@ -1022,7 +1022,7 @@ pub extern "C" fn rngd_node_window(
 }
 
 /// Carries [`control`] to the kernel half, answering the checked number.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_control(index: usize, request: u32) -> i32 {
     match control(index, request) {
         Ok(number) => i32::try_from(number).unwrap_or(NO_COMMAND),
@@ -1031,7 +1031,7 @@ pub extern "C" fn rngd_node_control(index: usize, request: u32) -> i32 {
 }
 
 /// Carries [`argument_bytes`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_node_argument_bytes(index: usize, number: u32) -> i32 {
     match argument_bytes(index, number) {
         Ok(bytes) => i32::try_from(bytes).unwrap_or(NO_ROOM),

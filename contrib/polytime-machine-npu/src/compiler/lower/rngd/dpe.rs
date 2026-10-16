@@ -459,6 +459,12 @@ fn walk(product: &Product, pes: usize) -> Option<Walk> {
     if walks.len() < 2 {
         return walks.first().copied();
     }
+    // A lone channel bias or SiLU takes the K-group walk: its route-11 pass
+    // carries the step past the group accumulator, as the supplied
+    // projection and MLP Mains do.
+    if product.lone_step() {
+        return Some(Walk::Groups);
+    }
     let target = crate::compiler::target::current();
     let element = if product.element == MatrixOutput::F32 {
         4.0

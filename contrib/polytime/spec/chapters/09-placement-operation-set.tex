@@ -148,7 +148,7 @@ The name of a Placement follows these rules:
 A policy with a configured Machine index answers a single name across every index.
 Such a name stays stable as the caller configures the target.
 The identity policy answers the name of the identity component.
-A report printing that name shows the baseline of every comparison of placements.
+A report printing that name shows the reference of every comparison of placements.
 A borrowed Placement answers the name of the lending Placement.
 A stored Placement answers the name of the held Placement.
 
@@ -204,12 +204,12 @@ The placement policy of the Placement decides the answer.
 A record forms the unit of placement, and the program follows the records of the program.
 A single PolyASM image reaches every Machine present.
 That reach covers a kernel program, a synthesized design, a WebAssembly module, and a processor body.
-The record serves as the smallest body a caller enters from elsewhere, and the choice follows the record.
+The record serves as the smallest body a caller enters, and the choice follows the record.
 The Backend takes the Machines present together with a Placement.
 The Backend then asks the Placement for each record.
 
 The choice of the Machine resides with the Placement, outside PolyASM IR\@.
-A Plugin names zero Machines and thus chooses across zero Machines.
+A Plugin names zero Machines and chooses across zero Machines.
 A step of PolyASM IR carries an opcode, registers, immediate values, and a transfer target.
 A Machine name within a step puts a target into the representation neutral to every target.
 Each Plugin establishes the attributes of a record from the steps of the record.
@@ -369,7 +369,7 @@ Figure~\ref{fig:ds-rp} defines the bits.
 6 & \textbf{Established Conditions:} this field specifies the conditions a walk over the record establishes.
 A Machine takes the record on this field alone.
 A composition with zero Plugins establishes zero conditions.
-Each Machine demanding a condition then takes zero records.
+Each Machine requiring a condition then takes zero records.
 Figure~\ref{fig:ds-rp} defines the bits.
 \tabularnewline\cline{1-2}
 
@@ -541,7 +541,7 @@ Every control of hardware goes through Polylogy.
 Every device on a node serves the work.
 The Placement takes every device from the availability.
 Device counts, card positions, processing elements, and links come from the graph.
-A Placement holds zero fixed device addresses, zero slot lists, and zero preset device counts.
+A Placement holds zero fixed device addresses, zero fixed slot numbers, and zero preset device counts.
 A Placement serves every device count and every topology with zero edits.
 A placement takes every card of the node the work asks for.
 The work takes a loaded free card first.
@@ -797,13 +797,13 @@ Under the identity policy, the Placement answers the default Machine for every r
 The identity policy moves zero records.
 That policy reads zero demands and zero offers.
 The answer matches a compilation offering a single target.
-The identity policy sets the baseline every other policy exceeds.
+The identity policy sets the reference every other policy exceeds.
 The identity component of the role interface stands for this policy.
 The same component also stands for the program of zero records and for the identity of Plugin chaining.
 If the caller names zero Placements, then the Runtime binds the identity policy.
 
-The identity policy answers the default Machine and leaves the stepping form outside the baseline.
-A stepping baseline trails every compilation.
+The identity policy answers the default Machine and leaves the stepping form outside the reference.
+A stepping reference trails every compilation.
 Each comparison thus sets a policy beside the lowest-cost answer of moving zero records.
 The caller offers the default Machine at index 0 in every Machine For operation.
 The answer of the identity policy thus names an offered Machine in every composition.
@@ -813,7 +813,7 @@ The answer of the identity policy thus names an offered Machine in every composi
 Under the First Fit policy, the Placement scans every offer, the default Machine included.
 The scan follows caller order.
 The Placement takes the first Machine with capabilities meeting the demands of the record.
-In this policy, the machine order holds the whole preference.
+In this policy, the machine order holds the whole selection.
 The caller sets that order.
 A caller asking for a kernel program ahead of a module offers the two Machines in that order.
 Figure~\ref{fig:plo-first-fit} shows the scan of the First Fit policy.
@@ -846,7 +846,7 @@ Figure~\ref{fig:plo-first-fit} shows the scan of the First Fit policy.
 \end{specdrawing}
 
 The First Fit policy weighs zero costs and stays outside every cost model.
-This policy thus serves as the default policy, and a cost model serves as advice.
+This policy thus serves as the default policy, and a cost model serves as an added input.
 For another answer, the caller supplies another order to the same policy.
 If zero offers meet the demands of the record, then the policy answers the stepping form.
 The default Machine stands offered beside the other Machines.
@@ -887,8 +887,8 @@ The Requested policy places a record through the following procedure:
 \begin{steps}
 \item The policy asks each Machine with demanded conditions the request covers, in caller order.
 \begin{steps}
-\item A Machine demanding zero conditions stays outside this scan.
-\item A Machine demanding a condition outside the request stays outside this scan.
+\item A Machine requiring zero conditions stays outside this scan.
+\item A Machine requiring a condition outside the request stays outside this scan.
 \end{steps}
 \item The policy asks every offered Machine, in caller order.
 This scan gives the First Fit answer.
@@ -1219,7 +1219,7 @@ Figure~\ref{fig:plo-horizon} defines the remote answers the policy weighs.
 \begin{specvalues}{Rent \textendash{} Horizons}[Definition][60bp]\label{fig:plo-horizon}
 
 Myopic & The policy weighs the query at hand alone.
-The replica serves once the result of the query costs as much as the refresh.
+The replica serves once the cost of the query result equals the cost of the refresh.
 \tabularnewline\cline{1-2}
 
 Credit & The policy weighs every remote answer from the last refresh on.

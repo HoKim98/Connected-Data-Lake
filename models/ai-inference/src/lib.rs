@@ -10,6 +10,10 @@
 //! templates ([`template`]), the log-probability report ([`sampling`]), the
 //! checkpoint placement ([`checkpoint`]), the generation loop
 //! ([`generate`]) and the HTTP serving ([`serve`]).
+//!
+//! Source coordinates of the line notes below: APP = furiosa-llm 2026.3.0
+//! `furiosa_llm/server/app.py`; the second line of each note names where
+//! the call runs (`CPU` is the host).
 #![feature(core_float_math)]
 #![feature(decl_macro)]
 #![no_std]
@@ -65,6 +69,8 @@ pub macro serve(
     type Template = $template;
 
     static SERVICE: $crate::serve::Service<$model, Template> =
+        // APP:483-484 OpenAIServingCompletion(llm, …), OpenAIServingChat(
+        // CPU: the served model's state, built at compile time.
         $crate::serve::Service::new(
             $name,
             $checkpoint,
@@ -86,6 +92,8 @@ pub macro serve(
     ) -> $crate::serve::__private::Result<
         $crate::serve::__private::HttpResponse,
     > {
+        // APP:217,231 @router.post("/v1/completions"), ("/v1/chat/completions")
+        // CPU: the handler; its model calls run as RNGD stages (model.rs).
         SERVICE.handle(handle).await
     }
 }

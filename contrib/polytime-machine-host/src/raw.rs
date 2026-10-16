@@ -16,9 +16,9 @@ use polytime_core::{
 };
 use wasm_direct_core::error::{bail, error};
 
+pub(crate) use crate::consts::raw::{BULK_COPY_RECORD, OPERATOR_DECLINED};
 pub use crate::consts::raw::{
-    BULK_COPY_RECORD, OPERATOR_DECLINED, PAGE_LOG_BYTES,
-    PAGE_LOG_GRANULE_SHIFT, PAGE_LOG_REGISTER, PAGE_LOG_SCRATCH,
+    PAGE_LOG_BYTES, PAGE_LOG_GRANULE_SHIFT, PAGE_LOG_REGISTER,
 };
 use crate::executable::{FunctionEntry, Plan};
 
@@ -174,24 +174,6 @@ pub struct Aarch64Replacement<'a> {
     pub alignment: usize,
     /// Native stack occupied by this replacement and all of its callees.
     pub native_stack_bytes: Option<usize>,
-}
-
-impl Aarch64Image {
-    /// The entry computes its text address through a local ADR instruction.
-    pub fn relocate(&mut self, _text_address: u64) -> Result<()> {
-        Ok(())
-    }
-}
-
-/// Cross-compiles a callable PolyASM record and its transitive direct and
-/// address-taken callees. The output uses the existing native row emitters.
-pub fn aarch64(container_bytes: &[u8], entry: u32) -> Result<Aarch64Image> {
-    aarch64_with_replacements(
-        container_bytes,
-        entry,
-        &[],
-        Aarch64GuestStack::LinearMemory,
-    )
 }
 
 /// Substitutes target-selected callable bodies while resolving their incoming

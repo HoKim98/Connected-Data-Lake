@@ -47,19 +47,19 @@ Every component takes the settings as parameters, and every guest takes the sett
 Figure~\ref{fig:cs-common} defines the parts of a command line.
 
 \begin{spectable}{Common Command Format}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-common}
-1 & \textbf{Runtime Settings:} This part holds the core settings.
+1 & \textbf{Runtime Settings:} this part holds the core settings.
 Figure~\ref{fig:arch-settings} defines each setting of the core layer.
 The caller names each setting on the command line or in the environment.
-On the command line, a setting stands before or after the command word.
+A setting on the command line stands before or after the command word.
 \tabularnewline\cline{1-2}
-2 & \textbf{Store Settings:} This part specifies the root directory of the store of the process.
+2 & \textbf{Store Settings:} this part specifies the root directory of the store of the process.
 The root stands in the cache directory of the caller.
-With zero cache directories named, the root stands in the cache directory of the home directory.
+With zero cache directories named, the root stands in the cache directory below the home of the caller.
 The first root a process names stays the root of that process.
 \tabularnewline\cline{1-2}
-3 & \textbf{Command Word:} This part specifies the command, as Figure~\ref{fig:cs-commands} defines.
+3 & \textbf{Command Word:} this part specifies the command, as Figure~\ref{fig:cs-commands} defines.
 \tabularnewline\cline{1-2}
-4 & \textbf{Command Parameters:} This part specifies the parameters of the command.
+4 & \textbf{Command Parameters:} this part specifies the parameters of the command.
 The section of each command defines the parameters of that command.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -75,13 +75,13 @@ That record carries the name of the error kind together with the message of the 
 Figure~\ref{fig:cs-exit} defines the exit code values.
 
 \begin{specvalues}{Common Exit Code Values}\label{fig:cs-exit}
-0 & \textbf{Successful Completion:} The command completed with a result.
+0 & \textbf{Successful Completion:} the command completed with a result.
 \tabularnewline\cline{1-2}
-101 & \textbf{Command Error:} The command completed with an error, and tracing recorded the error.
+101 & \textbf{Command Error:} the command completed with an error, and tracing recorded the error.
 A panic within a guest work also ends the process with this code.
 Section~\ref{sec:arch-command-shutdown} describes the panic handler.
 \tabularnewline\cline{1-2}
-Other & \textbf{Package Compiler Status:} The package compiler of a guest package completed with an error.
+Other & \textbf{Package Compiler Status:} the package compiler of a guest package completed with an error.
 The process ends with the exit code of the package compiler.
 Figure~\ref{fig:cs-paths} defines the compilation of a guest package.
 \tabularnewline\cline{1-2}
@@ -103,26 +103,26 @@ The three commands share a single definition of the compilation.
 Thus, a guest package compiles into the same guest under every command of this section.
 
 \begin{spectable}{Guest Package Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-package-par}
-1 & \textbf{Path List:} This parameter lists module paths.
+1 & \textbf{Path List:} this parameter lists module paths.
 The caller names zero paths or more.
 Figure~\ref{fig:cs-paths} defines the action of this parameter.
 \tabularnewline\cline{1-2}
-2 & \textbf{Package:} This parameter specifies a guest package to compile.
+2 & \textbf{Package:} this parameter specifies a guest package to compile.
 The caller names zero packages or more.
 \tabularnewline\cline{1-2}
-3 & \textbf{Features:} This parameter specifies the features of the named packages, as a single list.
+3 & \textbf{Features:} this parameter specifies the features of the named packages, as a single list.
 \tabularnewline\cline{1-2}
-4 & \textbf{Profile:} This parameter specifies the compilation profile of the named packages.
+4 & \textbf{Profile:} this parameter specifies the compilation profile of the named packages.
 The Measure command takes the production profile by default.
 The Build and Run commands take the development profile by default.
 \tabularnewline\cline{1-2}
-5 & \textbf{Target:} This parameter specifies a target triple of the compilation.
+5 & \textbf{Target:} this parameter specifies a target triple of the compilation.
 The caller names zero target triples or more.
 \tabularnewline\cline{1-2}
-6 & \textbf{Compiler Release:} This parameter specifies the compiler release carrying the target triples.
+6 & \textbf{Compiler Release:} this parameter specifies the compiler release carrying the target triples.
 With zero releases named, the package compiler takes the default release of the node.
 \tabularnewline\cline{1-2}
-7 & \textbf{Artifact Directory:} This parameter specifies the directory keeping the artifacts.
+7 & \textbf{Artifact Directory:} this parameter specifies the directory keeping the artifacts.
 The Build and Run commands take this parameter.
 With zero directories named, the command compiles into a scratch directory.
 The command removes the scratch directory at the end of the command.
@@ -173,7 +173,7 @@ The Placement of Polytime then chooses that Machine for every record of the inpu
 The section of each command describes the command with a Machine named.
 
 \begin{spectable}{Machine Selection Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-machine-par}
-1 & \textbf{Machine:} This parameter names a Machine.
+1 & \textbf{Machine:} this parameter names a Machine.
 That Machine stands as the target for each input.
 \begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Value} & \spechd{Definition}}
 eBPF & The eBPF Machine, for the program form of the kernel.
@@ -198,32 +198,32 @@ Central Processor & The Machine of the central processors, for each processor ar
 \tabularnewline\cline{1-2}
 \end{specsubtable}
 \tabularnewline\cline{1-2}
-2 & \textbf{Board:} This parameter specifies the board of the Verilog Machine.
+2 & \textbf{Board:} this parameter specifies the board of the Verilog Machine.
 The caller names this parameter together with the Verilog Machine.
 \tabularnewline\cline{1-2}
-3 & \textbf{Entry Record:} This parameter specifies the record the command enters.
+3 & \textbf{Entry Record:} this parameter specifies the record the command enters.
 With zero records named, the command enters the entry the image declares.
 \tabularnewline\cline{1-2}
-4 & \textbf{Initial Registers:} This parameter specifies an integer register and the value of that register.
+4 & \textbf{Initial Registers:} this parameter specifies an integer register and the value of that register.
 The register holds that value upon entry.
 The caller names zero registers or more.
 This parameter applies to the uBPF Machine and to the Verilog Machine.
 This parameter also applies to the Shader Machine and to the Machine of the central processors.
 \tabularnewline\cline{1-2}
-5 & \textbf{Final Registers:} This parameter specifies an integer register and the value of that register.
+5 & \textbf{Final Registers:} this parameter specifies an integer register and the value of that register.
 The register holds that value at the end of the run.
 The caller names zero registers or more.
 If the register holds another value, then the command completes with an error.
 The Measure and Run commands take this parameter.
 \tabularnewline\cline{1-2}
-6 & \textbf{Initial Memory:} This parameter specifies a file with bytes to overlay the linear memory.
+6 & \textbf{Initial Memory:} this parameter specifies a file with bytes to overlay the linear memory.
 The overlay starts at byte zero of the linear memory.
 \tabularnewline\cline{1-2}
-7 & \textbf{Final Memory:} This parameter specifies the file receiving the linear memory at the end of a run.
+7 & \textbf{Final Memory:} this parameter specifies the file receiving the linear memory at the end of a run.
 The file receives the linear memory of a run with a result.
 The Measure and Run commands take this parameter.
 \tabularnewline\cline{1-2}
-8 & \textbf{Artifact Output:} This parameter specifies the path of the artifact for a single input.
+8 & \textbf{Artifact Output:} this parameter specifies the path of the artifact for a single input.
 The Build command takes this parameter.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -248,7 +248,7 @@ These commands use the Polytime Engine Parameters of Figure~\ref{fig:cs-polytime
 The Build command takes the Engine Settings part of these parameters alone.
 
 \begin{spectable}{Polytime Engine Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-polytime-par}
-1 & \textbf{Backend Form:} This parameter names a form.
+1 & \textbf{Backend Form:} this parameter names a form.
 That form serves the target of each PolyASM image.
 The caller names this parameter on the command line or in the environment.
 \begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Form} & \spechd{Definition}}
@@ -267,15 +267,15 @@ Each work carries a guest memory of that work.
 \tabularnewline\cline{1-2}
 \end{specsubtable}
 \tabularnewline\cline{1-2}
-2 & \textbf{Resident Hold:} This parameter specifies the hold of a resident deployment.
+2 & \textbf{Resident Hold:} this parameter specifies the hold of a resident deployment.
 The resident deployment stands on a neural processor.
 If the caller names this parameter, then that deployment holds each work boundary until it serves.
 \tabularnewline\cline{1-2}
-3 & \textbf{Warm-Up Record Directory:} This parameter specifies the directory for the warm-up record.
+3 & \textbf{Warm-Up Record Directory:} this parameter specifies the directory for the warm-up record.
 A stepped run writes that warm-up record.
 The warm-up record holds the steps of each program step and the calls of each record.
 \tabularnewline\cline{1-2}
-4 & \textbf{Engine Settings:} This part specifies the settings of the Polytime engine.
+4 & \textbf{Engine Settings:} this part specifies the settings of the Polytime engine.
 The Polytime Base Specification defines these settings for each Backend form.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -299,9 +299,9 @@ The parameters of Figure~\ref{fig:cs-build-par} complete the parameters of the B
 All other command specific parameters stay reserved.
 
 \begin{spectable}{Build – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-build-par}
-1 & \textbf{Artifact Kinds:} This parameter lists kinds.
+1 & \textbf{Artifact Kinds:} this parameter lists kinds.
 Those kinds name the artifacts to emit.
-The caller names zero kinds or more, as separate parameters or as a list with commas.
+The caller names zero kinds or more as separate parameters or as a list with commas.
 \begin{specsubtable}{|C{90bp}|D{284.40bp}|}{\spechd{Value} & \spechd{Definition}}
 All & Every artifact kind the input supports.
 \tabularnewline\cline{1-2}
@@ -313,7 +313,7 @@ WebAssembly & A WebAssembly module of a PolyASM image, for every WebAssembly eng
 \tabularnewline\cline{1-2}
 \end{specsubtable}
 \tabularnewline\cline{1-2}
-2 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+2 & \textbf{WebAssembly Engine Settings:} this part specifies the settings of the WebAssembly engine.
 That engine compiles each compiled WebAssembly module.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -340,7 +340,7 @@ Native Shared Object & Every value & Zero artifacts.
 \tabularnewline\cline{1-3}
 \end{spectable}
 
-Each artifact takes the file name of the input with the extension of the artifact kind.
+Each artifact takes the name of the input file with the extension of the artifact kind.
 The artifact stands beside the input, or in the artifact directory if the caller names a directory.
 The Polytime engine emits each native shared object and each WebAssembly module of a PolyASM image.
 The WebAssembly engine of the build compiles each compiled WebAssembly module.
@@ -353,8 +353,8 @@ The Machine selects the artifact kind, and the Artifact Kinds parameter stays re
 The Final Registers parameter and the Final Memory parameter stay reserved as well.
 The Build command creates the named artifact directory.
 The artifact of each input takes the path of the Artifact Output parameter.
-With zero artifact outputs named, the artifact takes the file name of the input.
-That file name carries the extension of the Machine.
+With zero artifact outputs named, the artifact takes the name of the input file.
+That name carries the extension of the Machine.
 The artifact stands beside the input, or in the artifact directory if the caller names a directory.
 The Build command records each emitted Machine artifact through tracing.
 That record names the Machine and the path of the artifact.
@@ -376,11 +376,11 @@ The Measure command follows the same rule, as Section~\ref{sec:cs-measure-emitte
 Figure~\ref{fig:cs-build-status} defines the command specific status values of the Build command.
 
 \begin{specvalues}{Build – Command Specific Status Values}\label{fig:cs-build-status}
-17 & \textbf{Parameter Range Error:} The inputs produce zero artifacts.
+17 & \textbf{Parameter Range Error:} the inputs produce zero artifacts.
 The named artifact kinds match zero inputs of the request.
 A Machine stands named together with Artifact Kinds, Final Registers, or Final Memory.
 \tabularnewline\cline{1-2}
-36 & \textbf{Platform Limit:} The build of the instance carries zero emitters for a requested artifact kind.
+36 & \textbf{Platform Limit:} the build of the instance carries zero emitters for a requested artifact kind.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -401,57 +401,57 @@ The parameters of Figure~\ref{fig:cs-measure-par} complete the parameters of the
 All other command specific parameters stay reserved.
 
 \begin{spectable}{Measure – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-measure-par}
-1 & \textbf{Name Pattern:} This parameter names a pattern.
+1 & \textbf{Name Pattern:} this parameter names a pattern.
 The Measure command measures each work with a name matching the pattern.
 \tabularnewline\cline{1-2}
-2 & \textbf{Scope Pattern:} This parameter specifies a pattern of work scopes.
+2 & \textbf{Scope Pattern:} this parameter specifies a pattern of work scopes.
 The Measure command measures each work with a scope matching the pattern.
 \tabularnewline\cline{1-2}
-3 & \textbf{Confidence Level:} This parameter specifies the confidence level of each measure.
+3 & \textbf{Confidence Level:} this parameter specifies the confidence level of each measure.
 This parameter takes 0.95 by default.
 \tabularnewline\cline{1-2}
-4 & \textbf{Significance Level:} This parameter specifies the significance level of each measure.
+4 & \textbf{Significance Level:} this parameter specifies the significance level of each measure.
 This parameter takes 0.05 by default.
 \tabularnewline\cline{1-2}
-5 & \textbf{Noise Threshold:} This parameter specifies the noise threshold of each measure.
+5 & \textbf{Noise Threshold:} this parameter specifies the noise threshold of each measure.
 A change under this threshold stays within the noise.
 This parameter takes 0.01 by default.
 \tabularnewline\cline{1-2}
-6 & \textbf{Sample Size:} This parameter specifies the count of samples of each measure.
+6 & \textbf{Samples:} this parameter specifies the count of samples of each measure.
 This parameter takes 100 samples by default.
 \tabularnewline\cline{1-2}
-7 & \textbf{Resample Count:} This parameter specifies the count of resamples of each measure.
-This parameter takes 100,000 resamples by default.
+7 & \textbf{Bootstrap Draws:} this parameter specifies the count of bootstrap draws of each measure.
+This parameter takes 100,000 draws by default.
 \tabularnewline\cline{1-2}
-8 & \textbf{Warm-Up Time:} This parameter specifies the time each work runs before the samples of a measure.
+8 & \textbf{Warm-Up Time:} this parameter specifies the time each work runs before the samples of a measure.
 This parameter takes 3 seconds by default.
 \tabularnewline\cline{1-2}
-9 & \textbf{Sampling Time:} This parameter specifies the time each work runs for the samples of a measure.
+9 & \textbf{Sampling Time:} this parameter specifies the time each work runs for the samples of a measure.
 This parameter takes 5 seconds by default.
 \tabularnewline\cline{1-2}
-10 & \textbf{Stack Sample Frequency:} This parameter specifies the count of stack samples each second.
+10 & \textbf{Stack Sampling Frequency:} this parameter specifies the count of stack samples each second.
 The Measure command writes a flame graph of the stack samples of each measure.
 This parameter takes 99 samples each second by default.
 \tabularnewline\cline{1-2}
-11 & \textbf{Record Directory:} This parameter specifies the directory receiving the records of each measure.
+11 & \textbf{Record Directory:} this parameter specifies the directory receiving the records of each measure.
 \tabularnewline\cline{1-2}
-12 & \textbf{Plots:} If the caller names this parameter, then the Measure command draws the plots of each measure.
+12 & \textbf{Plots:} if the caller names this parameter, then the Measure command draws the plots of each measure.
 \tabularnewline\cline{1-2}
-13 & \textbf{Single Run:} If the caller names this parameter, then the Measure command runs each work once.
+13 & \textbf{Single Run:} if the caller names this parameter, then the Measure command runs each work once.
 That run takes zero samples.
 \tabularnewline\cline{1-2}
-14 & \textbf{Machine Report File:} This parameter specifies the file receiving the rows of a Machine.
+14 & \textbf{Machine Report File:} this parameter specifies the file receiving the rows of a Machine.
 The file receives a row for each input the Measure command measures on a Machine.
 The default file holds values separated by commas, in the working directory.
 \tabularnewline\cline{1-2}
-15 & \textbf{WebAssembly Engine:} This parameter specifies the WebAssembly engine claiming a WebAssembly module.
+15 & \textbf{WebAssembly Engine:} this parameter specifies the WebAssembly engine claiming a WebAssembly module.
 The caller names an engine from the WebAssembly engines of the build.
 \tabularnewline\cline{1-2}
-16 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+16 & \textbf{WebAssembly Engine Settings:} this part specifies the settings of the WebAssembly engine.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
-The Sampling Time parameter and the Warm-Up Time parameter each hold a time above zero.
+The Sampling Time parameter and the Warm-Up Time parameter each hold a positive time.
 A time at zero or below completes the Measure command with the Parameter Range Error kind.
 
 \subsubsection{Work Processing requirements}\label{sec:cs-measure-processing}
@@ -487,7 +487,7 @@ A work with an error in the query stays outside the measures.
 The other works of the module keep the measures of those works.
 A work with an error within the samples of a measure ends the process as a panic.
 That panic ends the process with the exit code of a command error.
-Each measure starts from a guest the engine compiled, loaded, and instantiated before the first sample.
+Each measure starts from a guest the engine compiled, loaded, and instantiated before the samples of the measure.
 For a PolyASM image, the engine emits the image within the same process as the measure.
 The measure thus covers a guest compiled under the settings of the Measure command.
 
@@ -501,16 +501,16 @@ Each measure of the pair thus reports the image emitted under the settings of th
 
 \subsubsection{Machine Report requirements}\label{sec:cs-measure-machine}
 If the caller names a Machine, then the Measure command measures each input on that Machine.
-The sample count equals the Sample Size parameter.
-With the Single Run parameter named, the Measure command takes a single sample.
-Each sample enters the record from a copy of the starting memory.
-The registers of each sample hold the starting values.
+The count of samples equals the Samples parameter.
+With the Single Run parameter named, a count of 1 replaces that parameter.
+The samples each enter the record from a copy of the starting memory.
+The registers hold the starting values at every entry of the samples.
 The Measure command appends a row for each input to the Machine Report File.
 The first row of a created file names the columns of the file.
 Each row names the guest, the Backend form, the compiler release, and the work of the input.
 The row holds the lower bound, the central value, and the upper bound of the entry time.
 Each of those three values counts nanoseconds.
-The sample count and the outcome of the input close the row.
+Each row then names the count of samples and the outcome of the input.
 With a Machine named, the Name Pattern, Scope Pattern, and WebAssembly Engine parameters stay reserved.
 A caller naming such a parameter completes the Measure command with the Parameter Range Error kind.
 
@@ -520,7 +520,7 @@ That exit code indicates the status for the Measure command, as Figure~\ref{fig:
 The Measure command reports each measure under the row name of Figure~\ref{fig:cs-measure-row}.
 Two colons join each part of the row name to the next part.
 The report of each measure holds the time of an entry for the samples of the measure.
-The report also names the change of the measure against the records of the Record Directory.
+The report also names the change of the measure from the records of the Record Directory.
 The flame graph of each measure stands in the record directory of the measure.
 With the Plots parameter named, the record directory also holds the plots of each measure.
 A work outside the measures holds zero rows, and the tracing record of that work names the error.
@@ -530,17 +530,17 @@ The Measure command removes the scratch directory of the compilation at the end 
 Figure~\ref{fig:cs-measure-status} defines the command specific status values of the Measure command.
 
 \begin{spectable}{Measure – Row Name}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-measure-row}
-1 & \textbf{File Name:} This part names the file of the module.
+1 & \textbf{Module File:} this part names the file of the module.
 For a PolyASM image, this part names the image file of the request.
 \tabularnewline\cline{1-2}
-2 & \textbf{Scope:} This part names the scope of the work.
+2 & \textbf{Scope:} this part names the scope of the work.
 \tabularnewline\cline{1-2}
-3 & \textbf{Name:} This part names the work.
+3 & \textbf{Name:} this part names the work.
 \tabularnewline\cline{1-2}
-4 & \textbf{Profile:} This part names the build profile of the runtime.
+4 & \textbf{Profile:} this part names the build profile of the runtime.
 If the guest profile differs, then an underscore joins the runtime profile and the guest profile.
 \tabularnewline\cline{1-2}
-5 & \textbf{Backend Form:} This part names the Backend form running the work of a PolyASM image.
+5 & \textbf{Backend Form:} this part names the Backend form running the work of a PolyASM image.
 For each other module kind, the row name ends at the Profile part.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -552,7 +552,7 @@ That extension stands outside the module kinds of Figure~\ref{fig:cs-module-kind
 17 & \textbf{Parameter Range Error:} A time parameter holds a time at zero or below.
 A Machine stands named together with a pattern or a WebAssembly Engine.
 \tabularnewline\cline{1-2}
-36 & \textbf{Platform Limit:} The build of the instance carries zero engines for a named module.
+36 & \textbf{Platform Limit:} the build of the instance carries zero engines for a named module.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -571,20 +571,20 @@ The parameters of Figure~\ref{fig:cs-run-par} complete the parameters of the Run
 All other command specific parameters stay reserved.
 
 \begin{spectable}{Run – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-run-par}
-1 & \textbf{Name:} This parameter names the work to enter.
+1 & \textbf{Name:} this parameter names the work to enter.
 The Run command enters each work with a name equal to this parameter.
 \tabularnewline\cline{1-2}
-2 & \textbf{Scope:} This parameter specifies the scope of the work to enter.
+2 & \textbf{Scope:} this parameter specifies the scope of the work to enter.
 The Run command enters each work with a scope equal to this parameter.
 \tabularnewline\cline{1-2}
-3 & \textbf{Thread Count:} This parameter specifies the count of threads driving each selected work.
+3 & \textbf{Thread Count:} this parameter specifies the count of threads driving each selected work.
 The threads drive each selected work concurrently, and the count holds 1 or more.
 With zero counts named, the Run command drives each selected work on the calling thread alone.
 \tabularnewline\cline{1-2}
-4 & \textbf{WebAssembly Engine:} This parameter specifies the WebAssembly engine claiming a WebAssembly module.
+4 & \textbf{WebAssembly Engine:} this parameter specifies the WebAssembly engine claiming a WebAssembly module.
 The caller names an engine from the WebAssembly engines of the build.
 \tabularnewline\cline{1-2}
-5 & \textbf{WebAssembly Engine Settings:} This part specifies the settings of the WebAssembly engine.
+5 & \textbf{WebAssembly Engine Settings:} this part specifies the settings of the WebAssembly engine.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
@@ -649,12 +649,12 @@ Each work of a module closes with the local runtime of the thread that drove the
 Figure~\ref{fig:cs-run-status} defines the command specific status values of the Run command.
 
 \begin{spectable}{Run – Work Answer}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:cs-run-answer}
-1 & \textbf{Scope:} This part names the scope of the work.
+1 & \textbf{Scope:} this part names the scope of the work.
 \tabularnewline\cline{1-2}
-2 & \textbf{Name:} This part names the work.
+2 & \textbf{Name:} this part names the work.
 A slash joins the scope and the name.
 \tabularnewline\cline{1-2}
-3 & \textbf{Answer:} This part holds the answer of the work as a decimal number.
+3 & \textbf{Answer:} this part holds the answer of the work as a decimal number.
 A colon and a space join the name and the answer.
 \tabularnewline\cline{1-2}
 \end{spectable}
@@ -665,11 +665,11 @@ A colon and a space join the name and the answer.
 15 & \textbf{Encoding Error:} A path carries another extension.
 That extension stands outside the module kinds of Figure~\ref{fig:cs-module-kinds}.
 \tabularnewline\cline{1-2}
-17 & \textbf{Parameter Range Error:} The selection of a module holds zero works.
+17 & \textbf{Parameter Range Error:} the selection of a module holds zero works.
 A Machine stands named together with a Name, a Scope, a Thread Count, or a WebAssembly Engine.
 A WebAssembly Engine parameter names an engine outside the WebAssembly engines of the build.
 \tabularnewline\cline{1-2}
-36 & \textbf{Platform Limit:} The build of the instance carries zero engines for a named module.
+36 & \textbf{Platform Limit:} the build of the instance carries zero engines for a named module.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -694,7 +694,7 @@ Section~\ref{sec:cs-gateway} describes the Gateway command.
 The Pipe command follows in Section~\ref{sec:cs-pipe}.
 
 \subsection{Gateway command}\label{sec:cs-gateway}
-The Gateway command serves the works of guests over the Hypertext Transfer Protocol.
+The Gateway command serves web requests with the works of guests.
 The Gateway command watches a directory and loads each module entering the directory.
 The Gateway command also serves the deployment records of a file store root.
 Each module publishes a single work, the handler of the requests of a route.
@@ -706,39 +706,39 @@ The parameters of Figure~\ref{fig:cs-gateway-par} complete the parameters of the
 All other command specific parameters stay reserved.
 
 \begin{spectable}{Gateway – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-gateway-par}
-1 & \textbf{Watched Directory:} Names the directory to watch.
+1 & \textbf{Watched Directory:} names the directory to watch.
 That directory holds the modules the Gateway command serves.
 The default directory holds the debug output of the package compiler within the working directory.
 The caller names this parameter on the command line or in the environment.
 \tabularnewline\cline{1-2}
-2 & \textbf{File Store Root:} Names the file store root for deployments.
+2 & \textbf{File Store Root:} names the file store root for deployments.
 The Gateway command also runs within that root.
 With zero roots named, the Gateway command serves zero deployments.
 The caller names this parameter on the command line or in the environment.
 \tabularnewline\cline{1-2}
-3 & \textbf{Record Directory:} Names the directory of deployment records.
+3 & \textbf{Record Directory:} names the directory of deployment records.
 That directory stands within the file store root, and the default directory carries the name deployments.
 The caller names this parameter on the command line or in the environment.
 \tabularnewline\cline{1-2}
-4 & \textbf{Bind Address:} Names the socket address the listener binds.
+4 & \textbf{Bind Address:} names the socket address the listener binds.
 A debug build of the runtime binds port 9000 of the local address of the node by default.
 A release build of the runtime binds port 9000 of every address of the node by default.
 \tabularnewline\cline{1-2}
-5 & \textbf{Pending Connection Limit:} Names the count of connections waiting in the listen queue.
+5 & \textbf{Pending Connection Limit:} names the count of connections waiting in the listen queue.
 The listener holds 128 connections in that queue by default.
 \tabularnewline\cline{1-2}
-6 & \textbf{Local Thread Limit:} Names the largest count of local worker threads.
+6 & \textbf{Local Thread Limit:} names the largest count of local worker threads.
 The caller names this parameter on the command line or in the environment.
 \tabularnewline\cline{1-2}
-7 & \textbf{Processor Affinity:} If the caller names this parameter, then each worker thread binds to a processor.
+7 & \textbf{Processor Affinity:} if the caller names this parameter, then each worker thread binds to a processor.
 The caller names this parameter on the command line or in the environment.
 \tabularnewline\cline{1-2}
-8 & \textbf{WebAssembly Engine Settings:} Names the settings of the WebAssembly engine.
+8 & \textbf{WebAssembly Engine Settings:} names the settings of the WebAssembly engine.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
 \subsubsection{Gateway Start requirements}\label{sec:cs-gateway-start}
-Upon the start of the Gateway command, the runtime takes these steps on the main task:
+To start the Gateway command, the main task takes these steps:
 
 \begin{steps}
 \item The runtime opens the signal descriptor of the process before the first worker thread starts.
@@ -837,15 +837,15 @@ The store keeps each instantiated port of an image for the next command.
 Figure~\ref{fig:cs-gateway-status} defines the command specific status values of the Gateway command.
 
 \begin{specvalues}{Gateway – Command Specific Status Values}\label{fig:cs-gateway-status}
-0 & \textbf{Address In Use:} Another socket holds the address.
+0 & \textbf{Address In Use:} another socket holds the address.
 That socket holds a bind on the bind address of the listener.
 \tabularnewline\cline{1-2}
-15 & \textbf{Encoding Error:} The file watch service of the node reports a general error upon the start of a watcher.
+15 & \textbf{Encoding Error:} the file watch service of the node reports a general error upon the start of a watcher.
 \tabularnewline\cline{1-2}
-17 & \textbf{Parameter Range Error:} The watch count of the node reaches the limit of the node.
+17 & \textbf{Parameter Range Error:} the watch count of the node reaches the limit of the node.
 The path of the file store root carries bytes outside the 8-bit Unicode Transformation Format.
 \tabularnewline\cline{1-2}
-23 & \textbf{Zero Entities:} The node holds zero directories at the path of the watched directory.
+23 & \textbf{Zero Entities:} the node holds zero directories at the path of the watched directory.
 \tabularnewline\cline{1-2}
 \end{specvalues}
 
@@ -867,15 +867,16 @@ The Pipe command uses the parameter of Figure~\ref{fig:cs-pipe-par}.
 All other command specific parameters stay reserved.
 
 \begin{spectable}{Pipe – Command Parameters}{|C{50bp}|D{396.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:cs-pipe-par}
-1 & \textbf{Graph Text:} This parameter holds the graph text.
+1 & \textbf{Graph Text:} this parameter holds the graph text.
 The caller names the text of the element graph as a single argument.
 \tabularnewline\cline{1-2}
 \end{spectable}
 
 \subsubsection{Graph Text requirements}\label{sec:cs-pipe-text}
 The graph text names a sequence of elements joined by exclamation marks.
-Each element names a kind, followed by zero arguments or more.
-A kind starts with a lowercase letter and holds lowercase letters, digits and hyphens.
+Each element names a kind followed by zero arguments or more.
+A kind starts with a lowercase letter.
+Each position after that letter holds a lowercase letter, a digit, or a hyphen.
 In each argument, an equals sign joins the key to the value.
 A comma or a space separates two arguments.
 A value holds a number or a sequence of characters.
@@ -901,12 +902,12 @@ The Pipe command writes zero lines of answers, and each sink of the graph writes
 Figure~\ref{fig:cs-pipe-status} defines the command specific status values of the Pipe command.
 
 \begin{specvalues}{Pipe – Command Specific Status Values}\label{fig:cs-pipe-status}
-17 & \textbf{Parameter Range Error:} The text departs from the grammar.
+17 & \textbf{Parameter Range Error:} the text departs from the grammar.
 Section~\ref{sec:cs-pipe-text} defines that grammar.
 The graph text names a reference to an element.
 \tabularnewline\cline{1-2}
-23 & \textbf{Zero Entities:} The graph text names an element kind outside the elements of the interpreter.
+23 & \textbf{Zero Entities:} the graph text names an element kind outside the elements of the interpreter.
 \tabularnewline\cline{1-2}
-26 & \textbf{Memory Limit:} The element table of the graph requires memory beyond the free memory of the node.
+26 & \textbf{Memory Limit:} the element table of the graph requires memory beyond the free memory of the node.
 \tabularnewline\cline{1-2}
 \end{specvalues}

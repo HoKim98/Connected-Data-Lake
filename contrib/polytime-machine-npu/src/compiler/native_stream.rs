@@ -3904,7 +3904,7 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
     main.set_u8(0x3f0, spec.convert.0)?;
     main.set_u8(0x3f1, spec.convert.1)?;
     // The shipped SiLU Main narrows FP32 to BF16 in Commit (+0x100=1,
-    // +0x10c/d=32/16). BF16-input SiLU (Llama MID Main 0xeca0) keeps
+    // +0x10c/d=32/16). BF16-input SiLU (the supplied T=1 MID Main 0xeca0) keeps
     // VRU cast 0x16; alternating runs also keep their packed output cast.
     main.set_u32(0x108, spec.target)?;
     main.set_u16(0x110, flits)?;

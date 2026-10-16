@@ -4,7 +4,10 @@
 //! identities, the window arithmetic, the occupancy bookkeeping and the
 //! descriptor shapes. Each module exports its own `extern "C"` surface, and
 //! the Rust-for-Linux half under `src/kmod/` calls that surface after kbuild
-//! links the archive this crate produces.
+//! links the archive this crate produces. The surface carries its kernel
+//! symbol names on the freestanding target (`target_os = "none"`) the kernel
+//! half links; a PolyASM build of the same sources carries Rust paths alone,
+//! and PolyASM publishes functions through `#[export]` and `#[offload]`.
 //!
 //! The two halves are built by different compilers. `cargo` builds these
 //! sources for `x86_64-unknown-none`, `ld -r` folds the archive into one
@@ -127,41 +130,65 @@ pub unsafe fn place(
 // archive with undefined symbols and kbuild fails the module.
 
 /// Answers the work-queue abort import with no work to abort.
-#[unsafe(export_name = "wasm-direct::runtime::abort")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::abort")
+)]
 pub extern "C" fn runtime_abort(_work_id: i32) {}
 
 /// Answers the work-queue termination import with a running work item.
-#[unsafe(export_name = "wasm-direct::runtime::is-terminated")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::is-terminated")
+)]
 pub extern "C" fn runtime_is_terminated(_work_id: i32) -> bool {
     false
 }
 
 /// Answers the work-queue wake import with no queue to wake.
-#[unsafe(export_name = "wasm-direct::runtime::wake")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::wake")
+)]
 pub extern "C" fn runtime_wake(_work_id: i32) {}
 
 /// Answers the current-work abort import with no work to abort.
-#[unsafe(export_name = "wasm-direct::runtime::current::abort")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::current::abort")
+)]
 pub extern "C" fn runtime_current_abort() {}
 
 /// Answers the current-work identity import with the module's single context.
-#[unsafe(export_name = "wasm-direct::runtime::current::id")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::current::id")
+)]
 pub extern "C" fn runtime_current_id() -> i32 {
     0
 }
 
 /// Answers the current-work wake import with no queue to wake.
-#[unsafe(export_name = "wasm-direct::runtime::current::wake")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::current::wake")
+)]
 pub extern "C" fn runtime_current_wake() {}
 
 /// Answers the current-work abort query with a work item that continues.
-#[unsafe(export_name = "wasm-direct::runtime::current::will-abort")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::current::will-abort")
+)]
 pub extern "C" fn runtime_current_will_abort() -> bool {
     false
 }
 
 /// Answers the current-work wake query with a work item that continues.
-#[unsafe(export_name = "wasm-direct::runtime::current::will-wake")]
+#[cfg_attr(
+    target_os = "none",
+    unsafe(export_name = "wasm-direct::runtime::current::will-wake")
+)]
 pub extern "C" fn runtime_current_will_wake() -> bool {
     false
 }
@@ -184,19 +211,19 @@ pub const fn aligned(value: usize) -> bool {
 }
 
 /// Carries [`PAGE`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_page_size() -> usize {
     PAGE
 }
 
 /// Carries [`pages`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_window_pages(size: usize) -> usize {
     pages(size)
 }
 
 /// Carries [`aligned`] to the kernel half as zero or one.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_page_aligned(value: usize) -> i32 {
     i32::from(aligned(value))
 }

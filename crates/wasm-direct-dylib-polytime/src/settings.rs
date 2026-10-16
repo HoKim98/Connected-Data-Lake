@@ -68,7 +68,7 @@ pub struct PolytimeSettings {
             value_name = "BOOL",
             value_parser = ::clap::builder::BoolishValueParser::new(),
             action = ::clap::ArgAction::Set,
-            default_value_t = true,
+            default_value_t = false,
         )
     )]
     pub lazy: bool,
@@ -121,6 +121,18 @@ pub struct PolytimeSettings {
         )
     )]
     pub npu_dump: Option<PathBuf>,
+
+    /// The directory every linked ahead-of-time object is kept in, the
+    /// ahead-of-time form's own directory by default
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-aot-directory",
+            env = "POLYTIME_AOT_DIRECTORY",
+            value_name = "DIR",
+        )
+    )]
+    pub aot_directory: Option<PathBuf>,
 
     /// Report each guest fault on a protected page and each stepped guest
     /// access
@@ -262,11 +274,12 @@ impl Default for PolytimeSettings {
             linker: PathBuf::from(LINKER_PROGRAM),
             text_pad: TEXT_PAD,
             aot_progress: false,
-            lazy: true,
+            lazy: false,
             profile_share: PROFILE_SHARE,
             row_profile: None,
             npu_pes: None,
             npu_dump: None,
+            aot_directory: None,
             host_visibility_trace: false,
             resident_timing: false,
             resident_trace: false,

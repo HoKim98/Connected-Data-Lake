@@ -1,2 +1,1252 @@
-\chapter{Channel Command Set}
-\label{ch:channel-command-set}
+\chapter{Channel Command Set}\label{ch:channel-command-set}
+\def\channoteone{\textsuperscript{1}}%
+\def\channotetwo{\textsuperscript{2}}%
+\def\channotethree{\textsuperscript{3}}%
+
+The Channel Command Set defines the commands that the Runtime submits to the channels of a card.
+Section~\ref{sec:chan-common} describes the channel commands common to every local channel device.
+The channel commands of the control requests follow in Section~\ref{sec:chan-control}.
+Section~\ref{sec:chan-peer} describes the channel commands specific to the remote channel devices.
+The submission of each channel command to a channel engine follows in Section~\ref{sec:chan-submission}.
+
+Section~\ref{sec:ds-channel-entry} defines the command body with the fields common to all channel commands.
+The status of each command follows in Section~\ref{sec:ds-status}.
+This section defines the command specific fields of the command body and of the completion entry.
+Those fields cover the descriptors and the result of each command.
+
+Every channel command completes at every fill level of the PE queues of the card.
+For example, a Node to Card command completes beside a full PE completion queue.
+
+The Runtime submits channel commands once Polylogy grants the card.
+The channel devices of a card take commands from the bind of the driver up to the release of the card.
+Figure~\ref{fig:chan-opcodes} defines all channel commands.
+The following subsections provide the definition of each command.
+
+The Operation Code column of Figure~\ref{fig:chan-opcodes} holds the code of each command in decimal form.
+The Data Transfer column names the direction of the bytes of each command.
+The Channel Device column names the device that takes each command.
+
+\begin{spectable}{Opcodes for Channel Commands}{|C{52bp}|C{50bp}|C{56bp}|L{206.08bp}|C{50bp}|}{\spechd{Channel Device\channoteone} & \spechd{Data Transfer\channotetwo} & \spechd{Operation Code\channotethree} & \spechd{Command} & \spechd{Reference}}
+\multicolumn{5}{|c|}{\textbf{Submission Entry Commands}\label{fig:chan-opcodes}}\tabularnewline\cline{1-5}
+
+Local & 10b & 0 & Card to Node. &\ref{sec:chan-transfer}\tabularnewline\cline{1-5}
+
+Local & 01b & 1 & Node to Card. &\ref{sec:chan-transfer}\tabularnewline\cline{1-5}
+
+Local & 00b & 2 & Card Copy. &\ref{sec:chan-copy}\tabularnewline\cline{1-5}
+
+Local & 10b & 3 & Exported Buffer, First Direction. &\ref{sec:chan-exported}\tabularnewline\cline{1-5}
+
+Local & 01b & 4 & Exported Buffer, Second Direction. &\ref{sec:chan-exported}\tabularnewline\cline{1-5}
+
+Remote & 00b & 0 & Card to Peer. &\ref{sec:chan-c2p}\tabularnewline\cline{1-5}
+
+\multicolumn{5}{|c|}{\textbf{Control Request Commands}}\tabularnewline\cline{1-5}
+
+Remote & 00b & 1 & Translation Select. &\ref{sec:chan-translation}\tabularnewline\cline{1-5}
+
+Local & 01b & 2 & Node to Card Copy. &\ref{sec:chan-copies}\tabularnewline\cline{1-5}
+
+Local & 10b & 3 & Card to Node Copy. &\ref{sec:chan-copies}\tabularnewline\cline{1-5}
+
+Local & 11b & 4 & Boot Image Upload. &\ref{sec:chan-boot}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Local names the eight local channel devices of the card.
+Remote names the eight remote channel devices of the card.
+\item 00b = zero bytes of node memory, 01b = node to card, 10b = card to node, 11b = both ways.
+\item A submission entry carries the operation code, and a control request carries the request number.
+Codes outside this figure stay reserved.}
+\end{spectable}
+
+Figure~\ref{fig:chan-restrictions} lists the channel commands with restrictions for running groups.
+The same figure lists the restrictions for faulted processing elements.
+A processing element turns faulted once a group command for that element completes with an error status.
+Section~\ref{sec:mgmt-group} defines the group commands.
+Each channel command outside Figure~\ref{fig:chan-restrictions} runs for every processing element.
+
+Ahead of each channel command, the Runtime completes the queued stage tasks of the session.
+The bytes of each command thus reach card memory after the last queued stage task of the session.
+A stage task of the session reads the bytes of every channel command ahead of the task.
+
+\begin{spectable}{Running Groups and Faulted Elements \textendash{} Channel Command Restrictions}{|L{120bp}|D{157.84bp}|D{157.84bp}|}{\spechd{Channel Command} & \spechd{Additional Restrictions for the Elements of a Running Group} & \spechd{Additional Restrictions for Faulted Elements}}\label{fig:chan-restrictions}
+
+Boot Image Upload & The command completes with the Device Busy status for an element of a held group. & The command completes with the Input and Output Error status.\tabularnewline\cline{1-3}
+
+Card Copy & The Runtime completes the queued stage tasks of the group ahead of the command. & The command runs, and each faulted element stays faulted.\tabularnewline\cline{1-3}
+
+Card to Node & The Runtime completes the queued stage tasks of the group ahead of the command. & The command runs, and each faulted element stays faulted.\tabularnewline\cline{1-3}
+
+Node to Card & The Runtime completes the queued stage tasks of the group ahead of the command. & The command runs, and each faulted element stays faulted.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\section{Common Channel Commands}\label{sec:chan-common}
+
+This section describes the channel commands common to every local channel device of a card.
+These commands move bytes from node memory to card memory or back.
+The Card Copy command moves bytes within card memory.
+The Runtime submits each command through a submission entry of the node.
+The operation code of the entry names the command.
+The command body of the entry names a list of channel descriptors in node memory.
+Section~\ref{sec:ds-channel-entry} defines the command body.
+Each channel descriptor names a single region of the transfer.
+Section~\ref{sec:ds-channel-desc} defines the channel descriptor.
+Figure~\ref{fig:chan-sides} names the memory of each address of a descriptor for each command.
+
+\begin{spectable}{Common Channel Commands \textendash{} Descriptor Address Sides}{|C{56bp}|L{150bp}|D{109.44bp}|D{109.44bp}|}{\spechd{Operation Code} & \spechd{Command} & \spechd{Source Address} & \spechd{Destination Address}}\label{fig:chan-sides}
+
+0 & Card to Node & A card address. & A node address.\tabularnewline\cline{1-4}
+
+1 & Node to Card & A node address. & A card address.\tabularnewline\cline{1-4}
+
+2 & Card Copy & A card address. & A card address.\tabularnewline\cline{1-4}
+
+3 & Exported Buffer, First Direction & A card address. & An offset into the exported buffer.\tabularnewline\cline{1-4}
+
+4 & Exported Buffer, Second Direction & An offset into the exported buffer. & A card address.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Each card address of a descriptor names a byte of the card memory window of the channels.
+The window starts at the address 824,633,720,832.
+The window spans 51,002,736,640 bytes.
+For the channel engine of the physical function, the driver adds 268,435,456 to each card address.
+Each node address names a byte of the address space of the process that submits the command.
+A descriptor with a length of 0 moves zero bytes.
+The sum of the lengths of the descriptors of a command stays at or below 4,294,967,295 bytes.
+A command with a sum of 0 moves zero bytes and completes with the Successful Completion status.
+
+The driver divides each region into parts of up to 16,777,215 bytes.
+Each part becomes a single engine descriptor, as Section~\ref{sec:chan-descriptor} defines.
+The subsections of this section follow the alphabetical order of the command names.
+The status values of Figure~\ref{fig:ds-sv} hold for each command of this section.
+Each command lists the command specific status values in the completion section of the command.
+
+% ---------------------------------------------------------------------------
+\subsection{Card Copy command}\label{sec:chan-copy}
+
+The Card Copy command moves the bytes of each region from a place of card memory to a second place.
+The driver runs the Card Copy command within a worker of the node queue.
+The driver reads the descriptors of the command in list order.
+For each descriptor, the driver takes the first free channel of the card.
+The engine moves each region through coherent node memory, in parts of up to 1,048,576 bytes.
+For each part, the engine reads the part into node memory and then writes the part to the destination.
+Each read and each write of a part takes a single engine descriptor with a single start of the channel.
+If the allocation of node memory reaches the memory limit of the node, then the driver halves the part.
+The smallest part spans 65,536 bytes.
+The driver releases the channel at the end of each region.
+The next descriptor of the command then takes a lease of a channel for that descriptor.
+Both addresses of each descriptor name card addresses of the window of Section~\ref{sec:chan-common}.
+A destination outside the window completes the command with the Argument Outside Encoding status.
+
+The Card Copy command uses the Descriptor Count and Descriptor List Address fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:chan-copy-body} defines the command body.
+
+\begin{specbytes}{Card Copy \textendash{} Command Body}\label{fig:chan-copy-body}
+07:00 & \textbf{Descriptor Count:} the count of descriptors.
+This field specifies the count of channel descriptors of the command, from 1 to 4,294,967,295.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Descriptor List Address:} this field specifies the node address of the first descriptor.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Region Order requirements}\label{sec:chan-copy-order}
+
+Take a descriptor whose destination region starts within the source region, at a higher address.
+For such a descriptor, the driver moves the parts from the last part to the first part.
+Every other region moves from the first part to the last part.
+Each part thus reads source bytes that the moved parts keep intact.
+The destination of each region then holds the bytes of the source region at the start of the region.
+
+Take a region of 3,145,728 bytes as an example.
+The destination of that region starts 1,048,576 bytes into the source.
+The driver moves the third part first, then the second part, and then the first part.
+Each part writes over the source bytes of the part moved ahead of it.
+
+The regions of two descriptors run in list order, and each region completes ahead of the next region.
+Two regions that overlap thus meet the bytes of the region ahead of them.
+
+The driver reads the channel descriptors of the command in two passes.
+The first pass sums the lengths of the descriptors and bounds each region within the window.
+The second pass reads each descriptor a second time, directly ahead of the transfer of that region.
+The bounds of the window hold for the addresses of the second pass as well.
+A descriptor that the process changes through the command thus reaches the channel within the window.
+
+\subsubsection{Command Completion}\label{sec:chan-copy-completion}
+
+Upon completion of the Card Copy command, the driver posts a completion entry to the node queue.
+The result of the entry holds the Status field of the command, as Section~\ref{sec:ds-status} defines.
+A result of 0 names a command whose regions all reached the destination.
+Once the entry posts, the destination of each region holds the bytes of the source region.
+
+The driver ends the command at the first region with an error status.
+The regions ahead of that region hold the bytes of the command.
+The destination of the region with the error holds the bytes of the parts ahead of the error.
+Each region after that region keeps the bytes of the card ahead of the command.
+
+Each part completes within 1 second of the start of the channel.
+A part with a longer run completes the command with the Timed Out status.
+The driver then stops the channel, as Section~\ref{sec:chan-procedure} describes.
+The driver takes Card Copy commands on queues with interrupt completions alone.
+Command specific status values associated with the Card Copy command follow in Figure~\ref{fig:chan-copy-status}.
+
+\begin{specvalues}{Card Copy \textendash{} Command Specific Status Values}\label{fig:chan-copy-status}
+7 & \textbf{Argument List Too Long:} the bytes exceed the limit.
+The lengths of the descriptors of the command sum to 4,294,967,296 bytes or more.\tabularnewline\cline{1-2}
+
+12 & \textbf{Memory Allocation Limit:} the memory limit.
+The free memory of the node stays below a part of 65,536 bytes.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the PCIe function of the card left the driver.\tabularnewline\cline{1-2}
+
+95 & \textbf{Polled Queue:} the queue of the command polls for completions.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\subsection{Card to Node and Node to Card commands}\label{sec:chan-transfer}
+
+The Card to Node command moves the bytes of each region from card memory to node memory.
+The Node to Card command moves the bytes of each region from node memory to card memory.
+The Runtime places the text and constants of each stage through the Node to Card command.
+The tensors of each call reach card memory through the same command.
+The results of each call reach node memory through the Card to Node command.
+The driver pins the node pages of each region for the length of the command.
+The driver then links the parts of all regions into a single descriptor chain on a free channel.
+The chain starts with a single start of the channel and ends with a single stop of the channel.
+A command of 16,777,216 bytes or more spreads the chain over up to four channels.
+Section~\ref{sec:chan-stripes} describes that spread.
+
+A command of up to 1,048,576 bytes runs on the thread that submits the entry.
+That thread runs the command once a channel stands free on an idle device.
+Every other command runs within a worker of the node queue.
+Section~\ref{sec:chan-procedure} describes both paths.
+
+Both commands use the Descriptor Count and Descriptor List Address fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:chan-transfer-body} defines the command body of both commands.
+
+\begin{specbytes}{Card to Node and Node to Card \textendash{} Command Body}\label{fig:chan-transfer-body}
+07:00 & \textbf{Descriptor Count:} the count of descriptors.
+This field specifies the count of channel descriptors of the command, from 1 to 4,294,967,295.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Descriptor List Address:} this field specifies the node address of the first descriptor.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Node Memory requirements}\label{sec:chan-node-memory}
+
+The driver pins the node pages of a region in parts of up to 33,554,432 bytes.
+Each pinned part maps into the address space of the PCIe function of the card.
+The pages of each pinned part divide into segments of contiguous bus addresses.
+Each segment becomes engine descriptors of up to 16,777,215 bytes each.
+The node pages of each region stay pinned up to the completion of the command.
+
+After a successful command, the driver keeps each pinned part of 4,194,304 bytes or more.
+The next command of the same process over the same pages takes the kept part with zero pin work.
+The driver keeps up to 32 such parts for each PCIe function.
+Once the process drops the mapping of those pages, the driver releases the kept part.
+A command with an error status releases each pinned part of the command.
+
+The node address of each region names a byte of the address space of the submitting process.
+A node address of 0 completes the command with the Argument Outside Encoding status.
+A region whose end passes the end of the address space completes the command with the same status.
+A region with pages outside the mappings of the process completes the command with the Bad Address status.
+The driver reads the descriptor list of the command a single time, at the admission of the command.
+
+\subsubsection{Command Completion}\label{sec:chan-transfer-completion}
+
+Upon completion of either command, the driver posts a completion entry to the node queue.
+The result of the entry holds the Status field of the command, as Section~\ref{sec:ds-status} defines.
+For a Card to Node command, every byte of each region then stands in node memory.
+For a Node to Card command, every byte of each region then stands in card memory.
+
+The driver posts the entry after the stop of every channel of the command.
+The release of each pinned part of the command comes ahead of the entry as well.
+Each channel of the command completes within 1 second of the start of that channel.
+A channel with a longer run completes the command with the Timed Out status.
+A status word with an error completes the command with the Input and Output Error status.
+For a striped command, the status of the command follows the first channel with an error status.
+A queue that polls for completions takes the entry at the next poll of the queue.
+Command specific status values associated with both commands follow in Figure~\ref{fig:chan-transfer-status}.
+
+\begin{specvalues}{Card to Node and Node to Card \textendash{} Command Specific Status Values}\label{fig:chan-transfer-status}
+7 & \textbf{Argument List Too Long:} the bytes exceed the limit.
+The lengths of the descriptors of the command sum to 4,294,967,296 bytes or more.\tabularnewline\cline{1-2}
+
+12 & \textbf{Memory Allocation Limit:} the node holds too little free memory for the descriptors of the command.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the PCIe function of the card left the driver.\tabularnewline\cline{1-2}
+
+125 & \textbf{Transfer Stopped:} a stop request ended the transfer of a channel of the command.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\subsection{Exported Buffer commands}\label{sec:chan-exported}
+
+The Exported Buffer, First Direction command moves bytes from card memory to an exported buffer.
+The Exported Buffer, Second Direction command moves bytes from an exported buffer to card memory.
+An exported buffer holds node memory that another driver of the node shares through a file handle.
+The file handle names the buffer within the process that submits the command.
+Each command takes a reference on the buffer and drops that reference ahead of the completion entry.
+The driver attaches the exported buffer to the PCIe function of the card for the command.
+The node side of each descriptor names a byte offset into the exported buffer.
+The driver maps the scatter list of the buffer and finds the bus address of each offset.
+The other driver owns the pages of the buffer, and the channel driver pins zero node pages.
+The parts of all regions then form a single descriptor chain on a free channel.
+A command of 16,777,216 bytes or more spreads the chain over up to four channels.
+Both commands run within a worker of the node queue.
+
+Both commands use the Buffer Handle, Descriptor Count, and Descriptor List Address fields.
+Figure~\ref{fig:chan-exported-body} defines the command body of both commands.
+
+\begin{specbytes}{Exported Buffer \textendash{} Command Body}\label{fig:chan-exported-body}
+03:00 & \textbf{Buffer Handle:} this field specifies the file handle of the exported buffer.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Descriptor Count:} this field specifies the count of channel descriptors of the command.
+The count runs from 1 to 4,294,967,295.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Descriptor List Address:} this field specifies the node address of the first descriptor.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Exported Buffer requirements}\label{sec:chan-exported-requirements}
+
+Each region of a descriptor sits within the size of the exported buffer.
+A region beyond the end of the buffer ends the command with the Argument Outside Encoding status.
+The driver maps the scatter list of the buffer for the direction of the command.
+Each entry of that list names a run of bus addresses with the length of the run.
+For each region, the driver walks the entries that the region covers.
+Each covered piece of an entry becomes engine descriptors of up to 16,777,215 bytes each.
+The pieces of a region sum to the length of the region.
+A region with bytes beyond the last entry ends the command with the Input and Output Error status.
+
+The attachment of the buffer stays in place through every completion of the transfer.
+After the stop of each channel, the driver releases the mapping of the scatter list.
+The driver then detaches the buffer and drops the reference on the buffer.
+These steps run in the reverse order of the steps of the attachment.
+An error of the attachment completes the command with the status of that attachment.
+
+\subsubsection{Command Completion}\label{sec:chan-exported-completion}
+
+Upon completion of either command, the driver posts a completion entry to the node queue.
+The result of the entry holds the Status field of the command, as Section~\ref{sec:ds-status} defines.
+For the Exported Buffer, First Direction command, the bytes of each region stand in the buffer.
+For the Exported Buffer, Second Direction command, the bytes of each region stand in card memory.
+
+The driver posts the entry after the stop of every channel of the command.
+The driver detaches the buffer ahead of the entry as well.
+Each channel of the command completes within 1 second of the start of that channel.
+A channel with a longer run completes the command with the Timed Out status.
+A status word with an error completes the command with the Input and Output Error status.
+A queue that polls for completions takes the entry at the next poll of the queue.
+Command specific status values associated with both commands follow in Figure~\ref{fig:chan-exported-status}.
+
+\begin{specvalues}{Exported Buffer \textendash{} Command Specific Status Values}\label{fig:chan-exported-status}
+7 & \textbf{Argument List Too Long:} the bytes exceed the limit.
+The lengths of the descriptors of the command sum to 4,294,967,296 bytes or more.\tabularnewline\cline{1-2}
+
+9 & \textbf{Bad File Handle:} the Buffer Handle field names a file handle outside the process.\tabularnewline\cline{1-2}
+
+12 & \textbf{Memory Allocation Limit:} the node holds too little free memory for the descriptors of the command.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the PCIe function of the card left the driver.\tabularnewline\cline{1-2}
+
+125 & \textbf{Transfer Stopped:} a stop request ended the transfer of a channel of the command.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{Control Channel Commands}\label{sec:chan-control}
+
+This section describes the channel commands that the control requests of a local channel device carry.
+A control request carries the argument of a command in node memory.
+The request word of each control request names the command, as Figure~\ref{fig:chan-request} defines.
+The driver runs each control request on a channel up to the end of the transfer of the request.
+The result of the control request holds the count of bytes of the transfer, or 0 minus the error code.
+The subsections of this section follow the alphabetical order of the command names.
+
+\begin{specbits}{Control Request Word}\label{fig:chan-request}
+31:30 & \textbf{Direction:} this field holds 11b, an argument that the driver reads and writes.\tabularnewline\cline{1-2}
+
+29:16 & \textbf{Argument Size:} this field specifies the size of the argument of the command in bytes.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Request Kind:} this field holds 78 for a local channel device and 82 for a remote channel device.\tabularnewline\cline{1-2}
+
+07:00 & \textbf{Request Number:} this field specifies the command, as Figure~\ref{fig:chan-opcodes} defines.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The Argument Size of each command follows Figure~\ref{fig:chan-request-sizes}.
+The same figure names the result of each command.
+
+\begin{spectable}{Control Request Commands \textendash{} Argument Sizes}{|C{56bp}|L{160bp}|C{60bp}|D{144.88bp}|}{\spechd{Request Number} & \spechd{Command} & \spechd{Argument Size} & \spechd{Result}}\label{fig:chan-request-sizes}
+
+1 & Translation Select & 8 & The value 0.\tabularnewline\cline{1-4}
+
+2 & Node to Card Copy & 24 & The count of bytes of the region.\tabularnewline\cline{1-4}
+
+3 & Card to Node Copy & 24 & The count of bytes of the region.\tabularnewline\cline{1-4}
+
+4 & Boot Image Upload & 16 & The count of bytes of the image, or 32 for the prepare form.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The driver matches the Request Kind, the Request Number, and the Argument Size with the device.
+A request for another device ends with status 25, Request Outside the Device.
+An Argument Size outside Figure~\ref{fig:chan-request-sizes} ends with the Argument Outside Encoding status.
+Figure~\ref{fig:ds-sv} defines that status.
+An argument address of 0 completes the request with the Bad Address status.
+
+% ---------------------------------------------------------------------------
+\subsection{Boot Image Upload command}\label{sec:chan-boot}
+
+The Boot Image Upload command places the boot image of the processing elements of a mask in card memory.
+The Start Group command then places that image in the local memory of each processing element.
+Section~\ref{sec:mgmt-start} defines the Start Group command.
+The command takes the default form, the raw form, or the prepare form.
+Bits 31:30 of the Element Word field name the form, as Section~\ref{sec:chan-boot-forms} defines.
+
+The Boot Image Upload command uses the Element Word, Image Size, and Image Address fields.
+Figure~\ref{fig:chan-boot-argument} defines the command argument.
+
+\begin{specbytes}{Boot Image Upload \textendash{} Command Argument}\label{fig:chan-boot-argument}
+03:00 & \textbf{Element Word:} the form and the elements.
+This field specifies the form and the processing elements of the command.
+\begin{specsubbits}[Description][24bp]
+31 & \textbf{Raw Image:} if this bit holds `1', then the command takes the raw or prepare form.\tabularnewline\cline{1-2}
+
+30 & \textbf{Prepare:} if this bit holds `1', then the command takes the prepare form.
+The Raw Image bit holds `1' for the prepare form.\tabularnewline\cline{1-2}
+
+29:08 & Reserved\tabularnewline\cline{1-2}
+
+07:00 & \textbf{Processing Element Mask:} the processing elements of the command.
+Figure~\ref{fig:ds-pem} defines the mask.\tabularnewline\cline{1-2}
+
+\end{specsubbits}\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Image Size:} this field specifies the size of the image in bytes.
+The prepare form holds the value 32 in this field.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Image Address:} this field specifies the node address of the image.
+For the prepare form, this field specifies the node address of the reply of 32 bytes.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Boot Image Forms}\label{sec:chan-boot-forms}
+
+Figure~\ref{fig:chan-boot-forms} defines the three forms of the Boot Image Upload command.
+
+\begin{spectable}{Boot Image Upload \textendash{} Forms}{|C{56bp}|L{80bp}|D{290.88bp}|}{\spechd{Bits 31:30} & \spechd{Form} & \spechd{Description}}\label{fig:chan-boot-forms}
+
+00b & Default & The driver places the image in the boot image region, in the part of the first element of the mask.\tabularnewline\cline{1-3}
+
+01b & Reserved & The command completes with the Argument Outside Encoding status.\tabularnewline\cline{1-3}
+
+10b & Raw & The driver places the image at the raw image input of each element of the mask.\tabularnewline\cline{1-3}
+
+11b & Prepare & The driver prepares the clocks and the cores of each element of the mask.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+In the default form, the driver reads the boot image region through a Get Shared Region command.
+For an error status of that command, the driver takes the region of 16,777,216 bytes.
+That region starts at the offset 242,221,056 of card memory.
+Section~\ref{sec:mgmt-region} defines the boot image region.
+The length of the region counts whole units of 8 bytes.
+The region ends at or below 536,870,912 bytes.
+The region divides into eight equal parts, a part for each processing element of the card.
+The image spans up to a single part.
+The driver places the image at the start of the part of the first processing element of the mask.
+The channel of the device carries the image, as a Node to Card Copy command carries a region.
+The boot address of each element of the mask equals the card address of the image plus 268,435,456.
+The Start Group command of the group reads the image at that boot address.
+
+In the raw form, the image spans up to 8,388,608 bytes, in units of 4 bytes.
+The driver places a copy of the image at the raw image input of each processing element of the mask.
+The raw image input of each element starts at the card address 824,902,156,288.
+The place of the element within the card times 4,194,304 adds to that address.
+Channel 0 of the card carries each copy of the image.
+That input holds the image for the transfer of the management processor into the element.
+
+In the prepare form, the driver reads the bin value of each element through a management command.
+Section~\ref{sec:mgmt-configuration} defines that Get Element Configuration command.
+The driver then holds each processing element of the mask and prepares the clocks of the element.
+The resets of each core stay set up to the release of the image.
+The driver writes the reserved slice index of each processing element into the reply.
+The reply holds eight double words, a double word for each processing element of the card.
+The Runtime runs the prepare form under a frequency limit of 500,000,000 hertz.
+Section~\ref{sec:mgmt-set-limit} describes that frequency limit.
+
+The Runtime starts the groups of a card through the following steps:
+
+\begin{steps}
+\item The Runtime submits a Boot Image Upload command in the prepare form for the mask of each group.
+
+\item For each processing element of the mask, the Runtime binds the boot image to the element.
+
+\item The Runtime submits a Boot Image Upload command in the raw form for the bound image of each element.
+
+\item The Runtime places each bound image in the static memory of the element through the window of the element.
+\end{steps}
+
+\subsubsection{Command Completion}\label{sec:chan-boot-completion}
+
+Upon completion of the Boot Image Upload command, the driver returns the result of the control request.
+The result holds the count of bytes of the image, or 32 for the prepare form.
+For each processing element of the mask, the driver then records the image as the boot image.
+Ahead of the transfer, the driver clears the boot image record of each element that the image replaces.
+A command with an error status thus leaves zero boot image records for the elements of the image.
+The driver serves a single default or raw Boot Image Upload command for a card at a time.
+Command specific status values associated with the command follow in Figure~\ref{fig:chan-boot-status}.
+
+\begin{specvalues}{Boot Image Upload \textendash{} Command Specific Status Values}\label{fig:chan-boot-status}
+5 & \textbf{Input and Output Error:} an element of the mask stands faulted.
+A copy of the image that ends ahead of the Image Size reports this status as well.\tabularnewline\cline{1-2}
+
+16 & \textbf{Device Busy:} an open element device holds a processing element of the mask.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the driver holds zero boot layouts for the firmware of the card.\tabularnewline\cline{1-2}
+
+22 & \textbf{Argument Outside Encoding:} the mask holds zero processing elements.
+An image beyond the limit of the form reports this status as well.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\subsection{Card to Node Copy and Node to Card Copy commands}\label{sec:chan-copies}
+
+The Card to Node Copy command moves a single region from card memory to node memory.
+The Node to Card Copy command moves a single region from node memory to card memory.
+The channel of the device carries the region of each command.
+The card address of these commands names a byte of the card memory of the channel engine.
+That memory starts at the address 824,633,720,832.
+That memory spans 51,539,607,552 bytes.
+The driver passes the card address to the channel engine with zero offset.
+The length of the region stays below 4,294,967,296 bytes.
+The driver moves the region within the control request, up to the end of the transfer.
+
+Both commands use the Source Address, Destination Address, and Length fields.
+Figure~\ref{fig:chan-copies-argument} defines the command argument of both commands.
+
+\begin{specbytes}{Card to Node Copy and Node to Card Copy \textendash{} Command Argument}\label{fig:chan-copies-argument}
+07:00 & \textbf{Source Address:} the first source byte.
+This field specifies the address of the first source byte of the region.
+The Card to Node Copy command names a card address in this field.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Destination Address:} this field specifies the address of the first destination byte.
+The Node to Card Copy command names a card address in this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Length:} this field specifies the count of bytes of the region.\tabularnewline\cline{1-2}
+
+23:20 & Reserved\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Node Buffer requirements}\label{sec:chan-copies-buffer}
+
+The Card to Node Copy command pins the node pages of a region of 262,144 bytes or more.
+The Node to Card Copy command pins the node pages of a region of 16,777,216 bytes or more.
+A pinned part of a region spans up to 33,554,432 bytes.
+The pages of a pinned part divide into segments of contiguous bus addresses.
+A pinned part takes a chain of engine descriptors, an engine descriptor for each segment.
+A Card to Node Copy part under 16,777,216 bytes with five or more segments takes the buffer path.
+The driver keeps each pinned part with the descriptors of the part for the next command.
+The next command of the same process over the same pages then takes the kept part.
+If the pin of the pages ends with an error, then the region takes the buffer path.
+
+The buffer path moves a region through a coherent buffer of the channel.
+Each buffered part spans up to 4,194,304 bytes.
+The driver keeps that buffer for the next command on the same channel.
+If the allocation of the buffer reaches the memory limit of the node, then the driver halves the part.
+The smallest buffered part spans 65,536 bytes.
+A buffered part takes a single engine descriptor on the channel.
+For the Node to Card Copy command, the driver copies each buffered part into the buffer first.
+For the Card to Node Copy command, the driver copies each buffered part out of the buffer at the end.
+
+\subsubsection{Command Completion}\label{sec:chan-copies-completion}
+
+Upon completion of either command, the driver returns the result of the control request.
+The result holds the count of bytes of the region.
+For a Card to Node Copy command, every byte of the region then stands in node memory.
+For a Node to Card Copy command, every byte of the region then stands in card memory.
+
+Each part of the region completes within 1 second of the start of the channel.
+A part with a longer run completes the command with the Timed Out status.
+A stop of the channel that leaves the Start bit set keeps the memory of the part for the engine.
+For a pinned part, the command then completes with the Channel Held status.
+For a buffered part, the command then completes with the Input and Output Error status.
+A card address beyond the memory of the engine gives the Argument Outside Encoding status.
+Command specific status values associated with both commands follow in Figure~\ref{fig:chan-copies-status}.
+
+\begin{specvalues}{Card to Node Copy and Node to Card Copy \textendash{} Command Specific Status Values}\label{fig:chan-copies-status}
+12 & \textbf{Memory Allocation Limit:} the memory limit.
+The free memory of the node stays below a part of 65,536 bytes.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the PCIe function of the card left the driver.\tabularnewline\cline{1-2}
+
+25 & \textbf{Request Outside the Device:} the request names a command of another device.\tabularnewline\cline{1-2}
+
+117 & \textbf{Channel Held:} the Start bit of the channel stayed set through the stop of the channel.
+The driver keeps the pinned pages of the part for the engine.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{Peer Channel Commands}\label{sec:chan-peer}
+
+This section describes the channel commands specific to the remote channel devices of a card.
+A remote channel device moves bytes from the card memory of the card to the peer windows of a group.
+Section~\ref{sec:mgmt-peer} describes the peer windows of a group of cards.
+Each peer address names a bus address within the memory window of a member of the active group.
+The memory window of a member covers the card memory of the member.
+That window sits within the fifth Base Address Register of the member.
+The group mapping of the card names the memory window of each member of the group.
+
+The card holds eight remote channel devices.
+Each remote channel device takes operation code 0 in a submission entry.
+The same device takes request number 1 as a control request.
+A remote channel device takes stream transfers as well, as Section~\ref{sec:chan-node-access} describes.
+Every transfer of a remote channel device takes the first free channel of the card.
+The remote channel devices thus share the eight channels with the local channel devices.
+
+The Translation Select command of each device names the form of the peer addresses of the device.
+The subsections of this section follow the alphabetical order of the command names.
+
+% ---------------------------------------------------------------------------
+\subsection{Card to Peer command}\label{sec:chan-c2p}
+
+The Card to Peer command moves the bytes of each region from the card memory of the card to a peer window.
+The driver reads the descriptor list of the command a single time, at the admission of the command.
+The driver then links the parts of all regions into a single descriptor chain.
+The chain runs on the first free channel of the card.
+The chain starts with a single start of the channel and ends with a single stop of the channel.
+The transfer reads card memory and writes the peer window over the PCIe link.
+The peer address of each descriptor reaches the engine with zero offset.
+The card address of each descriptor takes the offset of Section~\ref{sec:chan-common}.
+The Translation Select command of the device names the form of the peer addresses.
+Section~\ref{sec:chan-translation} defines the Translation Select command.
+The driver runs the Card to Peer command within a worker of the node queue.
+
+The Card to Peer command uses the Descriptor Count and Descriptor List Address fields.
+All other command specific fields stay reserved.
+Figure~\ref{fig:chan-c2p-body} defines the command body.
+
+\begin{specbytes}{Card to Peer \textendash{} Command Body}\label{fig:chan-c2p-body}
+07:00 & \textbf{Descriptor Count:} the count of descriptors.
+This field specifies the count of channel descriptors of the command, from 1 to 4,294,967,295.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Descriptor List Address:} this field specifies the node address of the first descriptor.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Peer Address requirements}\label{sec:chan-c2p-addresses}
+
+The source address of each descriptor names a card address of the window of Section~\ref{sec:chan-common}.
+The destination address of each descriptor names a peer address of the active group.
+Each region sits within the memory window of a single member of the group.
+A region outside every memory window completes the command with the Argument Outside Encoding status.
+A card outside every active group completes the command with the Device Outside the Driver status.
+The peer windows of the group stay mapped up to the completion of the command.
+
+The sum of the lengths of the descriptors of a command stays at or below 4,294,967,295 bytes.
+A command with a sum of 0 moves zero bytes and completes with the Successful Completion status.
+The driver admits every peer address of the command ahead of the start of the chain.
+A single region outside the windows thus ends the command ahead of every transfer of the command.
+The group of cards keeps the peer windows mapped for the whole run of the chain.
+
+\subsubsection{Command Completion}\label{sec:chan-c2p-completion}
+
+Upon completion of the Card to Peer command, the driver posts a completion entry to the node queue.
+The result of the entry holds the Status field of the command, as Section~\ref{sec:ds-status} defines.
+Once the entry posts, every byte of each region stands in the peer window.
+
+The chain completes within 1 second of the start of the channel.
+A chain with a longer run completes the command with the Timed Out status.
+If the stop of the channel leaves the Start bit set, then the driver marks the group of cards faulted.
+The driver then keeps the descriptor chain of the command for the engine.
+The command completes with the Input and Output Error status.
+Each Card to Peer command of a faulted group completes with the Device Outside the Driver status.
+The group stays faulted up to the end of the group of cards.
+A queue that polls for completions completes the Card to Peer command with the Polled Queue status.
+Command specific status values associated with the Card to Peer command follow in Figure~\ref{fig:chan-c2p-status}.
+
+\begin{specvalues}{Card to Peer \textendash{} Command Specific Status Values}\label{fig:chan-c2p-status}
+7 & \textbf{Argument List Too Long:} the bytes exceed the limit.
+The lengths of the descriptors of the command sum to 4,294,967,296 bytes or more.\tabularnewline\cline{1-2}
+
+12 & \textbf{Memory Allocation Limit:} the node holds too little free memory for the descriptors of the command.\tabularnewline\cline{1-2}
+
+19 & \textbf{Device Outside the Driver:} the card belongs to zero active groups, or the group stands faulted.\tabularnewline\cline{1-2}
+
+95 & \textbf{Polled Queue:} the queue of the command polls for completions.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\subsection{Translation Select command}\label{sec:chan-translation}
+
+The Translation Select command selects the form of the peer addresses of a remote channel device.
+The selection holds for every Card to Peer command and stream transfer of the device.
+Each open and each release of the device returns the selection to bus addresses.
+For a selection of 1, the driver writes the Translated Request kind into the parameter word.
+That parameter word names the PCIe side of each transfer of the device.
+Figure~\ref{fig:chan-parameters} defines the parameter word.
+The translation services of the PCIe link then translate each peer address of the transfer.
+
+The Translation Select command uses the Translation field.
+Figure~\ref{fig:chan-translation-argument} defines the command argument.
+
+\begin{specbytes}{Translation Select \textendash{} Command Argument}\label{fig:chan-translation-argument}
+07:00 & \textbf{Translation:} the peer address form.
+This field specifies the form of the peer addresses of the device.
+\begin{specsubvalues}[Definition][62bp]
+0 & \textbf{Bus Addresses:} the engine sends memory requests with the bus addresses of the node.\tabularnewline\cline{1-2}
+
+1 & \textbf{Translated Addresses:} the engine sends translated memory requests.\tabularnewline\cline{1-2}
+
+2 and greater & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Upon completion of the Translation Select command, the driver returns the result of the control request.
+The result holds the value 0.
+The next transfer of the device then takes the form of the command.
+A Translation field of 2 or more completes the command with the Argument Outside Encoding status.
+A transfer in flight on the device keeps the form that held at the start of that transfer.
+
+% ---------------------------------------------------------------------------
+\section{Channel Command Submission}\label{sec:chan-submission}
+
+This section describes the procedure for carrying a channel command to a channel engine.
+The driver runs this procedure for each transfer of a channel command.
+A lease of the driver serves each channel of the card.
+Each channel thus holds a single transfer at a time.
+The locations of the channel registers follow in Section~\ref{sec:chan-locations}.
+Section~\ref{sec:chan-descriptor} defines the engine descriptor.
+The steps of each transfer follow in Section~\ref{sec:chan-procedure}.
+Section~\ref{sec:chan-stripes} describes the striped transfers.
+The access of the Runtime to the channel devices follows in Section~\ref{sec:chan-node-access}.
+
+At the bind of the card, the driver reads the identity word of the bridge of the card.
+Bits 23:12 of that word hold the product identifier 1,297.
+The driver binds a card with that product identifier alone.
+The driver writes 0 into the node interrupt mask of the bridge.
+The driver writes 0 into the local interrupt mask of the bridge as well.
+The driver then clears the end latch and error latch of every idle channel.
+A running channel at the bind ends the bind with the Device Busy status.
+At the release of the card, the driver clears the latches of every channel a second time.
+
+The card holds eight channels, and the driver leases each channel to a single transfer at a time.
+Each command of a submission entry takes the first free channel of the card.
+A control request takes the channel of the device.
+The raw form of a Boot Image Upload command takes channel 0.
+A lease waits at the poll pace until the channel turns free.
+In a faulted management queue, every channel command completes with the Input and Output Error status.
+Section~\ref{sec:mgmt-procedure} describes the faults of the management queue.
+
+% ---------------------------------------------------------------------------
+\subsection{Channel Engine Locations}\label{sec:chan-locations}
+
+The bridge of the card starts 1,073,741,824 bytes into the window of the first Base Address Register.
+Figure~\ref{fig:chan-bridge} defines each location of the bridge for this command set.
+Each offset of the figure counts bytes from the start of the bridge.
+
+\begin{spectable}{Bridge Locations}{|C{50bp}|C{50bp}|C{60bp}|D{264.88bp}|}{\spechd{Offset} & \spechd{Writer} & \spechd{Size (in bytes)} & \spechd{Name}}\label{fig:chan-bridge}
+
+0 & Card & 4 & \textbf{Identity:} the identity word of the bridge, with the product identifier in bits 23:12.\tabularnewline\cline{1-4}
+
+24 & Card & 4 & \textbf{Link Status:} the status of the PCIe link of the card.\tabularnewline\cline{1-4}
+
+384 & Driver & 4 & \textbf{Local Interrupt Mask:} the mask of the local interrupt sources of the bridge.\tabularnewline\cline{1-4}
+
+388 & Card & 4 & \textbf{Local Interrupt Status:} the latches of the local interrupt sources of the bridge.\tabularnewline\cline{1-4}
+
+392 & Driver & 4 & \textbf{Node Interrupt Mask:} the mask of the node interrupt sources of the bridge.\tabularnewline\cline{1-4}
+
+396 & Shared & 4 & \textbf{Node Interrupt Status:} the end latches and error latches of the channels.\tabularnewline\cline{1-4}
+
+1,024 & Shared & 512 & \textbf{Channel Registers:} the registers of the eight channels, 64 bytes for each channel.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+The registers of each channel start at the offset 1,024 of the bridge, plus 64 times the channel number.
+Figure~\ref{fig:chan-registers} defines the registers of a channel.
+Each offset of that figure counts bytes from the start of the registers of the channel.
+
+\begin{spectable}{Channel Register Locations}{|C{50bp}|C{50bp}|C{60bp}|D{264.88bp}|}{\spechd{Offset} & \spechd{Writer} & \spechd{Size (in bytes)} & \spechd{Name}}\label{fig:chan-registers}
+
+0 & Driver & 4 & \textbf{Source Parameters:} the interface and request form of the source side.\tabularnewline\cline{1-4}
+
+4 & Driver & 4 & \textbf{Destination Parameters:} the interface and request form of the destination side.\tabularnewline\cline{1-4}
+
+8 & Driver & 4 & \textbf{Source Address Low:} bits 31:00 of the source address.\tabularnewline\cline{1-4}
+
+12 & Driver & 4 & \textbf{Source Address High:} bits 63:32 of the source address.\tabularnewline\cline{1-4}
+
+16 & Driver & 4 & \textbf{Destination Address Low:} bits 31:00 of the destination address.\tabularnewline\cline{1-4}
+
+20 & Driver & 4 & \textbf{Destination Address High:} bits 63:32 of the destination address.\tabularnewline\cline{1-4}
+
+24 & Driver & 4 & \textbf{Length:} the count of bytes of the transfer.\tabularnewline\cline{1-4}
+
+28 & Shared & 4 & \textbf{Control:} the control word of the channel.\tabularnewline\cline{1-4}
+
+32 & Card & 4 & \textbf{Status:} the status word of the channel.\tabularnewline\cline{1-4}
+
+36 & Card & 4 & \textbf{Processed:} the count of bytes that the engine moved for the transfer.\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+For a descriptor chain, both address pairs hold the bus address of the first engine descriptor.
+The Length register holds the sum of the lengths of the descriptors of the chain.
+Figure~\ref{fig:chan-parameters} defines both parameter words of a channel.
+
+\begin{specbits}{Channel Parameter Word}\label{fig:chan-parameters}
+31:19 & Reserved\tabularnewline\cline{1-2}
+
+18:16 & \textbf{Request Kind:} this field specifies the form of the requests of the side.
+\begin{specsubvalues}[Definition][62bp]
+0 & \textbf{Memory Request:} the side sends memory requests with bus addresses.\tabularnewline\cline{1-2}
+
+5 & \textbf{Translated Request:} the side sends translated memory requests.\tabularnewline\cline{1-2}
+
+\end{specsubvalues}
+The other values of this field stay reserved.\tabularnewline\cline{1-2}
+
+15:04 & Reserved\tabularnewline\cline{1-2}
+
+03:00 & \textbf{Interface Identifier:} this field specifies the interface of the side.
+\begin{specsubvalues}[Definition][62bp]
+0 & \textbf{PCIe Interface:} node memory, an exported buffer, or a peer window.\tabularnewline\cline{1-2}
+
+4 & \textbf{Card Memory Interface:} the card memory of the card.\tabularnewline\cline{1-2}
+
+\end{specsubvalues}
+The other values of this field stay reserved.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+A transfer to the card names the PCIe interface for the source side.
+That transfer names the card memory interface for the destination side.
+A transfer from the card names the card memory interface for the source side.
+That transfer names the PCIe interface for the destination side.
+A remote channel device with a Translation of 1 writes the Translated Request kind for the PCIe side.
+Figure~\ref{fig:chan-control} defines the control word.
+
+\begin{specbits}{Channel Control Word}\label{fig:chan-control}
+31:29 & \textbf{Destination Descriptor Interface:} the interface of the descriptors of the destination.
+The driver writes 0, the PCIe interface.\tabularnewline\cline{1-2}
+
+28:26 & \textbf{Source Descriptor Interface:} the interface of the descriptors of the source.
+The driver writes 0, the PCIe interface.\tabularnewline\cline{1-2}
+
+25:24 & \textbf{Scatter Gather Form:} the form of the descriptor lists of the transfer.
+The value 3 names a combined list, a single list for both sides of the transfer.
+The driver writes 3.\tabularnewline\cline{1-2}
+
+23:14 & Reserved\tabularnewline\cline{1-2}
+
+13 & \textbf{Node Route:} if this bit holds `1', then the engine routes the events of the channel to the node.
+The driver writes `1'.\tabularnewline\cline{1-2}
+
+12 & Reserved\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Interrupt Condition:} the events that raise the interrupt of the channel.
+\begin{specsubbits}[Description][24bp]
+11:10 & Reserved\tabularnewline\cline{1-2}
+
+09 & \textbf{Error Interrupt:} an error of the transfer raises the interrupt.\tabularnewline\cline{1-2}
+
+08 & \textbf{End Interrupt:} the end of the transfer raises the interrupt.\tabularnewline\cline{1-2}
+
+\end{specsubbits}
+The driver writes `1' to both bits of the field.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Stop Condition:} the events that stop the channel.
+\begin{specsubbits}[Description][24bp]
+07 & \textbf{Error Stop:} an error of the transfer stops the channel.\tabularnewline\cline{1-2}
+
+06 & Reserved\tabularnewline\cline{1-2}
+
+05 & \textbf{Length Stop:} the end of the Length register stops the channel.\tabularnewline\cline{1-2}
+
+04 & Reserved\tabularnewline\cline{1-2}
+
+\end{specsubbits}
+The driver writes `1' to both named bits of the field.\tabularnewline\cline{1-2}
+
+03 & \textbf{Scatter Gather Enable:} if this bit holds `1', then the engine reads engine descriptors.
+The driver writes `1'.\tabularnewline\cline{1-2}
+
+02:01 & Reserved\tabularnewline\cline{1-2}
+
+00 & \textbf{Start:} if this bit holds `1', then the channel runs a transfer.
+The driver writes `1' to start a transfer and `0' to request a stop.
+The engine clears this bit at the end of the transfer.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The control word of each transfer of this command set holds the value 50,340,777 at the start.
+Figure~\ref{fig:chan-status} defines the status word.
+
+\begin{specbits}{Channel Status Word}\label{fig:chan-status}
+31:30 & Reserved\tabularnewline\cline{1-2}
+
+29:24 & \textbf{Descriptor Error:} the error code of the descriptor reads of the transfer.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Destination Error:} the error code of the destination side of the transfer.\tabularnewline\cline{1-2}
+
+15:12 & Reserved\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Source Error:} the error code of the source side of the transfer.\tabularnewline\cline{1-2}
+
+07 & \textbf{Open Chain End:} if this bit holds `1', then the chain ended with the stop condition open.\tabularnewline\cline{1-2}
+
+06 & \textbf{Stop Request:} if this bit holds `1', then a stop request of the driver ended the transfer.\tabularnewline\cline{1-2}
+
+05 & Reserved\tabularnewline\cline{1-2}
+
+04 & \textbf{Over Transfer:} if this bit holds `1', then the transfer moved bytes beyond the Length register.\tabularnewline\cline{1-2}
+
+03 & \textbf{Error:} if this bit holds `1', then the engine reports an error of the transfer.\tabularnewline\cline{1-2}
+
+02 & \textbf{End of Chain:} if this bit holds `1', then the transfer reached the last engine descriptor.\tabularnewline\cline{1-2}
+
+01 & \textbf{End of Packet:} if this bit holds `1', then the engine observed the end of a packet.\tabularnewline\cline{1-2}
+
+00 & \textbf{Length Reached:} if this bit holds `1', then the transfer reached the Length register.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The Error, Over Transfer, and Open Chain End bits each name an error of the transfer.
+A Source Error, Destination Error, or Descriptor Error field of 1 or more names an error as well.
+A `1' in the Stop Request bit names a stopped transfer.
+A `1' in the Length Reached or End of Chain bit, with zero errors, names the end of the transfer.
+Every other status word names a running transfer.
+
+Figure~\ref{fig:chan-node-status} defines the node interrupt status word.
+The driver clears a latch of that word through a store of `1' to the latch.
+
+\begin{specbits}{Node Interrupt Status Word}\label{fig:chan-node-status}
+31:16 & \textbf{Other Sources:} the latches of the sources of the bridge beyond the channels.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Error Latches:} the error latch of each channel, from channel 7 in bit 15 to channel 0 in bit 8.\tabularnewline\cline{1-2}
+
+07:00 & \textbf{End Latches:} the end latch of each channel, from channel 7 in bit 7 to channel 0 in bit 0.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+The bridge raises 32 interrupt vectors of the PCIe function.
+Vectors 0 to 7 serve the processing elements, and vectors 8 to 23 serve the management doorbells.
+Vectors 24 to 31 serve the eight channels, in channel order.
+The masks of the bind hold every channel event at the latches of the bridge.
+The driver thus observes the end of each transfer through the status word of the channel.
+
+% ---------------------------------------------------------------------------
+\subsection{Engine Descriptor}\label{sec:chan-descriptor}
+
+An engine descriptor, defined in Figure~\ref{fig:chan-descriptor}, describes a single part of a channel transfer.
+Each engine descriptor spans 32 bytes at a boundary of 32 bytes in coherent node memory.
+The driver writes the engine descriptors of each transfer from the channel descriptors of the command.
+Figure~\ref{fig:chan-descriptor-layout} shows the layout of an engine descriptor.
+
+\def\chandrawdescriptor{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 99.18);
+  \foreach \y in {10.66, 21.68, 32.70, 43.72, 54.74, 65.76, 76.78, 87.80} \fill[specyellow] (15.86, \y) rectangle (51.14, \y+10.30);
+  \foreach \y in {10.30, 21.32, 32.34, 43.36, 54.38, 65.40, 76.42, 87.44, 98.46} \draw[line width=0.72bp] (15.50, \y) -- (452.47, \y);
+  \draw[line width=0.72bp] (15.50, 10.30) -- (15.50, 98.46);
+  \draw[line width=0.72bp] (51.50, 10.30) -- (51.50, 98.46);
+  \draw[line width=0.72bp] (452.47, 10.30) -- (452.47, 98.46);
+  \foreach \x in {352.22, 389.81, 402.34, 439.94} \draw[line width=0.72bp] (\x, -0.36) -- (\x, 10.30);
+  \foreach \x in {352.22, 402.34, 439.94} \draw[line width=0.72bp] (\x, 21.32) -- (\x, 32.34);
+  \foreach \x in {389.81, 402.34} \draw[line width=0.72bp] (\x, 32.34) -- (\x, 43.36);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (57.77, 8.40) {31};
+    \node at (346.00, 8.40) {8};
+    \node at (358.49, 8.40) {7};
+    \node at (396.08, 8.40) {4};
+    \node at (408.61, 8.40) {3};
+    \node at (446.21, 8.40) {0};
+  \end{scope}
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 19.42) {DW0};
+    \node at (33.50, 30.44) {DW1};
+    \node at (33.50, 41.46) {DW2};
+    \node at (33.50, 52.48) {DW3};
+    \node at (33.50, 63.50) {DW4};
+    \node at (33.50, 74.52) {DW5};
+    \node at (33.50, 85.54) {DW6};
+    \node at (33.50, 96.56) {DW7};
+  \end{scope}
+  \node at (251.99, 19.42) {Descriptor Status};
+  \node at (201.86, 30.44) {Length};
+  \node at (377.28, 30.44) {Interrupt};
+  \node at (421.14, 30.44) {Kind};
+  \node at (446.21, 30.44) {R};
+  \node at (220.66, 41.46) {Next Descriptor Address, Bits 31:05};
+  \node at (396.08, 41.46) {N};
+  \node at (427.41, 41.46) {Stop};
+  \node at (251.99, 52.48) {Next Descriptor Address, Bits 63:32};
+  \node at (251.99, 63.50) {Source Address, Bits 31:00};
+  \node at (251.99, 74.52) {Source Address, Bits 63:32};
+  \node at (251.99, 85.54) {Destination Address, Bits 31:00};
+  \node at (251.99, 96.56) {Destination Address, Bits 63:32};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Engine Descriptor Layout\label{fig:chan-descriptor-layout}}
+\chandrawdescriptor%
+\end{specdrawing}
+
+In Figure~\ref{fig:chan-descriptor-layout}, the letter R names the Status Request bit.
+The letter N names the Next Ready bit, and the word Kind names the Descriptor Kind field.
+Figure~\ref{fig:chan-descriptor} defines each field of the engine descriptor.
+
+\begin{specbytes}{Engine Descriptor}\label{fig:chan-descriptor}
+03:00 & \textbf{Descriptor Status:} the engine writes the status of the descriptor into this field.
+The driver writes 0 into this field.
+A value of 1 or more marks a descriptor that the engine completed.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Descriptor Control:} the length and the conditions of the descriptor.
+\begin{specsubbits}[Description][24bp]
+31:08 & \textbf{Length:} the count of bytes of the part, from 1 to 16,777,215.\tabularnewline\cline{1-2}
+
+07:04 & \textbf{Interrupt Condition:} the events of the descriptor that raise an interrupt.
+The value 1 names the end of the descriptor, and the value 2 names an error.\tabularnewline\cline{1-2}
+
+03:01 & \textbf{Descriptor Kind:} the driver writes 0.\tabularnewline\cline{1-2}
+
+00 & \textbf{Status Request:} if this bit holds `1', then the engine writes the Descriptor Status field.
+The driver writes `1'.\tabularnewline\cline{1-2}
+
+\end{specsubbits}\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Link Word:} the next descriptor and the stop condition of the descriptor.
+\begin{specsubbits}[Description][24bp]
+63:05 & \textbf{Next Descriptor Address:} bits 63:05 of the bus address of the next descriptor.\tabularnewline\cline{1-2}
+
+04 & \textbf{Next Ready:} if this bit holds `1', then the chain continues at the next descriptor.\tabularnewline\cline{1-2}
+
+03:00 & \textbf{Stop Condition:} the events that stop the channel at this descriptor.
+The value 2 names the end of the length, and the value 8 names an error.\tabularnewline\cline{1-2}
+
+\end{specsubbits}\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Source Address:} the address of the first source byte of the part.\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Destination Address:} the address of the first destination byte of the part.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+Each descriptor ahead of the last descriptor of a chain holds the following values:
+
+\begin{archbullets}
+\item The Stop Condition holds 8, for a stop at an error.
+
+\item The Interrupt Condition holds 2, for an interrupt at an error.
+
+\item The Next Ready bit holds `1', and the Next Descriptor Address names the next descriptor.
+\end{archbullets}
+
+The last descriptor of a chain holds the following values:
+
+\begin{archbullets}
+\item The Stop Condition holds 10, for a stop at the end of the length or at an error.
+
+\item The Interrupt Condition holds 3, for an interrupt at the end of the descriptor or at an error.
+
+\item The Next Ready bit holds `0', and the Next Descriptor Address holds 0.
+\end{archbullets}
+
+Each address of a descriptor stays within the reach of 47 address bits.
+That reach ends at the address 140,737,488,355,328.
+The end of each part stays at or below the same reach.
+A transfer to the card reads the node side and writes the card side.
+A transfer from the card reads the card side and writes the node side.
+An error in a descriptor ahead of the last descriptor thus stops the chain at that descriptor.
+The interrupt of that error reaches the latches of the bridge.
+
+% ---------------------------------------------------------------------------
+\subsection{Submission Procedure}\label{sec:chan-procedure}
+
+The driver carries each transfer to a channel through the following steps:
+
+\begin{steps}
+\item The driver takes the lease of a channel.
+
+\item The driver writes the engine descriptors of the transfer into coherent node memory.
+
+\item The driver stores `1' to the end latch and error latch of the channel.
+
+\item The driver reads the control word of the channel.
+
+\begin{steps}
+\item A Start bit of `1' ends the transfer with the Device Busy status.
+\end{steps}
+
+\item The driver writes the parameter words, both address pairs, and the Length register.
+
+\item The driver issues a memory barrier.
+
+\item The driver writes the control word with the Start bit.
+
+\item The driver reads the control word, and that read drains the posted writes.
+
+\item The driver polls the status word of the channel for an end, a stop, or an error.
+
+\begin{steps}
+\item The polls run back to back, and the thread yields at each request of the scheduler.
+
+\item The driver bounds that wait at 1 second of monotonic time.
+\end{steps}
+
+\item For the end of the transfer, the driver reads the Processed register.
+
+\begin{steps}
+\item A Processed count equal to the Length register completes the transfer.
+\end{steps}
+
+\item The driver stops the channel.
+
+\begin{steps}
+\item For a Start bit of `1', the driver clears the Start bit through a store of the control word.
+
+\item The driver waits for a Start bit of `0', with up to 1,000 sleeps of a millisecond each.
+\end{steps}
+
+\item The driver stores `1' to each latch of the channel that holds `1'.
+
+\item The driver returns the descriptor pages to the reserve of the channel and releases the lease.
+\end{steps}
+
+Steps 3 and 10 apply to descriptor chains alone.
+At the end of these steps, the channel stands idle for the next transfer.
+The Status field of the completion follows the outcome of the steps, as Section~\ref{sec:ds-status} defines.
+Figure~\ref{fig:chan-flow} shows a ladder diagram of a transfer on a channel.
+
+\def\chandrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {DESCRIPTOR CHAIN RUNNING};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Control Word Read};
+    \node at (222.47,35.85) {Start Bit of 0};
+    \node at (222.47,64.72) {Parameters, Addresses, and Start Bit};
+    \node at (222.47,85.10) {Descriptor Reads};
+    \node at (222.47,145.86) {Status Word Read};
+    \node at (222.47,165.44) {Status Word};
+    \node at (222.47,213.66) {Processed Register Read};
+    \node at (222.47,233.96) {Processed Count};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Descriptors in};
+    \node at (45.89,102.97) {node memory};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {DRIVER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {CHANNEL ENGINE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,177.64) {Until the end};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,160)
+    -- (348.01,188).. controls (348.01,198) and (342,202.36).. (319.49,202.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Channel Transfer Flow\label{fig:chan-flow}}
+\chandrawflow%
+\end{specdrawing}
+
+If the wait of step 9 ends, then the transfer completes with the Timed Out status.
+A status word with an error completes the transfer with the Input and Output Error status.
+A status word with a stop completes the transfer with the Transfer Stopped status.
+A Processed count below the Length register completes the transfer with the Input and Output Error status.
+
+If the stop of step 11 leaves the Start bit set, then the driver keeps the descriptors of the transfer.
+The node memory of the transfer stays pinned for the engine of the channel as well.
+The lease of that channel stays taken up to a Card Level Reset.
+The command then completes with the Input and Output Error status.
+
+A Card to Node or Node to Card command of up to 1,048,576 bytes runs on the submitting thread.
+That thread runs every step of the transfer and posts the completion entry.
+A held device or a full set of leases sends such a command to a worker of the node queue.
+Every other submission entry command runs within a worker of the node queue.
+For a command with a chain, that worker returns once the chain starts.
+A completion task of the driver then runs the steps that follow and posts the completion entry.
+A queue that polls for completions takes the completion entry at the next poll of the queue.
+The Card Copy command and the Card to Peer command run every step within the worker.
+
+The Card Copy command and the control requests run a single engine descriptor for each part.
+Each such part takes a single start of the channel and a single stop of the channel.
+
+% ---------------------------------------------------------------------------
+\subsection{Striped Transfers}\label{sec:chan-stripes}
+
+A command of a submission entry with 16,777,216 bytes or more runs on up to four channels.
+The driver takes the other channels that stand free at the admission of the command.
+The channel count of the command equals the leased channels, up to the count of parts.
+The parts of the command then divide into contiguous runs, a run for each channel.
+The first run takes the number 0, and each run that follows takes the next number.
+Each run ends at the first part where the running sum of bytes reaches the share of that run.
+The share of each run equals the total bytes times the run number plus 1, over the channel count.
+The last run ends at the last part of the command.
+For example, take a command of 67,108,864 bytes over four channels.
+Each run then takes the parts of up to 16,777,216 bytes, in descriptor order.
+
+Each channel runs the run of that channel as a single descriptor chain.
+The driver starts the chain of each channel in run order.
+The command completes once the chain of every channel completes.
+The status of the command follows the first run with an error status.
+A command on the submitting thread runs on a single channel.
+If the start of a run ends with an error, then the driver stops every channel that the command started.
+The command then completes with the status of that start.
+
+% ---------------------------------------------------------------------------
+\subsection{Node Access}\label{sec:chan-node-access}
+
+The Runtime reaches the channels through the eight local channel devices of the card.
+The Runtime opens each local channel device at the open of the session of the card.
+The submission queue of the session holds a count of entries equal to a power of two.
+The Runtime writes the 16 bytes of the command body at byte 48 of each submission entry.
+The descriptor list and the node bytes of each region stay in place up to the completion entry.
+
+The Runtime moves the text of a stage, a constant, or a tensor in commands of up to 33,554,432 bytes.
+Each such command carries a single channel descriptor on the first local channel device.
+The card address of the descriptor equals the arena address of the Runtime within the window.
+A card to node region of 16,384 bytes or more lands in the staging pages of the session first.
+The staging pages span 8,388,608 bytes in pages of 2,097,152 bytes.
+Each region takes the place in the staging pages that matches the page offset of the region.
+The Runtime then copies each staged region to the destination of the region.
+
+The Runtime polls the completion queue for 50 milliseconds after each submission.
+The Runtime then waits in the kernel of the node for up to 120 seconds.
+The Runtime matches the request identifier of each completion with the identifier of the command.
+
+Each local channel device serves stream reads and stream writes at the file position of the device.
+The file position names a card address of the window of Section~\ref{sec:chan-common}.
+A stream write moves node bytes to card memory, and a stream read moves card memory to node bytes.
+The driver moves each stream transfer through coherent node memory, in parts of up to 1,048,576 bytes.
+A stream transfer of 4,294,967,296 bytes or more completes with the Argument List Too Long status.
+A seek from the end of the device counts from the position 51,539,607,552.
+
+Each remote channel device serves stream reads and stream writes with peer addresses.
+The file position names the card address of the first byte of the transfer.
+The base of each segment of the transfer names the peer address of the segment.
+A stream read moves card memory to the peer windows.
+A stream write moves the peer windows to card memory.
+The Translation Select command of the device names the form of each peer address.

@@ -1,10 +1,11 @@
 //! Streaming ERROR filter.
 
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
+#![feature(type_alias_impl_trait)]
 
 extern crate alloc;
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
 use wasm_direct_core::primitive::U64Primitive;
 
@@ -111,4 +112,63 @@ pub fn filter(
     }
     filter.finish(&mut emit)?;
     Ok(copied)
+}
+
+/// Receives one complete input into guest memory, applies the shared line
+/// filter and sends every selected byte through the same socket.
+#[wasm_direct_core::export(namespace = "converged-case", name = "filter")]
+pub async fn filter_socket(
+    fd: i32,
+    input_bytes: u32,
+    chunk: u32,
+) -> wasm_direct_core::result::Result<u32> {
+    use wasm_direct_core::{
+        builtins::socket,
+        error::{ErrorKind, bail},
+    };
+
+    let length =
+        usize::try_from(input_bytes).map_err(|_| ErrorKind::InvalidInput)?;
+    let mut input = vec![0; length];
+    let mut filled = 0;
+    while filled < input.len() {
+        let received = unsafe {
+            socket::recv_raw(
+                fd,
+                input[filled..].as_mut_ptr().cast(),
+                (input.len() - filled).to_u64(),
+                false,
+            )
+            .await?
+        };
+        let received =
+            usize::try_from(received).map_err(|_| ErrorKind::InvalidData)?;
+        if received == 0 || received > input.len() - filled {
+            bail!(
+                UnexpectedEof,
+                "filter input ended before its declared length"
+            );
+        }
+        filled += received;
+    }
+    let mut output = Vec::new();
+    let copied = filter(&input, &mut output, chunk as usize)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    let mut sent = 0;
+    while sent < output.len() {
+        let completed = socket::send(
+            &output[sent..],
+            fd,
+            (output.len() - sent).to_u64(),
+            false,
+        )
+        .await?;
+        let completed =
+            usize::try_from(completed).map_err(|_| ErrorKind::InvalidData)?;
+        if completed == 0 || completed > output.len() - sent {
+            bail!(WriteZero, "filter output made incomplete progress");
+        }
+        sent += completed;
+    }
+    u32::try_from(copied).map_err(|_| ErrorKind::InvalidData.into())
 }

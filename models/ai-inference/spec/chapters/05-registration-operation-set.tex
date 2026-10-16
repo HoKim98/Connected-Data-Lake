@@ -1,2 +1,706 @@
-\chapter{Registration Operation Set}
-\label{ch:registration-operation-set}
+\chapter{Registration Operation Set}\label{ch:registration-operation-set}
+
+The Registration Operation Set defines the operations the registration of a model service carries.
+Section~\ref{sec:reg-common} describes the registration operations common to all model services.
+The registration operations specific to the gateway follow in Section~\ref{sec:reg-gateway}.
+
+Section~\ref{ch:data-structures} defines the request structure with the fields common to all requests.
+The response structure and the fields common to all responses follow in that section as well.
+This section defines the fields, the answer, and the status values of each registration operation.
+
+Each registration operation answers alike for every condition of the pending requests.
+For example, a request during the placement receives an error response with zero waits.
+
+\newenvironment{regletters}{\enumerate}{\endenumerate}%
+\newcommand{\regnote}[1]{\textsuperscript{#1}}%
+\newcommand{\regreference}{\cellcolor{specshade}\textbf{Reference}\newline\regnote{4}}%
+Three parties issue the registration operations:
+
+\begin{regletters}
+\item The compiler, at the build of the guest.
+\item The gateway, at the deployment of the guest image.
+\item The handler, at each request reaching the model service.
+\end{regletters}
+
+The handler forms the single work of the model service, and the registration writes that handler.
+Figure~\ref{fig:reg-operations} defines all registration operations.
+Figure~\ref{fig:arch-support} defines the required and optional operation sets of each part.
+
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Registration Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{199.41bp}|C{44.48bp}|}{\spechd{Party} & \spechd{Data Transfer}\regnote{3} & \spechd{Inputs}\regnote{1} & \spechd{Answer}\regnote{2} & \spechd{Operation} & \regreference}
+\multicolumn{6}{|c|}{\textbf{Common Registration Operations}\label{fig:reg-operations}}\tabularnewline\cline{1-6}
+
+Compiler & Zero Transfer & 4 & Guest Image & Register: writes the handler of a model service. &\ref{sec:reg-register}\tabularnewline\cline{1-6}
+
+Gateway & To the Gateway & 0 & Manifest Data & Route Manifest: answers the route of the handler. &\ref{sec:reg-manifest}\tabularnewline\cline{1-6}
+
+Gateway & Both Directions & 1 & Response & Enter: hands a web request to the handler. &\ref{sec:reg-enter}\tabularnewline\cline{1-6}
+
+Handler & Zero Transfer & 0 & Resident Snapshot & Placement: answers the placement of the snapshot. &\ref{sec:reg-placement}\tabularnewline\cline{1-6}
+
+Gateway & Both Directions & 1 & Control Response & Control: answers a request with a token limit of zero. &\ref{sec:reg-control}\tabularnewline\cline{1-6}
+\multicolumn{6}{|c|}{\textbf{Gateway Registration Operations}}\tabularnewline\cline{1-6}
+
+Gateway & To the Gateway & 1 & Route Served & Route Registration: registers the route of a deployment record. &\ref{sec:reg-route-registration}\tabularnewline\cline{1-6}
+
+Gateway & Zero Transfer & 1 & Route Removed & Route Removal: removes the route of a deployment record. &\ref{sec:reg-route-removal}\tabularnewline\cline{1-6}
+
+Gateway & To the Model Service & 1 & Replay Report & Warm-Up: replays the recorded requests of a deployment record. &\ref{sec:reg-warm-up}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item Inputs: the count of fields of each operation.
+\item Answer: the part the answer of each operation holds upon completion.
+\item To the Model Service: the gateway moves data to the model service.
+To the Gateway: the model service moves data to the gateway.
+Both Directions: the gateway moves data to the model service, and the model service moves data back.
+Zero Transfer: the gateway and the model service exchange zero data for the operation.
+\item Section~\ref{sec:reg-common} holds the operations common to all model services.
+Section~\ref{sec:reg-gateway} holds the operations specific to the gateway.}
+\end{spectable}}
+
+\section{Common Registration Operations}\label{sec:reg-common}
+
+This section describes the registration operations common to all model services.
+
+A model service holds a single registration.
+That registration writes the handler of the model service.
+Each registration holds the following properties:
+
+\begin{regletters}
+\item The registration presents a single work to callers: the handler of the model service.
+\item The registration fields hold the settings of the model service.
+\item The compiler fixes the value of each registration field at the build of the guest.
+\item The registration names zero devices, zero placements, and zero device commands.
+\item The registration does the work of the registration alone.
+\item The serving library holds every part the registrations of two model services share.
+\end{regletters}
+
+A caller reaches the handler through the offload marker plus the work table of the guest image.
+The gateway and the warm-up reach the handler this way.
+The compiler of device programs reads the guest image the same way.
+The Runtime offloads each model call of the handler to the Machine the Placement picks.
+The registration holds zero parts of that offload.
+Section~\ref{sec:arch-call-placement} describes the placement of model calls.
+
+\subsection{Register operation}\label{sec:reg-register}
+
+The Register operation creates the handler of a model service.
+The compiler runs this operation at the build of the guest.
+Each model service takes a single Register operation.
+The registration fields keep their values for the life of the guest image.
+A change of a registration field takes another build of the guest.
+A change of the deployment record then deploys the guest image of that build.
+Section~\ref{sec:reg-route-registration} describes that deployment.
+
+The Register operation uses the Model field, the Template field, and the Served Model Name field.
+The Snapshot Directory field completes the fields of the operation.
+The Template field also carries the template fields of the chat template.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:reg-register-fields} defines each field.
+
+\begin{spectable}{Register \textendash{} Registration Fields}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:reg-register-fields}
+
+1 & \textbf{Model:} this field specifies the translated model of the model service.
+The translated code of the model service defines that model.
+The model implements the model interface of the serving library.
+Section~\ref{ch:model-operation-set} defines the model interface.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Template:} this field specifies the chat template of chat completion requests.
+The serving library defines each chat template.
+Each chat template defines the template fields the chat template takes.
+The Template field carries a value for each template field.
+For example, a template with an opening message takes the text of that message.
+A chat template with zero template fields takes the name of the chat template alone.
+Section~\ref{ch:template-operation-set} defines the chat templates.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Served Model Name:} this field specifies the name the model field of each request names.
+The name holds an organization part, a slash, and a model part.
+The compiler writes the name into the guest image as text.
+Each response of the model service carries the name in full.
+Section~\ref{sec:arch-served-name} defines the use of the name.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Snapshot Directory:} this field specifies the directory the placement reads the snapshot from.
+The directory holds the configuration file, the tokenizer file, and the weight files.
+The Placement operation reads the directory at the first request reaching the snapshot.
+The directory takes the form of a path of the shared storage of the node.
+Section~\ref{sec:arch-snapshot-files} defines the files of the directory.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Handler Form requirements}\label{sec:reg-register-form}
+
+The Register operation writes the handler in the same form for every model service.
+Two model services differ in the values of the registration fields alone.
+The Register operation writes three parts:
+
+\begin{regletters}
+\item The service record: the served model name, the snapshot directory, and the template value.
+\item The template value: the chat template with the value of each template field.
+\item The handler: the single work of the model service, with the offload marker.
+\end{regletters}
+
+The service record also holds the Placement Status together with the placement.
+The compiler builds the service record at compile time.
+The service record starts with the Placement Status at Idle and holds zero placements.
+The Placement operation fills the placement at the first request reaching the snapshot.
+Section~\ref{sec:reg-placement} defines the Placement operation.
+
+The offload marker extends the export marker of the guest platform.
+The marker names the route, the request method, and the protocol of the handler.
+The route covers the path of chat completion requests plus the path of text completion requests.
+Each path of the route also matches with a closing slash.
+The request method names the method of a web request carrying a body.
+The protocol names the web protocol of the handler.
+The marker names zero architectures, and the handler runs on the central processing unit.
+
+The guest build publishes the handler by default.
+Each build linking the model into another program leaves the handler out of the image.
+That build also leaves the route manifest out, and the image then publishes zero works.
+
+\subsubsection{Operation Completion}\label{sec:reg-register-completion}
+
+Upon completion of the Register operation, the compiler writes the guest image of the model service.
+The work table of the guest image records the handler as the single work of the model service.
+The guest image also carries the route manifest of the handler.
+Section~\ref{sec:reg-manifest} defines the route manifest.
+The Register operation completes at the build of the guest, ahead of every request.
+Figure~\ref{fig:reg-register-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Register \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:reg-register-status}
+
+Declaration Departure & The registration holds the fields in another order or another field.
+\tabularnewline\cline{1-2}
+
+Model Outside the Model Interface & The Model field names a model outside the model interface of the serving library.
+\tabularnewline\cline{1-2}
+
+Template Outside the Template Interface & The Template field names a template outside the chat template interface.
+\tabularnewline\cline{1-2}
+
+Template Field Outside the Template & A template field names a field outside the chat template.
+The same status covers a template field with zero values in the registration.
+\tabularnewline\cline{1-2}
+
+Second Registration & The model service holds two registrations.
+The two handlers then carry the same name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the build of the guest stops, and the model service publishes zero guest images.
+The compiler reports the status together with the place of the registration in the guest source.
+
+\subsection{Route Manifest operation}\label{sec:reg-manifest}
+
+The Route Manifest operation returns a data buffer describing the route of the handler.
+The data structure holds text in JavaScript Object Notation, followed by a single byte of zero.
+The gateway issues the Route Manifest operation at the deployment of the guest image.
+The Route Manifest operation takes zero fields.
+Figure~\ref{fig:reg-manifest} defines the members of the data structure.
+
+\begin{spectable}{Route Manifest \textendash{} Data Structure}{|C{50bp}|D{396.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:reg-manifest}
+
+1 & \textbf{Architectures:} this member lists the architectures of the handler.
+The values cover the central processing unit, the data processing unit, and the extended Berkeley packet filter.
+The handler of a model service names zero architectures.
+The data structure of a model service thus carries zero architecture members.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Request Method:} this member names the method of the web requests of the route.
+The handler of a model service names the method of a web request carrying a body.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Protocols:} this member lists the protocols of the route.
+The handler of a model service names the web protocol.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Path Pattern:} this member holds the pattern of the request paths of the route.
+The pattern of a model service covers the path of chat completion requests.
+The pattern also covers the path of text completion requests.
+Each path matches with a closing slash as well.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The data structure lists the members as Figure~\ref{fig:reg-manifest} orders them.
+The data structure leaves each member with zero values out.
+
+\subsubsection{Manifest Reader requirements}\label{sec:reg-manifest-readers}
+
+The guest image publishes the data buffer in three ways.
+A reader of the guest image answers the start of the data buffer.
+A second reader answers the size of the data buffer.
+The gateway calls both readers after the load of the guest image.
+The guest image also carries the data buffer under a dedicated name.
+A compiler reading the guest image reads the data buffer through that name, with zero calls.
+The three ways answer the same bytes for the life of the guest image.
+
+The readers take zero parameters, and each reader answers a single value.
+The size covers the byte of zero at the end of the data buffer.
+The gateway parses the text ahead of that byte.
+
+The handler work takes the namespace of remote procedure calls in the work table.
+The work takes the name of the web protocol within that namespace.
+The names of the readers and the data buffer start with the namespace plus the name of the work.
+A guest image holds a single handler work with a route manifest.
+The compiler writes the readers together with the data buffer at the build of the guest.
+The Route Manifest operation thus reads zero values of a running model service.
+
+\subsubsection{Operation Completion}\label{sec:reg-manifest-completion}
+
+Upon completion of the Route Manifest operation, the gateway holds the data structure.
+The gateway parses the data structure into the route of the handler.
+The route takes the request method, the protocols, and the path pattern of the data structure.
+The gateway issues a single Route Manifest operation for each Route Registration operation.
+A changed record thus takes another Route Manifest operation for the guest image of the change.
+Section~\ref{sec:reg-route-registration} describes the registration of that route.
+Figure~\ref{fig:reg-manifest-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Route Manifest \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:reg-manifest-status}
+
+Manifest Text Outside the Form & The data buffer holds text outside JavaScript Object Notation.
+The same status covers a member value outside Figure~\ref{fig:reg-manifest}.
+\tabularnewline\cline{1-2}
+
+Zero Handler Works & The guest image publishes zero handler works with a route manifest.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With either status, the Route Registration operation completes with an error.
+The gateway then serves zero routes of the guest image.
+
+\subsection{Enter operation}\label{sec:reg-enter}
+
+The Enter operation hands a single web request to the handler of a model service.
+The gateway issues the Enter operation for each web request matching the route of the handler.
+The handler reads the body of the web request upon entry.
+Each Enter operation runs a separate generation for the request of that operation.
+The Enter operation uses the Web Request field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:reg-enter-request} defines the parts of the Web Request field.
+
+\begin{spectable}{Enter \textendash{} Web Request}{|C{50bp}|D{396.48bp}|}{\spechd{Part} & \spechd{Description}}\label{fig:reg-enter-request}
+
+1 & \textbf{Path:} this part specifies the path of the web request.
+The handler selects the request form by the path.
+A path with a closing slash selects the same request form as the path before the slash.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Request Method:} this part specifies the method of the web request.
+The route of the handler admits the method of a web request carrying a body alone.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Header Fields:} this part carries the header fields of the web request.
+The handler reads zero header fields.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Body:} this part carries the fields of the request in JavaScript Object Notation.
+The body holds up to 65,536 bytes of text in the 8-bit Unicode Transformation Format.
+Section~\ref{ch:data-structures} defines the fields of each request form.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Request Form Selection requirements}\label{sec:reg-enter-selection}
+
+This section describes the selection of the request form for each web request.
+The handler selects the request form in these steps:
+
+\begin{steps}
+\item The handler reads the body of the web request in full through the gateway.
+\item A body beyond 65,536 bytes receives an error response with the status code 413 from the handler.
+\item If the path names text completion requests, then the handler takes the form of those requests.
+\item Every other path of the route takes the form of chat completion requests.
+\item The handler decodes the body as text in the 8-bit Unicode Transformation Format.
+\item The handler decodes the text into the fields of the request form.
+\item The handler compares the model field with the served model name of the registration.
+\end{steps}
+
+At the end of these steps, the handler holds the fields of a request naming the model service.
+The operations of the request form then serve the request.
+Section~\ref{ch:inference-operation-set} defines the operations of each request form.
+
+\subsubsection{Operation Completion}\label{sec:reg-enter-completion}
+
+Upon completion of the Enter operation, the handler posts a response to the gateway.
+The response carries the status code for the Enter operation.
+The gateway carries the response to the client on the connection of the request.
+Figure~\ref{fig:reg-enter-status} defines the operation specific status codes of this operation.
+
+\begin{specvalues}{Enter \textendash{} Operation Specific Status Codes}[Description][44bp]\label{fig:reg-enter-status}
+400 & \textbf{Body Outside the Form:} the body departs from the form.
+The body then holds text outside the 8-bit Unicode Transformation Format.
+The same code answers text outside the fields of the request form.\tabularnewline\cline{1-2}
+
+404 & \textbf{Model Outside the Service:} the model field names another model.
+Figure~\ref{fig:arch-model-field} defines the values of the model field.\tabularnewline\cline{1-2}
+
+413 & \textbf{Body Beyond the Bound:} the body goes beyond 65,536 bytes.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each of these status codes reaches the client in an error response.
+Every other status code of a response comes from the operations of the request form.
+Section~\ref{ch:error-reporting-and-recovery} defines the error body of each error response.
+
+\subsection{Placement operation}\label{sec:reg-placement}
+
+The Placement operation retrieves the placement of the snapshot for a request.
+The first request reaching the snapshot places the snapshot through this operation.
+Every other request reads the placement in resident memory.
+The handler issues the Placement operation for each request reaching the snapshot.
+Section~\ref{sec:arch-processing} lists the steps ahead of this operation.
+The Placement operation takes zero fields.
+The Snapshot Directory field of the registration names the snapshot of the operation.
+Section~\ref{sec:arch-placement-initialization} describes the steps of a placement.
+
+\subsubsection{Placement Status Change requirements}\label{sec:reg-placement-transitions}
+
+Figure~\ref{fig:reg-placement-transitions} defines each change of the Placement Status.
+
+\begin{spectable}{Placement \textendash{} Placement Status Changes}{|C{50bp}|L{150bp}|C{50bp}|D{174.88bp}|}{\spechd{From} & \spechd{Event} & \spechd{To} & \spechd{Answer to the Request}}\label{fig:reg-placement-transitions}
+
+Idle & A request reaches the snapshot. & Loading & The request places the snapshot.
+\tabularnewline\cline{1-4}
+
+Loading & The placement completes. & Ready & The request reads the placement.
+\tabularnewline\cline{1-4}
+
+Loading & The free memory falls below the tensors plus the margin. & Idle & An error response with the status code 503.
+\tabularnewline\cline{1-4}
+
+Loading & The placement completes with an error. & Error & An error response with the status code 503.
+\tabularnewline\cline{1-4}
+
+Loading & Another request reaches the snapshot. & Loading & An error response with the status code 503.
+\tabularnewline\cline{1-4}
+
+Ready & A request reaches the snapshot. & Ready & The request reads the placement.
+\tabularnewline\cline{1-4}
+
+Error & A request reaches the snapshot. & Error & An error response with the status code 503.
+\tabularnewline\cline{1-4}
+
+\end{spectable}
+
+A single request moves the Placement Status from Idle to Loading.
+That move takes a single atomic exchange of the Placement Status.
+The handler publishes the placement ahead of the move to Ready.
+Every request reading the Ready value thus reads the whole placement.
+The placement stays in resident memory for the life of the guest.
+A Model Service Level Reset returns the Placement Status to Idle.
+Section~\ref{sec:arch-service-reset} describes that reset.
+
+\subsubsection{Operation Completion}\label{sec:reg-placement-completion}
+
+Upon completion of the Placement operation, the handler holds the placement for the request.
+For each status of Figure~\ref{fig:reg-placement-status}, the handler holds an error response.
+The placement holds the tensors of the snapshot, the tokenizer, and the configuration.
+The placement also holds the stop tokens of the model plus the grammar start of the chat template.
+Figure~\ref{fig:reg-placement-status} defines the operation specific status codes of this operation.
+
+\begin{specvalues}{Placement \textendash{} Operation Specific Status Codes}[Description][44bp]\label{fig:reg-placement-status}
+503 & \textbf{Snapshot Loading:} the snapshot loads.
+Another request places the snapshot, and the Placement Status stays at Loading.\tabularnewline\cline{1-2}
+
+503 & \textbf{Snapshot Beyond the Free Memory:} the snapshot waits for memory.
+The free memory of the node falls below the tensors plus a margin of 1,073,741,824 bytes.
+The Placement Status returns to Idle.\tabularnewline\cline{1-2}
+
+503 & \textbf{Snapshot Placement Error:} the placement completes with an error.
+The Placement Status moves to Error.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each status of Figure~\ref{fig:reg-placement-status} reaches the client in an error response.
+The client repeats the request once the placement completes.
+Section~\ref{ch:checkpoint-operation-set} defines the reads of the snapshot.
+
+\subsection{Control operation}\label{sec:reg-control}
+
+The Control operation serves the Service Ready Modes of Section~\ref{sec:arch-ready-modes}.
+Chat completion requests with a token limit of zero carry the Control operation.
+The handler processes the Control operation ahead of the placement, with zero model calls.
+The Placement Status holds the same value before and after the Control operation.
+The Control operation uses the model field and the token limit of the request.
+The body follows the form of chat completion requests in full.
+The handler decodes every field of the body as that form defines.
+The answer takes every value from the registration and from the Control operation itself.
+
+\subsubsection{Control Response requirements}\label{sec:reg-control-response}
+
+The handler answers the Control operation with a whole response.
+Figure~\ref{fig:reg-control-response} defines the fields of that response.
+
+\begin{spectable}{Control \textendash{} Response Fields}{|L{110bp}|D{336.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:reg-control-response}
+
+Completion Identifier & The control identifier, the same for every Control operation.
+\tabularnewline\cline{1-2}
+
+Created Time & The seconds of the wall clock of the node at the Control operation.
+\tabularnewline\cline{1-2}
+
+Model & The served model name of the registration, in full.
+\tabularnewline\cline{1-2}
+
+Content & Zero characters.
+\tabularnewline\cline{1-2}
+
+Finish Reason & The reason length.
+\tabularnewline\cline{1-2}
+
+Prompt Token Count & The value 0.
+\tabularnewline\cline{1-2}
+
+Completion Token Count & The value 0.
+\tabularnewline\cline{1-2}
+
+Control Header & The header value reporting an idle decoder to the gateway.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The header fields of the response name JavaScript Object Notation as the format of the body.
+The gateway reads the control header and learns the idle decoder of the model service.
+The control identifier names every control response alike.
+
+\subsubsection{Operation Completion}\label{sec:reg-control-completion}
+
+Upon completion of the Control operation, the handler posts the control response.
+The status code 200 marks the control response for the gateway.
+The comparisons of the Enter operation run ahead of the Control operation.
+The status code 400 answers a body outside the form of chat completion requests.
+The status code 404 answers a model field naming another model.
+The Control operation carries zero operation specific status values.
+
+The Control operation runs ahead of the placement for every value of the Placement Status.
+At the Loading value, the Control operation answers with the same control response.
+The Control operation creates zero caches and zero generations.
+The completion identifier stays fixed, and the Control operation draws zero random bytes.
+The handler reads the wall clock of the node for the created time.
+The Control operation answers with a whole response for every value of the stream field.
+The Control operation serves chat completion requests alone.
+Text completion requests with a token limit of zero reach the Placement operation.
+
+\section{Gateway Registration Operations}\label{sec:reg-gateway}
+
+This section describes the registration operations specific to the gateway.
+
+The gateway serves the model services the deployment records of the node name.
+A deployment record names the guest image of a model service and the files of the model service.
+The record also names the count of recorded requests of the model service.
+The record directory holds the deployment records, and each record takes the form of a table row.
+A single rename publishes each row.
+A change of the record directory starts a scan of the record directory.
+The scan issues the operations of this section for each added, changed, or removed record.
+Section~\ref{sec:arch-gateway-initialization} describes the gateway initialization.
+
+The listener of the gateway holds the routes of all model services the gateway serves.
+Each route on the listener carries the name of the deployment record of the route.
+The listener selects the handler of each web request by the path plus the method of the request.
+For each added record, the scan issues these operations in sequence:
+
+\begin{regletters}
+\item The Route Registration operation, with the Route Manifest operation within the registration.
+\item The Warm-Up operation.
+\end{regletters}
+
+For each removed record, the scan issues the Route Removal operation alone.
+
+\subsection{Route Registration operation}\label{sec:reg-route-registration}
+
+The Route Registration operation registers the route of a model service on the listener.
+The scan issues the Route Registration operation for each added record.
+For a changed record, the scan first issues the Route Removal operation for that record.
+The scan then issues the Route Registration operation for the changed record.
+A record holding the same storage object as the served record takes zero operations.
+The Route Registration operation uses the Deployment Record field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:reg-record} defines the members of the deployment record.
+
+\begin{spectable}{Route Registration \textendash{} Deployment Record}{|C{50bp}|D{396.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:reg-record}
+
+1 & \textbf{Guest Image:} this member names the guest image of the model service.
+The gateway opens the guest image from the objects of the shared storage.
+The extension of the name selects the format of the guest image.
+A PolyASM container, a native shared object, and a WebAssembly module form the three formats.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Files:} this member names the files of the model service, each under a name.
+The guest of the model service reads each file through that name.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Recorded Request Count:} this member names the count of recorded requests of the model service.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Route Registration requirements}\label{sec:reg-route-registration-steps}
+
+This section describes the registration of the route of each deployment record.
+The gateway registers the route in these steps:
+
+\begin{steps}
+\item The gateway reads the deployment record from the record directory.
+\item The gateway opens the guest image of the record.
+\item The gateway issues the Route Manifest operation to the guest image.
+\item The gateway parses the data structure into the route of the handler.
+\item The gateway registers the route on the listener for the record name.
+\item The gateway issues the Warm-Up operation for the deployment record.
+\end{steps}
+
+At the end of these steps, the listener enters the handler for each web request matching the route.
+Section~\ref{sec:reg-enter} defines that entry.
+
+\subsubsection{Operation Completion}\label{sec:reg-route-registration-completion}
+
+Upon completion of the Route Registration operation, the gateway serves the route.
+The gateway adds the deployment record to the served records.
+The served record keeps the storage object of the deployment record.
+The next scan compares that storage object to the storage object in the record directory.
+Figure~\ref{fig:reg-route-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Route Registration \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:reg-route-status}
+
+Record Text Outside the Form & The deployment record holds text outside JavaScript Object Notation.
+The same status covers a Guest Image member of another form.
+\tabularnewline\cline{1-2}
+
+Image Format Outside the Formats & The extension of the guest image names another format.
+\tabularnewline\cline{1-2}
+
+Guest Image Outside the Objects & The guest image resides in the table row, outside the objects of the shared storage.
+\tabularnewline\cline{1-2}
+
+Route Manifest Status & The Route Manifest operation completes with an error.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With each status, the gateway reports the name of the deployment record together with the status.
+The gateway serves zero routes for that record.
+The next change of the record starts another scan.
+
+\subsection{Route Removal operation}\label{sec:reg-route-removal}
+
+The Route Removal operation removes the route of a model service from the listener of the gateway.
+The scan issues the Route Removal operation for each removed record.
+The scan also issues the operation ahead of the registration of a changed record.
+The Route Removal operation uses the Record Name field.
+The operation reserves all other operation specific fields.
+Figure~\ref{fig:reg-route-removal} defines that field.
+
+\begin{spectable}{Route Removal \textendash{} Record Name}{|C{50bp}|D{396.48bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:reg-route-removal}
+
+1 & \textbf{Record Name:} this field specifies the name of the deployment record of the route.
+The Route Registration operation registers each route under that name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Card Return requirements}\label{sec:reg-route-removal-cards}
+
+The model service ends with the removal of the route.
+The placement of the snapshot ends with the guest of the model service.
+Once the guest departs from the gateway, the watcher of the node returns the cards of the guest.
+The cards return to the availability of the node.
+The Polylogy Base Specification defines the return of a card to the availability.
+
+A changed record removes the route of the served record ahead of the registration of the changed record.
+The two operations take the same record name.
+The listener thus holds a single route for each deployment record.
+The record directory keeps every other deployment record, and every other route stays on the listener.
+The Route Removal operation leaves the snapshot directory on the node.
+Section~\ref{sec:arch-service-shutdown} describes the model service shutdown.
+
+\subsubsection{Operation Completion}\label{sec:reg-route-removal-completion}
+
+Upon completion of the Route Removal operation, the listener holds zero routes for the record name.
+The gateway reports the removal of the deployment.
+The gateway also removes the record from the served records.
+The next scan finds zero served records for a removed record name.
+A changed record then takes the Route Registration operation under the same name.
+The Route Removal operation sends zero requests to the handler of the model service.
+The model service answers zero web requests through the removed route.
+Every other route of the listener stays on the listener through the operation.
+Figure~\ref{fig:reg-route-removal-status} defines the operation specific status values of this operation.
+
+\begin{spectable}{Route Removal \textendash{} Operation Specific Status Values}{|L{110bp}|D{336.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:reg-route-removal-status}
+
+Route Outside the Listener & The record name names zero routes of the listener.
+The gateway reports the status together with the record name.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+With this status, the scan continues with the next record of the record directory.
+
+\subsection{Warm-Up operation}\label{sec:reg-warm-up}
+
+The Warm-Up operation replays the recorded requests of a deployment record.
+The gateway sends each recorded request through the listener of the gateway.
+The gateway issues the Warm-Up operation upon completion of the Route Registration operation.
+The replay runs on a separate thread of the gateway.
+The gateway serves the requests of clients during the replay.
+The Warm-Up operation uses the Recorded Requests field.
+The operation reserves all other operation specific fields.
+
+The request directory of the deployment holds the recorded requests, each in a separate file.
+The gateway replays the files sorted by name.
+Figure~\ref{fig:reg-recorded} defines the members of a recorded request.
+
+\begin{spectable}{Warm-Up \textendash{} Recorded Request}{|C{50bp}|D{396.48bp}|}{\spechd{Member} & \spechd{Description}}\label{fig:reg-recorded}
+
+1 & \textbf{Request Method:} this member names the method of the recorded request.
+A recorded request with zero methods takes the method of a web request carrying a body.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Path:} this member names the path of the recorded request.
+A recorded request with zero paths takes the root path.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Body:} this member holds the body of the recorded request as text.
+A recorded request with zero bodies takes a body of zero bytes.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Replay requirements}\label{sec:reg-warm-up-replay}
+
+This section describes the replay of each recorded request.
+The gateway sends each recorded request in these steps:
+
+\begin{steps}
+\item The gateway opens a connection to the listener of the gateway.
+\item The gateway sends the request line of the recorded request.
+\item The gateway sends the header fields of the replay.
+\item The gateway sends the body of the recorded request.
+\item The gateway reads the response to the end, together with the status code of the response.
+\end{steps}
+
+The request line names the method plus the path of the recorded request.
+The header fields of the replay carry the listener address, the body format, and the body length.
+Another header field marks the request as a replay.
+The gateway sends the recorded requests in sequence, sorted by name.
+The first recorded request reaching the snapshot places the snapshot.
+In the offload model, the replay also admits each model call and compiles each device program.
+Section~\ref{sec:arch-device-initialization} describes the device program initialization.
+
+\subsubsection{Operation Completion}\label{sec:reg-warm-up-completion}
+
+Upon completion of the Warm-Up operation, the gateway reports the replay of the record.
+The report names the count of recorded requests with the status code 200 in the response.
+The report also names the count of all recorded requests together with the duration of the replay.
+The name of the deployment record completes the report.
+A recorded request with another status code leaves the replay on course.
+The gateway reports the path of that request together with the status code.
+A recorded request with a connection error leaves the replay on course as well.
+The gateway reports the path of that request together with the error.
+The Warm-Up operation replays each recorded request a single time.
+After the Warm-Up operation, the model service serves every request from the resident snapshot.
+In the offload model, the model service also serves every request from the resident device programs.
+The Warm-Up operation carries zero operation specific status values.

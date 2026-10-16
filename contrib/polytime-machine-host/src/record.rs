@@ -64,20 +64,9 @@ pub struct Waiting {
 
 /// One transfer, given the byte its landing turned out to sit at.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Resolved {
+pub(crate) struct Resolved {
     /// The jump whose displacement is being written.
     pub transfer: Transfer,
     /// Where in the bytes written the landing sits.
     pub landing: usize,
-}
-
-/// Which shape a record's entry was written in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Entered by a call from another record of the same program, which
-    /// leaves the standing registers as it found them.
-    Internal,
-    /// Entered from outside the program, which has to be handed the
-    /// standing registers before the body runs.
-    External,
 }

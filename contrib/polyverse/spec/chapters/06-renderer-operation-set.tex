@@ -1,2 +1,422 @@
-\chapter{Renderer Operation Set}
-\label{ch:renderer-operation-set}
+\chapter{Renderer Operation Set}\label{ch:renderer-operation-set}
+
+A Renderer operation names an operation a caller issues to a renderer.
+Figure~\ref{fig:ro-operations} lists the Renderer operations every renderer defines.
+The following subsections provide definitions for each operation.
+Section~\ref{sec:arch-support} lists the support level of each operation for each render target kind.
+The following subsections describe the definition for each of these operations.
+
+The texture format of each render target follows the WebGPU specification.
+The WebGPU Shading Language specification defines the text of each fragment program.
+The WebGPU specification defines each render pass and each prepared program of a renderer.
+
+A caller issues Renderer operations on an engine that holds a device with a queue.
+The Draw operation follows the completion of the Prepare operation for the renderer of the draw.
+The Engine operation also follows the completion of the Prepare operation.
+The Prepare operation hands the renderer of those two operations to the caller.
+
+Section~\ref{sec:ds-fragment-entry} defines the register entry of each fragment of a draw.
+The completion entry of each fragment follows in Section~\ref{sec:ds-fragment-completion}.
+Section~\ref{sec:ds-engine-values} defines the Engine Error values that a preparation reports.
+This section defines the operation specific fields with the completion fields of each operation.
+
+Figure~\ref{fig:ro-operations} defines all Renderer operations.
+
+\newenvironment{pvrobullets}{\itemize}{\enditemize}%
+\newenvironment{pvroletters}{\enumerate}{\endenumerate}%
+\def\pvronoteone{\textsuperscript{1}}%
+\def\pvronotetwo{\textsuperscript{2}}%
+\def\pvronotethree{\textsuperscript{3}}%
+{\setlength{\LTleft}{-13.92bp}%
+\begin{spectable}{Renderer Operations}{|C{44.78bp}|C{45.60bp}|C{44.07bp}|C{51.24bp}|C{199.41bp}|C{44.48bp}|}{\spechd{Scope\pvronotethree} & \spechd{Encoder Used} & \spechd{Data Transfer\pvronoteone} & \spechd{Result\pvronotetwo} & \spechd{Operation} & \spechd{Reference}}\label{fig:ro-operations}
+
+Frame & Caller & 00b & Return & Draw: records a render pass of a prepared program into a render target. &\ref{sec:ro-draw}\tabularnewline\cline{1-6}
+
+Renderer & Reserved & 00b & Return & Engine: hands the device and the queue of a renderer to the caller. &\ref{sec:ro-engine}\tabularnewline\cline{1-6}
+
+Engine & Reserved & 01b & Await & Prepare: compiles a fragment program for a single texture format. &\ref{sec:ro-prepare}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item The Data Transfer column names the direction of the data each operation moves.
+00b marks zero transfers.
+01b marks a transfer from main memory to the graphics processor.
+10b marks a transfer from the graphics processor to main memory.
+11b stays reserved.
+\item The Result column names how the result of each operation reaches the caller.
+Return marks an operation that completes at the return of the call.
+Await marks an operation whose result the caller awaits.
+\item Scope names the unit each operation acts on.
+Every operation outside this figure stays reserved.}
+\end{spectable}}
+
+A renderer holds a prepared program together with the engine that compiled the program.
+The Renderer operations compile fragment programs, record draws, and hand the engine of each renderer to the caller.
+The Renderer Operation Set has the following key attributes:
+
+\begin{pvrobullets}
+\item A fragment program compiles a single time for each texture format and serves every draw of the renderer.
+\item A draw records a single render pass with a single full-screen triangle and zero vertex buffers.
+\item A draw records into a command encoder of the caller, and the caller submits the work.
+\item Each frame ends on the graphics processor, with zero copies of the frame to main memory.
+\item A single submission carries the draws of a frame together with the dispatches of that frame.
+\item The renderer hands the device and the queue of the engine to the caller for that submission.
+\item Each error of a preparation carries a value of the Engine Error group.
+\item A texture view of a caller, a native window, and a browser canvas each take the same fragment program.
+\end{pvrobullets}
+
+Figure~\ref{fig:ro-flow} shows a ladder diagram of the Renderer operations for a single fragment program.
+The caller issues the Prepare operation with the engine, the fragment program, and the texture format.
+The Prepare operation hands the renderer to the caller.
+The caller then issues the Engine operation and receives the device and the queue of the renderer.
+Each Draw operation records the prepared program into a render target through an encoder of the caller.
+A window run issues the Prepare operation and the Draw operation on the engine of the run.
+
+\def\pvrodrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {RENDERER READY};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Prepare Operation};
+    \node at (222.47,35.85) {Renderer};
+    \node at (222.47,64.72) {Engine Operation};
+    \node at (222.47,85.10) {Device and Queue};
+    \node at (222.47,145.86) {Draw Operation};
+    \node at (222.47,165.44) {Render Pass Recorded};
+    \node at (222.47,213.66) {Draw Operation};
+    \node at (222.47,233.96) {Render Pass Recorded};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node[anchor=base east] at (123.13,90.96) {Prepared program stays on};
+    \node[anchor=base east] at (123.13,102.97) {the graphics processor};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (88.18,270.61) {CALLER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {RENDERER};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each frame};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Renderer Operation Flow\label{fig:ro-flow}}
+\pvrodrawflow%
+\end{specdrawing}
+
+The Prepare operation completes a single time for each pair of fragment program and texture format.
+The Engine operation returns the engine of the renderer for each call after the preparation.
+The Draw operation records a draw for each frame that the caller presents.
+The prepared program stays on the graphics processor from the Prepare operation to the drop of the renderer.
+
+\section{Draw operation}\label{sec:ro-draw}
+
+The Draw operation records a single render pass of a prepared program into a command encoder of the caller.
+That render pass draws the full-screen triangle of the renderer into a render target.
+The Draw operation attaches the render target to the pass as the single attachment of the pass.
+The attachment loads the clear value of the draw at the start of the pass.
+At the end of the pass, the attachment stores the frame.
+The render pass holds zero depth attachments and zero stencil attachments.
+The Draw operation then sets the prepared program of the renderer on the pass.
+The pass draws three vertices in a single instance.
+The pass binds zero vertex buffers and zero resources.
+The Draw operation allocates zero buffers and reads zero bytes back to main memory.
+
+The graphics processor runs the draw when the queue of the engine runs the command buffer of the encoder.
+The caller finishes the encoder and submits the command buffer in a submission of the caller.
+A single submission carries the draws of a frame together with the dispatches of that frame.
+Figure~\ref{fig:to-shared} shows a renderer beside a kernel, each recording into a single command encoder.
+For a native window or a browser canvas, the window run records the draw of each frame into an encoder of the run.
+The surface of the window supplies the render target of that draw.
+
+For a render target of a second texture format, the caller takes either of two paths:
+
+\begin{pvrobullets}
+\item The caller prepares a second renderer for that texture format.
+\item The caller draws into a texture of the renderer format and copies that frame into the render target.
+\end{pvrobullets}
+
+The Draw operation uses the Command Encoder field, the Render Target field, and the Clear Value field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Draw \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ro-draw-fields}
+
+1 & \textbf{Command Encoder:} this field specifies the command encoder of the caller for the render pass.
+The device of the engine created that encoder.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Render Target:} this field specifies the texture view that receives the frame of the draw.
+The device of the engine created the texture of that view.
+Section~\ref{sec:arch-targets} defines the render target.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Clear Value:} this field specifies the value of each pixel of the render target at the start of the pass.
+The value holds a red channel, a green channel, a blue channel, and an alpha channel.
+Each channel holds the 64-bit binary format of Standard 754 for floating-point arithmetic.
+The render target stores each channel in the texture format of that target.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The prepared program, the render target, and the command encoder belong to the device of the engine.
+The command encoder records the pass at the call, and the graphics processor runs the pass at the submission.
+
+\subsection{Render Pass requirements}\label{sec:ro-draw-pass}
+
+For each draw, the caller establishes these conditions:
+
+\begin{pvroletters}
+\item The render target holds a texture view that the device of the engine creates.
+\item The texture format of the render target equals the texture format of the renderer.
+\item The texture of the render target carries the usage of a render attachment.
+\item The command encoder belongs to the device of the engine.
+\end{pvroletters}
+
+If a draw differs from any of these conditions, then the draw raises a device error of the engine.
+Section~\ref{ch:error-reporting-and-recovery} describes the handling of a device error.
+The fragment stage starts a fragment invocation for each pixel of the render target.
+Each fragment invocation writes the pixel of that invocation alone.
+The graphics processor picks the run sequence of the fragment invocations of a draw.
+
+For example, a draw names a render target of 4 pixels by 2 pixels.
+The fragment stage of that draw starts 8 fragment invocations, a single invocation for each pixel.
+Integer register 0 holds the column of the pixel, and integer register 1 holds the row of the pixel.
+Floating register 0 and floating register 1 hold the center of the pixel over the size of the target.
+Figure~\ref{fig:ro-draw-columns} shows floating register 0 for each column of that draw.
+
+{\setlength{\LTleft}{0pt plus 1fill}\setlength{\LTright}{0pt plus 1fill}%
+\begin{spectable}{Draw \textendash{} Floating Register 0 by Column}{|C{60bp}|C{50bp}|C{50bp}|C{50bp}|C{50bp}|}{\spechd{Column} & \spechd{0} & \spechd{1} & \spechd{2} & \spechd{3}}\label{fig:ro-draw-columns}
+\textbf{Value} & 0.125 & 0.375 & 0.625 & 0.875
+\tabularnewline\cline{1-5}
+\end{spectable}}
+
+Figure~\ref{fig:ro-draw-rows} shows floating register 1 for each row of that draw.
+
+{\setlength{\LTleft}{0pt plus 1fill}\setlength{\LTright}{0pt plus 1fill}%
+\begin{spectable}{Draw \textendash{} Floating Register 1 by Row}{|C{60bp}|C{50bp}|C{50bp}|}{\spechd{Row} & \spechd{0} & \spechd{1}}\label{fig:ro-draw-rows}
+\textbf{Value} & 0.25 & 0.75
+\tabularnewline\cline{1-3}
+\end{spectable}}
+
+An invocation that ends with Address Beyond Memory leaves the clear value in the pixel of that invocation.
+An invocation that ends with Restore Before Spill leaves the clear value likewise.
+Figure~\ref{fig:ds-exit-values} defines those two values.
+
+\subsection{Operation Completion}\label{sec:ro-draw-completion}
+
+Upon completion of the Draw operation, the renderer returns to the caller.
+The return of the operation ends the recording of the render pass.
+The draw runs on the graphics processor at the submission of the command buffer.
+The completion of that submission ends the draw on the graphics processor.
+The render target then holds the frame of the draw.
+The Draw operation returns zero completion fields and defines zero operation specific status values.
+The passes after the draw in the same submission read the frame from the texture of the render target.
+A window run presents the frame through the surface of the window after the submission.
+
+The frame stays on the graphics processor from the draw to each pass reading the frame.
+The caller copies the frame to main memory through a copy pass of the caller, as the caller chooses.
+Each draw clears the render target to the clear value of that draw.
+Two draws into a single render target keep the frame of the second draw.
+A draw that raises a device error marks the command encoder with that error.
+The finish of that encoder reports the error through the device of the engine.
+
+\section{Engine operation}\label{sec:ro-engine}
+
+The Engine operation hands the engine of a renderer to the caller.
+That engine holds the device that compiled the prepared program of the renderer.
+The engine also holds the queue of that device.
+Through that device, the caller records each dispatch and each draw of a frame in a single submission.
+Section~\ref{sec:arch-shared-submissions} defines a shared submission.
+
+The renderer keeps the engine across the Engine operation.
+The caller holds the handed engine for the life of the renderer.
+A clone of the engine reaches the same device through the same queue.
+For a native window or a browser canvas, the window run holds the renderer.
+The caller of a window run issues zero Engine operations.
+
+Every operation specific field of the Engine operation stays reserved.
+
+\subsection{Shared Submission requirements}\label{sec:ro-engine-shared}
+
+Through the Engine operation, the caller follows these rules:
+
+\begin{pvroletters}
+\item The caller creates each command encoder on the device of the engine.
+\item The caller compiles each kernel of the submission through the Kernel operation on the same engine.
+\item The caller uploads each partition of the submission through the Upload operation on the same engine.
+\item The caller records each pass reading a frame after the draw of that frame.
+\item The caller submits each finished command buffer to the queue of the engine.
+\end{pvroletters}
+
+Under these rules, the queue runs each dispatch and each draw of a frame in recording order.
+A dispatch and a draw of two separate engines take two separate submissions.
+Section~\ref{ch:engine-operation-set} defines the Kernel operation and the Upload operation.
+
+\subsection{Operation Completion}\label{sec:ro-engine-completion}
+
+Upon completion of the Engine operation, the renderer hands the engine to the caller.
+The Engine operation completes at the return of the call.
+Figure~\ref{fig:ro-engine-result} defines the fields of the engine.
+
+\begin{spectable}{Engine \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ro-engine-result}
+
+1 & \textbf{Device:} this field holds the device that compiled the prepared program of the renderer.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Queue:} this field holds the queue of that device.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Engine operation defines zero operation specific status values.
+
+Through the device of the completion, the caller creates the texture views and the command encoders of a frame.
+The caller compiles kernels and uploads partitions on the same device.
+The caller submits each finished command buffer of a frame through the queue of the completion.
+The queue runs the command buffers of each submission in submission order.
+Each Engine operation on a renderer returns the device and queue of that renderer.
+A second renderer that the caller prepares on the same engine returns the same device as well.
+The engine of a window run stays within the run, and the caller reads zero devices from a window run.
+
+\section{Prepare operation}\label{sec:ro-prepare}
+
+The Prepare operation compiles a fragment program into a prepared program on the device of an engine.
+The prepared program serves a single texture format, the texture format of the operation.
+The Prepare operation hands the whole text of the program to the device in a single operation.
+The prepared program serves every Draw operation of the renderer, with zero compilation in the draw path.
+
+A Frontend of Polytime carries the PolyASM IR of a function to the Shader Machine.
+The Shader Machine holds that function as the fragment program of this operation.
+The Prepare operation accepts a program from a build of the Shader Machine within the same process.
+The operation accepts a program text that the caller stored ahead of the preparation as well.
+A window run issues the Prepare operation with the texture format of the surface configuration.
+
+The Prepare operation uses the Engine field, the Fragment Program field, and the Texture Format field.
+Every other operation specific field stays reserved.
+
+\begin{spectable}{Prepare \textendash{} Operation Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ro-prepare-fields}
+
+1 & \textbf{Engine:} this field specifies the engine that compiles the program.
+For a texture view of a caller, the caller hands the device and the queue of a graphics engine.
+For a window run, the run hands the engine that the run requests from an adapter.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Fragment Program:} this field specifies the text of the fragment program in the WebGPU Shading Language.
+A native engine and a browser engine accept the same text as written.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Texture Format:} this field specifies the texture format of each render target of the renderer.
+The WebGPU specification defines each texture format.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsection{Fragment Program requirements}\label{sec:ro-prepare-program}
+
+The engine prepares a fragment program that meets the following requirements:
+
+\begin{pvroletters}
+\item The text parses as the WebGPU Shading Language with zero errors.
+\item The text holds the entry point of the vertex stage that the Shader Machine names for every fragment program.
+\item That entry point takes the vertex index alone and reads zero vertex buffers.
+\item The text holds the entry point of the fragment stage that the Shader Machine names for every fragment program.
+\item That entry point returns the four channels of the fragment value at location 0.
+\item The program reads zero bindings.
+\end{pvroletters}
+
+Figure~\ref{fig:ro-prepare-vertices} shows the three vertices that the entry point of the vertex stage produces.
+That entry point computes each vertex from the vertex index alone.
+
+\begin{spectable}{Prepare \textendash{} Full-Screen Triangle Vertices}{|C{35.4bp}|D{411.08bp}|}{\spechd{Index} & \spechd{Description}}\label{fig:ro-prepare-vertices}
+
+0 & \textbf{First Vertex:} the clip position holds \textminus1 for each axis.
+The horizontal coordinate holds 0, and the vertical coordinate holds 1.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Second Vertex:} the clip position holds 3 for the horizontal axis and \textminus1 for the vertical axis.
+The horizontal coordinate holds 2, and the vertical coordinate holds 1.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Third Vertex:} the clip position holds \textminus1 for the horizontal axis and 3 for the vertical axis.
+The horizontal coordinate holds 0, and the vertical coordinate holds \textminus1.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The triangle covers the square from \textminus1 to 1 in each axis of the clip space.
+The graphics processor clips the triangle to that square.
+The normalized coordinates of each fragment come from the interpolation of these vertex values.
+At the center of each pixel, the interpolation gives the coordinates of Figure~\ref{fig:ds-fragment-entry}.
+
+\subsection{Prepared Program requirements}\label{sec:ro-prepare-state}
+
+The engine creates the prepared program by the rules of Figure~\ref{fig:ro-prepare-state}.
+The Prepare operation records zero passes and submits zero command buffers.
+
+\begin{spectable}{Prepare \textendash{} Prepared Program State}{|L{110bp}|D{336.48bp}|}{\spechd{State} & \spechd{Value}}\label{fig:ro-prepare-state}
+
+Vertex Stage & The entry point that the program names for the vertex stage, with zero vertex buffers.{} \tabularnewline\cline{1-2}
+
+Topology & A list of triangles, with zero culled faces.{} \tabularnewline\cline{1-2}
+
+Depth and Stencil & Zero depth comparisons and zero stencil comparisons.{} \tabularnewline\cline{1-2}
+
+Coverage & The center point of each pixel alone.{} \tabularnewline\cline{1-2}
+
+Fragment Stage & The entry point that the program names for the fragment stage.{} \tabularnewline\cline{1-2}
+
+Render Target & A single target with the Texture Format field of the operation.{} \tabularnewline\cline{1-2}
+
+Blending & Zero blending, and each fragment replaces the pixel.{} \tabularnewline\cline{1-2}
+
+Write Mask & The red channel, the green channel, the blue channel, and the alpha channel.{} \tabularnewline\cline{1-2}
+
+Binding Layout & The layout that the device derives from the program.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The engine collects every error the device reports for the shader module and for the prepared program.
+An error of the device completes the operation with the Compilation value.
+The message of that error carries the text the device reports.
+In a browser, the event loop of the browser completes the operation.
+
+\subsection{Operation Completion}\label{sec:ro-prepare-completion}
+
+Upon completion of the Prepare operation, the engine hands the renderer to the caller.
+The renderer holds the prepared program together with the engine of the operation.
+The caller keeps the renderer for every draw into render targets of that texture format.
+A second texture format takes a second renderer through a second Prepare operation.
+Dropping the renderer drops the prepared program, and the device of the engine keeps every other resource.
+Figure~\ref{fig:ro-prepare-result} defines the fields of the renderer.
+
+\begin{spectable}{Prepare \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:ro-prepare-result}
+
+1 & \textbf{Engine:} this field holds the Engine field of the operation.
+The Engine operation hands this field to the caller.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Prepared Program:} this field holds the prepared program that the device of the engine compiled.
+The program serves the Texture Format field of the operation.
+\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Operation specific status values associated with the Prepare operation follow in Figure~\ref{fig:ro-prepare-status}.
+
+\begin{specvalues}{Prepare \textendash{} Operation Specific Status Values}\label{fig:ro-prepare-status}
+4 & \textbf{Compilation:} the compilation of the program completed with an error.
+Section~\ref{sec:ro-prepare-program} names the requirements of the program.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Each value of Figure~\ref{fig:ro-prepare-status} belongs to the Engine Error group of Figure~\ref{fig:ds-groups}.
+Figure~\ref{fig:ds-engine-values} defines every value of that group.
+A window run reports the Compilation value through the Shader value.
+Figure~\ref{fig:ds-window-values} defines the Shader value.

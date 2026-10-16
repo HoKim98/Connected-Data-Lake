@@ -112,6 +112,16 @@ pub(crate) struct Opened {
 /// byte zero is a real answer a zero-filled cell would hide.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    /// The status a body answers when it ran to its end.
+    pub status_returned: u32,
+
+    /// The status a body answers when it reached a trap.
+    pub status_trapped: u32,
+
+    /// The status a resident offload entry answers when the call stays with
+    /// its source body.
+    pub status_declined: u64,
+
     pub(crate) packet: Option<crate::executable::packet::Bound>,
     pub(crate) window: Option<&'lent crate::executable::window::Admission>,
     pub(super) private: crate::private::Layout,
@@ -172,29 +182,28 @@ pub struct Emission<'lent> {
 impl<'lent> Emission<'lent> {
     /// Binds symbolic data ordinals to the guest image's actual placements.
     #[inline]
-    pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
+    pub(crate) fn bind_data(
+        &mut self,
+        binding: crate::NativeDataBindings<'lent>,
+    ) {
         self.data_placements = binding.placements;
-    }
-
-    /// Binds function ordinals to the guest PCs used by indirect calls.
-    #[cfg(target_arch = "x86_64")]
-    pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
-        self.function_placements = placements;
     }
 
     /// Creates this architecture's native machine from one named command.
     #[inline]
-    pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
+    pub(crate) fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
         let NativeMachineInput {
             code,
+            data_placements,
+            function_placements,
             capabilities,
             landings,
             linear_memory,
-            options,
             pending_relocations,
             register_file,
             waiting_transfers,
         } = creating;
+        let options = NativeMachineOptions::default();
         let dispatch_slot = usize::try_from(options.indirect_dispatch_slot)
             .map_err(|_| {
                 error!(
@@ -241,8 +250,8 @@ impl<'lent> Emission<'lent> {
                 .max(fetch_window()),
         };
         Ok(Self {
-            data_placements: &[],
-            function_placements: &[],
+            data_placements,
+            function_placements,
             packet: None,
             window: None,
             private: crate::private::Layout::default(),
@@ -305,6 +314,9 @@ impl<'lent> Emission<'lent> {
                 private_required: true,
                 floating: [None; super::float::CAPACITY],
             },
+            status_returned: crate::consts::options::STATUS_RETURNED,
+            status_trapped: crate::consts::options::STATUS_TRAPPED,
+            status_declined: crate::consts::options::STATUS_DECLINED,
             options,
             capabilities,
             linear: linear_memory,
@@ -484,6 +496,17 @@ impl<'lent> Emission<'lent> {
             record_offset: self.record,
             stub_abi: self.stub_abi,
         }
+    }
+}
+
+/// Builds one x86-64 native machine over the storage a caller lends, every
+/// setting at its default.
+impl<'lent> TryFrom<NativeMachineInput<'lent>> for Emission<'lent> {
+    type Error = ::wasm_direct_core::error::Error;
+
+    #[inline]
+    fn try_from(creating: NativeMachineInput<'lent>) -> Result<Self> {
+        Self::create(creating)
     }
 }
 
@@ -1199,7 +1222,7 @@ impl Emitter for Emission<'_> {
     /// answers.
     ///
     /// Two facts and both of them stated elsewhere. What a returned body
-    /// answers is [`NativeMachineOptions::status_returned`], so a build that
+    /// answers is [`Self::status_returned`], so a build that
     /// spells it differently spells it once; and the register a caller reads
     /// that answer out of is [`answer`], which belongs to the platform, apart
     /// from this machine.
@@ -1216,15 +1239,14 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Flow,
             reader: Reader::Whole,
         })?;
-        let status =
-            i32::try_from(self.options.status_returned).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a returned body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_returned).map_err(|_| {
+            error!(
+                Unsupported,
+                "a returned body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_returned
-                )
-            })?;
+                self.status_returned
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -1298,9 +1320,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -1407,9 +1427,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -1544,9 +1562,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -1712,9 +1728,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -1945,9 +1959,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -3239,9 +3251,7 @@ impl Emitter for Emission<'_> {
             memory: answer().field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(
-                self.options.status_returned.to_le_bytes(),
-            ),
+            value: i32::from_le_bytes(self.status_returned.to_le_bytes()),
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
@@ -13758,15 +13768,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
         let carried::Xadd32UoverflowTrap { into, lhs, rhs } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -13846,15 +13855,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
         let carried::Xadd64UoverflowTrap { into, lhs, rhs } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -15900,15 +15908,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16022,15 +16029,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16147,15 +16153,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16283,15 +16288,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16434,15 +16438,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16567,15 +16570,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16699,15 +16701,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16846,15 +16847,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -17146,15 +17146,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -17269,15 +17268,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -17401,15 +17399,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -17535,15 +17532,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -20013,15 +20009,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X32FromF32S<'_>,
     ) -> Result<()> {
         let carried::X32FromF32S { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -20140,15 +20135,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X32FromF32U<'_>,
     ) -> Result<()> {
         let carried::X32FromF32U { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -20246,15 +20240,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X32FromF64S<'_>,
     ) -> Result<()> {
         let carried::X32FromF64S { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -20366,15 +20359,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X32FromF64U<'_>,
     ) -> Result<()> {
         let carried::X32FromF64U { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -20486,15 +20478,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X64FromF32S<'_>,
     ) -> Result<()> {
         let carried::X64FromF32S { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -20684,15 +20675,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X64FromF32U<'_>,
     ) -> Result<()> {
         let carried::X64FromF32U { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -20946,15 +20936,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X64FromF64S<'_>,
     ) -> Result<()> {
         let carried::X64FromF64S { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -21131,15 +21120,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::X64FromF64U<'_>,
     ) -> Result<()> {
         let carried::X64FromF64U { into, from } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -28604,15 +28592,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -28727,15 +28714,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -28850,15 +28836,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -28973,15 +28958,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29095,15 +29079,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29222,15 +29205,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29349,15 +29331,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29485,15 +29466,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29624,15 +29604,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29760,15 +29739,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -29915,15 +29893,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30048,15 +30025,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30182,15 +30158,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30316,15 +30291,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30449,15 +30423,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30581,15 +30554,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30716,15 +30688,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -30863,15 +30834,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -31013,15 +30983,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -31160,15 +31129,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -31352,15 +31320,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -31533,15 +31500,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -31714,15 +31680,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -31895,15 +31860,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32075,15 +32039,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32254,15 +32217,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32438,15 +32400,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32618,15 +32579,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32801,15 +32761,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -32981,15 +32940,14 @@ impl Emitter for Emission<'_> {
         })?;
         let bound_displacement = i32::from(lower);
         let access_displacement = i32::from(upper);
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -34538,15 +34496,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -34723,15 +34680,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -34916,15 +34872,14 @@ impl Emitter for Emission<'_> {
                 "the row declares no lanes, so there is nothing to widen"
             )
         };
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         let memory = vector_slot(VectorSlot {
             guest: value.register,
         })?;
@@ -35191,15 +35146,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -35374,15 +35328,14 @@ impl Emitter for Emission<'_> {
                 "the row declares no lanes, so there is nothing to widen"
             )
         };
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         let memory = vector_slot(VectorSlot {
             guest: value.register,
         })?;
@@ -35552,15 +35505,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -58284,15 +58236,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -58417,15 +58368,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -58551,15 +58501,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -58685,15 +58634,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -58822,15 +58770,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -58954,15 +58901,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -59091,15 +59037,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -59238,15 +59183,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -59388,15 +59332,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -59535,15 +59478,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -59769,15 +59711,14 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -59900,15 +59841,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -60044,15 +59984,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -60286,15 +60225,14 @@ impl Emitter for Emission<'_> {
                  which is further than an address reaches"
             )
         })?;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
+        let status = i32::try_from(self.status_trapped).map_err(|_| {
+            error!(
+                Unsupported,
+                "a trapped body answers {}, which is wider than the \
                      immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+                self.status_trapped
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),

@@ -432,7 +432,7 @@ The operation takes the Source Unit parameter that Figure~\ref{fig:fos-translate
 
 The Frontend finds the bodies and the operations of the unit by a search.
 The search runs over the graph of calls and over the program structure alone.
-The search matches zero exported names and zero mangled names.
+The search matches the call graph and structure, with zero exported names.
 The search reads zero markers on the expansion of calls and zero entry tables.
 A compiler hint marks a function or a closure, and the search reads the hint from that function or closure.
 
@@ -634,8 +634,8 @@ Section~\ref{sec:fos-llvm-translate} describes that reading.
 In a Runtime composition, the C Frontend over a set of C kernels answers records and directives.
 The Low Level Virtual Machine Frontend over the IR of the same kernels answers the same records.
 Both answers carry the same directives as well.
-Each difference of the two answers marks a defect of the Frontend.
-The Frontend repairs that defect at the source.
+Each difference of the two answers marks a departure of the Frontend from the defined behavior.
+The Frontend repairs that departure at the source.
 
 If the operation completes, then the C Frontend posts an answer to the Runtime.
 The answer indicates the status for the operation.

@@ -2,10 +2,10 @@
 //! enters.
 //!
 //! [`crate::object`] leaves one strongly undefined symbol per operation a
-//! lowered body reaches, and [`crate::consts::LINKER_ARGUMENTS`] links the
-//! library with `-z now`, so the loader resolves all of them at the moment the
-//! library is opened, so the process a guest is opened in defines every one of
-//! them, and this module is where they are defined.
+//! lowered body reaches, and the ahead-of-time link of `polytime-backend-aot`
+//! links the library with `-z now`, so the loader resolves all of them at the
+//! moment the library is opened, so the process a guest is opened in defines
+//! every one of them, and this module is where they are defined.
 //! [`crate::dispatch::host_call`] is a
 //! generic Rust function and carries a mangled name objects leave unimported,
 //! so one wrapper per registered operation is published under the name the

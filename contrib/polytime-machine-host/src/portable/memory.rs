@@ -1,24 +1,19 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ops::Range};
 
-use polyasm_format::executable::AtomicOperation;
 use polyasm_format::syscall::PointerWidth;
-use wasm_direct_core::{
-    atomic,
-    primitive::{BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive},
-};
+use wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
 use crate::consts::STACK_RESET_WINDOW;
-pub use ::polytime_core::geometry::{
-    guest_address_bytes, guest_address_bytes_for, max_memory_pages,
-    max_memory_pages_for, stack_base, stack_base_for, stack_bytes, stack_top,
-    stack_top_for,
+pub use ::polytime_core::geometry::stack_base_for;
+pub(crate) use ::polytime_core::geometry::{
+    max_memory_pages_for, stack_bytes, stack_top_for,
 };
 use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 
 use crate::{
-    consts::{ATOMIC_ALIGNMENT, SEQ_CST},
+    consts::ATOMIC_ALIGNMENT,
     fixed::{FixedMemory, MemoryLayout},
 };
 
@@ -78,32 +73,6 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
         enforced &= self::protect_one(layout, range);
     }
     enforced
-}
-
-/// What a capture leaves in the bytes outside the image it lands.
-///
-/// A schema in place of a `bool`: a pair of positional flags names neither
-/// which flag a value answers nor what the answer means, and two such flags
-/// side by side trade places silently. These names stay in their own slot.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Residue {
-    /// Every byte outside the image is written to zero first.
-    Zeroed,
-
-    /// Whatever the allocation already held is left where it is.
-    Kept,
-}
-
-impl Residue {
-    /// Answers whether the bytes outside the image are cleared.
-    #[inline]
-    #[must_use]
-    pub const fn zeroed(self) -> bool {
-        match self {
-            Self::Zeroed => true,
-            Self::Kept => false,
-        }
-    }
 }
 
 /// Whether the window a capture takes carries the guest's own private stack.
@@ -238,17 +207,6 @@ impl Drop for StackStore {
     }
 }
 
-/// Returns whether one fixed linear extent leaves the 32-bit stack namespace
-/// disjoint. The global format limit remains larger for stackless engines.
-///
-/// A method in place of a `const fn`, because the page the two windows meet
-/// at belongs to this run, outside what a build fixes: the stack the host
-/// lends decides how many pages are left below it. A host that lends none
-/// states no boundary, and then no extent leaves the namespace disjoint.
-pub fn private_stack_pages(pages: u32) -> bool {
-    private_stack_pages_for(pages, PointerWidth::Bits32)
-}
-
 /// Whether an extent leaves the private stack disjoint at this pointer width.
 pub fn private_stack_pages_for(pages: u32, width: PointerWidth) -> bool {
     pages != 0 && max_memory_pages_for(width).is_some_and(|most| pages <= most)
@@ -312,314 +270,10 @@ pub struct Memory<M> {
     stack_dirty: usize,
 }
 
-/// The low bytes of a wide value, at the width one access names.
-///
-/// A narrow atomic and a narrow store are both defined to act on the low bytes
-/// of the value the instruction carried and to leave the rest untouched, so
-/// the discard belongs to the instruction rather than to this crate.
-/// `Primitive` names lossless conversions, checked ones and
-/// saturating ones, and a width-defined discard is none of the three, so it is
-/// named here: every implementation reads the little-endian bytes it keeps and
-/// the array widths bound every read to bytes that are there.
-trait Narrowed: Sized {
-    /// Answers the low bytes of `value` at this width.
-    fn narrowed(value: u64) -> Self;
-}
-
-impl Narrowed for u8 {
-    #[inline]
-    fn narrowed(value: u64) -> Self {
-        let [low, ..] = value.to_le_bytes();
-        low
-    }
-}
-
-impl Narrowed for u16 {
-    #[inline]
-    fn narrowed(value: u64) -> Self {
-        let [first, second, ..] = value.to_le_bytes();
-        Self::from_le_bytes([first, second])
-    }
-}
-
-impl Narrowed for u32 {
-    #[inline]
-    fn narrowed(value: u64) -> Self {
-        let [first, second, third, fourth, ..] = value.to_le_bytes();
-        Self::from_le_bytes([first, second, third, fourth])
-    }
-}
-
-impl Narrowed for u64 {
-    #[inline]
-    fn narrowed(value: u64) -> Self {
-        value
-    }
-}
-
-/// Folds one read-modify-write over the value one atomic access observed.
-///
-/// `$fold` carries the checked slot, the operation and the two values the
-/// instruction named. The stored value is read and written in the named byte
-/// order, and the signed spelling exists only for the signed minimum and
-/// maximum, the two operations that order a value rather than combine it.
-///
-/// A plain load and a plain store stop before reaching here, because
-/// neither is a read-modify-write; the arms for them answer nothing.
-///
-/// A compare-and-swap reports the value it observed whether it replaced it or
-/// left it, so both outcomes carry that value back.
-macro atomic_fold {
-    ($fold:expr, $from:ident, $to:ident, $unsigned:ty, $signed:ty) => {{
-        let (slot, operation, expected, operand) = $fold;
-        let expected = <$unsigned as Narrowed>::narrowed(expected);
-        let operand = <$unsigned as Narrowed>::narrowed(operand);
-        // SAFETY: identical to the atomic load and store beside this, and
-        // `atomic_slot` additionally proved the slot is writable.
-        let outcome = unsafe {
-            atomic::update::<SEQ_CST, $unsigned, _>(slot.cast(), |stored| {
-                let previous = <$unsigned>::$from(stored);
-                let next = match operation {
-                    AtomicOperation::Add => previous.wrapping_add(operand),
-                    AtomicOperation::And => previous & operand,
-                    AtomicOperation::CompareAndSwap if previous != expected => {
-                        return None;
-                    }
-                    AtomicOperation::CompareAndSwap
-                    | AtomicOperation::Exchange => operand,
-                    AtomicOperation::Nand => !(previous & operand),
-                    AtomicOperation::Or => previous | operand,
-                    AtomicOperation::SignedMax => previous
-                        .to_signed()
-                        .max(operand.to_signed())
-                        .to_unsigned(),
-                    AtomicOperation::SignedMin => previous
-                        .to_signed()
-                        .min(operand.to_signed())
-                        .to_unsigned(),
-                    AtomicOperation::Sub => previous.wrapping_sub(operand),
-                    AtomicOperation::UnsignedMax => previous.max(operand),
-                    AtomicOperation::UnsignedMin => previous.min(operand),
-                    AtomicOperation::Xor => previous ^ operand,
-                    AtomicOperation::Load | AtomicOperation::Store => {
-                        return None;
-                    }
-                };
-                Some(next.$to())
-            })
-        };
-        match outcome {
-            Ok(stored) | Err(stored) => u64::from(<$unsigned>::$from(stored)),
-        }
-    }},
-}
-
-/// Defines one atomic load, one atomic store and one atomic read-modify-write
-/// for one named byte order. Each performs a single indivisible access of the
-/// requested width and then names its byte order through the `$from`/`$to`
-/// host conversions, exactly as the plain accesses beside them name theirs.
-/// Only a compare-and-swap reads `expected`, and it reports the value it
-/// observed whether it replaced it or left it, so an exchange that leaves the
-/// slot as it was answers success.
-macro impl_atomic_accesses {
-    [ $(
-        { $load:ident, $store:ident, $update:ident, $from:ident, $to:ident }
-    ),* $(,)? ] => {
-        $(
-            pub fn $load(
-                &mut self,
-                address: u64,
-                len: usize,
-                site: Option<Site>,
-            ) -> Result<u64> {
-                let slot =
-                    self.atomic_slot(address, len, false, site)?;
-                // SAFETY: `atomic_slot` proves the slot is owned, in bounds,
-                // and naturally aligned for `len`, and every atomic access in
-                // this engine shares one discipline.
-                Ok(unsafe {
-                    match len {
-                        1 => u64::from(u8::$from(
-                            atomic::load::<SEQ_CST, u8>(slot),
-                        )),
-                        2 => u64::from(u16::$from(
-                            atomic::load::<SEQ_CST, u16>(slot.cast()),
-                        )),
-                        4 => u64::from(u32::$from(
-                            atomic::load::<SEQ_CST, u32>(slot.cast()),
-                        )),
-                        _ => u64::$from(
-                            atomic::load::<SEQ_CST, u64>(slot.cast()),
-                        ),
-                    }
-                })
-            }
-
-            pub fn $store(
-                &mut self,
-                address: u64,
-                len: usize,
-                value: u64,
-                site: Option<Site>,
-            ) -> Result<()> {
-                let slot =
-                    self.atomic_slot(address, len, true, site)?;
-                // SAFETY: identical to the atomic load above, and
-                // `atomic_slot` additionally proved the slot is writable.
-                unsafe {
-                    match len {
-                        1 => atomic::store::<SEQ_CST, u8>(
-                            slot,
-                            u8::narrowed(value).$to(),
-                        ),
-                        2 => atomic::store::<SEQ_CST, u16>(
-                            slot.cast(),
-                            u16::narrowed(value).$to(),
-                        ),
-                        4 => atomic::store::<SEQ_CST, u32>(
-                            slot.cast(),
-                            u32::narrowed(value).$to(),
-                        ),
-                        _ => atomic::store::<SEQ_CST, u64>(
-                            slot.cast(),
-                            value.$to(),
-                        ),
-                    }
-                }
-                Ok(())
-            }
-
-            /// Performs one indivisible read-modify-write of `len` bytes.
-            ///
-            /// A load names no source and a store no destination, so neither
-            /// is a read-modify-write and neither belongs here; both stop
-            /// before the slot is touched.
-            ///
-            /// The two are named rather than asked about. The registry states
-            /// `AtomicLoad`, `AtomicStore` and `Atomic` as three schemas, so a
-            /// row reaches the body its schema names and the question has no
-            /// opcode to be asked of. What arrives here is a decoded operation
-            /// apart from any row, so the pair that is no fold is stated here,
-            /// at the one body that leaves it unperformed.
-            ///
-            /// One atomic names more values than Clippy's argument count
-            /// allows, and the narrowing and the widening around the accessed
-            /// width both vanish at the widest one.
-            #[allow(
-                clippy::too_many_arguments,
-                clippy::unnecessary_cast,
-                clippy::useless_conversion,
-                reason = "this macro writes one body per accessed width, and \
-                          at the widest one the narrowing and the widening \
-                          around it are both the identity"
-            )]
-            pub fn $update(
-                &mut self,
-                address: u64,
-                len: usize,
-                operation: AtomicOperation,
-                expected: u64,
-                operand: u64,
-                site: Option<Site>,
-            ) -> Result<u64> {
-                if matches!(
-                    operation,
-                    AtomicOperation::Load | AtomicOperation::Store
-                ) {
-                    let kind = ErrorKind::InvalidArgument;
-                    return Err(failure(kind, site));
-                }
-                let slot =
-                    self.atomic_slot(address, len, true, site)?;
-                let fold = (slot, operation, expected, operand);
-                Ok(match len {
-                    1 => atomic_fold!(fold, $from, $to, u8, i8),
-                    2 => atomic_fold!(fold, $from, $to, u16, i16),
-                    4 => atomic_fold!(fold, $from, $to, u32, i32),
-                    _ => atomic_fold!(fold, $from, $to, u64, i64),
-                })
-            }
-        )*
-    },
-}
-
 impl<M> Memory<M>
 where
     M: FixedMemory,
 {
-    impl_atomic_accesses![
-        {
-            atomic_load_little,
-            atomic_store_little,
-            atomic_update_little,
-            from_le,
-            to_le
-        },
-        {
-            atomic_load_big,
-            atomic_store_big,
-            atomic_update_big,
-            from_be,
-            to_be
-        },
-    ];
-
-    /// Captures one allocation, zeroing everything outside the image.
-    ///
-    /// Named for what it does to the bytes, which is the whole of what parts
-    /// it from [`Self::preserving`].
-    pub fn clearing(
-        linear: M,
-        pages: u32,
-        initialized: &[u8],
-        read_only: &[Range<usize>],
-    ) -> Result<Self> {
-        Self::clearing_with_width(
-            linear,
-            pages,
-            initialized,
-            read_only,
-            PointerWidth::Bits32,
-        )
-    }
-
-    /// Captures and clears a guest extent using its declared pointer ABI.
-    pub(crate) fn clearing_with_width(
-        linear: M,
-        pages: u32,
-        initialized: &[u8],
-        read_only: &[Range<usize>],
-        width: PointerWidth,
-    ) -> Result<Self> {
-        Self::build(
-            linear,
-            pages,
-            initialized,
-            read_only,
-            Residue::Zeroed,
-            PrivateStack::Present,
-            width,
-        )
-    }
-
-    /// Captures one allocation, leaving everything outside the image alone.
-    pub fn preserving(
-        linear: M,
-        pages: u32,
-        initialized: &[u8],
-        read_only: &[Range<usize>],
-        stack: PrivateStack,
-    ) -> Result<Self> {
-        Self::preserving_with_width(
-            linear,
-            pages,
-            initialized,
-            read_only,
-            stack,
-            PointerWidth::Bits32,
-        )
-    }
-
     /// Captures an existing guest extent using its declared pointer ABI.
     pub(crate) fn preserving_with_width(
         linear: M,
@@ -629,15 +283,7 @@ where
         stack: PrivateStack,
         width: PointerWidth,
     ) -> Result<Self> {
-        Self::build(
-            linear,
-            pages,
-            initialized,
-            read_only,
-            Residue::Kept,
-            stack,
-            width,
-        )
+        Self::build(linear, pages, initialized, read_only, stack, width)
     }
 
     /// Captures one fixed allocation as this instance's guest memory.
@@ -654,14 +300,13 @@ where
     /// LANG rule 12 makes an atomic unconditional, so an instance exists only
     /// over memory an atomic is performed on: every base it has carries
     /// [`ATOMIC_ALIGNMENT`]. `observe` re-checks both pointers against exactly
-    /// the values checked here, so `atomic_slot` decides on the guest address
-    /// alone, whatever place the host gave the memory.
+    /// the values checked here, so the guest address alone decides an
+    /// atomic's alignment, whatever place the host gave the memory.
     #[::wasm_direct_core::tracing::instrument(
         name = "build_memory",
         level = Level::INFO,
         fields(
             pages,
-            residue = ?residue,
             stack = ?stack,
             width = ?width,
         ),
@@ -672,7 +317,6 @@ where
         pages: u32,
         initialized: &[u8],
         read_only: &[Range<usize>],
-        residue: Residue,
         stack: PrivateStack,
         width: PointerWidth,
     ) -> Result<Self> {
@@ -722,9 +366,6 @@ where
             }
         }
         let bytes = linear.as_mut_slice();
-        if residue.zeroed() {
-            bytes.fill(0);
-        }
         let head = bytes
             .get_mut(..initialized.len())
             .ok_or_else(|| Error::in_module(ErrorKind::MemoryUnavailable))?;
@@ -860,13 +501,17 @@ where
 
     /// Answers the address this process mapped the guest's memory at.
     ///
-    /// Zero where nothing has mapped one, which is an address every access
-    /// then faults on, in place of a page it quietly reaches. It stands as a
-    /// method in place of a `const fn`, because the answer belongs to the
-    /// kernel, outside what a build fixes.
+    /// Zero where the linear memory heads no reservation, which is an address
+    /// every access then faults on, in place of a page it quietly reaches.
+    /// The captured layout holds the address the kernel answered, so the
+    /// memory answers it of itself.
     #[inline]
     pub(crate) fn linear_base(&self) -> u64 {
-        crate::global::linear_memory_base().map_or(0, u64::from_usize)
+        if self.layout.is_reserved() {
+            u64::from_usize(self.layout.address())
+        } else {
+            0
+        }
     }
 
     /// Answers the guest address a fresh stack pointer starts at.
@@ -1002,51 +647,6 @@ where
         }
         slot.copy_from_slice(tail);
         Ok(())
-    }
-
-    /// Resolves one indivisible access to a host slot, or stops it.
-    ///
-    /// No machine an FPGA board synthesizes keeps an access that straddles
-    /// its own width indivisible, so a misaligned address stops exactly as an
-    /// address outside the memory does. The guest address alone decides
-    /// that: `build` proved both bases carry [`ATOMIC_ALIGNMENT`], so the host
-    /// slot of an accepted address is aligned wherever the allocator placed
-    /// the region.
-    fn atomic_slot(
-        &mut self,
-        address: u64,
-        len: usize,
-        write: bool,
-        site: Option<Site>,
-    ) -> Result<*mut u8> {
-        if !len.is_power_of_two() || len > mem::size_of::<u64>() {
-            return Err(failure(ErrorKind::InvalidArgument, site));
-        }
-        if !address.is_multiple_of(u64::from_usize(len)) {
-            return Err(failure(ErrorKind::MemoryOutOfBounds, site));
-        }
-        let slot = match self.region(address, len, site)? {
-            Region::Linear(range) => {
-                if write && self.is_read_only(&range) {
-                    return Err(failure(ErrorKind::MemoryReadOnly, site));
-                }
-                self.linear
-                    .as_mut_slice()
-                    .get_mut(range)
-                    .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site))?
-                    .as_mut_ptr()
-            }
-            Region::Stack(range) => {
-                if write {
-                    self.mark_stack_dirty(range.start);
-                }
-                self.stack
-                    .get_mut(range)
-                    .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, site))?
-                    .as_mut_ptr()
-            }
-        };
-        Ok(slot)
     }
 
     /// Answers whether `range` meets any non-writable range, by one search.

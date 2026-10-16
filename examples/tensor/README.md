@@ -85,7 +85,6 @@ every target computes the whole workload.
 | `--npu-store`                              | `TENSOR_NPU_STORE`                                       | `target/tensor/npu`                                                                           |
 | `--npu-pes`                                | `TENSOR_NPU_PES`                                         | 1                                                                                             |
 | `--warm-entries`                           | `TENSOR_WARM_ENTRIES`                                    | 4                                                                                             |
-| `--aot-*`                                  | `POLYTIME_AOT_*`                                         | the ahead-of-time backend's own defaults                                                      |
 | `--sample-size`                            | `TENSOR_SAMPLE_SIZE`                                     | 10                                                                                            |
 | `--warmup-time`, `--measurement-time`      | `TENSOR_WARMUP_TIME`, `TENSOR_MEASUREMENT_TIME`          | `1s`, `1s`                                                                                    |
 | `--records`                                | `TENSOR_RECORDS`                                         | `target/tensor/criterion`                                                                     |

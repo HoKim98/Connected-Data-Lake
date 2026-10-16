@@ -79,7 +79,8 @@ impl Machine {
                     })?
                     .capabilities
                 }
-                Self::Npu => polytime::machine_npu::offer()?,
+                Self::Npu => <polytime::machine_npu::RngdMachine>::default()
+                    .capabilities(),
                 Self::Gpu => <polytime::machine_gpu::GpuMachine>::default()
                     .capabilities(),
                 Self::Cuda => {

@@ -226,7 +226,7 @@ Figure~\ref{fig:rt-relationships} shows the relationship of the Runtime to these
 
 \begin{rtbullets}
 \item The Runtime binds a single Frontend, a single Plugin, a single Backend, and a single Placement.
-\item The Runtime binds each of those four components as a generic parameter.
+\item The Runtime binds those four components as types.
 \item The Runtime runs on the Machines the caller hands over at each call.
 \item Each Machine stands as a target the Placement chooses for a record.
 \end{rtbullets}
@@ -265,23 +265,23 @@ Figure~\ref{fig:rt-relation-table} defines the relation of the Runtime to each r
 
 \begin{spectable}{Relation of the Runtime to Each Role}{|L{70bp}|D{316.48bp}|C{50bp}|}{\spechd{Role} & \spechd{Relation to the Runtime} & \spechd{Reference}}\label{fig:rt-relation-table}
 
-Frontend & The Runtime binds the Frontend as a generic parameter.
+Frontend & The Runtime binds the Frontend into the types of the composition.
 The Frontend governs everything from source to target.
 As a source, the Frontend reads the language of the Frontend into PolyASM IR\@.
 As a target, the Frontend carries PolyASM IR all the way to the target.
 The target takes the form the Backend defines, for the Machine.
 &\ref{ch:frontend-operation-set}\tabularnewline\cline{1-3}
 
-Plugin & The Runtime binds the Plugin as a generic parameter.
+Plugin & The Runtime binds the Plugin into the types of the composition.
 The Plugin adds guards and rewrites to PolyASM IR\@.
 The Backend reads the Plugin as the guard of each walk.
 &\ref{ch:plugin-operation-set}\tabularnewline\cline{1-3}
 
-Backend & The Runtime binds the Backend as a generic parameter.
+Backend & The Runtime binds the Backend into the types of the composition.
 The Backend defines the form the target takes.
 &\ref{ch:backend-operation-set}\tabularnewline\cline{1-3}
 
-Placement & The Runtime binds the Placement as a generic parameter.
+Placement & The Runtime binds the Placement into the types of the composition.
 The Placement chooses the Machine for each record.
 &\ref{ch:placement-operation-set}\tabularnewline\cline{1-3}
 
@@ -310,10 +310,10 @@ Device code, the Placement, and the Runtime stay outside every guest.
 This section describes Runtime operations that bind the components of a composition.
 Each composition operation takes zero Machines.
 
-The Runtime binds the four components as generic parameters, and the composition names all four.
+The Runtime binds the four components as types, and the composition names all four.
 The compiler of the caller matches the four components to each other ahead of every run.
 A misfit combination stops the build of the caller ahead of the run.
-The Runtime holds each component by value and hands each component on as a generic parameter.
+The Runtime holds each component by value and hands each component on within the types of the composition.
 
 A composition stands as a description that owns the settings and the policies of the components.
 Handing a composition to two compilations copies those settings.
@@ -323,7 +323,7 @@ For example, a Runtime of four components copying by value copies by value as we
 Each component role defaults to the identity component of the role.
 A Runtime of four identity components translates, guards, and reaches the program of zero records.
 The same Runtime keeps every record on the default Machine.
-That composition stands as the runnable baseline of every composition the caller builds.
+That composition stands as the runnable base of every composition the caller builds.
 
 A Machine borrows the buffers the Machine emits into.
 The Machine thus arrives at the call and leaves with the call.
@@ -806,7 +806,7 @@ A direct call reaches the called record, and the closure holds every record a ca
 The Backend directs every record of the closure as a record of the default Machine.
 The Backend directs each record of the closure under the Stop Policy setting.
 Under the Whole Compilation value, the operation stops at the first record the Machine stops.
-Under the Per Record value, a stopped record stays out of the Machine, and the walk goes on.
+Under the Per Record value, the walk goes on beyond a stopped record, and the Machine keeps every other record.
 Figure~\ref{fig:bos-aot-stop} defines the values of the Stop Policy setting.
 
 Upon completion of the Closure operation, the Runtime posts an answer to the caller.
@@ -991,7 +991,7 @@ A runner hands the Runtime the availability of the Machines and the settings alo
 A runner carries zero kernels and zero device code.
 Each runner reads the environment through the fields of a single command line structure.
 The same structure reads the command line of the runner.
-The Runtime and every component read zero environment variables and zero command lines.
+The Runtime and every component read zero entries of the process environment and zero command lines.
 That rule holds for every direct read and for every read through an intermediary.
 Settings travel as parameters, and guests take arguments.
 Every run starts from the composition a caller builds from those values.
@@ -1003,7 +1003,7 @@ A lane stands as a composition the Runtime library binds for that process.
 The stepping lane steps every record where the record stands, as Section~\ref{sec:rt-stepping-lane} describes.
 The compiled lane directs every record ahead of entry, as Section~\ref{sec:rt-compiled-lane} describes.
 The work lane opens an image of works, as Section~\ref{sec:rt-work-lane} describes.
-Each lane reports under the name of the lane, and a run names the lane the run takes.
+Each report of a lane carries the name of the lane, and a run names the lane the run takes.
 Figure~\ref{fig:rt-lanes} shows the lanes of the Runtime.
 
 \def\rtdrawlanes{%
@@ -1939,7 +1939,7 @@ An observer receives the events of Figure~\ref{fig:rt-observer-events} from each
 
 \begin{spectable}{Observe \textendash{} Observer Events}{|L{80bp}|D{356.48bp}|}{\spechd{Event} & \spechd{Description}}\label{fig:rt-observer-events}
 
-Retired Step & A step retires, with the record of the step and the index of the step in the body.
+Completed Step & A step completes, with the record of the step and the index of the step in the body.
 \tabularnewline\cline{1-2}
 
 Record Entry & A record enters, with the arguments of the record in place in the environment.
@@ -2044,7 +2044,7 @@ The operation carries the status values of the Open Module and Bind Provider ope
 The Warming operation answers the observer factory that hands a Machine the stepped entries of named records.
 A process names that factory through the Observe operation before the instances of the warm-up open.
 The Machine then holds what each entry carried.
-A compilation placing those records on the Machine lowers the records from those entries.
+From those entries, a compilation lowers the records the compilation places on the Machine.
 
 The Warming operation uses the parameters that Figure~\ref{fig:rt-warming-par} defines.
 Every other operation specific parameter stays reserved.

@@ -12,9 +12,7 @@ use ::alloc::vec::Vec;
 
 use ::polytime::frontend_polyasm::PolyasmFrontend;
 use ::polytime_backend_aot::{
-    AheadOfTime, JitBackend, Laid, Laying, Records,
-    lay::{Keeping, Trial},
-    options::AotBackendOptions,
+    AheadOfTime, JitBackend, Keeping, Laid, Laying, Records, Trial,
 };
 use ::polytime_backend_jit::options::JitOptions;
 use ::polytime_core::{
@@ -22,8 +20,7 @@ use ::polytime_core::{
     ir::Image, portable::link::DataPlacement,
 };
 use ::polytime_machine_host::{
-    NativeDataBindings, NativeMachine, NativeMachineInput, Waiting,
-    native::Pending, options::NativeMachineOptions,
+    NativeMachine, NativeMachineInput, Waiting, native::Pending,
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -33,8 +30,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        CRANELIFT_FRONTEND, CRANELIFT_TARGET_FLAG, LLVM_FRONTEND,
-        LLVM_HOST_TARGET, LLVM_TARGET_FLAG,
+        CRANELIFT_FRONTEND, CRANELIFT_TARGET_FLAG, LLVM_HOST_TARGET,
         MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
         MACHINE_HOST_CODE_BYTES_PER_RECORD,
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
@@ -57,19 +53,16 @@ fn lowering(
     heap_end: Option<u64>,
     progress: bool,
 ) -> Lowering {
-    ::polytime::Runtime::polyasm(heap_end).with_backend(AheadOfTime::new(
-        JitBackend {
+    ::polytime::Runtime::polyasm(heap_end).with_backend(AheadOfTime {
+        progress,
+        ..AheadOfTime::from(JitBackend {
             options: JitOptions {
                 shape: *shape,
                 ..JitOptions::default()
             },
             ..JitBackend::default()
-        },
-        AotBackendOptions {
-            progress,
-            ..AotBackendOptions::default()
-        },
-    ))
+        })
+    })
 }
 
 /// The throwaway host machine every record is tried against before the kept
@@ -100,21 +93,17 @@ impl Trial for Throwaway<'_> {
         self.landings.fill(None);
         self.transfers.fill(None);
         self.pending.fill(None);
-        let mut attempt = NativeMachine::create(NativeMachineInput {
+        Ok(Some(NativeMachine::try_from(NativeMachineInput {
             code: &mut *self.code,
+            data_placements: self.data,
+            function_placements: self.functions,
             capabilities: Capabilities::NATIVE,
             register_file: &mut *self.file,
             landings: &mut *self.landings,
             linear_memory: &mut *self.linear,
-            options: NativeMachineOptions::default(),
             pending_relocations: &mut *self.pending,
             waiting_transfers: &mut *self.transfers,
-        })?;
-        attempt.bind_data(NativeDataBindings {
-            placements: self.data,
-        });
-        attempt.bind_functions(self.functions);
-        Ok(Some(attempt))
+        })?))
     }
 }
 
@@ -250,10 +239,79 @@ fn compile_through_llvm(
     let object = if crate::settings::settings().cranelift_target {
         self::compiled(self::cranelift_frontend()?, &bytes)?
     } else {
-        self::compiled(self::host_frontend()?, &bytes)?
+        self::compiled(self::host_frontend(), &bytes)?
     };
     ::std::fs::write(out, object)?;
     Ok(())
+}
+
+/// Answers the shared object the relocatable `object` the host machine wrote
+/// for `container` links into, through the ahead-of-time form.
+///
+/// The object stands as the target section of the container it was emitted
+/// from, the way a frontend that carries a container into this host's code
+/// hands its parts on, and `polytime-backend-aot` links it with the compiler
+/// driver the settings name, so one link and one kept object serve every
+/// lane that writes this host's code.
+#[cfg(not(target_arch = "arm"))]
+pub(crate) fn linked(container: &[u8], object: Vec<u8>) -> Result<Vec<u8>> {
+    let kind = cfg_select! {
+        target_arch = "aarch64" => {
+            ::polyasm_format::SectionKind::NativeAarch64
+        }
+        target_arch = "riscv64" => {
+            ::polyasm_format::SectionKind::NativeRiscv64
+        }
+        target_arch = "x86_64" => {
+            ::polyasm_format::SectionKind::NativeX86_64
+        }
+    };
+    let ::polytime_core::portable::container::ExecutableContainer {
+        header,
+        mut sections,
+    } = match ::polytime_core::portable::container::decode(container) {
+        Err(error) => {
+            bail!(InvalidData, "the image holds no container: {error}")
+        }
+        Ok(container) => container,
+    };
+    sections.retain(|section| section.standardized_kind() != kind);
+    sections.push(::polyasm_format::Section::standardized(kind, object));
+    let targeted = match ::polyasm_format::container::encode_container(
+        ::polyasm_format::container::Container {
+            domain: &[],
+            header: ::polyasm_format::Header {
+                source_count: 0,
+                ..header
+            },
+            sections: &sections,
+        },
+    ) {
+        Err(error) => {
+            bail!(InvalidData, "the targeted image stops encoding: {error}")
+        }
+        Ok(encoded) => encoded,
+    };
+    let Some(linker) = crate::settings::settings().linker.to_str() else {
+        bail!(
+            InvalidInput,
+            "the compiler driver the settings name is no UTF-8 path"
+        )
+    };
+    let width = self::pointer_width(container)?;
+    let runtime = ::polytime::Runtime::polyasm(
+        ::polytime_core::geometry::stack_base_for(width),
+    )
+    .with_backend(self::kept(::polytime_backend_aot::AotBackend {
+        linker: ::alloc::string::String::from(linker),
+        ..::polytime_backend_aot::AotBackend::from(
+            JitBackend::default().composed::<(NativeMachine<'_>,), ()>(),
+        )
+    }));
+    let program = runtime.translate(&targeted)?;
+    Ok(runtime
+        .compile(&program, &mut (NativeMachine::default(),))?
+        .object)
 }
 
 /// Answers the shared object `frontend` and the ahead-of-time form make of
@@ -266,16 +324,27 @@ where
     let runtime = ::polytime::Runtime::new(
         frontend,
         (),
-        ::polytime_backend_aot::AotBackend::new(
+        self::kept(::polytime_backend_aot::AotBackend::from(
             JitBackend::default().composed::<(NativeMachine<'_>,), ()>(),
-            AotBackendOptions::default(),
-        ),
+        )),
         (),
     );
     let program = runtime.translate(bytes)?;
     Ok(runtime
-        .compile(&program, &mut (self::host_machine()?,))?
+        .compile(&program, &mut (NativeMachine::default(),))?
         .object)
+}
+
+/// Answers `backend` keeping every linked object in the directory the
+/// settings name, else in the ahead-of-time form's own directory.
+#[cfg(not(target_arch = "arm"))]
+fn kept<J>(
+    mut backend: ::polytime_backend_aot::AotBackend<J>,
+) -> ::polytime_backend_aot::AotBackend<J> {
+    if let Some(directory) = &crate::settings::settings().aot_directory {
+        backend.directory.clone_from(directory);
+    }
+    backend
 }
 
 /// Loads one `.poly` into this process, through the runtime the host's
@@ -290,7 +359,7 @@ pub(crate) fn load_through_llvm(bytes: &[u8]) -> Result<crate::image::Memory> {
     if crate::settings::settings().cranelift_target {
         return self::loaded(self::cranelift_frontend()?, bytes);
     }
-    self::loaded(self::host_frontend()?, bytes)
+    self::loaded(self::host_frontend(), bytes)
 }
 
 /// Loads what `frontend` and the just-in-time form make of one container
@@ -308,7 +377,7 @@ where
     );
     let program = runtime.translate(bytes)?;
     let (_, symbols, image) =
-        runtime.compile(&program, &mut (self::host_machine()?,))?;
+        runtime.compile(&program, &mut (NativeMachine::default(),))?;
     let Some(image) = image else {
         bail!(
             InvalidData,
@@ -318,17 +387,13 @@ where
     Ok(crate::image::Memory::new(symbols, image))
 }
 
-/// The LLVM frontend set to carry a container on into this host's code.
+/// The LLVM frontend set to carry a container on into this host's code,
+/// every other setting at its default.
 #[cfg(target_arch = "x86_64")]
-fn host_frontend() -> Result<::polytime::frontend_llvm::LlvmFrontend> {
-    match <::polytime::frontend_llvm::LlvmFrontend as ::clap::Parser>::try_parse_from([
-        LLVM_FRONTEND,
-        LLVM_TARGET_FLAG,
-        LLVM_HOST_TARGET,
-    ]) {
-        Err(error) => bail!(InvalidInput, "the LLVM frontend reads {error}"),
-        Ok(frontend) => Ok(frontend),
-    }
+fn host_frontend() -> ::polytime::frontend_llvm::LlvmFrontend {
+    let mut frontend = ::polytime::frontend_llvm::LlvmFrontend::default();
+    frontend.target = Some(::alloc::string::String::from(LLVM_HOST_TARGET));
+    frontend
 }
 
 /// The Cranelift frontend set to carry a container on into this host's code.
@@ -353,22 +418,6 @@ fn cranelift_frontend()
         }
         Ok(frontend) => Ok(frontend),
     }
-}
-
-/// The host machine, the target both compiled lanes name: its capabilities
-/// choose the code a program carries, and it writes zero directives here.
-#[cfg(target_arch = "x86_64")]
-fn host_machine() -> Result<NativeMachine<'static>> {
-    NativeMachine::create(NativeMachineInput {
-        code: &mut [],
-        capabilities: Capabilities::NATIVE,
-        register_file: &mut [],
-        landings: &mut [],
-        linear_memory: &mut [],
-        options: NativeMachineOptions::default(),
-        pending_relocations: &mut [],
-        waiting_transfers: &mut [],
-    })
 }
 
 /// [`compile_shared_object`] with the resident call sites `offloads` names
@@ -398,7 +447,7 @@ pub(crate) fn compile_with_offloads(
                 return emit_with_offloads(poly, out, shape, offloads);
             }
             let bytes = ::std::fs::read(poly)?;
-            let mut frontend = self::host_frontend()?;
+            let mut frontend = self::host_frontend();
             frontend.extend(offloads.iter().copied());
             ::std::fs::write(out, self::compiled(frontend, &bytes)?)?;
             Ok(())
@@ -487,20 +536,17 @@ fn emit_with_offloads(
         vec![None; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
     let mut linear = Vec::new();
     let mut file = vec![0_u64; MACHINE_HOST_REGISTERS];
-    let mut machine = NativeMachine::create(NativeMachineInput {
+    let mut machine = NativeMachine::try_from(NativeMachineInput {
         code: &mut code,
+        data_placements,
+        function_placements: &function_placements,
         capabilities: Capabilities::NATIVE,
         register_file: &mut file,
         landings: &mut landings,
         linear_memory: &mut linear,
-        options: NativeMachineOptions::default(),
         pending_relocations: &mut pending,
         waiting_transfers: &mut transfers,
     })?;
-    machine.bind_data(NativeDataBindings {
-        placements: data_placements,
-    });
-    machine.bind_functions(&function_placements);
 
     let mut placing = Placing::default();
     let Laid { kept, stopped } = runtime.backend().lay(Laying {
@@ -555,6 +601,7 @@ fn emit_with_offloads(
     let emitted = crate::object::write_with_offloads(
         crate::object::Image {
             code: emitted_code,
+            container: &bytes,
             lifecycle,
             machine: &machine,
             pending: &emitted_pending,

@@ -1,2 +1,1311 @@
-\chapter{Data Structures}
-\label{ch:data-structures}
+\chapter{Data Structures}\label{ch:data-structures}
+
+This section describes data structures used by the PolyASM Python interface.
+
+These data structures travel over the eDMA rings of the guest.
+Section~\ref{sec:pyds-sub} describes call entries together with the request line.
+Completion slots with their status values follow in Section~\ref{sec:pyds-cpl}.
+Section~\ref{sec:pyds-buf} describes the buffers that a call names.
+The values of a descriptor follow in Section~\ref{sec:pyds-desc}.
+Section~\ref{sec:pyds-id} gives examples of the identifier layouts of a guest.
+The list data structures follow in Section~\ref{sec:pyds-list}.
+Section~\ref{sec:pyds-path} describes Python paths.
+String processing closes the section in Section~\ref{sec:pyds-str}.
+
+Every integer field of a data structure holds the least significant byte first.
+Bit 0 names the least significant bit of a field.
+Each range of bytes or bits names the higher number first, as in bits 07:04 of a byte.
+Every number in this section prints in decimal form.
+The interpreter image uses guest addresses of 32 bits.
+Each address field thus spans 4 bytes.
+
+\section{Submission Ring Entry}\label{sec:pyds-sub}
+
+This section describes the calls of the guest.
+A call entry describes a single ring call of the guest.
+The guest places each call entry into the submission ring of the ring that serves the call.
+Each ring call names a ring operation and carries the parameters of that operation.
+The guest image names each ring operation by a link name of the runtime.
+Calls of the polled call model go to the pipe ring or to the socket ring.
+The clock ring, the time ring, and the store ring serve the remaining calls.
+
+The Run work also reads a request line from standard input before the interpreter starts.
+That line carries the parameters of a program run.
+Section~\ref{sec:pyds-call} defines the call entry common to every ring call.
+The format of each ring call follows in Section~\ref{sec:pyds-formats}.
+Section~\ref{sec:pyds-request} defines the request line.
+
+\subsection{Common Call Entry}\label{sec:pyds-call}
+
+Each Common Call Entry holds the Completion Slot Address first.
+The call parameters follow that field.
+
+The Completion Slot Address holds a common definition for every ring call of every ring.
+The call parameters hold definitions specific to the ring operation.
+Figure~\ref{fig:pyds-ccf} defines the Common Call Format.
+
+\begin{spectable}{Common Call Format}{|C{60bp}|C{50bp}|D{\dimexpr8142bp/25\relax}|}{\spechd{Parameter} & \spechd{Bytes} & \spechd{Description}}\label{fig:pyds-ccf}
+0 & 4 & \textbf{Completion Slot Address:} this field names the answer slot. The field holds the guest address of the completion slot of the call. The runtime posts the answer of the call into that slot. Section~\ref{sec:pyds-cpl} defines the completion slot.
+\tabularnewline\cline{1-3}
+
+1 to N & Per operation & \textbf{Call Parameters:} these fields follow the ring operation. Figure~\ref{fig:pyds-rcf} lists the parameters of each ring operation.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The runtime answers each call with a Work Identifier of 4 bytes, a signed integer.
+Figure~\ref{fig:pyds-wid} defines the values of the Work Identifier.
+
+\begin{specvalues}{Work Identifier Values}[Description][90bp]\label{fig:pyds-wid}
+0 & \textbf{Completed in Place:} the slot holds the answer. The call completed on the calling thread of the guest.
+\tabularnewline\cline{1-2}
+
+All other values & \textbf{Serving Work:} the value names the serving work of the runtime. The guest waits on the completion slot until the slot holds an answer.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The blocking ring kind completes each call with a single answer in place.
+Such a call answers the Work Identifier value zero.
+A call that answers a stream answers the identifier of a local work of the runtime.
+That local work posts each item of the stream into the completion slot of the call.
+If the guest leaves a wait before the slot holds an answer, then the guest aborts the serving work.
+
+The call parameters take the fields of Figure~\ref{fig:pyds-cpf}.
+Each ring operation names a subset of these fields in a fixed order.
+
+\begin{spectable}{Call Parameter Fields}{|L{100bp}|C{40bp}|D{\dimexpr7392bp/25\relax}|}{\spechd{Field} & \spechd{Bytes} & \spechd{Description}}\label{fig:pyds-cpf}
+Descriptor & 4 & The descriptor of the node. The call acts on that descriptor. The field holds a signed integer.
+\tabularnewline\cline{1-3}
+
+Buffer Address & 4 & The guest address of the first byte that the call reads or writes. Section~\ref{sec:pyds-gbe} defines the guest buffer.
+\tabularnewline\cline{1-3}
+
+Count & 8 & The count of bytes that the call moves. The count holds zero or more bytes.
+\tabularnewline\cline{1-3}
+
+Immediate & 1 & If this field holds 1, then the call moves the bytes ready at the call. A call that finds zero bytes ready completes with the Wait Required status. If this field holds 0, then the call completes once the whole count moves.
+\tabularnewline\cline{1-3}
+
+Socket Address & 8 & The address of a socket. Section~\ref{sec:pyds-sa} defines the format.
+\tabularnewline\cline{1-3}
+
+Queue Length & 4 & The count of pending connections that a listening socket keeps.
+\tabularnewline\cline{1-3}
+
+Seconds & 8 & The count of seconds of a pause. The field holds zero or more seconds.
+\tabularnewline\cline{1-3}
+
+Nanoseconds & 4 & The fraction of a second of a pause. The field holds up to 999,999,999 nanoseconds.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\subsection{Ring Call Formats}\label{sec:pyds-formats}
+
+Figure~\ref{fig:pyds-rcf} lists the format of each ring call.
+The Fields column names the call parameters in call order.
+The Completion Slot Address comes before the first field.
+The Answer column names the content of the Value field of the completion slot.
+Section~\ref{sec:pyds-vf} defines the format of each answer.
+
+\begin{spectable}{Ring Call Formats}{|L{90bp}|D{\dimexpr5642bp/25\relax}|D{120bp}|}{\spechd{Operation} & \spechd{Fields} & \spechd{Answer}}
+\multicolumn{3}{|c|}{\textbf{Pipe Ring}\label{fig:pyds-rcf}}
+\tabularnewline\cline{1-3}
+
+Close & Descriptor. & Zero bytes.
+\tabularnewline\cline{1-3}
+
+Read & Descriptor, Buffer Address, Count, and Immediate. & The count of bytes read.
+\tabularnewline\cline{1-3}
+
+Write & Buffer Address, Descriptor, Count, and Immediate. & The count of bytes written.
+\tabularnewline\cline{1-3}
+
+\multicolumn{3}{|c|}{\textbf{Socket Ring}}
+\tabularnewline\cline{1-3}
+
+Connect Stream & Socket Address. & A descriptor.
+\tabularnewline\cline{1-3}
+
+Connect Message & Socket Address. & A descriptor.
+\tabularnewline\cline{1-3}
+
+Bind Stream & Socket Address. & A descriptor.
+\tabularnewline\cline{1-3}
+
+Bind Message & Socket Address. & A descriptor.
+\tabularnewline\cline{1-3}
+
+Listen & Descriptor and Queue Length. & Zero bytes.
+\tabularnewline\cline{1-3}
+
+Accept Stream & Descriptor. & A stream of descriptors.
+\tabularnewline\cline{1-3}
+
+Receive & Descriptor, Buffer Address, Count, and Immediate. & The count of bytes received.
+\tabularnewline\cline{1-3}
+
+Send & Buffer Address, Descriptor, Count, and Immediate. & The count of bytes sent.
+\tabularnewline\cline{1-3}
+
+\multicolumn{3}{|c|}{\textbf{Clock Ring}}
+\tabularnewline\cline{1-3}
+
+Wall Clock & Zero fields. & A clock reading.
+\tabularnewline\cline{1-3}
+
+Fill Random & Buffer Address and Count. & Zero bytes.
+\tabularnewline\cline{1-3}
+
+\multicolumn{3}{|c|}{\textbf{Time Ring}}
+\tabularnewline\cline{1-3}
+
+Sleep & Seconds and Nanoseconds. & Zero bytes.
+\tabularnewline\cline{1-3}
+
+\multicolumn{3}{|c|}{\textbf{Store Ring}}
+\tabularnewline\cline{1-3}
+
+Each store operation & Store names and guest buffers. & Per the store.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Close operation of the pipe ring closes a socket of the node as well.
+A stream socket comes from the Connect Stream operation or from the Bind Stream operation.
+A message socket carries separate messages.
+Message sockets come from the Connect Message operation or from the Bind Message operation.
+The Accept Stream operation answers a descriptor for each connection of the listening socket.
+The Wall Clock operation reads the wall clock of the node.
+The Sleep operation pauses the guest for the seconds and the nanoseconds of the call.
+The Fill Random operation fills the guest buffer with random bytes from the runtime.
+The store operations read, write, list, rename, and delete stored objects.
+A flush and a status read complete the store operations.
+The specification of the store defines the fields and the answers of each store operation.
+
+\subsection{Request Line Format}\label{sec:pyds-request}
+
+Figure~\ref{fig:pyds-req} defines the members of the request line.
+The request line holds a single object in the notation that Request for Comments 8259 defines.
+Each member of the object pairs a key string with a value.
+The Use column holds Required or Optional for each member.
+
+\begin{spectable}{Request Line Members}{|L{100bp}|C{70bp}|C{55bp}|D{\dimexpr4997bp/25\relax}|}{\spechd{Member} & \spechd{Value} & \spechd{Use} & \spechd{Description}}\label{fig:pyds-req}
+Store Root & String & Required & The store directory. This member names the directory of the node that holds the store. Every Python path of the program names an entry of that store.
+\tabularnewline\cline{1-4}
+
+Program Arguments & List of strings & Required & The argument list of the program. The first entry holds the Python path of the program file. The list holds 1 entry or more.
+\tabularnewline\cline{1-4}
+
+Module Search Path & List of strings & Required & The directories that Python searches for each imported module. Each entry holds a Python path.
+\tabularnewline\cline{1-4}
+
+Environment & Object of strings & Optional & The environment of the program. Each member pairs a name with a value. The guest keeps the members with string values.
+\tabularnewline\cline{1-4}
+
+Working Directory & String & Optional & The working directory, as a Python path.
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+The members of the request line follow any order within the object.
+A request with zero Environment members starts the program with an environment of zero entries.
+A request with zero Working Directory members starts the program at the root of the store.
+
+The Run work reads standard input through the first line feed.
+The bytes before that line feed form the request line.
+The bytes after the line feed form the standard input of the program.
+If standard input ends with zero line feeds, then the whole input forms the request line.
+The program then reads zero bytes from standard input.
+
+A request line outside the notation ends the Run work with the Out-of-Range Parameter status.
+A request with zero Store Root members ends the Run work with the same status.
+The same status ends a request whose Program Arguments hold zero entries.
+A Module Search Path member outside the list form ends the Run work with that status as well.
+Each of these endings comes before the interpreter starts.
+
+Figure~\ref{fig:pyds-reqx} shows an example of the request line.
+The figure names the key of each member under the box of the member.
+
+\def\pydsrequest{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 112.00);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (13.06, 18.65) rectangle (95.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (96.11, 18.65) rectangle (188.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (189.11, 18.65) rectangle (272.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (273.11, 18.65) rectangle (352.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (353.11, 18.65) rectangle (418.00, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (419.11, 18.65) rectangle (460.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (54.03, 44.73) {Store Root};
+    \node[anchor=base, text=white] at (142.05, 37.73) {Program};
+    \node[anchor=base, text=white] at (142.05, 51.73) {Arguments};
+    \node[anchor=base, text=white] at (230.55, 37.73) {Module};
+    \node[anchor=base, text=white] at (230.55, 51.73) {Search Path};
+    \node[anchor=base, text=white] at (312.55, 44.73) {Environment};
+    \node[anchor=base, text=white] at (385.55, 37.73) {Working};
+    \node[anchor=base, text=white] at (385.55, 51.73) {Directory};
+    \node[anchor=base, text=white] at (439.95, 37.73) {Line};
+    \node[anchor=base, text=white] at (439.95, 51.73) {Feed};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\ttfamily\fontsize{9bp}{10.8bp}\selectfont}]
+    \node at (54.03, 76.29) {\textquotedbl root\textquotedbl};
+    \node at (142.05, 76.29) {\textquotedbl argv\textquotedbl};
+    \node at (230.55, 76.29) {\textquotedbl path\textquotedbl};
+    \node at (312.55, 76.29) {\textquotedbl env\textquotedbl};
+    \node at (385.55, 76.29) {\textquotedbl cwd\textquotedbl};
+    \node at (439.95, 76.29) {10};
+    \node[anchor=base west] at (13.06, 101.29) {\{\textquotedbl root\textquotedbl:\textquotedbl/srv/store\textquotedbl,\textquotedbl argv\textquotedbl:[\textquotedbl/main\char46py\textquotedbl],\textquotedbl path\textquotedbl:[\textquotedbl/lib\textquotedbl],\textquotedbl env\textquotedbl:\{\},\textquotedbl cwd\textquotedbl:\textquotedbl/\textquotedbl\}};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (1.90, 14.87) {Byte 0};
+    \node at (425.59, 14.16) {\textit{L}-1};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Request Line Example\label{fig:pyds-reqx}}
+\pydsrequest%
+\end{specdrawing}
+
+\section{Completion Ring Entry}\label{sec:pyds-cpl}
+
+This section describes the answers of the calls.
+The completion entry of a call takes the form of the completion slot of the call.
+The guest sets aside a completion slot in guest memory for each call.
+The Completion Slot Address of the call entry names that slot.
+The runtime posts the answer of the call into the slot.
+The guest reads the slot with zero calls to the runtime.
+
+Section~\ref{sec:pyds-ccs} defines the common completion slot.
+The formats of the Value field follow in Section~\ref{sec:pyds-vf}.
+Section~\ref{sec:pyds-status} defines the Status field.
+The Completion Tag follows in Section~\ref{sec:pyds-tag}.
+
+\subsection{Common Completion Slot}\label{sec:pyds-ccs}
+
+The Common Completion Slot Layout spans 16 bytes for a count answer.
+Figure~\ref{fig:pyds-csl} describes the layout of that slot.
+The contents of the Value field follow the call.
+An answer of zero bytes takes a slot of 2 bytes.
+That slot ends after the Status field.
+Figure~\ref{fig:pyds-dw0} defines Dword 0 of the slot.
+Figure~\ref{fig:pyds-dw2} defines Dword 2 and Dword 3 of the slot.
+The runtime writes the whole answer into the slot in a single write.
+
+\begin{spectable}{Common Completion Slot Layout}{|C{60bp}|C{140bp}|C{110bp}|C{\dimexpr2872bp/25\relax}|}{\spechd{Dword} & \spechd{31:16} & \spechd{15:08} & \spechd{07:00}}\label{fig:pyds-csl}
+\cellcolor{specyellow}\textbf{\textit{Dword 0}} & \cellcolor{specshade}Padding & Status & Completion Tag
+\tabularnewline\cline{1-4}
+
+\cellcolor{specyellow}\textbf{\textit{Dword 1}} & \multicolumn{3}{c|}{\cellcolor{specshade}Padding}
+\tabularnewline\cline{1-4}
+
+\cellcolor{specyellow}\textbf{\textit{Dword 2}} & \multicolumn{3}{c|}{Value, bits 31:00}
+\tabularnewline\cline{1-4}
+
+\cellcolor{specyellow}\textbf{\textit{Dword 3}} & \multicolumn{3}{c|}{Value, bits 63:32}
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+\begin{specbits}{Completion Slot Dword 0}\label{fig:pyds-dw0}
+31:16 & \textbf{Padding:} these bits carry zero data.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Status:} the status of a call with a status answer. This field holds a status for the Completion Tag value 3 alone. Section~\ref{sec:pyds-status} defines the status values. For each other tag, this field holds padding.
+\tabularnewline\cline{1-2}
+
+07:00 & \textbf{Completion Tag:} this field specifies the condition of the slot. Section~\ref{sec:pyds-tag} describes the changes of this field.
+\begin{specsubvalues}
+0 & \textbf{Pending:} the slot waits for the answer of the runtime.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Closed:} the guest took the answer, or the runtime ended the stream of the slot.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Value Ready:} the Value field holds the answer of the call.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Status Ready:} the Status field holds the status of the call.
+\tabularnewline\cline{1-2}
+
+4 to 255 & Reserved.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\begin{specbits}{Completion Slot Dword 2 and Dword 3}\label{fig:pyds-dw2}
+63:00 & \textbf{Value:} the answer of the call. This field holds the answer for the Completion Tag value 2 alone. Section~\ref{sec:pyds-vf} defines the format of each answer. For each other tag, this field holds padding.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+\subsection{Value Field Formats}\label{sec:pyds-vf}
+
+Figure~\ref{fig:pyds-vff} lists the formats of the Value field.
+The format of the Value field follows the answer of the ring operation.
+The Status field holds byte 1 of every slot.
+The Value field starts at the first byte offset that the alignment of the value permits.
+The slot size covers the Value field, with padding up to that alignment.
+
+\begin{spectable}{Value Field Formats}{|L{70bp}|C{70bp}|C{50bp}|D{\dimexpr5872bp/25\relax}|}{\spechd{Answer} & \spechd{Value Bytes} & \spechd{Slot Bytes} & \spechd{Operations}}\label{fig:pyds-vff}
+Zero bytes & Zero & 2 & Close, Listen, Fill Random, and Sleep.
+\tabularnewline\cline{1-4}
+
+Descriptor & 07:04 & 8 & The connect and bind operations, with each item of an accept stream.
+\tabularnewline\cline{1-4}
+
+Count & 15:08 & 16 & Read, Write, Receive, and Send.
+\tabularnewline\cline{1-4}
+
+Clock reading & 23:08 & 24 & Wall Clock.
+\tabularnewline\cline{1-4}
+\end{spectable}
+
+A count answer holds an integer of 0 or more.
+A descriptor answer holds a signed integer.
+Figure~\ref{fig:pyds-clock} defines the clock reading.
+A stream answer posts a single item at a time into the same slot.
+Section~\ref{sec:pyds-tag} describes how the guest takes each item.
+
+\begin{specbytes}{Clock Reading Format}\label{fig:pyds-clock}
+07:00 & \textbf{Seconds:} the whole seconds of the reading. This field counts from the epoch of the wall clock, as a signed integer.
+\tabularnewline\cline{1-2}
+
+11:08 & \textbf{Nanoseconds:} the fraction of the second. This field holds up to 999,999,999 nanoseconds.
+\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Padding:} these bytes carry zero data.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\subsection{Status Field Definition}\label{sec:pyds-status}
+
+The Status field defines the status for the call of the slot.
+Figure~\ref{fig:pyds-rs} defines the status values.
+The Completion Tag value 2 marks a call that completes with a value and zero statuses.
+If two or more statuses apply to a call, then the runtime picks the status that the runtime posts.
+
+The guest maps each ring status to a Python error number, and the program reads that number.
+The guest also answers guest statuses for conditions within guest memory.
+Each guest status reaches the program as a Python error number alone.
+Section~\ref{sec:pyds-ring-status} defines the ring statuses.
+The guest statuses follow in Section~\ref{sec:pyds-guest-status}.
+
+\subsubsection{Ring Status Definition}\label{sec:pyds-ring-status}
+
+Slots with the Completion Tag value 3 hold a ring status.
+A ring status names a condition that the runtime finds on the node for the call.
+Each status also names the Python error number that the program reads.
+
+\begin{spectable}{Ring Status Values}{|C{40bp}|D{\dimexpr10162bp/25\relax}|}{\spechd{Value} & \spechd{Description}}\label{fig:pyds-rs}
+0 & \textbf{Address in Use:} another socket holds the address. The program receives the error 98 for this status.
+\tabularnewline\cline{1-2}
+
+1 & \textbf{Address Outside the Node:} the address names zero interfaces of the node. The program receives the error 99 for this status.
+\tabularnewline\cline{1-2}
+
+2 & \textbf{Name Exists:} an entry of that name exists. The program receives the error 17 for this status.
+\tabularnewline\cline{1-2}
+
+3 & \textbf{Argument List Too Long:} the arguments exceed the limit of the node. The program receives the error 7 for this status.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Pipe Closed:} the other end of the pipe or of the socket closed the stream. The program receives the error 32 for this status.
+\tabularnewline\cline{1-2}
+
+5 & \textbf{Connection Aborted:} the peer aborts the connection. The program receives the error 103 for this status.
+\tabularnewline\cline{1-2}
+
+6 & \textbf{Zero Listeners:} the address holds zero listening sockets. The program receives the error 111 for this status.
+\tabularnewline\cline{1-2}
+
+7 & \textbf{Connection Reset:} the peer resets the connection. The program receives the error 104 for this status.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{Device Crossing:} the rename spans two devices. The program receives the error 18 for this status.
+\tabularnewline\cline{1-2}
+
+9 & \textbf{Deadlock:} the lock forms a cycle of waits. The program receives the error 35 for this status.
+\tabularnewline\cline{1-2}
+
+10 & \textbf{Directory Holds Entries:} the operation calls for a directory with zero entries. The program receives the error 39 for this status.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Program File Busy:} a running program holds the file. The program receives the error 26 for this status.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{File Too Large:} the file exceeds the size limit of the node. The program receives the error 27 for this status.
+\tabularnewline\cline{1-2}
+
+13 & \textbf{Peer Isolated:} the routes of the node reach the peer on zero paths. The program receives the error 113 for this status.
+\tabularnewline\cline{1-2}
+
+14 & \textbf{Interrupted:} a signal interrupts the operation. The program receives the error 4 for this status.
+\tabularnewline\cline{1-2}
+
+15 & \textbf{Out-of-Range Data:} the data of the operation leaves the format that the operation reads. The program receives the error 22 for this status.
+\tabularnewline\cline{1-2}
+
+16 & \textbf{Name Too Long:} a name exceeds the length limit of the node. The program receives the error 36 for this status.
+\tabularnewline\cline{1-2}
+
+17 & \textbf{Out-of-Range Parameter:} a parameter of the call leaves the defined range. The program receives the error 22 for this status.
+\tabularnewline\cline{1-2}
+
+18 & \textbf{File Required:} the operation acts on files alone, and the name names a directory. The program receives the error 21 for this status.
+\tabularnewline\cline{1-2}
+
+19 & \textbf{Network Down:} the network of the node stops. The program receives the error 100 for this status.
+\tabularnewline\cline{1-2}
+
+20 & \textbf{Network Isolated:} the routes of the node reach the network on zero paths. The program receives the error 101 for this status.
+\tabularnewline\cline{1-2}
+
+21 & \textbf{Directory Required:} the operation acts on directories alone, and the name names a file. The program receives the error 20 for this status.
+\tabularnewline\cline{1-2}
+
+22 & \textbf{Connection Required:} the socket holds zero connections. The program receives the error 107 for this status.
+\tabularnewline\cline{1-2}
+
+23 & \textbf{Zero Matching Entries:} the name matches zero entries. The program receives the error 2 for this status.
+\tabularnewline\cline{1-2}
+
+24 & \textbf{Fixed Position:} the descriptor names a stream with a fixed position. The program receives the error 29 for this status.
+\tabularnewline\cline{1-2}
+
+25 & \textbf{Other Status:} the runtime finds a condition outside every other value of this figure. The program receives the error 22 for this status.
+\tabularnewline\cline{1-2}
+
+26 & \textbf{Memory Exhausted:} the operation exhausts the memory of the node. The program receives the error 12 for this status.
+\tabularnewline\cline{1-2}
+
+27 & \textbf{Permission Required:} the caller holds zero permissions for the operation. The program receives the error 1 for this status.
+\tabularnewline\cline{1-2}
+
+28 & \textbf{Quota Exceeded:} the operation exceeds a quota of the node. The program receives the error 122 for this status.
+\tabularnewline\cline{1-2}
+
+29 & \textbf{Write-Protected Storage:} the operation writes to storage that permits reads alone. The program receives the error 30 for this status.
+\tabularnewline\cline{1-2}
+
+30 & \textbf{Resource Busy:} another holder keeps the resource. The program receives the error 16 for this status.
+\tabularnewline\cline{1-2}
+
+31 & \textbf{Network Handle Detached:} the network storage detaches the handle of the file. The program receives the error 116 for this status.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Storage Full:} the storage of the node holds zero free bytes. The program receives the error 28 for this status.
+\tabularnewline\cline{1-2}
+
+33 & \textbf{Timed Out:} the operation reaches the time limit. The program receives the error 110 for this status.
+\tabularnewline\cline{1-2}
+
+34 & \textbf{Link Limit Reached:} the file reaches the link limit of the node. The program receives the error 31 for this status.
+\tabularnewline\cline{1-2}
+
+35 & \textbf{Early End:} the data ends before the count of the operation. The program receives the error 32 for this status.
+\tabularnewline\cline{1-2}
+
+36 & \textbf{Operation Outside the Supported Set:} the runtime serves this operation on zero rings of the node. The program receives the error 38 for this status.
+\tabularnewline\cline{1-2}
+
+37 & \textbf{Wait Required:} the call asks for an immediate answer, and the operation waits for bytes. The program receives the error 11 for this status.
+\tabularnewline\cline{1-2}
+
+38 & \textbf{Zero Bytes Written:} the operation writes zero bytes. The program receives the error 32 for this status.
+\tabularnewline\cline{1-2}
+
+39 to 255 & Reserved.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Wait Required status drives the polled call model.
+A call with an Immediate field of 1 completes with that status when zero bytes stand ready.
+The guest then pauses and repeats the call.
+
+\subsubsection{Guest Status Definition}\label{sec:pyds-guest-status}
+
+Guest statuses name conditions within guest memory.
+The guest answers these statuses with zero ring calls.
+The guest answers them for the descriptor table, the guest tree, and the read buffers.
+Twelve numbers of Figure~\ref{fig:pyds-gs} also stand in Figure~\ref{fig:pyds-rs}.
+The Operations column names the operations that answer each status.
+
+\begin{spectable}{Guest Status Values}{|C{50bp}|D{\dimexpr6142bp/25\relax}|D{140bp}|}{\spechd{Python Error Number} & \spechd{Description} & \spechd{Operations}}\label{fig:pyds-gs}
+2 & \textbf{Zero Matching Entries:} the path matches zero entries. The guest tree holds zero entries for the path. & Every path operation.
+\tabularnewline\cline{1-3}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names zero entries of the descriptor table. The same number marks each read and each write outside the access mode of the entry. & Every descriptor operation.
+\tabularnewline\cline{1-3}
+
+11 & \textbf{Wait Required:} the descriptor holds zero bytes ready, and the read asks for an immediate answer. & Read and Receive.
+\tabularnewline\cline{1-3}
+
+16 & \textbf{Resource Busy:} the operation names the root of the store. & Remove Directory and Rename.
+\tabularnewline\cline{1-3}
+
+17 & \textbf{Name Exists:} the operation creates an entry under a name in use. & Open and Make Directory.
+\tabularnewline\cline{1-3}
+
+20 & \textbf{Directory Required:} the operation acts on directories alone, and the Python path names a file. & Open, List, and the directory operations.
+\tabularnewline\cline{1-3}
+
+21 & \textbf{File Required:} the operation acts on files alone, and the target names a directory. & Open, Read, Write, Remove, and Rename.
+\tabularnewline\cline{1-3}
+
+22 & \textbf{Out-of-Range Parameter:} a parameter leaves the range that the guest serves. & Seek, Truncate, Sync, Rename, and Accept.
+\tabularnewline\cline{1-3}
+
+27 & \textbf{File Too Large:} the length of a Truncate operation exceeds the guest address range. & Truncate.
+\tabularnewline\cline{1-3}
+
+29 & \textbf{Fixed Position:} the descriptor names a stream or a socket. & Seek.
+\tabularnewline\cline{1-3}
+
+32 & \textbf{Pipe Closed:} the other side of the socket pair closed the pair. & Send and Write.
+\tabularnewline\cline{1-3}
+
+39 & \textbf{Directory Holds Entries:} the directory holds 1 entry or more. & Remove Directory.
+\tabularnewline\cline{1-3}
+
+88 & \textbf{Socket Required:} the descriptor names an entry outside the socket entries. & The socket operations.
+\tabularnewline\cline{1-3}
+
+95 & \textbf{Operation Outside the Supported Set:} the shutdown names the writing half of the socket. & Shutdown.
+\tabularnewline\cline{1-3}
+
+97 & \textbf{Address Family Outside the Supported Set:} the address names a family outside the Internet family. & Connect and Bind.
+\tabularnewline\cline{1-3}
+
+103 & \textbf{Connection Aborted:} the accept stream of the listening socket ends. & Accept.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The guest answers the Out-of-Range Parameter status for seven conditions.
+A Seek operation with an origin outside the start, the position, and the end answers that status.
+A Seek operation to a position below zero answers the same status.
+A Truncate operation on an entry outside the files open for writes answers the status as well.
+The same status answers a Sync operation on an entry outside the files.
+A Rename operation that moves a directory into the directory itself answers that status.
+A Rename operation that moves a directory onto a file answers the same status.
+An Accept operation on a socket outside the listening sockets completes with that status too.
+The last condition covers each Python path outside the 8-bit Unicode Transformation Format.
+
+A Shutdown operation for the reading half completes with zero statuses.
+A Shutdown operation for the writing half answers the Operation Outside the Supported Set status.
+A Shutdown operation for both halves answers the same status.
+
+\subsection{Completion Tag}\label{sec:pyds-tag}
+
+The Completion Tag indicates the condition of a completion slot.
+The guest writes 0 into the Completion Tag of each slot before the guest submits the call.
+
+When the runtime posts an answer to the slot, the runtime writes 2 or 3 into the Completion Tag.
+The value 2 marks a value, and the value 3 marks a status.
+For a call with a single answer, the guest reads the answer and writes 1 into the Completion Tag.
+The slot then holds the Closed tag until the guest frees the slot.
+
+For a stream, the guest writes 0 into the Completion Tag after the guest takes each item.
+The runtime posts each item of the stream into the same slot.
+When the stream ends, the runtime writes 1 into the Completion Tag.
+Each change of the tag shows the guest the condition of the slot with zero calls to the runtime.
+
+Figure~\ref{fig:pyds-tagx} shows how the Completion Tag changes as the runtime serves a stream.
+The guest takes the items of the stream in the same example.
+The example shows the single slot of an accept stream that carries two connections.
+
+\begin{spectable}{Completion Tag Transition Example}{|C{40bp}|D{200bp}|C{70bp}|D{\dimexpr2872bp/25\relax}|}{\spechd{Step} & \spechd{Condition} & \spechd{Completion Tag} & \spechd{Value Field}}\label{fig:pyds-tagx}
+0 & The guest submits the call. & 0 & Padding.
+\tabularnewline\cline{1-4}
+
+1 & The runtime posts the first connection. & 2 & Descriptor 7.
+\tabularnewline\cline{1-4}
+
+2 & The guest takes the first connection. & 0 & Padding.
+\tabularnewline\cline{1-4}
+
+3 & The runtime posts the second connection. & 2 & Descriptor 8.
+\tabularnewline\cline{1-4}
+
+4 & The guest takes the second connection. & 0 & Padding.
+\tabularnewline\cline{1-4}
+
+5 & The runtime ends the stream. & 1 & Padding.
+\tabularnewline\cline{1-4}
+
+6 & The guest reads the end of the stream. & 1 & Padding.
+\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item The Step column gives the position of a row in the sequence of events.}
+\end{spectable}
+
+At step 0, the guest clears the Completion Tag of the slot.
+The guest then submits the Accept Stream call for the listening socket.
+The slot, at this step, holds the Pending tag.
+
+The runtime accepts a connection at step 1, and the guest holds zero connections at that step.
+The runtime writes Descriptor 7 into the Value field.
+The runtime then writes 2 into the Completion Tag.
+
+At step 2, the guest takes the first connection.
+The guest reads Descriptor 7 and writes 0 into the Completion Tag.
+The slot waits for the next connection.
+
+At step 3, the runtime accepts a second connection.
+The runtime writes Descriptor 8 into the Value field.
+The value 2 then goes into the Completion Tag.
+
+At step 4, the guest takes the second connection and writes 0 into the Completion Tag.
+The runtime ends the stream at step 5 and writes 1 into the Completion Tag.
+
+Step 6 shows the guest reading the value 1, and the guest ends the stream.
+The next Accept operation of the program completes with the Connection Aborted status.
+
+\section{Buffer Layouts}\label{sec:pyds-buf}
+
+This section describes the buffers of the guest.
+Each call that moves data names a guest buffer.
+Standard input and each socket also keep a read buffer in guest memory.
+Each open file keeps an open file buffer in guest memory.
+Section~\ref{sec:pyds-gbe} defines the guest buffer entry.
+The read buffer follows in Section~\ref{sec:pyds-rb}.
+Section~\ref{sec:pyds-ofb} defines the open file buffer.
+
+\subsection{Guest Buffer Entry}\label{sec:pyds-gbe}
+
+A guest buffer entry names a run of guest memory for the data of a call.
+Guest buffer entries carry the data from the guest to the runtime and back.
+To keep each transfer in a single run, every guest buffer entry names contiguous bytes.
+
+A guest buffer entry consists of two fields of the call: the Buffer Address and the Count.
+Figure~\ref{fig:pyds-gb} shows the layout of a guest buffer that receives the bytes of a read.
+Before a read call, the buffer holds \textit{L} bytes.
+The guest reserves room for \textit{C} more bytes and names byte \textit{L} in the Buffer Address field.
+
+\def\pydsbuffer{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (162.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68, 44.73) {Bytes Held};
+    \node[anchor=base, text=white] at (302.10, 44.73) {Bytes of the Call};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (140.63, 13.89) {\textit{L}-1};
+    \node at (166.48, 13.89) {\textit{L}};
+    \node at (409.59, 14.16) {\textit{L}+\textit{C}-1};
+    \node at (168.29, 89.12) {Guest Buffer of Size \textit{L}+\textit{C} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Guest Buffer Layout\label{fig:pyds-gb}}
+\pydsbuffer%
+\end{specdrawing}
+
+The runtime writes the bytes of the call from byte \textit{L} toward the end of the buffer.
+The answer of the call names the count of bytes written.
+After the call, the buffer holds \textit{L} bytes plus the count of the answer.
+The guest adds zero bytes beyond the count of the answer.
+
+Each write call names the first byte to send in the Buffer Address field.
+The Count field holds the count of bytes to send, up to the bytes that the buffer holds.
+The answer of the call names the count of bytes that the runtime takes from the buffer.
+The Fill Random call names a buffer of \textit{C} bytes, and the runtime fills every byte.
+
+\subsection{Read Buffer}\label{sec:pyds-rb}
+
+A read buffer holds the received bytes of a descriptor in guest memory.
+Standard input and every socket of the node hold a read buffer.
+Each side of a socket pair holds a read buffer that the other side fills.
+
+The guest fills the read buffer of standard input or of a socket through an immediate call.
+Each such call asks for up to 65,536 bytes.
+The call appends the received bytes to the read buffer.
+A Read operation of the program takes bytes from the front of the read buffer.
+A peek of the program copies bytes from the front and keeps the bytes in the buffer.
+A Write operation on a side of a socket pair appends to the read buffer of the other side.
+Figure~\ref{fig:pyds-rbf} defines the fields of a read buffer.
+
+\begin{spectable}{Read Buffer Fields}{|L{110bp}|D{\dimexpr8412bp/25\relax}|}{\spechd{Field} & \spechd{Description}}\label{fig:pyds-rbf}
+Pending Bytes & The bytes that wait for the program. The first received byte comes first.
+\tabularnewline\cline{1-2}
+
+End & If this field holds 1, then the peer closed the stream. The buffer receives zero bytes after that close. A read of the buffer answers zero bytes after the last pending byte.
+\tabularnewline\cline{1-2}
+
+Blocking & If this field holds 1, then a read waits for bytes through immediate calls and pauses. If this field holds 0, then a read with zero pending bytes completes with the Wait Required status.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A socket pair side marks the End field when the other side closes.
+A Shutdown operation for the reading half of a socket sets the End field.
+The guest moves each byte from the ring into the read buffer once.
+
+\subsection{Open File Buffer}\label{sec:pyds-ofb}
+
+An open file buffer holds the bytes of a stored object for an open file.
+Opening a file reads the stored object into the open file buffer.
+Each Read, Write, Seek, and Truncate operation of the open file acts on the buffer.
+Each Sync operation writes a changed buffer back to the store, as each close of the file does.
+A path call on the same store name also writes a changed buffer back to the store.
+Figure~\ref{fig:pyds-ofbf} defines the fields of an open file buffer.
+
+\begin{spectable}{Open File Buffer Fields}{|L{110bp}|D{\dimexpr8412bp/25\relax}|}{\spechd{Field} & \spechd{Description}}\label{fig:pyds-ofbf}
+Store Name & The store name of the file. After the program removes the name, this field holds zero names.
+\tabularnewline\cline{1-2}
+
+Bytes & The bytes of the file, from byte 0 to the last byte.
+\tabularnewline\cline{1-2}
+
+Position & The byte offset of the next read or write.
+\tabularnewline\cline{1-2}
+
+Readable & If this field holds 1, then the file serves reads.
+\tabularnewline\cline{1-2}
+
+Writable & If this field holds 1, then the file serves writes and the Truncate operation.
+\tabularnewline\cline{1-2}
+
+Append & If this field holds 1, then each write moves the position to the end of the bytes first.
+\tabularnewline\cline{1-2}
+
+Changed & If this field holds 1, then the buffer holds bytes that differ from the stored object. Each write back of the buffer clears this field to 0.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+A Write operation beyond the end of the bytes fills the gap with zero bytes.
+A Truncate operation to a greater length fills the added bytes with zero bytes as well.
+The guest writes zero bytes back for the buffer of a removed name.
+An Open operation with the truncation flag on a writable file starts with zero bytes.
+The creation flag of an Open operation starts a file of zero bytes.
+In both cases, the Changed field starts at the value 1.
+
+\section{Descriptor Values}\label{sec:pyds-desc}
+
+This section describes the values of each descriptor.
+The Status operation and the Set Blocking operation read and change these values.
+The descriptor table of the guest groups the values by the descriptor of each entry.
+Each descriptor entry holds 1 attribute or more, and the attributes shape the behavior of the descriptor.
+Figure~\ref{fig:pyds-dek} lists the attributes of each descriptor kind.
+
+\begin{spectable}{Descriptor Entry Attributes}{|L{110bp}|D{\dimexpr8412bp/25\relax}|}{\spechd{Kind} & \spechd{Attributes}}\label{fig:pyds-dek}
+Standard Input & A read buffer. The entry also holds the End field together with the Blocking field.
+\tabularnewline\cline{1-2}
+
+Standard Output and Standard Error & Zero attributes. Each write goes to the pipe ring.
+\tabularnewline\cline{1-2}
+
+File & An open file buffer. Section~\ref{sec:pyds-ofb} defines the open file buffer.
+\tabularnewline\cline{1-2}
+
+Directory & The store name of the directory.
+\tabularnewline\cline{1-2}
+
+Socket & The descriptor of the node, a read buffer, and the Blocking attribute. The Listening attribute and the stream of accepted connections also belong to the entry. The Local Address and the Peer Address complete the entry.
+\tabularnewline\cline{1-2}
+
+Socket Pair Side & The descriptor of the other side, a read buffer, and the Blocking attribute.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each descriptor entry starts in the blocking mode, with the Blocking attribute set.
+The Set Blocking operation changes the Blocking attribute of standard input and of sockets.
+The same operation changes the Blocking attribute of each socket pair side.
+On every other descriptor kind, the Set Blocking operation completes with zero changes.
+
+The Status operation answers the status data structure of Figure~\ref{fig:pyds-st}.
+The Status operation on a Python path answers the same data structure for the entry of the path.
+
+\begin{spectable}{Status Data Structure}{|L{110bp}|C{40bp}|D{\dimexpr7142bp/25\relax}|}{\spechd{Field} & \spechd{Bits} & \spechd{Description}}\label{fig:pyds-st}
+Mode & 32 & The kind bits and the permission bits. Figure~\ref{fig:pyds-mode} defines the Mode field.
+\tabularnewline\cline{1-3}
+
+Size & 64 & The count of bytes of a file.
+\tabularnewline\cline{1-3}
+
+Access Time & 64 & The access time in nanoseconds from the epoch of the wall clock, a signed integer.
+\tabularnewline\cline{1-3}
+
+Modification Time & 64 & The modification time in nanoseconds from the same epoch, a signed integer.
+\tabularnewline\cline{1-3}
+
+Change Time & 64 & The status change time in nanoseconds from the same epoch, a signed integer.
+\tabularnewline\cline{1-3}
+
+Serial Number & 64 & The serial of the entry within the device. Section~\ref{sec:pyds-ino} defines the serial.
+\tabularnewline\cline{1-3}
+
+Device Number & 64 & The device that holds the entry.
+\tabularnewline\cline{1-3}
+
+Link Count & 64 & The count of names that reach the entry.
+\tabularnewline\cline{1-3}
+
+User Identifier & 32 & The owner of the entry. This field holds the value zero.
+\tabularnewline\cline{1-3}
+
+Group Identifier & 32 & The group of the entry. This field holds the value zero.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{specbits}{Status Mode Field}\label{fig:pyds-mode}
+31:16 & Reserved.
+\tabularnewline\cline{1-2}
+
+15:12 & \textbf{Kind:} this field specifies the entry kind.
+\begin{specsubvalues}
+1 & \textbf{Stream:} a standard stream of the program.
+\tabularnewline\cline{1-2}
+
+4 & \textbf{Directory:} a directory of the store.
+\tabularnewline\cline{1-2}
+
+8 & \textbf{File:} a file of the store.
+\tabularnewline\cline{1-2}
+
+12 & \textbf{Socket:} a socket of the node or a side of a socket pair.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+
+The remaining values stay reserved.
+\tabularnewline\cline{1-2}
+
+11:09 & Reserved.
+\tabularnewline\cline{1-2}
+
+08:06 & \textbf{Owner Permissions:} bit 08 grants reads, bit 07 grants writes, and bit 06 grants searches.
+\tabularnewline\cline{1-2}
+
+05:03 & \textbf{Group Permissions:} bit 05 grants reads, bit 04 grants writes, and bit 03 grants searches.
+\tabularnewline\cline{1-2}
+
+02:00 & \textbf{Other Permissions:} bit 02 grants reads, bit 01 grants writes, and bit 00 grants searches.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+The search bit of a file also grants runs of the file.
+Figure~\ref{fig:pyds-sk} lists the status values of each descriptor kind.
+The Socket row also covers each side of a socket pair.
+
+\begin{spectable}{Status Values by Descriptor Kind}{|L{60bp}|C{50bp}|D{\dimexpr8142bp/25\relax}|}{\spechd{Entry} & \spechd{Mode} & \spechd{Values}}\label{fig:pyds-sk}
+Stream & 4,480 & A standard stream. The mode joins the kind value 1 with the permission value 384. The Link Count holds a single link. Every other field holds zero.
+\tabularnewline\cline{1-3}
+
+Socket & 49,536 & A socket or a socket pair side. The mode joins the kind value 12 with the permission value 384. The Link Count holds a single link. Every other field holds zero.
+\tabularnewline\cline{1-3}
+
+Directory & 16,877 & A directory of the store. The mode joins the kind value 4 with the permission value 493. The Link Count holds two links. The Device Number names the store device. The Serial Number follows the store name, and every other field holds zero.
+\tabularnewline\cline{1-3}
+
+File & 33,188 & A file of the store. The mode joins the kind value 8 with the permission value 420. The Link Count holds a single link. The Device Number names the store device. The Size, the times, and the Serial Number follow the file.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The permission value 384 grants reads and writes to the owner alone.
+The value 493 grants every access to the owner and grants reads and searches to every other user.
+The value 420 grants reads and writes to the owner and grants reads to every other user.
+
+The Access Time of a file follows the write time of the store.
+The Modification Time of a file follows the same write time.
+The Change Time compares the creation time with the write time and takes the larger time.
+The store keeps the times of a file in milliseconds.
+The guest multiplies each store time by 1,000,000 for the status data structure.
+A file with zero store records answers zero in the three time fields.
+The open file of a removed name answers zero in the Serial Number and in the Link Count.
+The size of an open file follows the open file buffer, and the size of a path follows the store.
+
+\section{Identifier Format and Layout}\label{sec:pyds-id}
+
+This section gives informative guidance for the identifiers of a guest.
+The identifiers cover the descriptor table, the status data structure, the socket calls, and the clock.
+Each example names a field and gives the value of that field.
+
+\subsection{Descriptor Number}\label{sec:pyds-dn}
+
+Each descriptor of the guest holds a 32-bit signed integer.
+Descriptors 0, 1, and 2 name standard input, standard output, and standard error.
+These three descriptors stand for the whole run.
+A close of each of these three descriptors completes and keeps the stream open.
+The guest hands out the lowest free number from 3 upward for every other entry.
+A close frees the number, and the next open takes the lowest free number.
+
+For example, a program opens a file, and descriptor 3 names the file.
+The program then opens a socket, and descriptor 4 names the socket.
+After the program closes the file, descriptor 3 turns free.
+A directory that the program opens next takes descriptor 3 as the lowest free number.
+
+A socket entry also holds a descriptor of the node for the socket ring.
+That descriptor of the node stays separate from the descriptor that the program reads.
+A socket pair takes two descriptors, the lower descriptor for the first side.
+Every descriptor stays within the run of a single program.
+Each run starts with the three standard descriptors alone.
+
+\subsection{Serial Number and Device Number}\label{sec:pyds-ino}
+
+The guest derives the Serial Number for each entry from the bytes of the store name.
+The guest computes the serial through a fold over those bytes.
+The serial starts at the starting value of the fold.
+For each byte of the store name in order, the guest combines the serial and the byte with an exclusive or.
+The guest then multiplies the serial by the multiplier of the fold and keeps the low 64 bits.
+The serial at the end of the fold forms the Serial Number.
+
+Bytes 7 to 4 of the starting value hold 203, 242, 156, and 228 in that order.
+Bytes 3 to 0 of the starting value hold 132, 34, 35, and 37 in that order.
+The multiplier holds 1 in byte 5, 1 in byte 1, and 179 in byte 0, with zero in every other byte.
+Each byte value prints in decimal form.
+
+The root of the store holds the store name of zero length.
+The Serial Number for the root thus holds the starting value of the fold.
+For the store name “a” of a single byte, bytes 7 to 4 of the serial hold 175, 99, 220, and 76 in that order.
+Bytes 3 to 0 of that serial hold 134, 1, 236, and 140 in that order.
+
+Two entries with the same store name hold the same Serial Number in every run.
+A rename moves the entry to the serial of the target store name.
+Streams, sockets, and the open file of a removed name hold zero in the Serial Number field.
+
+Every file and every directory of the store holds the store device in the Device Number field.
+The store device carries the Device Number 1 in every run.
+Streams and sockets hold zero in the Device Number field.
+The Serial Number and the Device Number together name an entry of the store within a run.
+
+\subsection{Socket Address}\label{sec:pyds-sa}
+
+Figure~\ref{fig:pyds-saf} defines the socket address.
+The socket address of a socket call spans 8 bytes.
+The socket ring reaches Internet addresses of 32 bits.
+
+\begin{specbytes}{Socket Address Format}\label{fig:pyds-saf}
+00 & \textbf{Address Family:} the family of the address. This field holds 0 for Internet addresses of 32 bits. The values 1 to 255 stay reserved.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Padding:} this byte holds the value zero.
+\tabularnewline\cline{1-2}
+
+05:02 & \textbf{Address:} this field specifies the four octets of the address, the first octet in byte 02.
+\tabularnewline\cline{1-2}
+
+07:06 & \textbf{Port:} this field specifies the port.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+For example, the address 127.0.0.1 with the port 8000 takes the bytes of Figure~\ref{fig:pyds-sax}.
+
+\begin{spectable}{Socket Address Example}{|L{120bp}|C{60bp}|D{\dimexpr6392bp/25\relax}|}{\spechd{Field} & \spechd{Bytes} & \spechd{Value}}\label{fig:pyds-sax}
+Address Family & 00 & The value zero.
+\tabularnewline\cline{1-3}
+
+Padding & 01 & The value zero.
+\tabularnewline\cline{1-3}
+
+Address & 05:02 & The values 127, 0, 0, and 1, from byte 02 upward.
+\tabularnewline\cline{1-3}
+
+Port & 07:06 & The value 64 in byte 06 and the value 31 in byte 07.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The program reads a socket address as an address and a port.
+Each socket entry keeps a Local Address and a Peer Address for the program.
+The zero address holds the address 0.0.0.0 and the port zero.
+Figure~\ref{fig:pyds-sad} lists the addresses that each socket answers.
+
+\begin{spectable}{Socket Entry Addresses}{|L{110bp}|D{\dimexpr3892bp/25\relax}|D{170bp}|}{\spechd{Socket} & \spechd{Local Address} & \spechd{Peer Address}}\label{fig:pyds-sad}
+A connected socket & The zero address. & The address of the Connect operation.
+\tabularnewline\cline{1-3}
+
+A bound socket & The address of the Bind operation. & The zero address.
+\tabularnewline\cline{1-3}
+
+An accepted socket & The Local Address of the listening socket. & The zero address.
+\tabularnewline\cline{1-3}
+
+A socket pair side & A local address of zero length. & A local address of zero length.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Accept operation answers the zero address together with the descriptor of the connection.
+
+\subsection{Clock Readings}\label{sec:pyds-clk}
+
+The guest reads two clocks for the program.
+Each clock answers a count of nanoseconds from the epoch of the wall clock of the node.
+
+The wall clock answers the clock reading of the Wall Clock operation.
+The guest joins the two fields of the reading into a count of nanoseconds.
+The monotonic clock answers the highest wall clock reading that the guest reads in the run.
+A wall clock reading below the highest reading leaves the monotonic clock at the highest reading.
+The time fields of the status data structure follow the store records.
+
+A reading of 2 seconds and 5 nanoseconds gives a count of 2,000,000,005 nanoseconds.
+
+The timeout of a Poll operation counts on the monotonic clock.
+A pause of 1 millisecond separates two passes of a poll, and each pause takes a single Sleep call.
+The Sleep operation of the program takes a single Sleep call for the full pause.
+The Seconds field of that call carries the whole seconds of the pause.
+The Nanoseconds field carries the fraction of the pause.
+A pause of 1.5 seconds carries 1 in the Seconds field and 500,000,000 in the Nanoseconds field.
+
+\section{List Data Structures}\label{sec:pyds-list}
+
+This section describes list data structures used in this specification.
+The guest answers a directory list to the List operation of the program.
+For each directory of the store, the store answers a list of directory entries to the guest.
+The guest reads a poll list from the program for each Poll operation.
+Section~\ref{sec:pyds-dl} defines the directory list, and Section~\ref{sec:pyds-pl} defines the poll list.
+
+\subsection{Directory List}\label{sec:pyds-dl}
+
+Figure~\ref{fig:pyds-dlf} defines the Directory List.
+A Directory List holds an ordered list of names in ascending byte order.
+The guest reads the names of the list from the guest tree.
+Each name of the list names a single entry within the directory, with zero slashes.
+A directory with zero entries answers a Directory List of zero names.
+
+\begin{specbytes}{Directory List Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Name List}\label{fig:pyds-dlf}}
+\tabularnewline\cline{1-2}
+
+\dots & \textbf{Name 0:} the lowest name, if present.
+\tabularnewline\cline{1-2}
+
+\dots & \textbf{Name 1:} this field holds the second-lowest name of the directory, if present.
+\tabularnewline\cline{1-2}
+
+\dots & \dots
+\tabularnewline\cline{1-2}
+
+\dots & \textbf{Last Name:} this field holds the highest name of the directory, if present.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+The store answers a directory entry for each file and each directory within a directory.
+Figure~\ref{fig:pyds-den} defines the fields of a directory entry.
+The guest reads two fields of each entry: the Name and the Directory.
+
+\begin{spectable}{Directory Entry Fields}{|L{110bp}|D{\dimexpr8412bp/25\relax}|}{\spechd{Field} & \spechd{Description}}\label{fig:pyds-den}
+Name & The name of the entry within the directory.
+\tabularnewline\cline{1-2}
+
+Directory & If this field holds true, then the entry names a directory.
+\tabularnewline\cline{1-2}
+
+File & This field holds the opposite of the Directory field.
+\tabularnewline\cline{1-2}
+
+Symbolic Link & This field holds false in every entry.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Run work lists every directory of the store, starting at the root, before the interpreter starts.
+The guest tree then holds the store name of each file and of each directory.
+A store root with zero records answers a guest tree that holds the root alone.
+
+\subsection{Poll List}\label{sec:pyds-pl}
+
+Figure~\ref{fig:pyds-plf} defines the Poll List.
+A Poll List holds an ordered list of poll entries.
+Each poll entry spans 8 bytes, and the entries follow each other with zero gaps.
+The Poll operation answers the count of entries that hold ready events.
+
+\begin{specbytes}{Poll List Format}[52bp]
+\multicolumn{2}{|c|}{\cellcolor{specshade}\textbf{Poll Entry List}\label{fig:pyds-plf}}
+\tabularnewline\cline{1-2}
+
+07:00 & \textbf{Poll Entry 0:} the first poll entry.
+\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Poll Entry 1:} this field holds the second poll entry, if present.
+\tabularnewline\cline{1-2}
+
+\dots & \dots
+\tabularnewline\cline{1-2}
+
+\dots & \textbf{Last Poll Entry:} this field holds the last poll entry, if present.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:pyds-pe} defines each poll entry.
+
+\begin{specbytes}{Poll Entry Format}\label{fig:pyds-pe}
+03:00 & \textbf{Descriptor:} the descriptor to watch. This field holds a signed integer. For a descriptor below zero, the Ready Events field holds zero.
+\tabularnewline\cline{1-2}
+
+05:04 & \textbf{Events:} this field specifies the events that the program waits for. Figure~\ref{fig:pyds-ev} defines the events.
+\tabularnewline\cline{1-2}
+
+07:06 & \textbf{Ready Events:} this field specifies the events that the guest reports for the descriptor.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+\begin{specbits}{Poll Event Bits}\label{fig:pyds-ev}
+15:06 & Reserved.
+\tabularnewline\cline{1-2}
+
+05 & \textbf{Descriptor Outside the Table:} if this bit holds `1', then the descriptor names zero entries.
+\tabularnewline\cline{1-2}
+
+04 & \textbf{Stream End:} if this bit holds `1', then the peer of the descriptor closed the stream.
+\tabularnewline\cline{1-2}
+
+03 & \textbf{Error Condition:} the guest reports `0' in this bit.
+\tabularnewline\cline{1-2}
+
+02 & \textbf{Output Ready:} if this bit holds `1', then the descriptor serves writes with zero waits.
+\tabularnewline\cline{1-2}
+
+01 & \textbf{Priority Input:} the guest reports `0' in this bit.
+\tabularnewline\cline{1-2}
+
+00 & \textbf{Input Ready:} if this bit holds `1', then the descriptor serves reads with zero waits.
+\tabularnewline\cline{1-2}
+\end{specbits}
+
+Figure~\ref{fig:pyds-re} lists the ready events of each descriptor kind.
+Each answer keeps the requested events together with the Stream End bit.
+The Descriptor Outside the Table bit reaches the answer for each value of the Events field.
+
+\begin{spectable}{Ready Events by Descriptor Kind}{|L{110bp}|D{\dimexpr8412bp/25\relax}|}{\spechd{Kind} & \spechd{Ready Events}}\label{fig:pyds-re}
+Standard input & Pending bytes set Input Ready. The stream end with zero pending bytes sets Input Ready and Stream End.
+\tabularnewline\cline{1-2}
+
+Standard output and standard error & Output Ready.
+\tabularnewline\cline{1-2}
+
+File and directory & Input Ready and Output Ready.
+\tabularnewline\cline{1-2}
+
+Listening socket & Input Ready.
+\tabularnewline\cline{1-2}
+
+Socket & Output Ready, with Input Ready when the read buffer holds bytes. Input Ready, Output Ready, and Stream End after the stream ends with zero pending bytes.
+\tabularnewline\cline{1-2}
+
+Socket pair side & Input Ready and Output Ready when the read buffer holds bytes. Output Ready when the other side stays open with zero pending bytes. Input Ready and Stream End after the other side closes with zero pending bytes.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+An Events field with Input Ready makes the guest fill the read buffer of the descriptor first.
+That fill takes a single immediate call for standard input or for a socket.
+A poll ends once an entry holds ready events.
+A timeout ends the poll as well.
+
+\section{Python Paths}\label{sec:pyds-path}
+
+Each Python path describes a file or a directory of the store for the program.
+The program names every entry of the store by a Python path.
+The guest maps each Python path to a store name, and the store name names the entry.
+Section~\ref{sec:pyds-pf} defines the formats of a Python path.
+The store name follows in Section~\ref{sec:pyds-sn}.
+
+\subsection{Python Path Formats}\label{sec:pyds-pf}
+
+A Python path holds a string of the 8-bit Unicode Transformation Format.
+The encoding follows Request for Comments 3629.
+The slash separates the names of the path.
+A name of a single dot names the same directory.
+A name of two dots names the parent directory.
+The root serves as the parent of the root.
+A name of zero bytes adds zero steps to the path.
+
+Two Python path formats serve the program.
+The first format starts with a slash and names the entry from the root of the store.
+This format holds the names of the directories on the way to the entry, each after a slash.
+The name of the entry closes the path, after a slash.
+
+The second format starts with a name and joins the working directory first.
+This format holds the names of the path, and a slash joins each pair of adjacent names.
+
+For example, the path “/a/b” names the store name “a/b” in the store.
+The path “b” with the working directory “/a” names the same store name.
+The path of a slash alone names the root of the store.
+
+The guest compares Python paths as byte strings.
+Section~\ref{sec:pyds-str} describes that processing.
+
+\subsection{Store Name}\label{sec:pyds-sn}
+
+Store names describe each file and each directory within a single store.
+The store name of a Python path holds the names of the path with zero leading slashes.
+The root of the store holds the store name of zero length.
+
+Each store name names a single entry of the store.
+That entry holds a file, or the entry holds a directory.
+The guest tree holds the store names of files and of directories in two sets.
+Each set holds the names in ascending byte order.
+Two stores form two separate name spaces.
+The same store name in two stores names two separate entries.
+
+The working directory of the guest holds a store name.
+The guest answers the working directory as a slash followed by that store name.
+A rename of a directory moves every name within the directory to the target store name.
+Each write of a file adds the store name of each enclosing directory to the guest tree.
+
+\section{String Processing}\label{sec:pyds-str}
+
+The guest keeps each string of this specification as a byte string, and the store does the same.
+Both apply zero text logic specific to the Unicode standard or to a locale.
+Any such text logic, as Unicode normalization, belongs to the entry of strings.
+That entry happens at the program or at the store.
+Figure~\ref{fig:pyds-np} marks that entry as points 1 and 3 of the figure.
+A name received through the guest keeps the bytes as written.
+Figure~\ref{fig:pyds-np} marks that receipt as points 2 and 4 of the figure.
+
+Upon entry into the program at point 1, the program processes the string with text logic.
+At point 3, the caller processes a name with text logic upon entry into the store.
+Upon receipt by the program at point 2 of a name from the store, the guest keeps the bytes as written.
+At point 4, the store keeps the bytes as written upon receipt of a name from the program.
+
+\def\pydsstring{%
+\begin{tikzpicture}[spec]
+\useasboundingbox (0, 0) rectangle (468, 250.6);
+\draw[line width=0.75bp] (58.30, 8.82) rectangle (138.30, 35.96);
+\draw[line width=0.75bp] (287.27, 7.09) rectangle (418.53, 34.23);
+\path (98.30, 27.62) node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{18.05bp}{21.7bp}\selectfont] {Program};
+\path (352.90, 25.87) node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{18.05bp}{21.7bp}\selectfont] {Store};
+\path (82.54, 57.42) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.78bp}{11.7bp}\selectfont] {String Entry};
+\path (327.85, 57.42) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.78bp}{11.7bp}\selectfont] {Name Entry};
+\draw[line width=0.75bp] (109.13, 67.79) rectangle (192.22, 131.25);
+\draw[line width=0.75bp] (248.79, 68.07) rectangle (343.85, 131.54);
+\draw[line width=0.75bp] (108.27, 145.03) rectangle (189.95, 207.99);
+\draw[line width=0.75bp] (254.83, 145.68) rectangle (342.71, 208.65);
+\path (112.96, 78.13) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {Text};
+\path (252.90, 78.43) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {Text processed};
+\path (112.08, 163.90) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {Bytes kept};
+\path (258.93, 164.56) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {Bytes kept};
+\path (112.96, 95.21) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {processed};
+\path (252.90, 95.51) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {upon entry to};
+\path (112.08, 180.98) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {as written};
+\path (258.93, 181.64) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {as written};
+\path (112.96, 112.29) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {upon entry};
+\path (252.90, 112.59) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {Store};
+\path (112.08, 198.06) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {upon receipt};
+\path (258.93, 198.72) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {upon receipt};
+\path (112.96, 129.37) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {to Program};
+\draw[line width=0.24bp] (67.37, 100.64) ellipse (17.73bp and 17.87bp);
+\draw[line width=0.24bp] (386.36, 101.51) ellipse (17.73bp and 17.87bp);
+\path (63.50, 104.89) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {1};
+\path (383.10, 105.75) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {3};
+\draw[line width=0.24bp] (67.37, 177.10) ellipse (17.73bp and 17.87bp);
+\draw[line width=0.24bp] (386.36, 177.97) ellipse (17.73bp and 17.87bp);
+\path (63.50, 181.57) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {2};
+\path (383.10, 182.45) node[anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{14.3bp}{17.1bp}\selectfont] {4};
+\draw[line width=0.75bp, dash pattern=on 5.25bp off 3.75bp] (49.64, 140.22) -- (404.95, 140.22);
+\draw[draw=specnavy, line width=0.75bp] (96.12, 67.57) -- (96.12, 208.15);
+\fill[specnavy] (86.32, 205.68) -- (105.93, 205.68) -- (96.12, 225.45) -- cycle;
+\draw[draw=specnavy, line width=0.75bp] (353.11, 67.24) -- (353.11, 207.83);
+\fill[specnavy] (343.30, 205.36) -- (362.92, 205.36) -- (353.11, 225.13) -- cycle;
+\draw[draw=specnavy, line width=0.75bp] (114.03, 225.01) -- (335.65, 225.46);
+\fill[specnavy] (116.46, 234.90) -- (96.87, 224.98) -- (116.50, 215.13) -- cycle;
+\fill[specnavy] (333.22, 215.57) -- (352.82, 225.50) -- (333.18, 235.34) -- cycle;
+\path (224.84, 225.24) node[speclabel, anchor=center] {Guest};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{String Input Processing\label{fig:pyds-np}}
+\pydsstring%
+\end{specdrawing}
+
+Each Python path holds bytes of the 8-bit Unicode Transformation Format.
+The guest answers the Out-of-Range Parameter status for a Python path outside the format.
+The guest orders two names by the first differing byte.
+The shorter name of a shared start comes first.
+Each name of the program reaches the store with the bytes of the program.

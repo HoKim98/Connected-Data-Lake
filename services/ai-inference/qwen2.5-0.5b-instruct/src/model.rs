@@ -18,27 +18,38 @@
 //! The second line of each note names where the call runs. `RNGD` is the
 //! card of the runner's `plan.json.cards`, and a line there names the step
 //! program the gateway log prints for the call's row (`stage-*: schedule
-//! cluster 0 step N <program> <row>`, `contrib/polytime-machine-npu/src/
-//! compiler/lower/rngd`) and its TUC commands: `dpe gemm` = DMA_W of the X
-//! and W panels, LOADSFR of the Main0 and TRF images, EXEC TRF 0x21000141,
-//! EXEC DPE 0x20000027 (stationary walk, K up to 1024) or 0x2000002f (K
-//! groups, or a route-11 step inside the stationary pass), WAIT; a bias or
-//! residual run of N in 16s rides the stationary pass's Clip Add (Mains
-//! 0xabb8 and 0x13790, its FP32 run widened by a Main1 image, EXEC
-//! 0x2001020b), else a vector pair Main (EXEC 0x2000002b) over the FP32
-//! sums; `dpe attend` = the DPE Q·Kᵀ pass with the scale on the reduce
-//! unit's multiplier (VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main
-//! 0x9f00), the vector mask and softmax Mains (EXEC 0x2000020b row max and
-//! sum, 0x2000002b exp and divide), the DPE identity product for Vᵀ and DPE
-//! P·V; `dpe gemm activated` = the stationary pass whose FP32 sums take
-//! SiLU on the arithmetic unit (VRU 0x3145, FPU sigmoid mode 6, Mul0 by a
-//! register-file ring, Main 0xfb50 route, EXEC 0x2000002f) and the absorbed
-//! MapUnary row with zero commands of its own; `vector-maps` and `vector
-//! chain` = one Main0 image a row, EXEC 0x2000002b; `vector-normalize` =
-//! EXEC 0x2000020b square total with the ε/G Clip Add, FPU √ mode 2 and Div
-//! 1/x into the register file, then the product Main (EXEC 0x2000002b, Mul0
-//! by the gain, Mul1 by the inverse); `dma` = 256 B tensor DMA_W
-//! descriptors (Gather, Scatter, Convert, Fill) and WAIT.
+//! cluster N step M <program> <row>`, `contrib/polytime-machine-npu/src/
+//! compiler/lower/rngd`) and its TUC commands. Each stage spans the eight
+//! PEs of both fused clusters: at decode the clusters part each
+//! projection's N and the attention heads (7 a cluster), cluster 0 runs the
+//! Normalize rows and both clusters part the other vector rows, at prefill
+//! each cluster takes 64 of the 128 rows; a Barrier step joins the clusters
+//! between dependent rows. `dpe gemm` = DMA_W of the X and W panels,
+//! LOADSFR of the Main and TRF images, EXEC TRF 0x21000141, EXEC DPE
+//! 0x20000027 (stationary walk, route 9, K up to 1024) or 0x2000002f (route
+//! 11: K groups of 8 slices, VRU 0x0143 past the group accumulator), WAIT;
+//! a bias or a decode residual of N rides the route-11 pass past the group
+//! accumulator (VRU 0x3145 route mask 7 group 3, Clip Add 0xf0000000010003
+//! from register-file module 0x10 operation 0x26, FP32 to BF16 commit: the
+//! fields of the MID Q, O and DOWN dot Mains, their slice group 4 and DPE
+//! feed apart); the gate pass commits FP32 (route 9) and the SiLU runs as
+//! its own vector Main (EXEC 0x2000002b, FP route 0x402060, FPU sigmoid
+//! 0xf0000106, Mul0 0xf0000000010021 by register-file modules 0xd/0x13: the
+//! vector fields MID 0xfb50 carries on the gate DPE pass); `dpe attend` =
+//! the DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier (route
+//! 11, VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main 0x9f00), the
+//! additive mask run and the softmax Mains (EXEC 0x2000020b row max and
+//! exp-sum, 0x2000002b divide), the DPE identity product for Vᵀ and DPE
+//! P·V (EXEC 0x20000027); `vector-maps` and `vector chain` = one Main image
+//! a row, EXEC 0x2000002b; `vector-normalize` = the statistic Main (EXEC
+//! 0x2000002b, VRU 0x1543 group 4, Mul0 square, Div ÷ W, Clip Add ε/G,
+//! 8-byte SRAM cells), the inverse Main (EXEC 0x2000020b, FP route
+//! 0x200060, FPU √ 0xf0000102, Div 1/x into the register file), the
+//! product Main (EXEC 0x2000002b, Mul0 by the inverse, Mul1 by the gain,
+//! BF16 cast 0x16); `dma` = 256 B tensor DMA_W descriptors (Gather,
+//! Scatter, Convert, Fill) and WAIT. Each EXEC word here names Main0
+//! (0x2000xxxx); a stage turns its Main images between Main0 and Main1
+//! (0x2001xxxx) one EXEC after another.
 //! `CPU` is the host: shapes, views, allocations and the calls of a work
 //! that keeps its CPU body. An allocation inside a device stage is an arena
 //! place in device linear memory and takes zero commands.
@@ -50,21 +61,32 @@
 //! 0x27×2, 0x2b×4·0x1002b×4, 0x2f×5·0x1002f×4, 0x33×9·0x10033×4,
 //! 0x20b·0x1020b, TRF 0x141×4·0x241×4; ATT_EDF decode: 0x23×4·0x10023×4,
 //! 0x2b×4·0x1002b×6, 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2,
-//! 0x0b·0x1000b, TRF 0x141×2); the stage steps here take Main0 images
-//! (Main1 for the bias widening alone) and the masks 0x141, 0x27, 0x2f,
-//! 0x2b and 0x20b at the request's own extents. The stages:
-//! Qwen2Model::forward whole (prefill stage-00015: 656 steps and 17819
-//! commands at 128 rows; decode stage-00016..30: 583 steps and 14026-14050
-//! commands), compute_logits (stage-00031, 732 commands) and the
-//! Linear::forward and rotary calls of their own buckets (stage-00000..14),
-//! benchmarks/serving-notes-plans-*. "Function identical" marks a call
-//! whose official command composition (units, TUC opcodes, EXEC words, SFR
-//! field values and routes, tensor program, DMA_W descriptors, order)
-//! equals the stage's and whose node run answers the official tokens; the
-//! notes name the official counterpart beside the stage's composition, and
-//! a call whose Main fields equal the official Main names that match while
-//! its Main0 placement and request extents stand apart from the official
-//! Main0/Main1 alternation and the T = 128 and B = 128 buckets.
+//! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images
+//! in the same strict Main0/Main1 alternation (decode stage-00018, cluster
+//! 0: EXEC 0x27×60·0x10027×61, 0x2b×239·0x1002b×236, 0x2f×72·0x1002f×72,
+//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×60·
+//! 0x10027×60, 0x2b×76·0x1002b×75, 0x2f×72·0x1002f×72, 0x20b×24·
+//! 0x1020b×24, TRF 0x141×264·0x241×96) and take the masks 0x141, 0x241,
+//! 0x27, 0x2f, 0x2b and 0x20b at the request's own extents on PE 0-7. The
+//! RMS statistic, inverse and product Mains hold the unit fields of the MID
+//! RMS Mains (the MID commands 413 and 433), the softmax max, exp-sum
+//! and divide Mains those of the prefill ATT_EDF (the decode ATT_EDF
+//! reduces max and exp-sum through VRU 0x1543), and the SiLU × up pair Main
+//! that of MID and LAST.
+//! The stages: Qwen2Model::forward whole (prefill stage-00017: 848 and 721
+//! steps, 16069 and 14827 commands on the two clusters at 128 rows; decode
+//! stage-00018..32: 746 and 465 steps, 13299 and 9555 commands),
+//! compute_logits (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
+//! (stage-00015..16), repeat_kv (stage-00034..49) and the Linear::forward,
+//! rotary and apply_rotary_emb calls of their own buckets (stage-00000..14,
+//! stage-00050..53), benchmarks/serving-notes-plans-*. "Function identical"
+//! marks a call whose official command composition (units, TUC opcodes,
+//! EXEC words, SFR field values and routes, tensor program, DMA_W
+//! descriptors, order) equals the stage's and whose node run answers the
+//! official tokens; the notes name the official counterpart beside the
+//! stage's composition, and a call whose Main fields equal the official
+//! Main names that match while its request extents and its PE split stand
+//! apart from the official T = 128 and B = 128 buckets on PE 0-3.
 
 //! Qwen2 decoder in the structure of its reference,
 //! `furiosa.models.language.architecture.qwen2` (`Qwen2ForCausalLM`: the
@@ -122,13 +144,13 @@ impl Qwen2Mlp {
 
     fn forward(&self, x: View) -> Option<Tensor> {
         // Q2:101 self.gate_proj(x)  (FP32 sums) · HF:46
-        // RNGD dpe gemm activated: SiLU on its pass (0x141, 0x2f); MID GATE.
+        // RNGD dpe gemm route 9 FP32 (0x27); MID 0xfb50 GATE dot runs route 11.
         let gate = self.gate_proj.forward_f32(x)?;
         // Q2:101 self.act_fn(...)  (its BF16 output) · HF:46
         // CPU: allocation; arena place inside a stage.
         let mut act = Tensor::empty(code::BF16, gate.sizes());
         // Q2:101 self.act_fn(self.gate_proj(x)) · HF:46 act_fn
-        // RNGD gate pass: FPU sigmoid 6, Mul0 ring = MID 0xfb50 fields, Main0.
+        // RNGD vector SiLU Main (0x2b) = MID 0xfb50 vector fields, own EXEC.
         op::silu(act.out(), gate.view()).ok()?;
         // Q2:101 ... * self.up_proj(x) · HF:46
         // RNGD dpe gemm, BF16 out (EXEC 0x141, 0x27); official MID 0xf4e8.
@@ -137,10 +159,10 @@ impl Qwen2Mlp {
         // CPU: allocation; arena place inside a stage.
         let mut gated = Tensor::empty(code::BF16, up.sizes());
         // Q2:101 x = self.act_fn(self.gate_proj(x)) * self.up_proj(x) · HF:46
-        // RNGD vector-maps mul pair Main (0x2b) = MID FMA 0x88000000020023.
+        // RNGD vector mul pair Main (0x2b) = MID FMA 0x88000000020023 Main.
         op::mul(gated.out(), act.view(), up.view()).ok()?;
         // Q2:102 x = self.down_proj(x) · HF:46; MID Main 0x114a8 FP32 dot
-        // RNGD dpe gemm K groups (0x141, 0x2f); decode: residual pair 0x2b.
+        // RNGD dpe gemm K groups (0x2f); decode: residual in its commit.
         self.down_proj.forward_f32(gated.view())
     }
 }
@@ -229,13 +251,13 @@ impl Qwen2Attention {
         attention_mask: View,
     ) -> Option<Tensor> {
         // Q2:219 q = self.q_proj(hidden_states) · HF:218
-        // RNGD dpe gemm, bias in the pass's Clip Add (0x141, 0x2f); MID Q.
+        // RNGD dpe gemm route 11 + bias past the K groups (0x2f); MID Q dot.
         let q = self.q_proj.forward(hidden_states)?;
         // Q2:220 k = self.k_proj(hidden_states) · HF:219
-        // RNGD dpe gemm, bias in the pass's Clip Add (0x141, 0x2f); MID K.
+        // RNGD dpe gemm route 11 + bias past the K groups (0x2f); MID K dot.
         let k = self.k_proj.forward(hidden_states)?;
         // Q2:221 v = self.v_proj(hidden_states) · HF:220
-        // RNGD dpe gemm, bias in the pass's Clip Add (0x141, 0x2f); MID V.
+        // RNGD dpe gemm route 11 + bias past the K groups (0x2f); MID V dot.
         let v = self.v_proj.forward(hidden_states)?;
         // Q2:222 q, k = self.rotary_emb(position_ids, q, k) · HF:223
         // CPU: the pair the rotary call answers.
@@ -244,7 +266,7 @@ impl Qwen2Attention {
             // RNGD vector-maps Convert, chain mul, add; a stage's one Gather.
             self.rotary_emb.forward(position_ids, q.view(), k.view())?;
         // Q2:223 attn_output = self.attn(q, k, v, kv_cache, ...) · HF:234
-        // RNGD dpe attend: one Attend row; official ATT_EDF attention task.
+        // RNGD dpe attend: one Attend row a cluster (7 heads); ATT_EDF task.
         let attn_output = self.attn(
             // Q2:223 self.attn(q, ...) · HF:236 query_states
             // CPU: a view of q.
@@ -261,7 +283,7 @@ impl Qwen2Attention {
             attention_mask,
         )?;
         // Q2:224 output = self.o_proj(attn_output) · HF:247; MID Main 0xbc70
-        // RNGD dpe gemm (0x141, 0x27); decode: Clip Add of the residual, 0x2f.
+        // RNGD dpe gemm FP32 (prefill); decode: route 11, residual in commit.
         self.o_proj.forward_f32(attn_output.view())
     }
 
@@ -353,7 +375,7 @@ impl Qwen2Attention {
         // CPU: allocation; arena place inside a stage.
         let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
         // ATT:116 torch.softmax(masked_attn_score, dim=-1) · HF:178
-        // RNGD dpe attend: max, exp-sum, ÷ Mains = ATT_EDF fields, Main0.
+        // RNGD dpe attend: max, exp-sum, ÷ Mains = ATT_EDF prefill fields.
         op::softmax(attn_weights.out(), masked.view(), 3, false).ok()?;
         let mut attended =
             // ATT:118 return attn_weight @ value · HF:180
@@ -444,7 +466,7 @@ impl Qwen2Decoder {
         // Q2:308 residual = hidden_states · HF:295
         let residual = hidden_states;
         // Q2:310 hidden_states = self.input_layernorm(hidden_states) · HF:296
-        // RNGD vector-normalize: product Main = FIRST/MID; statistic 0x20b.
+        // RNGD vector-normalize: Σx² 0x2b, 1/√ 0x20b, ×γ 0x2b = MID fields.
         let normalized = self.input_layernorm.forward_wide(residual.view())?;
         // Q2:312 hidden_states = self.self_attn(position_ids=…) · HF:298
         // RNGD: the attention block's rows, notes in Qwen2Attention.
@@ -468,7 +490,7 @@ impl Qwen2Decoder {
         let residual = hidden;
         let normalized =
             // Q2:322 self.post_attention_layernorm(...) · HF:312
-            // RNGD vector-normalize: product Main = MID; statistic 0x20b.
+            // RNGD vector-normalize: Σx² 0x2b, 1/√ 0x20b, ×γ 0x2b = MID fields.
             self.post_attention_layernorm.forward_wide(residual.view())?;
         // Q2:323 hidden_states = self.mlp(hidden_states) · HF:313
         // RNGD: the MLP block's rows, notes in Qwen2Mlp.
@@ -565,7 +587,7 @@ impl Qwen2Model {
             )?;
         }
         // Q2:482 hidden_states = self.norm(hidden_states) · HF:421
-        // RNGD vector-normalize: product Main = LAST; statistic 0x20b.
+        // RNGD vector-normalize: Σx² 0x2b, 1/√ 0x20b, ×γ 0x2b = MID fields.
         self.norm.forward_wide(hidden_states.view())
     }
 }
@@ -583,7 +605,7 @@ impl Qwen2ForCausalLM {
     /// holds `vocab_size` rows) times `logit_scale`.
     fn compute_logits(&self, hidden_states: View) -> Option<Tensor> {
         // LOGITS:105 logits = self.lm_head(hidden_states) · HF:489
-        // RNGD dpe gemm 896→151936 (EXEC 0x141, 0x27); LAST head 0x117c0.
+        // RNGD dpe gemm 896→151936, N/2 a cluster (0x141, 0x27); LAST 0x117c0.
         let logits = self.lm_head.forward(hidden_states)?;
         // LOGITS:89 if self.scale != 1.0:
         if self.config.logit_scale == LOGIT_SCALE {

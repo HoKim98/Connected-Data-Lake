@@ -330,7 +330,7 @@ const fn signed(word: u32) -> i32 {
 }
 
 /// Carries the PCI vendor word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_vendor() -> i32 {
     match header() {
         Ok(header) => i32::from(header.vendor),
@@ -339,7 +339,7 @@ pub extern "C" fn rngd_identity_vendor() -> i32 {
 }
 
 /// Carries the PCI device word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_device() -> i32 {
     match header() {
         Ok(header) => i32::from(header.device),
@@ -348,7 +348,7 @@ pub extern "C" fn rngd_identity_device() -> i32 {
 }
 
 /// Carries the PCI class word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_class() -> i64 {
     match header() {
         Ok(header) => i64::from(header.class),
@@ -357,7 +357,7 @@ pub extern "C" fn rngd_identity_class() -> i64 {
 }
 
 /// Carries the PCI subsystem vendor word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_subsystem_vendor() -> i32 {
     match header() {
         Ok(header) => i32::from(header.subsystem_vendor),
@@ -366,7 +366,7 @@ pub extern "C" fn rngd_identity_subsystem_vendor() -> i32 {
 }
 
 /// Carries the PCI subsystem device word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_subsystem_device() -> i32 {
     match header() {
         Ok(header) => i32::from(header.subsystem_device),
@@ -379,7 +379,7 @@ pub extern "C" fn rngd_identity_subsystem_device() -> i32 {
 /// The answer is one for a match and zero for every other identity, so the
 /// kernel half fails an unexpected function as a value rather than by
 /// binding it and failing later.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_accepts(
     vendor: u32,
     device: u32,
@@ -409,7 +409,7 @@ pub extern "C" fn rngd_identity_accepts(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_identity_name(
     buffer: *mut u8,
     capacity: usize,
@@ -420,19 +420,19 @@ pub unsafe extern "C" fn rngd_identity_name(
 }
 
 /// Carries [`probe`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_probe(function: u32) -> i32 {
     code(probe(function))
 }
 
 /// Carries [`remove`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_remove(function: u32) -> i32 {
     code(remove(function))
 }
 
 /// Carries [`steps`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_steps() -> i32 {
     count(steps())
 }
@@ -442,7 +442,7 @@ pub extern "C" fn rngd_identity_steps() -> i32 {
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_identity_step(
     index: usize,
     buffer: *mut u8,
@@ -458,91 +458,91 @@ pub unsafe extern "C" fn rngd_identity_step(
 }
 
 /// Carries the BAR index the bring-up maps to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_control_bar() -> i32 {
     i32::from(CONTROL_BAR)
 }
 
 /// Carries the bytes of BAR0 the bring-up must reach to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_control_bytes() -> u64 {
     CONTROL_BYTES
 }
 
 /// Carries the BAR0 offset of the bridge version word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_bridge_version_offset() -> u64 {
     BRIDGE_VERSION
 }
 
 /// Carries the BAR0 offset of the link status word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_link_status_offset() -> u64 {
     LINK_STATUS
 }
 
 /// Carries the BAR0 offset of the host interrupt mask word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_host_mask_offset() -> u64 {
     HOST_INTERRUPT_MASK
 }
 
 /// Carries the host interrupt mask a bring-up publishes to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_initial_host_mask() -> u32 {
     INITIAL_HOST_MASK
 }
 
 /// Carries the BAR0 offset of the doorbell window to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_doorbell_offset() -> u64 {
     DOORBELL
 }
 
 /// Carries the byte count of the doorbell window to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_doorbell_bytes() -> usize {
     DOORBELL_BYTES
 }
 
 /// Carries the doorbell offset of the hardware error word to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_hardware_error_offset() -> usize {
     HARDWARE_ERROR
 }
 
 /// Carries the coherent DMA address bit count to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_dma_address_bits() -> u32 {
     DMA_ADDRESS_BITS
 }
 
 /// Answers whether a bridge version word names the expected PLDA bridge.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_bridge_recognized(word: u32) -> i32 {
     i32::from(bridge_recognized(word))
 }
 
 /// Carries the bridge product identity to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_bridge_product(word: u32) -> u32 {
     bridge_product(word)
 }
 
 /// Carries the bridge DMA channel count to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_bridge_channels(word: u32) -> u32 {
     bridge_channels(word)
 }
 
 /// Carries the negotiated link width to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_link_width(word: u32) -> u32 {
     link_width(word)
 }
 
 /// Carries the negotiated link speed to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_link_speed(word: u32) -> u32 {
     link_speed(word)
 }
@@ -553,7 +553,7 @@ pub extern "C" fn rngd_identity_link_speed(word: u32) -> u32 {
 /// when it names one.
 ///
 /// [`UNSERVED`]: crate::UNSERVED
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_identity_boot_failure(word: u32) -> i32 {
     match boot_failure(word) {
         Ok(_) => 0,
@@ -566,7 +566,7 @@ pub extern "C" fn rngd_identity_boot_failure(word: u32) -> i32 {
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_identity_boot_failure_name(
     word: u32,
     buffer: *mut u8,
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn rngd_identity_boot_failure_name(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_hwmon_name(
     chip: u32,
     buffer: *mut u8,
@@ -605,13 +605,13 @@ pub unsafe extern "C" fn rngd_hwmon_name(
 }
 
 /// Carries [`channels`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_hwmon_channels() -> i32 {
     count(channels())
 }
 
 /// Carries the temperature channel count to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_hwmon_temperatures() -> i32 {
     match i32::try_from(TEMPERATURES) {
         Ok(value) => value,
@@ -624,7 +624,7 @@ pub extern "C" fn rngd_hwmon_temperatures() -> i32 {
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_hwmon_label(
     index: usize,
     buffer: *mut u8,
@@ -644,7 +644,7 @@ pub unsafe extern "C" fn rngd_hwmon_label(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_hwmon_input_name(
     index: usize,
     buffer: *mut u8,
@@ -660,7 +660,7 @@ pub unsafe extern "C" fn rngd_hwmon_input_name(
 /// # Safety
 ///
 /// `buffer` addresses at least `capacity` writable bytes.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_hwmon_label_name(
     index: usize,
     buffer: *mut u8,
@@ -675,14 +675,14 @@ pub unsafe extern "C" fn rngd_hwmon_label_name(
 ///
 /// A channel this tree carries no register interface for answers a fault,
 /// which the kernel half publishes as an unavailable attribute.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_hwmon_offset(index: usize) -> i32 {
     count(channel_source(index))
 }
 
 /// Answers whether one channel publishes a value from a register this tree
 /// carries an interface for.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_hwmon_available(index: usize) -> i32 {
     i32::from(channel_source(index).is_ok())
 }
@@ -695,7 +695,7 @@ pub extern "C" fn rngd_hwmon_available(index: usize) -> i32 {
 /// # Safety
 ///
 /// `value` addresses a writable `i64`.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_hwmon_reading(
     index: usize,
     word: u32,

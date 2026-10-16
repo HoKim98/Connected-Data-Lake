@@ -23,6 +23,12 @@
 //! | `MapUnary`, `MapBinary`, `MapTernary`, `Gated`, `Select`, `Convert` of 64 Ki elements or more | the outermost output axis every operand walks or broadcasts |
 //! | `Softmax`, `Normalize` (RMS, layer) of 64 Ki elements or more | the outermost axis before the last one every operand walks or broadcasts |
 //! | `Attend` whose KV heads divide among the clusters | whole KV heads with their query heads' groups and sinks |
+//! | an elementwise row below 64 Ki elements that reads a parted row's whole output | that row's parts: the same axis, the same bounds |
+//!
+//! An elementwise row that follows a parted row's parts keeps each cluster on
+//! its own bytes: the gate projection's channel parts reach its `SiLU` row
+//! and the `SiLU × up` row on the same cluster, each cluster over its own
+//! channels.
 
 use polyasm_format::{
     executable::Opcode,
@@ -32,7 +38,7 @@ use polyasm_format::{
 use super::rows::{Base, Form, Step, View};
 use crate::consts::compiler::lower::rngd::clusters::{
     CHANNEL_BYTES, CHANNEL_RUN, CHANNEL_WEIGHT, PART_CHANNELS, PART_ELEMENTS,
-    PART_ROWS, STEP_WEIGHT,
+    PART_ROWS, PARTED_KEPT, STEP_WEIGHT,
 };
 
 /// One axis of one operand a part narrows.
@@ -59,6 +65,8 @@ pub(crate) fn split(
     let mut read = vec![Vec::<Span>::new(); clusters];
     let mut written = vec![Vec::<Span>::new(); clusters];
     let mut load = vec![0_u64; clusters];
+    // The written operands of the parted rows, latest last.
+    let mut parted = Vec::<Parted>::new();
     for step in steps {
         // Every cluster ends a loop pass at one barrier: a later pass reads
         // what any cluster wrote in an earlier one.
@@ -83,7 +91,11 @@ pub(crate) fn split(
                         })
                     })
             };
-        let parts = parts(step, clusters, pes);
+        let parts =
+            parts(step, clusters, pes).or_else(|| follow(step, &parted, pes));
+        if let (Some(parts), Step::Row(form)) = (&parts, step) {
+            record(&mut parted, form, parts);
+        }
         let work: Vec<Option<Step>> = match (parts, step) {
             (Some(parts), _) => parts.into_iter().map(Some).collect(),
             // Every cluster checks a guard, so all of them leave together;
@@ -301,6 +313,104 @@ fn parts(step: &Step, clusters: usize, pes: u8) -> Option<Vec<Step>> {
         parts.push(Step::Row(part));
     }
     // Every part must compile as the whole row would.
+    for part in &parts {
+        super::rows::compile(std::slice::from_ref(part), pes).ok()?;
+    }
+    Some(parts)
+}
+
+/// One written operand of a parted row: the whole view, then each
+/// cluster's part of it.
+type Parted = (View, Vec<View>);
+
+/// Keeps the written operands of `form`, whose `parts` the clusters take.
+fn record(parted: &mut Vec<Parted>, form: &Form, parts: &[Step]) {
+    for (slot, whole) in form.operands.iter().enumerate() {
+        let Some(whole) = whole.filter(|view| view.role == Role::Write) else {
+            continue;
+        };
+        let narrowed = parts
+            .iter()
+            .map(|part| match part {
+                Step::Row(part) => part.operand(slot).copied(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(narrowed) = narrowed {
+            parted.push((whole, narrowed));
+        }
+    }
+    let kept = parted.len().saturating_sub(PARTED_KEPT);
+    parted.drain(..kept);
+}
+
+/// An elementwise row that reads the whole written operand of a parted row,
+/// as one part per cluster over that row's axis and bounds; every part must
+/// compile as the whole row would.
+fn follow(step: &Step, parted: &[Parted], pes: u8) -> Option<Vec<Step>> {
+    let Step::Row(form) = step else { return None };
+    if !matches!(
+        form.row,
+        Opcode::MapUnary
+            | Opcode::MapBinary
+            | Opcode::MapTernary
+            | Opcode::Gated
+            | Opcode::Select
+            | Opcode::Convert
+    ) {
+        return None;
+    }
+    let present = form
+        .operands
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, view)| view.map(|view| (slot, view)))
+        .collect::<Vec<_>>();
+    let same = |view: &View, whole: &View| {
+        view.at == whole.at
+            && view.at.index.is_none()
+            && view.encoding == whole.encoding
+            && view.rank == whole.rank
+            && view.extents[..view.rank] == whole.extents[..whole.rank]
+            && view.strides[..view.rank] == whole.strides[..whole.rank]
+    };
+    let (whole, narrowed) = parted.iter().rev().find(|(whole, _)| {
+        present
+            .iter()
+            .any(|(_, view)| view.role == Role::Read && same(view, whole))
+    })?;
+    let axis = (0..whole.rank).find(|&axis| {
+        narrowed
+            .iter()
+            .any(|view| view.extents[axis] != whole.extents[axis])
+    })?;
+    let (bytes, stride) = (whole.element_bytes()? as i64, whole.strides[axis]);
+    let cuts = walked(&present, axis, whole.extents[axis])?;
+    if stride <= 0
+        || !cuts.iter().any(|cut| {
+            form.operand(cut.slot)
+                .is_some_and(|view| view.role == Role::Write)
+        })
+    {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(narrowed.len());
+    for view in narrowed {
+        let moved = view.at.addend - whole.at.addend;
+        if view.at.base != whole.at.base
+            || moved % (bytes * stride) != 0
+            || view.extents[axis] == 0
+        {
+            return None;
+        }
+        let start = u64::try_from(moved / (bytes * stride)).ok()?;
+        let mut part = form.clone();
+        for cut in &cuts {
+            let held = part.operands[cut.slot].as_mut()?;
+            *held = narrow(held, cut.axis, start, view.extents[axis])?;
+        }
+        parts.push(Step::Row(part));
+    }
     for part in &parts {
         super::rows::compile(std::slice::from_ref(part), pes).ok()?;
     }

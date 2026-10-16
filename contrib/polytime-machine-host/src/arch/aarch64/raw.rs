@@ -522,7 +522,7 @@ impl super::Machine<'_> {
         machine.assembler.word(0xf900_027f)?; // str xzr, [x19]
         machine.assembler.immediate(Immediate {
             destination: Register::X0,
-            value: u64::from(machine.options.status_trapped),
+            value: u64::from(machine.status_trapped),
         })?;
         machine.assembler.returns()?;
         machine.assembler.resolve(Resolved {

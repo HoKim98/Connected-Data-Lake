@@ -21,10 +21,7 @@ use ::polyasm_format::{
     executable::REGISTER_SET_WIDTH, limits::MAX_EXECUTABLE_FUNCTIONS,
     syscall::PointerWidth,
 };
-use ::polytime_backend_aot::{
-    AheadOfTime, JitBackend, Laying, Records,
-    options::{AotBackendOptions, Stopping},
-};
+use ::polytime_backend_aot::{AheadOfTime, JitBackend, Laying, Records};
 use ::polytime_backend_jit::{
     analysis::{Metrics, ShapeOptions, shape_ir},
     options::JitOptions,
@@ -99,19 +96,16 @@ pub(crate) fn compile(
     let bodies = shape_ir(linked.program(), shape, &mut metrics)?;
     // The ahead-of-time form lays every body into the one machine, and a
     // body the machine leaves unspelled ends the compilation there.
-    AheadOfTime::new(
-        JitBackend {
+    AheadOfTime {
+        strict: true,
+        ..AheadOfTime::from(JitBackend {
             options: JitOptions {
                 shape: *shape,
                 ..JitOptions::default()
             },
             ..JitBackend::default()
-        },
-        AotBackendOptions {
-            stopping: Stopping::Strict,
-            ..AotBackendOptions::default()
-        },
-    )
+        })
+    }
     .lay(Laying {
         bodies: &bodies,
         records: Records::Every,

@@ -130,7 +130,7 @@ impl Default for RngdMachine {
             store: String::new(),
             directory: String::from(DIRECTORY),
             pes: settings.pes,
-            lazy: true,
+            lazy: false,
             linear: false,
             wait: false,
             served: BTreeSet::new(),
@@ -346,7 +346,8 @@ impl Environment for RngdMachine {
     /// Brings device bytes back on the range and opens its pages before the
     /// host writes it, and answers its bytes in the guest memory the machine
     /// serves; a range from guest address zero over the whole memory is the
-    /// memory a work leaves, and every device byte on it comes back.
+    /// memory a work leaves, and every device byte on it comes back while
+    /// the seals of its inputs stand for the next work.
     fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
         cfg_select! {
             all(feature = "linux", target_os = "linux") => {
@@ -359,7 +360,7 @@ impl Environment for RngdMachine {
                             "resident guest release: {error}"
                         );
                     }
-                    crate::offload::gate(0, None)
+                    Ok(module.guest())
                 } else {
                     crate::offload::gate(
                         at,

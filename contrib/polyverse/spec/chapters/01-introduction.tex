@@ -1,2 +1,655 @@
-\chapter{Introduction}
-\label{ch:introduction}
+\chapter{Introduction}\label{ch:introduction}
+This section describes the Polyverse interface and the scope of this specification.
+It also defines the conventions of this specification and each term of this specification.
+Section~\ref{sec:intro-overview} describes the interface and the family of specifications.
+The scope of this specification follows in Section~\ref{sec:intro-scope}.
+Section~\ref{sec:intro-outside-scope} names the subjects that other specifications define.
+The keywords, the numeric descriptions, and the units of data follow in Section~\ref{sec:intro-conventions}.
+Section~\ref{sec:intro-definitions} defines each term of this specification in alphabetical order.
+The terms of the WebGPU specifications follow in Section~\ref{sec:intro-webgpu-definitions}.
+The documents that this specification names follow in Section~\ref{sec:intro-references}.
+
+Polyverse presents PolyASM functions on a graphics processor.
+A PolyASM function computes the value of a single pixel from the coordinates of that pixel.
+The Shader Machine of Polytime holds that function as a shader program.
+Polyverse draws that program into a native window, into a browser canvas, or into a texture of a caller.
+The caller of a graphics engine hands the device of that engine to Polyverse.
+Polyverse then records each frame into the commands of that caller.
+
+\section{Overview}\label{sec:intro-overview}
+The Polyverse interface lets a caller present PolyASM functions on a graphics processor.
+This interface reaches every graphics processor that WebGPU serves.
+The graphics processor attaches through Direct3D 12, through Metal, or through Vulkan.
+A browser attaches the graphics processor through the WebGPU interface of the browser.
+A graphics interface specification maps the operations of this document to a specific interface.
+The WebGPU specification defines the binding for browsers.
+On a native platform, the wgpu library implements WebGPU over Direct3D 12, Metal, and Vulkan.
+
+A guest of Polytime carries each PolyASM function as plain Rust code.
+A Frontend of Polytime carries the PolyASM IR of the function to the Shader Machine.
+The Frontend carries that code in the form that a Backend of Polytime defines.
+The Shader Machine holds the function as a fragment program or as a compute program.
+An engine compiles each program on the device of the engine.
+A renderer draws the fragment program into a texture view of the caller, frame by frame.
+A window draws the same program into a native window or into a browser canvas.
+
+\subsection{Polyverse Specification Family}\label{sec:intro-family}
+Figure~\ref{fig:intro-family} shows the relationship of the Polyverse specifications to each other.
+These specifications form the Polyverse family of specifications.
+
+\def\pvintrofamily{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 199.24);
+  \draw[specframe] (1.61, 0.36) rectangle (478.77, 198.88);
+  \filldraw[specfamily, fill=specfamilygold] (114.79, 19.52) rectangle (371.81, 65.69);
+  \filldraw[specfamily, fill=specfamilyblue] (114.79, 79.54) rectangle (371.81, 125.71);
+  \filldraw[specfamily, fill=specfamilygray] (114.79, 139.56) rectangle (371.81, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (14.42, 19.52) rectangle (95.85, 185.73);
+  \filldraw[specfamily, fill=specfamilygreen] (388.06, 19.52) rectangle (469.49, 185.73);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\fontsize{14.55bp}{17.5bp}\selectfont] at (243.30, 39.96) {Polyverse Operation Sets};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 54.48) {(e.g., Engine, Renderer, Window)};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 97.13) {Polyverse};
+    \node[font=\fontsize{18.36bp}{22bp}\selectfont] at (243.30, 119.37) {Specification};
+    \node[font=\fontsize{14.52bp}{17.4bp}\selectfont] at (243.30, 160.46) {Graphics Interface Specifications};
+    \node[font=\fontsize{9.95bp}{12bp}\selectfont] at (243.30, 174.97) {(e.g., Vulkan, Metal, Direct3D 12, WebGPU)};
+    \begin{scope}[nodes={rotate=90, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont}]
+      \node at (51.25, 101.10) {Polytime Base};
+      \node at (68.16, 101.10) {Specification};
+      \node at (425.45, 102.80) {PolyASM Base};
+      \node at (442.37, 102.80) {Specification};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Polyverse Family of Specifications\label{fig:intro-family}}
+\pvintrofamily%
+\end{specdrawing}
+
+The family structure in Figure~\ref{fig:intro-family} shows how the Polyverse specifications apply to each other.
+Each specification of the family stands beside the others as a peer.
+
+The Polyverse Specification, this specification, defines a protocol for presenting PolyASM functions.
+That protocol runs over the native graphics interfaces and over the WebGPU interface of a browser.
+
+The Polytime Base Specification defines the Shader Machine, the target that holds a shader program.
+A Frontend of Polytime carries each function to that target in the form that a Backend defines.
+
+The Polyverse operation sets define the data structures, the operations, and the status values.
+These definitions extend this specification.
+The Engine Operation Set, the Renderer Operation Set, and the Window Operation Set form that group.
+
+Graphics interface specifications define the binding of the Polyverse protocol to a specific interface.
+That binding covers the properties of each surface and each texture of that interface.
+
+The PolyASM Base Specification defines the instructions of each function that Polyverse presents.
+The same specification defines the bytecode that carries each such function.
+
+\subsection{Polyverse Interface Attributes}\label{sec:intro-attributes}
+The Polyverse interface carries the following key attributes.
+A caller prepares each fragment program a single time, and every frame reuses the prepared program.
+Each frame ends on the graphics processor, with zero copies of the frame to main memory.
+A draw records a single render pass with a single full-screen triangle and zero vertex buffers.
+Each draw writes into the command encoder and the texture view of the caller.
+The caller submits that work in a submission of the caller.
+A single submission carries the draws of a frame together with the compute dispatches of that frame.
+A shader program carries zero surfaces and zero windows.
+A single program thus serves every render target.
+The same shader program runs in a desktop window, in a browser canvas, and in a texture of a server.
+A browser and a server each run the same compute program over a partition of their own.
+Each engine compiles a shader program asynchronously and reports every compilation error to the caller.
+A window run reports the run status to the caller in a native window and in a browser alike.
+The caller schedules each partition over a cluster and carries each partition over the network.
+
+\section{Scope}\label{sec:intro-scope}
+This specification defines a set of structures and operations for presenting PolyASM functions.
+These structures and operations make up the interface of Polyverse to a graphics processor.
+Each instance of an engine provides these operations over a specific graphics interface.
+This specification also defines the common aspects of the Polyverse operation sets.
+
+Section~\ref{ch:architecture} defines three kinds of render targets:
+\begin{enumerate}
+\item Texture views of a caller.
+
+\item Native windows.
+
+\item Browser canvases.
+\end{enumerate}
+
+This document writes the generic term render target where the context names the target.
+
+\section{Outside Scope}\label{sec:intro-outside-scope}
+The structures and operation sets define the presentation interface to a graphics processor.
+That interface stands separate from every usage model of an image.
+Thus, the caller chooses the usage model of each image.
+An image serves as the view of a game, as a chart, or as the view of a simulation.
+A texture of a server holds an image for a remote viewer as well.
+The caller holds each specific usage model.
+
+This specification defines requirements and behaviors that hold for every implementation.
+Each implementation gives these requirements and behaviors the form of that implementation.
+For example, an engine following this specification runs on a graphics processor through Vulkan.
+Another engine runs through Metal, through Direct3D 12, or in a browser through the WebGPU interface.
+A third engine runs on a software adapter of the central processor.
+
+This interface stands over the internal management of each graphics processor.
+The graphics interface abstracts the command buffers and the memory of each graphics processor.
+
+The driver of each graphics processor keeps the scheduling algorithms and techniques of that processor.
+
+The caller carries the network transport of each partition and the scheduling over a cluster.
+The Placement of Polytime picks the Machine for each record of a guest.
+
+Each published specification that this document names governs the use of that specification.
+For example, the WebGPU specification governs each device, each queue, and each texture of an engine.
+The WebGPU Shading Language specification governs the text of each shader program.
+The same rule covers the specifications that each graphics interface specification names.
+
+\section{Conventions}\label{sec:intro-conventions}
+This section defines the conventions that every section of this specification follows.
+A capitalized term keeps the capitals of that term in every sentence.
+The terms Shader Machine and Run Status show that form.
+A generic noun, such as engine or frame, keeps lowercase letters.
+An operation name consists of English words with capitals, as in the Draw operation.
+Every table and every drawing of this specification forms a figure.
+Each figure carries a caption at the top, with a number counted through the whole book.
+The text names a figure by the figure number after the word Figure.
+The text names a section by the section number after the word Section.
+A figure prints the name of a field in bold with a colon after the name.
+The description of the field follows the colon.
+Each bit range runs from the high bit to the low bit, as in 31:16.
+
+Section~\ref{sec:intro-keywords} defines the keywords of this specification.
+The numeric descriptions follow in Section~\ref{sec:intro-numerical}.
+Section~\ref{sec:intro-byte-word} defines the units of data up to the double word.
+
+\subsection{Keywords}\label{sec:intro-keywords}
+This specification uses four keywords to differentiate the levels of requirements.
+Each keyword applies to the statement that carries the keyword or to the figure that names it.
+A statement with zero keywords carries the level of the required keyword.
+A field of a figure carries the level of the keyword that the figure names for that field.
+A reserved field carries the level of the reserved keyword.
+A figure with too little space for a keyword writes the abbreviation of that keyword.
+
+\subsubsection{Optional}
+A keyword that describes features that each implementation provides by choice.
+An implementation with an optional feature builds that feature as this specification defines it.
+
+\subsubsection{R for Reserved}
+A figure writes the letter R as an abbreviation for the word reserved.
+A figure uses that abbreviation where the full word exceeds the space of a cell.
+
+\subsubsection{Required}
+A keyword indicating items that every implementation provides as this specification defines them.
+Every statement of this specification with zero keywords carries the level of this keyword.
+Designers provide every required item for each implementation to work with the others.
+
+\subsubsection{Reserved}
+A keyword for the bits, the bytes, the fields, and the coded values held for extension.
+Extensions to this specification or to other specifications define the use of reserved values.
+Each implementation writes zero to each reserved bit, each reserved byte, and each reserved field.
+The recipient of an operation reads the defined fields of that operation alone.
+A recipient reports a reserved coded value in a defined field as an error.
+Writing a reserved coded value into an invocation produces results specific to that engine.
+
+Each data structure of this specification assigns each defined value of each field.
+Every other value of that field forms a reserved coded value.
+The run statuses, the pixel value kinds, and the exit statuses take the defined values.
+An engine completes an operation that carries a reserved coded value with an error.
+Every graphics interface shares the defined values of this specification.
+The WebGPU specification defines the texture formats and the presentation modes.
+
+\subsection{Numeric Descriptions}\label{sec:intro-numerical}
+A zero-based value uses a numbering scheme where the number 0 represents a count of 1 item.
+In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
+This numbering scheme represents every count from 1 item upward.
+Each value in this specification counts from 1, and the number 1 represents 1 item.
+A field that holds a zero-based value names that scheme in the description of the field.
+Register numbers, pixel coordinates, and byte offsets name positions, and each position counts from 0.
+
+Size values take binary units or decimal units.
+Figure~\ref{fig:intro-units} shows the symbols that represent these values.
+
+\def\pvintrounits{%
+\begin{tikzpicture}[spec, nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 126.89);
+  \fill[specshade] (85.94, -0.06) rectangle (229.25, 10.26);
+  \fill[specshade] (229.97, -0.06) rectangle (382.18, 10.26);
+  \fill[specshade] (85.94, 10.98) rectangle (229.25, 31.74);
+  \fill[specshade] (229.97, 10.98) rectangle (382.18, 31.74);
+  \fill[black] (85.22, -0.78) rectangle (382.90, -0.06);
+  \fill[black] (85.22, 10.26) rectangle (382.90, 10.98);
+  \fill[black] (85.22, 31.74) rectangle (382.90, 32.46);
+  \fill[black] (85.22, 134.49) rectangle (382.90, 135.21);
+  \fill[black] (85.22, -0.78) rectangle (85.94, 135.21);
+  \fill[black] (229.25, -0.78) rectangle (229.97, 135.21);
+  \fill[black] (382.18, -0.78) rectangle (382.90, 135.21);
+  \begin{scope}[nodes={font=\bfseries\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (157.65, 8.34) {Decimal};
+    \node at (306.06, 8.34) {Binary};
+    \node at (121.68, 24.66) {Symbol};
+    \node at (193.74, 19.38) {Power};
+    \node at (193.73, 29.82) {(base-10)};
+    \node at (272.33, 24.66) {Symbol};
+    \node at (348.68, 19.38) {Power};
+    \node at (348.73, 29.82) {(base-2)};
+  \end{scope}
+  \foreach \y/\d/\e/\b/\p in {42.06/{kilo / k}/3/{kibi / Ki}/10, 54.66/{mega / M}/6/{mebi / Mi}/20,
+      67.41/{giga / G}/9/{gibi / Gi}/30, 80.01/{tera / T}/12/{tebi / Ti}/40,
+      92.61/{peta / P}/15/{pebi / Pi}/50, 105.33/{exa / E}/18/{exbi / Ei}/60,
+      117.93/{zetta / Z}/21/{zebi / Zi}/70, 130.65/{yotta / Y}/24/{yobi / Yi}/80}{%
+    \node at (121.65, \y) {\d};
+    \node at (193.60, \y+0.72) {10\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\e}};
+    \node at (272.25, \y) {\b};
+    \node at (348.57, \y+0.72) {2\raisebox{3.96bp}{\fontsize{6.96bp}{0}\selectfont\p}};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Decimal and Binary Units\label{fig:intro-units}}
+\pvintrounits%
+\end{specdrawing}
+
+The \textasciicircum{} operator raises a number, a symbol, or an expression to the power after the operator.
+
+Each window title and each shader program holds text in the 8-bit Unicode Transformation Format.
+Such text holds the byte values 32 to 126, the values 128 to 191, and the values 194 to 244 alone.
+Sections 1 to 3 of Request for Comments 3629 define these values.
+In the string “Copyright” the letter C occupies the first byte.
+The letter after the C occupies the second byte of that string.
+
+A hexadecimal string holds decimal digits with the first six letters of the alphabet.
+
+The value 7Eh shows the lowercase h suffix of a hexadecimal number in base 16 notation.
+In a hexadecimal value with nine or more digits, an underscore divides each group of eight digits.
+The value 2\_8000000Ah shows that form.
+
+The value 1001b shows the lowercase b suffix of a binary number in base 2 notation.
+In a binary value with five or more digits, an underscore divides each group of four digits.
+The value 1000\_0101\_0010b shows that form.
+
+All other numbers use the decimal base.
+A decimal number, such as 175, consists of the numerals 0 to 9 and ends in a digit.
+This specification uses the following conventions for representing decimal numbers.
+A dot separates the integer part from the fraction part of a decimal number.
+A comma separates each group of three digits in the integer part of a decimal number.
+The fraction part of a decimal number holds zero commas.
+The decimal representation of a pixel count holds zero commas, as in a window width of 1920 pixels.
+
+Each floating value takes the 32-bit binary format of Standard 754 for floating-point arithmetic.
+The Institute of Electrical and Electronics Engineers publishes that standard.
+A channel of a pixel holds a floating value from 0 to 1.
+
+\subsection{Byte to Double Word Relationships}\label{sec:intro-byte-word}
+Figure~\ref{fig:intro-byte-word-dword} illustrates the relationship of bytes, words, and dwords.
+A qword, a quadruple word, holds four words of data.
+Figure~\ref{fig:intro-byte-word-dword} draws the units up to the double word for space.
+This specification stores each value of two or more bytes with the least significant byte first.
+The byte at the lowest address of each word holds bits 7 to 0 of that word.
+The byte at the next address holds bits 15 to 8 of that word.
+A double word holds word 0 at the lower address and word 1 at the higher address.
+A qword holds double word 0 at the lower address and double word 1 at the higher address.
+Each bit number counts from bit 0, the least significant bit of the unit.
+The register file of an invocation holds each integer register as a qword in two double words.
+The low double word of that register comes first, and the high double word follows.
+Each floating register of an invocation holds a double word.
+A pixel structure holds four double words.
+Red sits at byte 0, green at byte 4, blue at byte 8, and alpha at byte 12 of the structure.
+
+\def\pvintrobytes{%
+\begin{tikzpicture}[spec, line width=0.48bp, nodes={inner sep=0pt, font=\fontsize{8.04bp}{9.2bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 423.44);
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7}{%
+    \draw (320.47+\i*13.50, 23.70) rectangle +(13.50, 46.20);
+    \pgfmathtruncatemacro\b{7-\i}
+    \node[anchor=base] at (327.22+\i*13.50, 21.78) {\b};
+  }
+  \node[anchor=base west] at (433.90, 52.74) {byte};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}{%
+    \draw (212.45+\i*13.50, 110.01) rectangle +(13.50, 46.08);
+    \pgfmathtruncatemacro\b{15-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (219.20+\i*13.50, 98.85) {\t};
+    \node[anchor=base] at (219.20+\i*13.50, 108.09) {\u};
+  }
+  \node[anchor=base west] at (433.90, 138.93) {word};
+  \draw (212.45, 171.81) rectangle (320.47, 217.89);
+  \draw (320.47, 171.81) rectangle (428.50, 217.89);
+  \node[anchor=base] at (266.46, 200.73) {byte 1};
+  \node[anchor=base] at (374.48, 200.73) {byte 0};
+  \foreach \i in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}{%
+    \draw (0.02+\i*13.39, 257.99) rectangle +(13.39, 46.08);
+    \pgfmathtruncatemacro\b{31-\i}
+    \pgfmathtruncatemacro\t{\b/10}
+    \pgfmathtruncatemacro\u{\b-10*\t}
+    \node[anchor=base] at (6.71+\i*13.39, 246.83) {\t};
+    \node[anchor=base] at (6.71+\i*13.39, 256.07) {\u};
+  }
+  \node[anchor=base west] at (433.90, 287.03) {dword};
+  \draw (0.02, 319.79) rectangle (214.26, 365.87);
+  \draw (214.26, 319.79) rectangle (428.50, 365.87);
+  \node[anchor=base] at (107.14, 348.83) {word 1};
+  \node[anchor=base] at (321.38, 348.83) {word 0};
+  \foreach \i/\n in {0/3, 1/2, 2/1, 3/0}{%
+    \draw (0.02+\i*107.12, 381.59) rectangle +(107.12, 46.11);
+    \node[anchor=base] at (53.58+\i*107.12, 410.51) {byte \n};
+  }
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Byte, Word, and Dword Relationships\label{fig:intro-byte-word-dword}}
+\pvintrobytes%
+\end{specdrawing}
+
+\section{Definitions}\label{sec:intro-definitions}
+This section defines each term of this specification in alphabetical order.
+Each definition names the term, the class of the term, and the property that sets the term apart.
+A definition names the section that defines the term in full.
+
+\subsection{Caller}
+A program that holds a graphics engine and calls the operations of Polyverse.
+A caller owns the device, the queue, the command encoders, and the render targets of the engine.
+The caller also carries the network transport of each partition and the scheduling over a cluster.
+
+\subsection{Clear Value}
+The value that a draw writes over the whole render target before the full-screen triangle.
+A window run clears each channel of each frame to zero.
+
+\subsection{Compute Program}
+A shader program with a compute entry point and a fixed workgroup width.
+Binding 0 of the program holds a storage array of invocations.
+Each invocation of the program reads and writes the element of that invocation alone.
+The length of the array bounds the last workgroup of a dispatch.
+Section~\ref{ch:engine-operation-set} defines the compute program.
+
+\subsection{Dispatch}
+A run of a kernel over a partition, recorded into a command encoder of the caller.
+A dispatch launches a workgroup for each width of invocations, rounding the last group up.
+Section~\ref{ch:engine-operation-set} defines the Dispatch operation.
+
+\subsection{Draw}
+The recording of a single render pass into a command encoder of the caller.
+A draw clears the render target to the clear value.
+The draw then covers the target with the full-screen triangle of the prepared program.
+The frame of a draw ends on the graphics processor, with zero copies to main memory.
+Section~\ref{ch:renderer-operation-set} defines the Draw operation.
+
+\subsection{Engine}
+A device and a queue that a graphics engine of a caller owns.
+Polyverse compiles each shader program on the device of the engine.
+Polyverse records work for the queue of the engine in a command encoder of the caller.
+A caller hands the engine of the caller to Polyverse.
+A window run requests an engine from an adapter for the window.
+Section~\ref{ch:engine-operation-set} defines the engine.
+
+\subsection{Event Loop}
+The loop that delivers the events of the windows of a process.
+A native platform runs a single event loop for each process, on the main thread of the process.
+A browser runs the event loop through the animation frames of the page.
+
+\subsection{Exit Status}
+The value that reports the end of a compute invocation.
+The value 0 reports a return from the function.
+The value 1 reports an address beyond the end of the linear memory.
+The value 2 reports a restore of a private slot that holds zero reaching spills.
+Section~\ref{ch:data-structures} defines the exit status.
+
+\subsection{Fragment}
+A single pixel of a render target that the fragment stage shades.
+
+\subsection{Fragment Program}
+A shader program that enters at the vertex stage and at the fragment stage.
+The entry point of the vertex stage produces the full-screen triangle.
+The entry point of the fragment stage loads integer registers 0 and 1 with the pixel coordinates.
+The same entry point loads floating registers 0 and 1 with the normalized coordinates.
+The program carries zero surfaces and zero windows.
+The engine supplies the texture format of the render target.
+Section~\ref{ch:data-structures} defines the fragment program.
+
+\subsection{Frame}
+A single image that a draw writes into a render target.
+A window run counts each frame that the window presents.
+
+\subsection{Frame Limit}
+The count of presented frames after which a window run closes the window.
+A window run with zero frame limit keeps the window open until a close request arrives.
+
+\subsection{Full-Screen Triangle}
+A single triangle of three vertices that covers the whole render target.
+The entry point of the vertex stage produces the three vertices from the vertex index alone.
+The triangle takes zero vertex buffers.
+
+\subsection{Invocation}
+The register file of a single compute invocation.
+The same register file serves as the transport form of that invocation.
+An invocation holds 32 integer registers, 32 floating registers, and the exit status.
+Bytes 0 to 255 hold the integer registers, and bytes 256 to 383 hold the floating registers.
+The exit status fills bytes 384 to 387, for 388 bytes in all.
+Section~\ref{ch:data-structures} defines the invocation.
+
+\subsection{Kernel}
+A compute program compiled on the device of an engine for reuse across dispatches.
+Section~\ref{ch:engine-operation-set} defines the kernel.
+
+\subsection{Linear Memory}
+The private memory of a single invocation or a single fragment, with a fixed size in bytes.
+The initial bytes occupy the start of the memory, and every other byte starts at zero.
+Each address counts bytes from the start of the memory.
+
+\subsection{Normalized Coordinates}
+The pixel coordinates of a fragment divided by the size of the render target.
+The horizontal coordinate runs from 0 at the left edge to 1 at the right edge.
+The vertical coordinate runs from 0 at the top edge to 1 at the bottom edge.
+
+\subsection{Partition}
+A set of invocations that an engine uploads into a single storage buffer.
+A partition holds 1 invocation or more and fits the largest storage binding of the device.
+A browser and a server running the same compute program each upload a partition.
+Section~\ref{ch:engine-operation-set} defines the partition.
+
+\subsection{Pixel Coordinates}
+The column and the row of a fragment, counted in pixels from the top left corner of the target.
+
+\subsection{Pixel Structure}
+A structure of four floating values that a PolyASM function returns as the value of a fragment.
+Red sits at byte 0, green at byte 4, blue at byte 8, and alpha at byte 12 of the structure.
+A register of the function carries the address of the structure.
+The structure starts at a fixed byte offset of the linear memory.
+The structure kind names that register, the offset, and the registers of the coordinates.
+Section~\ref{ch:data-structures} defines the pixel structure.
+
+\subsection{Pixel Value Kind}
+The rule that names the returned values supplying the value of a fragment.
+The scalar kind reads floating register 0 as a single floating value.
+That value fills the red channel, the green channel, and the blue channel.
+The alpha channel holds the value 1 for every fragment.
+The structure kind reads the four floating values of a pixel structure from the linear memory.
+Section~\ref{ch:data-structures} defines each pixel value kind.
+
+\subsection{PolyASM Function}
+A guest function compiled by Polytime into PolyASM bytecode for presentation.
+A PolyASM function takes the coordinates of a fragment and returns the value of that fragment.
+The function names zero devices and zero shader instructions.
+The guest stays plain Rust code for every render target.
+
+\subsection{Prepared Program}
+A fragment program compiled by the device of an engine for a single texture format.
+Polyverse prepares each fragment program a single time.
+Every frame of the render target reuses the prepared program.
+Section~\ref{ch:renderer-operation-set} defines the Prepare operation.
+
+\subsection{Presentation Mode}
+The rule that times the presentation of each frame to the refresh of the display.
+A window run presents each frame with vertical synchronization in the automatic mode.
+
+\subsection{Render Target}
+A texture view that a draw writes.
+Polyverse defines three kinds of render targets.
+The first kind covers the texture views of a caller.
+The second kind holds the surfaces of native windows.
+The third kind takes the surfaces of browser canvases.
+
+\subsection{Renderer}
+A prepared program together with the engine that compiled the program.
+A renderer records a draw for each frame.
+A renderer also hands the engine to the caller for compute work in the same submission.
+Section~\ref{ch:renderer-operation-set} defines the renderer.
+
+\subsection{Run Status}
+The condition of a window run that the run reports to the caller.
+The Starting status covers the opening of the window and the request of the engine.
+The Running status carries the count of presented frames.
+The Closed status carries the count of presented frames at the close.
+The Error status carries the error that ended the run.
+Section~\ref{ch:window-operation-set} defines the run statuses.
+
+\subsection{Shader Machine}
+The Machine of Polytime with a shader program as the target.
+A Frontend of Polytime carries the PolyASM IR of a function to the Shader Machine.
+The Frontend carries that code in the form that a Backend of Polytime defines.
+The Shader Machine spells each PolyASM opcode as instructions of the WebGPU Shading Language.
+
+\subsection{Shader Program}
+Text in the WebGPU Shading Language that the Shader Machine holds for a PolyASM function.
+Each shader program serves as a fragment program or as a compute program.
+Every native engine and every browser engine accepts the same shader program as written.
+
+\subsection{Software Adapter}
+An adapter running the graphics interface on the central processor.
+A window run selects the software adapter when the view of the run names that adapter.
+
+\subsection{Submission}
+A set of command buffers that the queue of an engine takes in a single call.
+A single submission of a caller carries the draws of a frame together with the compute dispatches.
+
+\subsection{View}
+The description of a window run.
+A view names the fragment program, the title, the width, and the height of the window.
+A view also names the frame limit and the choice of the software adapter.
+Section~\ref{ch:window-operation-set} defines the view.
+
+\subsection{Window}
+A native desktop window, or a browser page element, that presents the frames of a fragment program.
+A native window run returns to the caller when the window closes.
+A browser window run appends a canvas to the document and returns before the first frame.
+The event loop of the browser then requests the engine and draws each frame.
+A browser presents a window through WebGPU within a secure context.
+Section~\ref{ch:window-operation-set} defines the window.
+
+\subsection{Window Run}
+The presentation of a fragment program in a window, from the opening of the window to the close.
+A window run opens the window under the title of the view, at the size of the view.
+The run then requests an adapter for the surface of the window.
+The software adapter serves the run when the view names that adapter.
+The run requests a device and a queue from the adapter and forms the engine of the run.
+The run takes the default surface configuration of the adapter for the size of the window.
+That configuration presents each frame with vertical synchronization.
+The run prepares the fragment program for the texture format of the surface.
+For each redraw request, the run takes the next texture of the surface and draws a frame into it.
+The run submits the draw and presents the texture.
+A resize of the window sets the surface configuration to the size of the window.
+A window with zero width or zero height draws zero frames until the next resize.
+The run ends at a close request or at the frame limit, with the Closed status.
+An error of the window, the adapter, the device, the surface, or the program ends the run.
+Such a run ends with the Error status.
+
+\section{WebGPU specific definitions used in this specification}\label{sec:intro-webgpu-definitions}
+The WebGPU specification, together with the WebGPU Shading Language specification, defines these terms.
+This document uses these terms to describe each engine, each shader program, and each render target.
+Every native graphics interface and every browser carries these terms with the same meaning.
+
+\subsection{Adapter}
+An implementation of WebGPU on a physical graphics processor or on the central processor.
+A caller requests a device from an adapter.
+
+\subsection{Command Encoder}
+An object that records the passes of a command buffer.
+
+\subsection{Device}
+The logical connection of a caller to an adapter.
+A device creates each resource and each compiled program of an engine.
+
+\subsection{Entry Point}
+A function of a shader program that a stage of the graphics processor starts.
+
+\subsection{Fragment Stage}
+The stage that computes the value of each fragment of a render pass.
+
+\subsection{Queue}
+The object of a device that runs the command buffers of each submission in submission order.
+
+\subsection{Render Pass}
+A recorded sequence of draws into a set of attachments.
+Each attachment carries a load operation and a store operation.
+
+\subsection{Storage Buffer}
+A memory region that a shader program reads and writes.
+
+\subsection{Surface}
+The chain of presentable textures of a window or a canvas.
+A surface configuration names the texture format, the size, and the presentation mode.
+
+\subsection{Texture Format}
+The layout and the channel encoding of each texture element.
+
+\subsection{Texture View}
+The view of a texture that a render pass writes as an attachment.
+
+\subsection{Vertex Stage}
+The stage that computes the position of each vertex of a draw.
+
+\subsection{Workgroup}
+A group of compute invocations that run together on a graphics processor.
+The invocations of a workgroup share the memory of that workgroup.
+A compute program fixes the width of each workgroup in the text of the program.
+The kernel of the program carries the same width.
+A dispatch launches a workgroup for each width of invocations, rounding the last group up.
+The workgroup count of a dispatch stays within the limit of the device for a single dimension.
+Each invocation takes the global index of the invocation as the index of an array element.
+That invocation reads and writes the element of that index alone.
+The length of the storage array bounds the last workgroup of the dispatch.
+An invocation whose index reaches the array length ends with zero work.
+The graphics processor picks the order in which each workgroup runs.
+Each workgroup reaches the other groups of the dispatch through the storage array alone.
+The caller reads the invocations after the queue completes the submission of the dispatch.
+The engine copies the partition back to main memory and hands the invocations to a callback.
+
+\section{References}\label{sec:intro-references}
+This section lists the documents that this specification names.
+Each entry names a document and the source of that document.
+The entries follow the alphabetical order of the document names.
+The specifications of the family carry the names that Figure~\ref{fig:intro-family} shows.
+The WebGPU specification defines each device, each queue, and each surface of an engine.
+The WebGPU Shading Language specification defines the text of each shader program.
+
+{\def\UrlFont{\rmfamily}%
+Direct3D 12 Programming Guide.
+Available from \url{https://learn.microsoft.com/windows/win32/direct3d12}.
+
+Institute of Electrical and Electronics Engineers, Standard 754 for Floating-Point Arithmetic.
+Available from \url{https://standards.ieee.org}.
+
+Metal Programming Guide.
+Available from \url{https://developer.apple.com/metal}.
+
+PolyASM Base Specification.
+
+Polytime Base Specification.
+
+Request for Comments 3629, the 8-bit Unicode Transformation Format.
+Available from \url{https://www.rfc-editor.org/info/rfc3629}.
+
+Secure Contexts Specification.
+Available from \url{https://www.w3.org/TR/secure-contexts}.
+
+Vulkan Specification.
+Available from \url{https://registry.khronos.org}.
+
+WebGPU Shading Language Specification.
+Available from \url{https://gpuweb.github.io/gpuweb/wgsl}.
+
+WebGPU Specification.
+Available from \url{https://gpuweb.github.io/gpuweb}.
+
+The wgpu Library, an implementation of the WebGPU interface.
+Available from \url{https://wgpu.rs}.\par}

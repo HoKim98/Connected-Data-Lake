@@ -1,2 +1,474 @@
-\chapter{Error Reporting and Recovery}
-\label{ch:error-reporting-and-recovery}
+\chapter{Error Reporting and Recovery}\label{ch:error-reporting-and-recovery}
+
+\newenvironment{pyerrbullets}{\itemize}{\enditemize}%
+\newenvironment{pyerrletters}{\enumerate}{\endenumerate}%
+\newenvironment{pyerrsteps}{\steps}{\endsteps}%
+
+This section describes the error reporting and recovery mechanism of the PolyASM Python interface.
+It also describes how the guest reports an error and how a program recovers from that error.
+
+The guest presents each error of a call to the program as a Python error.
+The program catches that error, or the error escapes the main module and ends the program.
+An error arises at five points of a run:
+
+\begin{pyerrbullets}
+\item A call, where a ring call or a call in guest memory completes with a status.
+\item The store, where a read or a write-back of a stored object completes with a status.
+\item Guest memory, where a step of the guest reaches outside the linear memory of the guest.
+\item The guest, where a fault ends the guest.
+\item A connection, where the program loses communication with a peer.
+\end{pyerrbullets}
+
+Section~\ref{sec:pyerr-call} describes the handling of call errors and ring errors.
+The status values common to all operations of each operation set follow in the same section.
+Section~\ref{sec:pyerr-store} describes the handling of store errors and data errors.
+The handling of memory errors follows in Section~\ref{sec:pyerr-memory}.
+Section~\ref{sec:pyerr-internal} describes the handling of internal runtime errors.
+The fatal status condition of the guest follows in Section~\ref{sec:pyerr-fatal}.
+Section~\ref{sec:pyerr-loss} describes the handling of a loss of communication with a peer.
+
+\section{Call and Ring Error Handling}\label{sec:pyerr-call}
+
+For serious error conditions, such as the Connection Reset status, the connection of the socket ends.
+For such a condition, the program closes the associated socket descriptor.
+The close of a listening socket ends the accept work of the socket.
+The close of each socket descriptor releases the read buffer of the socket and frees the descriptor.
+The program then opens another socket to continue with operation.
+
+For serious error conditions of Work operations, the whole Run work ends with an error.
+The runtime ends the command with status 101 for each such error.
+Section~\ref{sec:work-run} describes that end of the Run work.
+The caller of the work then starts another run of the Run work to continue with operation.
+A ring status of the Read Request operation or of the List Store operation takes the same recovery.
+Each run starts from the guest image, as Section~\ref{sec:arch-guest} describes.
+
+For every other call error, the call leaves the ring pair and the descriptor intact.
+The guest thus continues to process the calls of the program.
+The program decides on a retry of the operation that completes with the error.
+The Wait Required status marks a call that a repeat after a pause completes.
+Under the waits of a descriptor, the guest repeats such a call after each Retry Pause.
+Section~\ref{sec:arch-polled} describes that repeat, and the program reads zero statuses of the repeat.
+
+The guest raises each status of a call as a Python error, with the status value as the error number.
+Figure~\ref{fig:pyds-rs} defines the Python error number for each ring status.
+Figure~\ref{fig:pyds-gs} defines the Python error number for each guest status.
+The interpreter selects the error class of the Python error from the error number.
+A program catches the error by the error class, or reads the error number from the error.
+
+Completions of each operation set carry status values common to all operations of that set.
+Figure~\ref{fig:pyerr-common} defines those status values, together with the operation sets of each value.
+Each operation set defines the status values specific to each operation of that set.
+If two or more status values apply to a call, then the guest selects the status value it raises.
+
+\begin{spectable}{Status Value – Common Status Values}{|C{35.4bp}|D{311.6bp}|L{88.68bp}|}{\spechd{Value} & \spechd{Description} & \spechd{Operation Sets}}\label{fig:pyerr-common}
+
+2 & \textbf{Zero Matching Entries:} the Python path of the operation matches zero entries of the guest tree.
+& Work, File.\tabularnewline\cline{1-3}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names zero entries of the descriptor table.
+A transfer outside the access mode of the entry meets the same status.
+& Socket, File, Stream.\tabularnewline\cline{1-3}
+
+11 & \textbf{Wait Required:} the descriptor holds zero bytes ready, and the operation asks for an immediate answer.
+& Socket, Stream.\tabularnewline\cline{1-3}
+
+22 & \textbf{Out-of-Range Parameter:} a parameter of the operation leaves the range that the guest serves.
+A Python path outside the 8-bit Unicode Transformation Format meets the same status.
+& Work, Socket, File, Stream.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+Every operation that reaches a ring completes with each ring status that the runtime posts for the call.
+The guest raises that ring status with the Python error number from Figure~\ref{fig:pyds-rs}.
+These ring statuses hold for every Socket operation, every File operation, and every Stream operation.
+
+The Close operation of a socket descriptor completes with the status value 9 for a free descriptor.
+A ring status of the runtime close completes that operation with the Python error number for that status.
+The descriptor stays free for each such status, as Section~\ref{sec:sock-close} describes.
+
+A ring status of a Run Work operation ends the Run work with the error kind for that ring status.
+A ring status of a Wall Clock call or of a Sleep call ends the guest with a fault.
+Section~\ref{sec:pyerr-fatal} describes that fault.
+The Fill Random operation completes with the status values of Figure~\ref{fig:clock-fill-status}.
+
+\section{Store and Data Error Handling}\label{sec:pyerr-store}
+
+If the store stops a requested operation on a stored object, then the operation completes with a ring status.
+That ring status names the condition of the store.
+
+If a read error occurs during the processing of an Open operation, then the open completes with that error.
+The guest holds zero open file buffers and zero descriptors for that open.
+If a read error occurs during the processing of a Receive operation, then the program receives zero bytes.
+The program reads the bytes of each buffer up to the count of the completion.
+
+If a write error occurs during the processing of a write-back, then the store keeps the stored object.
+The stored object then holds the bytes of the last write-back with success.
+Such errors include the Storage Full status, together with the Quota Exceeded status.
+The store publishes each write with a single atomic rename, as Section~\ref{sec:arch-atomic} describes.
+
+The open file buffer keeps the changed flag upon a write error.
+The next Sync operation writes the buffer back a second time.
+The Close operation releases the buffer for every status of the operation.
+A program that repeats a write-back thus submits the Sync operation ahead of the Close operation.
+
+A path call completes with the error of each write-back ahead of the path call.
+Such a path call leaves the store name as the store holds it.
+Section~\ref{sec:arch-write-back} describes the write-back ahead of path calls.
+If the flush or a write-back of the End Work operation completes with an error, then the Run work ends with an error.
+The files of the program then stay as the store holds them, as Figure~\ref{fig:work-end-kinds} defines.
+
+A Rename operation of a directory takes a store rename for each file of the directory.
+If a store rename completes with an error, then the guest tree keeps the source names.
+The files that the store moved up to that error hold the target names in the store.
+The next run lists the store from the root and reads the names that the store holds.
+
+The specification of the store describes the error handling specific to the store.
+
+\section{Memory Error Handling}\label{sec:pyerr-memory}
+
+For the linear memory of the guest, memory errors such as an exhaustion of that memory stop the running call.
+These serious errors end the guest, and the recovery from these errors takes the action of the caller.
+
+A memory error occurs when a step of the guest names an address outside the linear memory of the guest.
+When this occurs, the Machine ends the guest with a fault, as the Polytime Base Specification defines.
+The runtime ends the command with status 101 for that fault.
+
+An exhaustion of the linear memory of the guest ends the guest with a fault as well.
+The open file buffers, the read buffers, and the objects of the program share that linear memory.
+A program that reads a large stored object holds every byte of the object in a single open file buffer.
+
+For the memory of the node, the Memory Exhausted ring status completes the ring call.
+The program receives the error 12 for that status.
+That status leaves the descriptor of the call intact, together with the guest.
+
+\section{Internal Runtime Error Handling}\label{sec:pyerr-internal}
+
+If a runtime level error occurs during the processing of a call, then the call completes with a ring status.
+A condition outside every other value of Figure~\ref{fig:pyds-rs} takes the Other Status ring status.
+The program receives the error 22 for that status.
+The data transfer of such a call holds a part of the bytes of the call.
+The program reads those bytes for error reporting alone.
+The program submits the operation a second time, or reports the error to the caller of the work.
+
+If a Machine level error occurs during a record of the guest, then the record returns the call to the Runtime.
+The Runtime of Polytime then runs the call on the stepping form from the start of the call.
+The program receives the result of the call with zero changes to the guest.
+The Polytime Base Specification defines that recovery.
+
+\section{Guest Fatal Status Condition}\label{sec:pyerr-fatal}
+
+A serious error condition of the guest reaches the program through zero completions.
+For such a condition, the guest ends with a fault.
+The runtime ends the command with status 101 for that fault, as Section~\ref{sec:arch-abrupt-shutdown} describes.
+The status 101 shows the caller of the work a serious error condition of the guest.
+When this condition occurs, the caller starts another run of the Run work with the same request.
+Figure~\ref{fig:pyerr-faults} lists each condition ending the guest with a fault.
+
+\begin{spectable}{Guest Fault Conditions}{|D{392.48bp}|C{54bp}|}{\spechd{Condition} & \spechd{Reference}}\label{fig:pyerr-faults}
+
+The Exit operation, for every exit status of the operation.
+&\ref{sec:work-exit}\tabularnewline\cline{1-2}
+
+The Halt operation.
+&\ref{sec:work-halt}\tabularnewline\cline{1-2}
+
+A ring status of a Wall Clock call.
+&\ref{sec:clock-wall}\tabularnewline\cline{1-2}
+
+A ring status of a Sleep call.
+&\ref{sec:clock-sleep}\tabularnewline\cline{1-2}
+
+A status of the seed fill of the random module, or of the secret fill of the string keys.
+&\ref{sec:clock-fill}\tabularnewline\cline{1-2}
+
+An address of 128 bits in a Connect operation or in a Bind operation.
+&\ref{sec:sock-runtime}\tabularnewline\cline{1-2}
+
+A second address of a connection, after an error of the first address of that connection.
+&\ref{sec:sock-connect}\tabularnewline\cline{1-2}
+
+A step of the guest naming an address outside the linear memory of the guest.
+&\ref{sec:pyerr-memory}\tabularnewline\cline{1-2}
+
+An exhaustion of the linear memory of the guest.
+&\ref{sec:pyerr-memory}\tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The runtime reports the fault through the exit status of the command alone.
+The program receives zero Python errors for the fault.
+Upon time limits or repeated errors of the work, the caller reads the exit status of the command.
+The caller also reads the standard error of the work to determine a more serious error.
+The exit status 101 covers two outcomes: a Run work ending with an error, or a fault of the guest.
+A Python error prints the stack trace of the error on standard error before the end of the work.
+
+If a run of the Run work ends with a fault, then the caller starts another run with the same request.
+If the fault holds for that run as well, then the caller reports the fault to the software that runs the caller.
+That report carries the standard error of each run.
+
+A fault of the guest ends every socket of the run, and the peer of each socket reads the end of the stream.
+A peer that holds a request of the run detects a loss of communication at that end.
+Section~\ref{sec:pyerr-loss} describes that loss.
+
+Upon a fault, each changed buffer goes away with the guest.
+A program that keeps a file across a fault syncs the descriptor of that file ahead of the fault.
+The next run reads every synced file from the store, as Section~\ref{sec:arch-abrupt-shutdown} describes.
+
+\section{Communication Loss Handling}\label{sec:pyerr-loss}
+
+If the program loses communication with a peer, then each pending request receives zero answers.
+A request stays pending from the first Send operation of the request to the last byte of the answer.
+Section~\ref{sec:arch-pending} defines the pending calls of the guest.
+The program reaches the same peer through another connection to recover from the loss.
+Every such recovery follows the procedures and requirements in this section.
+These procedures keep the data of the peer intact, along with the condition of the peer.
+
+Program recovery from a loss of communication with a peer consists of three functional components:
+
+\begin{pyerrbullets}
+\item Section~\ref{sec:pyerr-loss-detect} describes the program determination of the loss of communication.
+\item The program determination of the end of peer processing follows in Section~\ref{sec:pyerr-loss-end}.
+\item Section~\ref{sec:pyerr-retry} describes the program retry of pending requests after the loss.
+\end{pyerrbullets}
+
+These functional components interact.
+The program detects the loss ahead of the determination of the end of peer processing.
+Each retry of a pending request that changes the condition of the peer waits for that end.
+Section~\ref{sec:pyerr-loss-end} describes that end.
+
+\subsection{Program Communication Loss with a Peer}\label{sec:pyerr-loss-detect}
+
+This section describes how a program detects a loss of communication with a peer.
+The program detects the loss upon each of these events:
+
+\begin{pyerrbullets}
+\item The time limit of the socket object expires during a Receive operation of the connection.
+\item A read of the connection reaches the end of the stream ahead of the end of the answer.
+\item A Socket operation of the connection completes with the Connection Reset status.
+\item A Socket operation of the connection completes with the Connection Aborted status.
+\item The Send operation completes with the Peer Closed status.
+\end{pyerrbullets}
+
+Figure~\ref{fig:sock-limits} defines the time limits of a socket object.
+For each event of this list, the packages of the software development kits raise an error of the package.
+Figure~\ref{fig:gw-errors} defines the connection error and the timeout error of the packages.
+
+A peer detects a loss of communication at a separate moment from the program.
+As Section~\ref{sec:pyerr-loss-end} explains, the peer takes added time to end the processing of a request.
+
+\subsection{End of Peer Processing of Pending Requests}\label{sec:pyerr-loss-end}
+
+This section describes how a program determines the end of peer processing of a pending request.
+At the detection of the loss, the pending requests of the program hold zero complete answers.
+
+The first request reaching the snapshot of a served model starts the placement of that snapshot.
+That placement continues after a loss of communication with the program of that request.
+After such a loss, the program tracks the progress of the placement through another request.
+A request during the placement receives the status code 503, as Figure~\ref{fig:gw-status} defines.
+
+A program losing communication with a peer takes these steps to determine the end of peer processing:
+
+\begin{pyerrsteps}
+\item Close the connection of each pending request through a Close operation.
+\item Wait for the detection of the loss at the peer:
+\begin{pyerrsteps}
+\item For an event stream, wait for the next event of the request.
+\item For a whole answer, wait for the generation up to the token limit.
+\end{pyerrsteps}
+\item Wait for the peer to end the request:
+\begin{pyerrsteps}
+\item With the longest answer time known, wait for that span.
+That span starts at the sending of the request.
+\item With zero known answer times, wait for an implementation specific span.
+A span of 10 seconds gives an example, and the program arguments name that span.
+\end{pyerrsteps}
+\end{pyerrsteps}
+
+The gateway detects the close of a connection at the next write to that connection.
+For an event stream, the generation of the request ends at that write.
+An answer with a single body follows the end of the generation at a stop token or at the token limit.
+The wait of step 2 thus covers the run of the generation, together with the detection of the loss.
+Figure~\ref{fig:pyerr-flow} gives a ladder diagram of the recovery of a program after a loss.
+
+\def\pyerrflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {GENERATION ENDS};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Chat Completion Request};
+    \node at (222.47, 35.85) {Event of the First Token};
+    \node at (222.47, 64.72) {Connection Close};
+    \node at (222.47, 85.10) {Write of the Next Event};
+    \node at (222.47, 145.86) {Retry on Another Connection};
+    \node at (222.47, 165.44) {Event Stream};
+    \node at (222.47, 213.66) {Retry on Another Connection};
+    \node at (222.47, 233.96) {Event Stream};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (62.00, 90.96) {Wait of};
+    \node at (62.00, 102.97) {steps 2 and 3};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (78.00, 270.61) {PROGRAM};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GATEWAY};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {For each pending request};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40) to[controls={(342, 146.40) and (348.01, 150)}] (348.01, 165)
+    -- (348.01, 236) to[controls={(348.01, 250) and (342, 254.36)}] (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Program Recovery Flow\label{fig:pyerr-flow}}
+\pyerrflow%
+\end{specdrawing}
+
+\subsection{Request Retry After Communication Loss}\label{sec:pyerr-retry}
+
+If the program loses communication with a peer, then each pending request receives zero answers.
+The program reaches the same peer through another connection.
+Through that connection, the program retries pending requests to recover from the loss.
+Every program retry of a pending request follows the procedures and requirements in this section.
+These procedures keep the data of the peer intact, along with the condition of the peer.
+The placement of a served model gives an example of that condition.
+
+The packages of the software development kits submit each operation a single time.
+Figure~\ref{fig:gw-client} defines that behavior of the client object.
+Each retry of a pending request thus comes from a decision of the program.
+
+For request retry, every pending request takes a single request retry category of three.
+The three categories carry the names Immediate Retry, Delayed Retry, and Program-Decided Retry.
+The category follows from the repeat behavior of the request, as Section~\ref{sec:pyerr-idempotent} defines.
+The category also follows from the changes of the request to the condition of the peer.
+Section~\ref{sec:pyerr-categories} defines these categories and the requirements on retries in each category.
+
+\subsubsection{Idempotent Requests}\label{sec:pyerr-idempotent}
+
+Peer processing of an idempotent request produces the same end condition of the peer for each send.
+That request returns the same results for each send with zero intervening requests.
+Every request changes ancillary values of the answer, such as the completion identifier.
+These ancillary changes keep the request idempotent.
+The results of the request include the status code, together with the answer object.
+The results also include every change of the request to the condition of the peer.
+Transient status codes stay outside those results, such as the status codes of a loss of communication.
+
+For example, a Device List operation makes up an idempotent request.
+That request returns the same device list for each send, with zero changes to the devices of the node.
+Similarly, a Chat Completion operation with a temperature of zero returns the same text for each send.
+That request also stays idempotent.
+
+A Text Completion operation that samples tokens with zero seeds makes up a repeat-sensitive request.
+A repeat of that request returns another text.
+Similarly, a request that appends a record to a peer stays repeat-sensitive.
+A repeat of that request appends the record a second time.
+
+\subsubsection{Request Retry Categories and Requirements}\label{sec:pyerr-categories}
+
+For request retry, a pending request takes a single category of this list:
+
+\begin{pyerrbullets}
+\item Immediate Retry: an idempotent request that the program retries with zero restrictions.
+That request changes ancillary values of the peer alone, as a Device List operation does.
+Section~\ref{sec:pyerr-immediate} defines this category.
+\item Delayed Retry: an idempotent request that changes the condition of the peer.
+Each retry, together with each report of the result of a retry, waits for the end of peer processing.
+The first request reaching the snapshot of a served model gives an example.
+Section~\ref{sec:pyerr-delayed} defines this category.
+\item Program-Decided Retry: a repeat-sensitive request, or a request reaching other programs of the peer.
+The recovery from such a request follows the extent of the peer processing ahead of the loss.
+Section~\ref{sec:pyerr-decided} defines this category.
+\end{pyerrbullets}
+
+Sections~\ref{sec:pyerr-immediate},~\ref{sec:pyerr-delayed}, and~\ref{sec:pyerr-decided} define each request retry category.
+The same sections describe the program requirements on retries of pending requests.
+Figure~\ref{fig:pyerr-gw-categories} lists the request retry category of each Gateway operation.
+
+\begin{spectable}{Gateway Operations – Request Retry Categories}{|L{120bp}|L{100bp}|D{215.68bp}|}{\spechd{Operation} & \spechd{Category} & \spechd{Condition}}\label{fig:pyerr-gw-categories}
+
+Device List & Immediate Retry & Every request of the operation.{} \tabularnewline\cline{1-3}
+
+Chat Completion & Immediate Retry & A temperature of zero, or a seed in the request.{} \tabularnewline\cline{1-3}
+
+Chat Completion & Program-Decided Retry & A sampled request with zero seeds.{} \tabularnewline\cline{1-3}
+
+Text Completion & Immediate Retry & A temperature of zero, or a seed in the request.{} \tabularnewline\cline{1-3}
+
+Text Completion & Program-Decided Retry & A sampled request with zero seeds.{} \tabularnewline\cline{1-3}
+
+Each stream operation & The category of the request with zero streams. & The program keeps the text ahead of the loss.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+A request that starts the placement of a snapshot takes the Delayed Retry category.
+For such a request, that category replaces the category of the operation in the figure.
+A retry ahead of the end of that placement receives the status code 503 in the answer.
+The program then sends the request once the placement completes.
+
+\paragraph{Immediate Retry Requests}\label{sec:pyerr-immediate}
+
+A pending request takes this category if that request meets both conditions:
+
+\begin{pyerrletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:pyerr-idempotent} defines.
+\item The request changes ancillary values of the peer alone, such as the completion identifier.
+\end{pyerrletters}
+
+The gateway runs each retry as a separate request, with a separate generation.
+The first request and the retry thus hold separate generations.
+
+The program retries an Immediate Retry request at the loss of communication.
+That retry comes ahead of the determination of the end of peer processing of the request.
+At the choice of the program, the rules of the two other categories apply to such a request.
+
+\paragraph{Delayed Retry Requests}\label{sec:pyerr-delayed}
+
+A pending request takes this category if that request meets both conditions:
+
+\begin{pyerrletters}
+\item The request makes up an idempotent request, as Section~\ref{sec:pyerr-idempotent} defines.
+\item The request changes the condition of the peer, such as the placement of a snapshot.
+\end{pyerrletters}
+
+The changes of such a request reach the program of the request alone.
+A request with changes reaching other programs takes the Program-Decided Retry category.
+
+A program holds each pending Delayed Retry request in order with the other requests of the program.
+The program reports the answer or the error of each such request to the caller of the program.
+That report covers the errors of the loss of communication as well.
+The report comes after the end of peer processing of the request and of every retry of the request.
+That order keeps the data of the peer intact, along with the condition of the peer.
+
+The program meets that order by holding back each retry of a Delayed Retry request.
+The sending of that retry waits for the end of peer processing of the request and of each retry ahead.
+That wait keeps the report of each answer at the arrival of the answer.
+
+At the choice of the program, the rules of a Program-Decided Retry request apply to a Delayed Retry request.
+A program following these rules for Delayed Retry requests keeps the data of the peer intact.
+
+\paragraph{Program-Decided Retry Requests}\label{sec:pyerr-decided}
+
+A pending request takes this category if that request meets either condition:
+
+\begin{pyerrletters}
+\item The request makes up a repeat-sensitive request, as Section~\ref{sec:pyerr-idempotent} defines.
+\item The request changes the condition of the peer, and that change reaches other programs.
+\end{pyerrletters}
+
+The program retries such a request once the program determines a retry as the recovery action.
+A retry returns other results, repeats the results of the first request, or reaches other programs.
+The program determines the recovery action from the extent of the peer processing ahead of the loss.
+The text of the events of a stream ahead of the loss gives an example of that extent.
+
+A program holds each pending Program-Decided Retry request in order with the other requests.
+The program reports the answer or the error of each such request to the caller of the program.
+That report covers the errors of the loss of communication as well.
+The report comes after the end of peer processing of the request and of every retry of the request.
+A program following these rules keeps the data of the peer intact, along with the condition of the peer.

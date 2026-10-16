@@ -71,19 +71,34 @@ impl NvmeDemo {
         image: &Path,
         connections: u32,
     ) -> io::Result<Self> {
+        Self::spawn_sized(runner, module, image, connections, None)
+    }
+
+    /// Starts the backend with the requested fresh file capacity.
+    pub fn spawn_sized(
+        runner: &Path,
+        module: &Path,
+        image: &Path,
+        connections: u32,
+        file_bytes: Option<u64>,
+    ) -> io::Result<Self> {
         let announce = image.with_extension("listening.json");
+        let mut command = Command::new(runner);
+        command
+            .arg("--module")
+            .arg(module)
+            .arg("--file-new")
+            .arg(image)
+            .arg("--announce")
+            .arg(&announce)
+            .args(["--listen", "127.0.0.1:0"])
+            .arg("--connections")
+            .arg(connections.to_string());
+        if let Some(bytes) = file_bytes {
+            command.arg("--file-bytes").arg(bytes.to_string());
+        }
         let mut demo = Self {
-            child: Command::new(runner)
-                .arg("--module")
-                .arg(module)
-                .arg("--file-new")
-                .arg(image)
-                .arg("--announce")
-                .arg(&announce)
-                .args(["--listen", "127.0.0.1:0"])
-                .arg("--connections")
-                .arg(connections.to_string())
-                .spawn()?,
+            child: command.spawn()?,
             address: String::new(),
             block_size: 0,
             nsid: 0,

@@ -17,17 +17,20 @@
 //! The second line of each note names where the call runs: `RNGD` is the
 //! card of the runner's `plan.json.cards`, and a line there names the step
 //! program the gateway log prints for the call's row (`stage-*: schedule
-//! cluster 0 step N <program> <row>`, `contrib/polytime-machine-npu/src/
+//! cluster N step M <program> <row>`, `contrib/polytime-machine-npu/src/
 //! compiler/lower/rngd`) and its TUC commands: DMA_W (opcode 22) tensor
 //! descriptors, LOADSFR (4) of Main0, Main1, Sub and TRF images, EXEC (16)
-//! on the subunits mask (DPE 0x27/0x2f, TRF 0x141, vector 0x2b/0x20b) and
-//! WAIT (17). `CPU` is the host: shapes, views, allocations, checkpoint loading
+//! on the subunits mask (DPE 0x27/0x2f, TRF 0x141, Sub register-file load
+//! 0x241, vector 0x2b/0x20b) and WAIT (17); a stage spans the eight PEs of
+//! both fused clusters, and a Barrier step joins them between dependent
+//! rows. `CPU` is the host: shapes, views, allocations, checkpoint loading
 //! and the calls of a work that keeps its CPU body. An allocation inside a
 //! device stage is an arena place in device linear memory and takes zero
 //! commands. A note naming a FIRST or MID Main names the official Main
 //! whose field values the row's Main takes; the official tasks run the
-//! operator in the tokenwise T = 128 bucket with Main0 and Main1 images,
-//! and the model notes name the remaining command composition
+//! operator in the tokenwise T = 128 bucket, both sides turn their Main
+//! images between Main0 and Main1 one EXEC after another, and the model
+//! notes name the remaining command composition
 //! (`benchmarks/furiosa-fields-*/qwen-result.json`).
 
 //! The building blocks every decoder of the `transformers` family repeats,
@@ -110,7 +113,7 @@ impl Linear {
         // CPU: allocation; arena place inside a stage.
         let mut y = Tensor::empty(code::BF16, &shape);
         // LINEAR:134 return F.linear(x, weight, bias)
-        // RNGD dpe gemm: TRF 0x141, DPE 0x27/0x2f; bias Clip Add or pair 0x2b.
+        // RNGD dpe gemm: TRF 0x141, DPE 0x27/0x2f; bias on 0x2f by VRU 0x3145.
         op::linear(y.out(), x, self.weight, self.bias).ok()?;
         // LINEAR:134 return F.linear(x, weight, bias)
         Some(y)
@@ -232,20 +235,22 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut squared = Tensor::empty(code::F32, shape);
         // NORM:87 x_f32.pow(2)
-        // RNGD vector: the Normalize statistic's square, EXEC 0x20b.
+        // RNGD vector: the statistic Main's Mul0 square, EXEC 0x2b.
         op::pow_scalar(squared.out(), hidden.view(), 2.0).ok()?;
         // NORM:87 var = ... .mean(dim=-1, keepdim=True)
         // CPU: allocation; arena place inside a stage.
         let mut variance = Tensor::empty(code::F32, &kept);
         // NORM:87 var = x_f32.pow(2).mean(dim=-1, keepdim=True)
-        // RNGD vector: the statistic's VRU total and ÷ width, EXEC 0x20b.
+        // RNGD vector: the statistic's VRU 0x1543 total, Div ÷ width (0x2b).
         op::fold(variance.out(), squared.view(), &[last], true, fold::MEAN)
+            // NORM:87 var = x_f32.pow(2).mean(dim=-1, keepdim=True)
+            // CPU: the call's answer.
             .ok()?;
         // NORM:88 var + eps
         // CPU: allocation; arena place inside a stage.
         let mut shifted = Tensor::empty(code::F32, &kept);
         // NORM:88 var + eps
-        // RNGD vector: the statistic's Clip Add of ε/G (0xf0000103) a slice.
+        // RNGD vector: the statistic's Clip Add of ε/G a slice, SRAM cells.
         op::add_scalar(
             // NORM:88 var + eps  (the output)
             // CPU: the output view.
@@ -263,13 +268,13 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut inverse = Tensor::empty(code::F32, &kept);
         // NORM:88 torch.rsqrt(var + eps); FIRST Main 0x9468
-        // RNGD vector-normalize: FPU √ mode 2, Div 1/x into the register file.
+        // RNGD vector: inverse Main 0x20b, FP route 0x200060, √ and 1/x.
         op::rsqrt(inverse.out(), shifted.view()).ok()?;
         // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
         // CPU: allocation; arena place inside a stage.
         let mut scaled = Tensor::empty(code::F32, shape);
         // NORM:88 y = x_f32 * torch.rsqrt(var + eps)
-        // RNGD vector: the product Main's Mul1 by the inverse, EXEC 0x2b.
+        // RNGD vector: the product Main's Mul0 by the inverse, EXEC 0x2b.
         op::mul(scaled.out(), hidden.view(), inverse.view()).ok()?;
         // NORM:88 y  (FP32)
         Some(scaled)
@@ -294,7 +299,7 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, shape);
         // NORM:98 return y * weight
-        // RNGD vector: the product Main's Mul0 by the gain, EXEC 0x2b.
+        // RNGD vector: the product Main's Mul1 by the gain, EXEC 0x2b.
         op::mul(out.out(), self.weight, narrowed.view()).ok()?;
         // NORM:98 return y * weight
         Some(out)
@@ -314,7 +319,7 @@ impl RmsNorm {
         // CPU: allocation; arena place inside a stage.
         let mut weighted = Tensor::empty(code::F32, shape);
         // NORM:94 y = y * weight.to(torch.float32); FIRST Main 0x9990
-        // RNGD vector: the product Main's Mul0 by the gain = MID fields, 0x2b.
+        // RNGD vector: the product Main's Mul1 by the gain = MID fields, 0x2b.
         op::mul(weighted.out(), self.weight, scaled.view()).ok()?;
         // NORM:95 return y.to(orig_dtype)
         // CPU: allocation; arena place inside a stage.
@@ -551,11 +556,21 @@ fn llama3_frequencies(
     // ROPE:681 torch.where(wave_len > low_freq_wavelen, ...)
     // CPU: one select row at load.
     op::where_(
+        // ROPE:681 torch.where(  (the output)
+        // CPU: the output view.
         low_band.out(),
+        // ROPE:682 wave_len > low_freq_wavelen
+        // CPU: the condition's view.
         longer.view(),
+        // ROPE:683 inv_freq / scaling_factor
+        // CPU: the stretched frequencies' view.
         stretched.view(),
+        // ROPE:684 (1 - smooth) * inv_freq / scaling_factor + …
+        // CPU: the blended frequencies' view.
         blend.view(),
     )
+    // ROPE:681 torch.where(…)
+    // CPU: the call's answer.
     .ok()?;
     // ROPE:679 wave_len < high_freq_wavelen
     // CPU: allocation at load.
@@ -640,7 +655,11 @@ impl RotaryEmbedding {
             // ROPE:664-687 Llama3RotaryEmbeddingOp._compute_inv_freq
             // CPU: frequencies at checkpoint load.
             return Some(Self {
+                // ROPE:664-687 Llama3RotaryEmbeddingOp._compute_inv_freq
+                // CPU: the scaled frequencies at load.
                 inv_freq: llama3_frequencies(
+                    // ROPE:664 inv_freq = super()._compute_inv_freq(…)
+                    // CPU: the base frequencies' view.
                     extrapolation.view(),
                     factor,
                     low_freq_factor,
@@ -847,6 +866,8 @@ impl RotaryEmbedding {
         let n = negative.view().select(0, 0).unsqueeze(2);
         // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
         let mut cache =
+            // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
+            // CPU: allocation at load.
             Tensor::empty(code::BF16, &[positions, c.extents[1], 4]);
         // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
         // CPU: one concatenation row at load.
@@ -962,10 +983,16 @@ pub fn apply_rotary_emb(x: View, cos: View, sin: View) -> Option<Tensor> {
     // ROPE:266 torch.cat((cos, -sin, ...), dim=-1)  (the first row)
     // RNGD DMA_W: one copy per column; WAIT.
     op::cat(
+        // ROPE:266 torch.cat((cos, -sin, ...))  (the output)
+        // CPU: the output view.
         first.out(),
+        // ROPE:262,266 cos.unsqueeze(-1), -sin
+        // CPU: the column views.
         &[cos.unsqueeze(3), negative.view().unsqueeze(3)],
         3,
     )
+    // ROPE:266 torch.cat((cos, -sin, ...), dim=-1)
+    // CPU: the call's answer.
     .ok()?;
     // ROPE:266 torch.cat((..., sin, cos), dim=-1)  (the second row)
     // CPU: allocation; arena place inside a stage.
@@ -975,19 +1002,31 @@ pub fn apply_rotary_emb(x: View, cos: View, sin: View) -> Option<Tensor> {
     op::cat(second.out(), &[sin.unsqueeze(3), cos.unsqueeze(3)], 3).ok()?;
     // ROPE:267 rot.view(*rot.shape[:2], 2, 2)
     let mut matrices =
+        // ROPE:267 rot.view(*rot.shape[:2], 2, 2)
+        // CPU: allocation; arena place inside a stage.
         Tensor::empty(code::BF16, &[batch, positions, pairs, 2, 2]);
     // ROPE:266 rot = torch.cat((cos, -sin, sin, cos), dim=-1)
     // RNGD DMA_W: one copy per row; WAIT.
     op::cat(
+        // ROPE:267 rot.view(*rot.shape[:2], 2, 2)  (the output)
+        // CPU: the output view.
         matrices.out(),
+        // ROPE:266 torch.cat((cos, -sin, sin, cos), dim=-1)
+        // CPU: the two rows' views.
         &[first.view().unsqueeze(3), second.view().unsqueeze(3)],
         3,
     )
+    // ROPE:266 torch.cat((cos, -sin, sin, cos), dim=-1)
+    // CPU: the call's answer.
     .ok()?;
     // ROPE:205 torch.bmm(rot_new, z_new)  (the export branch)
     // RNGD: the rows of rotary::apply_rotary_emb.
     let rotated = crate::rotary::apply_rotary_emb(
+        // ROPE:202 z_new = z.transpose(-2, -3).transpose(-1, -2)…
+        // CPU: view metadata.
         x.transpose(1, 2),
+        // ROPE:200 rot_new = rotary_matrix.reshape([-1, 2, 2])
+        // CPU: the matrices' view.
         matrices.view(),
         false,
     )?;
@@ -1016,7 +1055,7 @@ pub fn repeat_kv(hidden_states: View, groups: usize) -> Option<Tensor> {
     // CPU: allocation; arena place inside a stage.
     let mut out = Tensor::empty(code::BF16, &grouped);
     // UTILS:47 key = key.repeat_interleave(groups, -3)
-    // RNGD: a B-broadcast axis of the reading row, zero commands.
+    // RNGD: a broadcast axis of the reading row; own bucket: one dma Convert.
     op::copy(out.out(), hidden_states.unsqueeze(2).expand(&grouped)).ok()?;
     // UTILS:49 return key, value  ([B, H * groups, S, D])
     // CPU: view metadata.

@@ -20,14 +20,20 @@ workspace = true
 default = ["tracing"]
 tracing = [
     "wasm-direct-core/clap",
-    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/edma-io-uring",
     "wasm-direct-core/opentelemetry",
     "wasm-direct-core/tracing",
 ]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-wasm-direct-core = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-socket",
+    "clap",
+    "dylib-wasm-wasmtime",
+    "edma-io-uring",
+    "runtime",
+    "std",
+] }
 wasm-direct-example-web = { workspace = true }
-wasm-direct-example-web-converged-case-guest = { workspace = true }
 wasm-direct-example-web-converged-nvme-websocket = { workspace = true }

@@ -1691,13 +1691,13 @@ fn plain(outcome: Outcome<()>) -> i32 {
 }
 
 /// Carries [`channels`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_channels() -> i32 {
     counted(channel_count())
 }
 
 /// Carries [`channel_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_channel_offset(channel: usize) -> i64 {
     wide(channel_offset(channel))
 }
@@ -1706,7 +1706,7 @@ pub extern "C" fn rngd_transfer_channel_offset(channel: usize) -> i64 {
 ///
 /// `register` numbers the registers in the order [`START_PLAN`] publishes
 /// them, with the status word at eight and the processed count at nine.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_register(
     channel: usize,
     register: usize,
@@ -1718,19 +1718,19 @@ pub extern "C" fn rngd_transfer_register(
 }
 
 /// Carries [`descriptor_bytes`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_descriptor_bytes() -> i32 {
     counted(descriptor_bytes())
 }
 
 /// Carries [`descriptor_alignment`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_descriptor_alignment() -> i32 {
     counted(descriptor_alignment())
 }
 
 /// Carries [`address_bits`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_address_bits() -> i32 {
     match address_bits() {
         Ok(bits) => i32::try_from(bits).unwrap_or(INVALID),
@@ -1739,19 +1739,19 @@ pub extern "C" fn rngd_transfer_address_bits() -> i32 {
 }
 
 /// Carries [`ring_descriptors`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_ring_descriptors() -> i32 {
     counted(ring_descriptors())
 }
 
 /// Carries [`Ring::control_bytes`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_ring_bytes() -> usize {
     Ring::control_bytes()
 }
 
 /// Carries [`Ring::control_alignment`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_ring_alignment() -> usize {
     Ring::control_alignment()
 }
@@ -1766,7 +1766,7 @@ pub extern "C" fn rngd_transfer_ring_alignment() -> usize {
 ///
 /// `descriptor` addresses at least `capacity` writable bytes, and no other
 /// thread reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_describe(
     channel: usize,
     direction: u32,
@@ -1804,7 +1804,7 @@ pub unsafe extern "C" fn rngd_transfer_describe(
 ///
 /// `descriptor` addresses at least `capacity` readable bytes, and no other
 /// thread writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_written_back(
     descriptor: *const u8,
     capacity: usize,
@@ -1819,7 +1819,7 @@ pub unsafe extern "C" fn rngd_transfer_written_back(
 }
 
 /// Carries [`Request::value`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_start_value(
     channel: usize,
     direction: u32,
@@ -1842,7 +1842,7 @@ pub extern "C" fn rngd_transfer_start_value(
 }
 
 /// Carries [`Request::offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_start_offset(
     channel: usize,
     step: usize,
@@ -1859,19 +1859,19 @@ pub extern "C" fn rngd_transfer_start_offset(
 }
 
 /// Carries [`Request::steps`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_start_steps() -> i32 {
     counted(Ok(Request::steps()))
 }
 
 /// Carries [`Request::start_step`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_start_step() -> i32 {
     counted(Ok(Request::start_step()))
 }
 
 /// Carries [`submit`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_submit(
     channel: usize,
     descriptors: usize,
@@ -1880,13 +1880,13 @@ pub extern "C" fn rngd_transfer_submit(
 }
 
 /// Carries [`idle`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_idle(channel: usize, control: u32) -> i32 {
     plain(idle(channel, control))
 }
 
 /// Carries [`complete`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_complete(
     channel: usize,
     status: u32,
@@ -1896,7 +1896,7 @@ pub extern "C" fn rngd_transfer_complete(
 }
 
 /// Carries [`expired`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_expired(attempts: usize, limit: usize) -> i32 {
     plain(expired(attempts, limit))
 }
@@ -1905,7 +1905,7 @@ pub extern "C" fn rngd_transfer_expired(attempts: usize, limit: usize) -> i32 {
 ///
 /// `source` is zero for a channel, one for a processing element and two for
 /// a management doorbell.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_vector(source: u32, index: usize) -> i32 {
     match Source::from_number(source) {
         Some(source) => counted(vector(source, index)),
@@ -1915,7 +1915,7 @@ pub extern "C" fn rngd_transfer_vector(source: u32, index: usize) -> i32 {
 
 /// Carries the source half of [`vector_source`] to the kernel half, answering
 /// the number [`Source::number`] states.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_vector_source(vector: usize) -> i32 {
     match vector_source(vector) {
         Ok((source, _)) => i32::try_from(source.number()).unwrap_or(INVALID),
@@ -1924,25 +1924,25 @@ pub extern "C" fn rngd_transfer_vector_source(vector: usize) -> i32 {
 }
 
 /// Carries the index half of [`vector_source`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_vector_index(vector: usize) -> i32 {
     counted(vector_source(vector).map(|(_, index)| index))
 }
 
 /// Carries [`acknowledge`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_acknowledge(vector: usize) -> i64 {
     word(acknowledge(vector))
 }
 
 /// Carries [`acknowledge_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_acknowledge_offset(vector: usize) -> i64 {
     wide(acknowledge_offset(vector))
 }
 
 /// Carries [`interrupt_mask`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_interrupt_mask(
     channel: usize,
     observed: u32,
@@ -1958,91 +1958,91 @@ pub extern "C" fn rngd_transfer_interrupt_mask(
 }
 
 /// Carries [`uninterfaced_sources`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_uninterfaced(status: u32) -> i64 {
     i64::from(uninterfaced_sources(status))
 }
 
 /// Carries [`dma_requests`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_dma_requests(host: u32) -> i64 {
     i64::from(dma_requests(host))
 }
 
 /// Carries [`ended_channels`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_ended_channels(host: u32) -> i64 {
     i64::from(ended_channels(host))
 }
 
 /// Carries [`errored_channels`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_errored_channels(host: u32) -> i64 {
     i64::from(errored_channels(host))
 }
 
 /// Carries [`element_sources`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_element_sources(status: u32) -> i64 {
     i64::from(element_sources(status))
 }
 
 /// Carries [`doorbell_sources`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_doorbell_sources(status: u32) -> i64 {
     i64::from(doorbell_sources(status))
 }
 
 /// Carries [`recognized`] to the kernel half as zero or one.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_recognized(version: u32) -> i32 {
     i32::from(recognized(version))
 }
 
 /// Carries [`host_interrupt_status_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_host_status_offset() -> i64 {
     wide(host_interrupt_status_offset())
 }
 
 /// Carries [`host_interrupt_mask_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_host_mask_offset() -> i64 {
     wide(host_interrupt_mask_offset())
 }
 
 /// Carries [`local_interrupt_status_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_local_status_offset() -> i64 {
     wide(local_interrupt_status_offset())
 }
 
 /// Carries [`local_interrupt_mask_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_local_mask_offset() -> i64 {
     wide(local_interrupt_mask_offset())
 }
 
 /// Carries [`management_status_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_management_status_offset() -> i64 {
     wide(management_status_offset())
 }
 
 /// Carries [`management_clear_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_management_clear_offset() -> i64 {
     wide(management_clear_offset())
 }
 
 /// Carries [`bridge_version_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_bridge_offset() -> i64 {
     wide(bridge_version_offset())
 }
 
 /// Carries [`link_status_offset`] to the kernel half.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub extern "C" fn rngd_transfer_link_offset() -> i64 {
     wide(link_status_offset())
 }
@@ -2057,7 +2057,7 @@ pub extern "C" fn rngd_transfer_link_offset() -> i64 {
 ///
 /// `buffer` addresses at least `capacity` writable bytes, and no other thread
 /// reads or writes that range while this call runs.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_fault(
     code: i32,
     buffer: *mut u8,
@@ -2083,7 +2083,7 @@ pub unsafe extern "C" fn rngd_transfer_fault(
 /// `capacity` writable slots of [`DESCRIPTOR_BYTES`] bytes, `device` is the
 /// bus address of those slots, and both regions stay mapped for as long as
 /// the ring stands.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_new(
     control: *mut u8,
     bytes: usize,
@@ -2117,7 +2117,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_new(
 ///
 /// `control` addresses a ring [`rngd_transfer_ring_new`] built, and the slot
 /// region that ring was built over stays mapped and writable.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_push(
     control: *mut u8,
     channel: usize,
@@ -2155,7 +2155,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_push(
 /// # Safety
 ///
 /// As [`rngd_transfer_ring_push`].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_slot(
     control: *const u8,
     index: usize,
@@ -2179,7 +2179,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_slot(
 /// # Safety
 ///
 /// As [`rngd_transfer_ring_push`].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_outstanding(
     control: *const u8,
 ) -> i32 {
@@ -2200,7 +2200,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_outstanding(
 /// `control` addresses a ring [`rngd_transfer_ring_new`] built, the slot
 /// region stays mapped and readable, and the caller has made the controller's
 /// writes visible to this context.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_drain(control: *mut u8) -> i32 {
     if control.is_null()
         || !control.addr().is_multiple_of(Ring::control_alignment())
@@ -2219,7 +2219,7 @@ pub unsafe extern "C" fn rngd_transfer_ring_drain(control: *mut u8) -> i32 {
 /// # Safety
 ///
 /// As [`rngd_transfer_ring_push`], and the controller no longer owns the slot.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn rngd_transfer_ring_clear(
     control: *mut u8,
     index: usize,

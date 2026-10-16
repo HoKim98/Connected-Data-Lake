@@ -7,10 +7,18 @@
 //! 줄은 실행 장치와 가속기 명령이다. RNGD 줄은 그 호출의 row를 담은 stage
 //! step의 프로그램(gateway log의 `stage-*: schedule cluster N step M <프로그램>
 //! <row>`, contrib/polytime-machine-npu/src/compiler/lower/rngd)과 그 TUC
-//! 명령이다: dpe gemm = DMA_W → Main0·TRF LOADSFR → EXEC TRF 0x21000141 →
-//! EXEC DPE 0x20000027·0x2000002f → WAIT. vector-maps = 행마다 Main0 image와
+//! 명령이다: dpe gemm = DMA_W → Main·TRF LOADSFR → EXEC TRF 0x21000141 →
+//! EXEC DPE 0x20000027·0x2000002f → WAIT. vector-maps = 행마다 Main image와
 //! EXEC 0x2000002b. vector-reduce = VRU 행 축약 EXEC 0x2000020b와 0x2000002b.
-//! CPU 줄은 wasm-direct 호스트의 값·분기·메타데이터다. 공식 FP8 task(Meta-
+//! EXEC 단어는 Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과
+//! Main1(0x2001xxxx)을 번갈아 쓴다.
+//! CPU 줄은 wasm-direct 호스트의 값·분기·메타데이터다. FP8 경로(Dynamic)의
+//! 행은 Meta-Llama-3.1-8B-Instruct-FP8-dynamic의 runner plan(benchmarks/
+//! serving-notes-plans-*)에서 FP8 Linear callee가 CPU 본체를 지키므로
+//! 호스트 CPU에서 돈다: plan은 활성화 FP32→E4M3, E4M3→FP32와 가중치
+//! E4M3→FP32 Convert row(step 9-11)에 'no unit program takes Convert'를
+//! 적는다. DPE는 E4M3 factor를 vector unit이 쓴 BF16 행으로 받는다
+//! (lower/rngd/dpe.rs). 공식 FP8 task(Meta-
 //! Llama-3.1-8B-Instruct-FP8-dynamic FXB fc43f6a779)는 Main0·Main1 image와
 //! EXEC mask 0x23·0x33·0x3f를 쓰고, 그 명령 구성과 stage 구성의 대조는
 //! model.rs 머리말의 "기능 동일" 정의를 따른다.
@@ -102,61 +110,61 @@ impl Linear {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut act = Tensor::empty(code::F32, &shape);
         // FP8:29 act = activation.view(*batch_dims, …).to(torch.float32)
-        // RNGD vector-maps Convert BF16→FP32(EXEC 0x2b).
+        // CPU: Convert BF16→FP32 행(FP8 Linear의 CPU 본체).
         op::copy(act.out(), input.view(&shape)).ok()?;
         // FP8:30 act.abs()
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut absolute = Tensor::empty(code::F32, &shape);
         // FP8:30 act.abs()
-        // RNGD vector-maps MapUnary abs(And 0x7fffffff, EXEC 0x2b).
+        // CPU: abs 행(FP8 Linear의 CPU 본체).
         op::abs(absolute.out(), act.view()).ok()?;
         // FP8:30 act.abs().max(dim=-1, keepdim=True).values
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut maximum = Tensor::empty(code::F32, &[tokens, n_in, 1]);
         // FP8:30 act.abs().max(dim=-1, keepdim=True).values
-        // RNGD vector-reduce Max(VRU, EXEC 0x20b·0x2b).
+        // CPU: 행 max 축약(FP8 Linear의 CPU 본체).
         op::amax(maximum.out(), absolute.view(), &[2], true).ok()?;
         // FP8:30 … / fp8_max
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut divided = Tensor::empty(code::F32, maximum.sizes());
         // FP8:30 … .values / fp8_max
-        // RNGD vector-maps Div(EXEC 0x2b).
+        // CPU: ÷ fp8_max 행(FP8 Linear의 CPU 본체).
         op::div_scalar(divided.out(), maximum.view(), 448.0).ok()?;
         // FP8:30 scale_inv = … / fp8_max + 1e-6
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut act_scale = Tensor::empty(code::F32, maximum.sizes());
         // FP8:30 scale_inv = … / fp8_max + 1e-6
-        // RNGD vector-maps FMA Add(EXEC 0x2b).
+        // CPU: + 1e-6 행(FP8 Linear의 CPU 본체).
         op::add_scalar(act_scale.out(), divided.view(), 1e-6, 1.0).ok()?;
         // FP8:31 act / scale_inv
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut quotient = Tensor::empty(code::F32, &shape);
         // FP8:31 q_act = (act / scale_inv)
-        // RNGD vector-maps Div(EXEC 0x2b).
+        // CPU: ÷ scale_inv 행(FP8 Linear의 CPU 본체).
         op::div(quotient.out(), act.view(), act_scale.view()).ok()?;
         // FP8:31 q_act = (act / scale_inv).to(FP8_DTYPE)
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut quantized = Tensor::empty(code::F8E4M3, &shape);
         // FP8:31 q_act = (act / scale_inv).to(FP8_DTYPE)
-        // RNGD vector-maps Convert FP32→E4M3(EXEC 0x2b).
+        // CPU: Convert FP32→E4M3 행; plan: 'no unit program takes Convert'.
         op::copy(quantized.out(), quotient.view()).ok()?;
         // FP8:53 q_act.to(torch.float32)
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut q_act = Tensor::empty(code::F32, &shape);
         // FP8:53 q_act.to(torch.float32)
-        // RNGD vector-maps Convert E4M3→FP32(EXEC 0x2b).
+        // CPU: Convert E4M3→FP32 행; plan: 'no unit program takes Convert'.
         op::copy(q_act.out(), quantized.view()).ok()?;
         // FP8:54 q_weight.to(torch.float32)
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut q_weight = Tensor::empty(code::F32, weight.sizes());
         // FP8:54 q_weight.to(torch.float32)
-        // RNGD vector-maps Convert E4M3→FP32(EXEC 0x2b).
+        // CPU: 가중치 E4M3→FP32 행; plan: 'no unit program takes Convert'.
         op::copy(q_weight.out(), *weight).ok()?;
         // FP8:158 q_partial = _fp8_blockwise_matmul(q_act, q_w)
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut product = Tensor::empty(code::F32, &[n_in, tokens, d_out]);
         // FP8:52-55 torch.ops.aten.bmm(q_act.to(f32), q_weight.to(f32))
-        // RNGD dpe gemm FP32 BMM(TRF 0x141·DPE 0x27/0x2f) 또는 vector.
+        // CPU: FP32 BMM(FP8 Linear의 CPU 본체). 공식은 장치 FP8 projection.
         op::bmm(
             // FP8:158 q_partial [N_in, T, D_out]
             // CPU: 출력 View.
@@ -183,7 +191,7 @@ impl Linear {
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::F32, &[tokens, n_in, d_out]);
         // FP8:161-162 q_partial.permute(1, 0, 2) · dequantize(…)
-        // RNGD vector-maps MapBinary Mul0(EXEC 0x2b).
+        // CPU: Mul0 행(FP8 Linear의 CPU 본체).
         op::mul(
             // FP8:162 partial [T, N_in, D_out]
             // CPU: 출력 View.
@@ -202,14 +210,14 @@ impl Linear {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut weight_scale = Tensor::empty(code::F32, scale.sizes());
         // FP8:165 scale_inv FP32 값
-        // RNGD vector-maps Convert(EXEC 0x2b).
+        // CPU: Convert 행(FP8 Linear의 CPU 본체).
         op::copy(weight_scale.out(), *scale).ok()?;
         let mut partial =
             // FP8:166-167 partial = dequantize(partial, w_scale_inv)
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::F32, &[tokens, n_in, n_out, b_out]);
         // FP8:167 partial = dequantize(partial, w_scale_inv)
-        // RNGD vector-maps MapBinary Mul0(EXEC 0x2b).
+        // CPU: Mul0 행(FP8 Linear의 CPU 본체).
         op::mul(
             // FP8:167 partial [T, N_in, N_out, B_out]
             // CPU: 출력 View.
@@ -238,7 +246,7 @@ impl Linear {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut summed = Tensor::empty(code::F32, &[tokens, d_out]);
         // FP8:170 partial.view(T, N_in, D_out).sum(dim=1), FP32 누산
-        // RNGD vector-reduce Add(VRU, EXEC 0x20b·0x2b).
+        // CPU: 합 축약(FP8 Linear의 CPU 본체).
         op::fold(
             // FP8:170 output [T, D_out]
             // CPU: 출력 View.
@@ -263,7 +271,7 @@ impl Linear {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut output = Tensor::empty(code::BF16, &output_shape);
         // FP8:173 output = output.to(orig_dtype)
-        // RNGD vector-maps Convert FP32→BF16(EXEC 0x2b).
+        // CPU: Convert FP32→BF16 행(FP8 Linear의 CPU 본체).
         op::copy(output.out(), summed.view().view(&output_shape)).ok()?;
         // FP8:176 return output.view(…)
         // CPU: 결과 소유권 반환.

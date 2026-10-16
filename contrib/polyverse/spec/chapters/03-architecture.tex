@@ -1,2 +1,1571 @@
-\chapter{Polyverse Architecture}
-\label{ch:architecture}
+\chapter{Polyverse Architecture}\label{ch:architecture}
+
+This section describes the architecture of Polyverse.
+It also describes how a caller prepares a renderer and how an engine records each frame.
+Section~\ref{sec:arch-engine} describes the two engine models together with the render target kinds.
+The entities of an engine follow in Section~\ref{sec:arch-entities}.
+Section~\ref{sec:arch-encoders} describes the encoder models.
+The processing of draws follows in Section~\ref{sec:arch-processing}.
+Section~\ref{sec:arch-initialization} describes the initialization of an engine.
+The close of a window run follows in Section~\ref{sec:arch-shutdown}, and Section~\ref{sec:arch-resets} describes resets.
+Section~\ref{sec:arch-capacity} describes the capacity model of partitions.
+The redraw chain of a window run follows in Section~\ref{sec:arch-redraw}.
+Section~\ref{sec:arch-process} describes the actions of process scope.
+The replacement of a shader program follows in Section~\ref{sec:arch-replacement}.
+
+An engine of Polyverse holds a device and a queue of a graphics processor.
+Polyverse records the frames of each PolyASM function through that device and that queue.
+The Shader Machine of Polytime holds each such function as a shader program.
+A Frontend of Polytime carries the PolyASM IR of the function to that Machine.
+The Frontend carries that program in the form that a Backend of Polytime defines.
+The engine compiles each shader program on the device of the engine.
+A renderer then draws the compiled program into a render target, frame by frame.
+Every render target kind receives the same shader program as written.
+
+\def\pvarchnoteone{\textsuperscript{1}}%
+\def\pvarchnotetwo{\textsuperscript{2}}%
+\def\pvarchnotethree{\textsuperscript{3}}%
+\def\pvarchnotefour{\textsuperscript{4}}%
+\definecolor{pvarchworkgroup}{HTML}{F59D56}%
+\definecolor{pvarchtimeline}{HTML}{0070C0}%
+\newenvironment{pvarchbullets}{\itemize}{\enditemize}%
+\newenvironment{pvarchletters}{\enumerate}{\endenumerate}%
+\newenvironment{pvarchsteps}{\steps}{\endsteps}%
+\section{Engine Architecture}\label{sec:arch-engine}
+
+An engine serves as the interface from a caller to a graphics processor.
+This specification defines two engine models: the model of a handed engine and the model of a requested engine.
+Every renderer of an engine follows the engine model of that engine.
+
+Under the handed engine model, the device of the engine keeps the resources of the caller:
+
+\begin{pvarchbullets}
+\item Across every renderer that Polyverse prepares on that device.
+
+\item Across every draw that a renderer records with that device.
+\end{pvarchbullets}
+
+Under the requested engine model, a window run requests each engine on demand.
+That engine keeps zero resources from any other window run.
+
+\subsection{Handed Engine Architecture}\label{sec:arch-handed}
+
+A texture view of a caller takes the handed engine model alone.
+
+The caller hands the device and the queue of a graphics engine to Polyverse.
+Each handed engine carries the resources that the caller created on that device.
+The caller sets the engines of the caller apart by the device of each engine.
+A caller with two devices hands two separate engines to Polyverse.
+The engine of a renderer stays fixed for the life of that renderer.
+
+\subsection{Requested Engine Architecture}\label{sec:arch-requested}
+
+A native window and a browser canvas take the requested engine model alone.
+The Request operation of the Engine Operation Set takes the requested engine model as well.
+Section~\ref{ch:engine-operation-set} defines the Request operation.
+
+Under the requested engine model, a window run requests each engine on demand from an adapter.
+Every requested engine starts with the default limits of the graphics interface.
+That engine also starts with zero vendor specific features.
+A change to a requested engine stays within the window run of that engine.
+
+A window run forms the engine of the run when the run requests a device and a queue from an adapter.
+A requested engine serves a single window run at a time.
+The engine of a window run ends at any of these events:
+
+\begin{pvarchbullets}
+\item The window closes at a close request, as Section~\ref{sec:arch-shutdown} describes.
+
+\item The window run reaches the frame limit of the view.
+
+\item An error of the window, the adapter, the device, the surface, or the program ends the run.
+
+\item The platform suspends the window, as Section~\ref{sec:arch-engine-reset} describes.
+\end{pvarchbullets}
+
+To use the software adapter, the view of a window run sets the software adapter choice.
+
+\subsection{Render Target Kinds}\label{sec:arch-kinds}
+
+Figure~\ref{fig:arch-kinds} shows the three kinds of render targets.
+A texture view of a caller serves as a render target for the draws of that caller.
+Section~\ref{sec:arch-kind-texture} describes the texture views of a caller.
+A native window serves as a render target that a window run presents on a desktop.
+Section~\ref{sec:arch-kind-native} describes native windows.
+A browser canvas serves as a render target that a window run presents in a browser page.
+Section~\ref{sec:arch-kind-browser} describes browser canvases.
+
+\def\pvarchkinds{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 89.09);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (222.10, 12.95) {Render Target};
+    \node at (81.90, 86.05) {Texture View};
+    \node at (221.80, 86.05) {Native Window};
+    \node at (371.20, 86.05) {Browser Canvas};
+  \end{scope}
+  \begin{scope}[spectree, line width=2.2bp, line cap=round]
+    \draw (222.10, 23.75) -- (222.10, 68.75);
+    \draw (210.60, 23.75) -- (85.70, 68.75);
+    \draw (235.80, 23.75) -- (370.80, 68.75);
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Render Target Kinds\label{fig:arch-kinds}}
+\pvarchkinds%
+\end{specdrawing}
+
+The source of the texture view names the render target kind.
+Every render target kind holds a texture view with a texture format.
+Each kind receives every frame through a render pass of a command encoder.
+A texture view of a caller takes the command encoders of the caller.
+A native window and a browser canvas take the command encoders of the window run.
+
+For a texture view of a caller, the caller records each draw into a command encoder of the caller.
+The caller then submits the finished command buffer to the queue of the engine.
+The queue runs the command buffers of each submission in submission order.
+Within a command buffer, the graphics processor runs the passes in recording order.
+
+Upon completion of a draw, the render target holds the pixels of the frame on the graphics processor.
+A window run then presents the frame through the surface of the window.
+For a texture view of a caller, the passes after the draw read the frame from the texture.
+
+Each draw clears the render target to the clear value before the full-screen triangle.
+A frame thus holds the pixels of a single draw.
+
+The caller creates each texture view on the device of the engine before the first draw into that view.
+The Prepare operation creates the prepared program of each renderer.
+Section~\ref{ch:renderer-operation-set} defines the Prepare operation.
+
+\subsubsection{Texture Views}\label{sec:arch-kind-texture}
+
+A texture view of a caller serves as a render target for the draws of a renderer.
+The texture of the view belongs to the caller.
+
+A texture view holds a single texture format and a single size in pixels.
+Every renderer of that texture format draws into the texture view.
+The caller names the texture format of each renderer in the Prepare operation.
+
+Figure~\ref{fig:arch-texture} shows an engine with three renderer instances.
+Renderer 1 draws into Texture View 1 as a private view and into Texture View 2 as a shared view.
+Renderer 2 draws into Texture View 3 as a private view and into Texture View 2 as a shared view.
+The draws of Renderer 3 reach zero texture views.
+A draw of Renderer 3 into Texture View 2 adds that shared view to the targets of that renderer.
+
+\def\pvarchtexture{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 210.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (81.54, 36.25) rectangle (388.70, 211.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (234.00, 13.83) -- (234.00, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (234.00, 9.55) {Caller};
+  \draw[speclink] (155.53, 116.96) -- (155.53, 161.81);
+  \draw[speclink] (256.42, 116.96) -- (256.42, 161.81);
+  \draw[speclink] (144.32, 161.81) -- (269.87, 161.81);
+  \draw[speclink] (205.98, 161.81) -- (205.98, 175.26);
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (88.27, 58.67) -- (88.27, 49.70) -- (379.73, 49.70) -- (379.73, 58.67) [sharp corners] -- cycle;
+    \foreach \x in {88.27, 189.16, 290.05} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 58.67) rectangle +(89.68, 44.84);
+    \foreach \x in {88.27, 133.11, 189.16, 234.00} \filldraw[fill=specnavy, rounded corners=1bp] (\x, 103.51) rectangle +(44.84, 15.70);
+    \filldraw[fill=specteal, rounded corners=1bp] (88.27, 119.21) rectangle (133.11, 150.60);
+    \filldraw[fill=specsteel, rounded corners=1bp] (189.16, 119.21) rectangle (234.00, 150.60);
+    \filldraw[fill=specorange, rounded corners=1bp] (183.56, 170.77) rectangle (228.40, 202.16);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \foreach \x/\n in {133.11/1, 234.00/2, 334.89/3} {%
+      \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (\x, 78.67) {Renderer \n};
+      \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (\x, 89.48) {Prepared Program};
+    }
+    \node at (110.69, 114.15) {Target 1}; \node at (155.53, 114.15) {Target 2};
+    \node at (211.58, 114.15) {Target 1}; \node at (256.42, 114.15) {Target 2};
+    \node at (110.69, 133.00) {View}; \node at (110.69, 142.57) {1};
+    \node at (211.58, 133.00) {View}; \node at (211.58, 142.57) {3};
+    \node at (205.98, 184.72) {View}; \node at (205.98, 194.32) {2};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (88.27, 205.00) {Engine};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Engine with Three Renderer Instances\label{fig:arch-texture}}
+\pvarchtexture%
+\end{specdrawing}
+
+Each draw clears the target to the clear value of that draw.
+Shared Texture View 2 thus holds the frame of the draw that runs last in the submission.
+
+\subsubsection{Native Windows}\label{sec:arch-kind-native}
+
+A native window serves as a render target whose texture comes from the surface of a desktop window.
+A window run owns the window, the surface, and the engine of a native window.
+The caller holds the view of the run and reads the run status.
+Zero draws of the caller reach a native window.
+The window run records every draw of that window.
+
+The window run of a native window provides the following capabilities:
+
+\begin{pvarchbullets}
+\item Opening of the window under the title and at the size of the view.
+
+\item Selection of an adapter for the surface of the window.
+
+\item Configuration of the surface for the size of the window, with vertical synchronization.
+
+\item Presentation of each frame through the surface of the window.
+
+\item Report of the run status to the caller.
+
+\item Closing of the window at a close request or at the frame limit of the view.
+\end{pvarchbullets}
+
+A native window holds zero texture views of the caller.
+Figure~\ref{fig:arch-support} lists the required operations of a native window.
+
+Figure~\ref{fig:arch-window} shows a window run with a single renderer.
+The surface of the window supplies the texture of each frame.
+The renderer draws the fragment program of the view into that texture.
+In this example, the window run holds a single window and a single engine.
+
+\def\pvarchwindow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 134.67);
+  \draw[line width=0.75bp, dash pattern=on 5.26bp off 3.75bp, rounded corners=3bp] (182.43, 36.25) rectangle (287.81, 135.13);
+  \draw[draw=specport, line width=2.15bp, {Triangle[length=7.17bp, width=7.17bp]}-{Triangle[length=7.17bp, width=7.17bp]}] (234.00, 13.83) -- (234.00, 49.70);
+  \node[anchor=base, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (234.00, 9.55) {Window};
+  \begin{scope}[draw=white, line width=1bp]
+    \filldraw[fill=specnavy, rounded corners=2bp] (189.16, 58.67) -- (189.16, 49.70) -- (278.84, 49.70) -- (278.84, 58.67) [sharp corners] -- cycle;
+    \filldraw[fill=specnavy, rounded corners=1bp] (189.16, 58.67) rectangle (278.84, 103.51);
+    \filldraw[fill=specnavy, rounded corners=1bp] (189.16, 103.51) rectangle (278.84, 119.21);
+  \end{scope}
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, text=white, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont}]
+    \node[font=\specnarrowfont\bfseries\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00, 78.67) {Renderer};
+    \node[font=\specnarrowfont\fontsize{8.99bp}{10.8bp}\selectfont] at (234.00, 89.48) {Prepared Program};
+    \node at (234.00, 114.15) {Surface Texture};
+  \end{scope}
+  \node[anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{8.25bp}{9.9bp}\selectfont] at (189.16, 129.00) {Window Run};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Window Run with a Single Renderer\label{fig:arch-window}}
+\pvarchwindow%
+\end{specdrawing}
+
+On a native platform, the window run occupies the main thread of the process.
+The event loop of the process drives each frame of the run.
+A process creates a single event loop.
+The window run returns to the caller when the window closes.
+
+\subsubsection{Browser Canvases}\label{sec:arch-kind-browser}
+
+A browser canvas serves as a render target whose texture comes from the surface of a canvas.
+That canvas belongs to a browser page.
+A browser canvas presents frames through the WebGPU interface of the browser.
+The browser serves that interface to the pages of a secure context alone.
+A browser canvas holds zero texture views of the caller.
+Figure~\ref{fig:arch-support} lists the required operations of a browser canvas.
+
+If the page stands outside a secure context, then the window run ends with the Error status.
+
+The window run appends the canvas of the run to the document of the page.
+That run then returns to the caller before the first frame.
+Every step after that return follows the event loop of the browser.
+The animation frames of the page drive each frame of the run.
+At any turn of the event loop, the caller reads the run status.
+Section~\ref{sec:arch-init-browser} describes the initialization of a browser canvas.
+
+\subsubsection{Operation Support Requirements}\label{sec:arch-support}
+
+Figure~\ref{fig:arch-support} defines the support level of each operation for each render target kind.
+Section~\ref{ch:engine-operation-set} to Section~\ref{ch:window-operation-set} define the operations of each set.
+For a native window or a browser canvas, the window run issues the Prepare operation and the Draw operation.
+The caller reads the support level of each operation from Figure~\ref{fig:arch-support}.
+
+\begin{spectable}{Operation Support Requirements}{|L{100bp}|L{127.28bp}|C{44bp}|C{44bp}|C{44bp}|C{44bp}|}{\spechd{Operation} & \spechd{Description} & \multicolumn{3}{c|}{\cellcolor{specshade}\textbf{Render Target Support Requirements\pvarchnoteone}} & \spechd{Reference}\tabularnewline\hhline{|~|~|---|~|}
+\cellcolor{specshade} & \cellcolor{specshade} & \spechd{Texture View} & \spechd{Native Window} & \spechd{Browser Canvas} & \cellcolor{specshade}}\label{fig:arch-support}
+
+Request & Asks an adapter of the graphics interface for an engine. & O & \multicolumn{2}{c|}{R} &\ref{ch:engine-operation-set}\tabularnewline\cline{1-6}
+
+Kernel & Compiles a compute program into a kernel on the device of the engine. & O & \multicolumn{2}{c|}{R} &\ref{ch:engine-operation-set}\tabularnewline\cline{1-6}
+
+Upload & Encodes a partition of invocations into a storage buffer. & O & \multicolumn{2}{c|}{R} &\ref{ch:engine-operation-set}\tabularnewline\cline{1-6}
+
+Dispatch & Records a dispatch of a kernel over a partition. & O & \multicolumn{2}{c|}{R} &\ref{ch:engine-operation-set}\tabularnewline\cline{1-6}
+
+Download & Reads a partition back after the queued dispatches complete. & O & \multicolumn{2}{c|}{R} &\ref{ch:engine-operation-set}\tabularnewline\cline{1-6}
+
+Prepare\pvarchnotetwo{} & Compiles a fragment program for a single texture format. & \multicolumn{3}{c|}{M} &\ref{ch:renderer-operation-set}\tabularnewline\cline{1-6}
+
+Draw\pvarchnotetwo{} & Records a single render pass into a command encoder. & \multicolumn{3}{c|}{M} &\ref{ch:renderer-operation-set}\tabularnewline\cline{1-6}
+
+Engine & Hands the device and the queue of a renderer to the caller. & M & \multicolumn{2}{c|}{R} &\ref{ch:renderer-operation-set}\tabularnewline\cline{1-6}
+
+Run & Opens a window and presents a fragment program in that window. & R & \multicolumn{2}{c|}{M} &\ref{ch:window-operation-set}\tabularnewline\cline{1-6}
+
+Status & Answers the run status of a window run. & R & \multicolumn{2}{c|}{M} &\ref{ch:window-operation-set}\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item O/M/R definition: O = Optional, M = Required, R = Reserved.
+\item For a native window or a browser canvas, the window run issues this operation.}
+\end{spectable}
+
+\subsection{Engine Properties}\label{sec:arch-properties}
+
+A property serves as an attribute of an engine or of a window run.
+The attribute takes read access, or read and write access.
+The caller sets the properties of the view and reads the run status of a window run.
+Every reserved property reads as zero.
+
+For a native window or a browser canvas, the window run reads and writes the properties of the engine.
+For a texture view of a caller, the caller reads the device limits from the device of the engine.
+
+Figure~\ref{fig:arch-property-map} describes the property map of an engine and of a window run.
+The device limits of an engine bound each partition and each dispatch of that engine.
+
+\begin{spectable}{Engine Property Definition}{|C{78.36bp}|C{48.75bp}|C{63.24bp}|C{52.10bp}|L{171.63bp}|}{\spechd{Source} & \spechd{Texture View\pvarchnoteone} & \spechd{Native Window\pvarchnoteone} & \spechd{Browser Canvas\pvarchnoteone} & \spechd{Name}}\label{fig:arch-property-map}
+
+\multirow{3}{*}{Device} & \multicolumn{3}{c|}{M} & The workgroup limit of a single dimension.\tabularnewline\cline{2-5}
+
+ & \multicolumn{3}{c|}{M} & The size limit of a storage binding.\tabularnewline\cline{2-5}
+
+ & \multicolumn{3}{c|}{M} & The size limit of each buffer.\tabularnewline\cline{1-5}
+
+Renderer & \multicolumn{3}{c|}{M} & The texture format of the prepared program.\tabularnewline\cline{1-5}
+
+Draw & M & \multicolumn{2}{c|}{R} & The clear value of each draw.\tabularnewline\cline{1-5}
+
+\multirow{3}{*}{Surface} & R & \multicolumn{2}{c|}{M} & The width of the surface in pixels.\tabularnewline\cline{2-5}
+
+ & R & \multicolumn{2}{c|}{M} & The height of the surface in pixels.\tabularnewline\cline{2-5}
+
+ & R & \multicolumn{2}{c|}{M} & The presentation mode of the surface.\tabularnewline\cline{1-5}
+
+\multirow{3}{*}{View} & R & \multicolumn{2}{c|}{M} & The title and the size of the window.\tabularnewline\cline{2-5}
+
+ & R & \multicolumn{2}{c|}{M} & The frame limit of the window run.\tabularnewline\cline{2-5}
+
+ & R & \multicolumn{2}{c|}{M} & The software adapter choice of the window run.\tabularnewline\cline{1-5}
+
+\multirow{2}{*}{Status} & R & \multicolumn{2}{c|}{M} & The run status of the window run.\tabularnewline\cline{2-5}
+
+ & R & \multicolumn{2}{c|}{M} & The count of presented frames.\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item O/M/R definition: O = Optional, M = Required, R = Reserved.}
+\end{spectable}
+
+The window run clears the red channel, the green channel, and the blue channel of each frame to zero.
+The alpha channel of each frame clears to 1.
+
+The text names a property by the name of the property and the source of that property.
+For example, the text names the width of the surface as the Width of the Surface.
+The Source column of Figure~\ref{fig:arch-property-map} names the source of each property.
+
+\section{Polyverse Entities}\label{sec:arch-entities}
+
+This section describes the entities that an engine holds.
+The Polyverse presentation model includes the following entities:
+
+\begin{pvarchbullets}
+\item Render targets: a render target holds the texture view that receives the pixels of a frame.
+
+\item Shader programs: a shader program holds text in the WebGPU Shading Language for a PolyASM function.
+
+\item Partitions: a partition holds a set of invocations in a storage buffer of an engine.
+
+\item Adapters: an adapter holds the devices of a graphics processor or of the central processor.
+\end{pvarchbullets}
+
+Each entity belongs to a single engine or to a single adapter.
+Every render target belongs to the device that creates the texture of that target.
+Each partition belongs to the device that creates the storage buffer of that partition.
+A compiled shader program belongs to the engine that compiles the program.
+An adapter holds every engine that a device of the adapter serves.
+The caller names each entity through the operations of the operation sets.
+Section~\ref{sec:arch-targets} to Section~\ref{sec:arch-adapters} describe each entity.
+
+\subsection{Render Targets}\label{sec:arch-targets}
+
+A render target holds the texture view that receives the pixels of a frame.
+
+\subsubsection{Render Target Overview}\label{sec:arch-target-overview}
+
+A render target serves as a texture view with a texture format that a draw writes.
+A texture format names the layout and the channel encoding of each texture element.
+The texture view of a render target names the texture that holds the pixels of a frame.
+
+\subsubsection{Engine and Foreign Targets}\label{sec:arch-engine-targets}
+
+For an engine, a texture view of a caller takes either of two kinds:
+
+\begin{pvarchletters}
+\item An engine target.
+
+\item A foreign target.
+\end{pvarchletters}
+
+Engine targets name the texture views that the device of the engine creates.
+Foreign targets name the texture views that another device creates.
+A draw into a foreign target raises a device error of the engine.
+
+\subsubsection{Same-Format and Cross-Format Targets}\label{sec:arch-format-targets}
+
+For a specific renderer, an engine target takes either of two kinds:
+
+\begin{pvarchletters}
+\item A same-format target.
+
+\item A cross-format target.
+\end{pvarchletters}
+
+Same-format targets for a renderer name the engine targets with the texture format of that renderer.
+Cross-format targets for a renderer name the engine targets with another texture format.
+Every renderer of the engine draws into zero foreign targets.
+An engine target stands as a same-format target for each renderer of the format of that target.
+That target stands as a cross-format target for each renderer of another format.
+
+\subsubsection{Render Target and Renderer Relationships}\label{sec:arch-target-renderer}
+
+A draw into a cross-format target raises a device error of the engine.
+A draw into a foreign target raises a device error of the engine as well.
+Figure~\ref{fig:arch-target-kinds} summarizes the kinds of render targets for an engine and for a renderer.
+
+\begin{spectable}{Render Target Kinds and Relationship to Renderer Instances}{|C{70bp}|D{311.68bp}|C{54bp}|}{\spechd{Target Kind} & \spechd{Target bond to a renderer} & \spechd{Reference}}\label{fig:arch-target-kinds}
+
+Foreign & Holds a texture view that another device creates. &\ref{sec:arch-engine-targets}\tabularnewline\cline{1-3}
+
+Engine & Holds a texture view that the device of the engine creates. &\ref{sec:arch-engine-targets}\tabularnewline\cline{1-3}
+
+Cross-Format\pvarchnoteone{} & Holds a texture format that differs from the format of the renderer. &\ref{sec:arch-format-targets}\tabularnewline\cline{1-3}
+
+Same-Format & Holds the texture format of the renderer, and the renderer draws into the target. &\ref{sec:arch-format-targets}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item A foreign target receives zero draws from every renderer of the engine.}
+\end{spectable}
+
+\subsubsection{Render Target Usage}\label{sec:arch-target-usage}
+
+The caller names the render target of each draw in the Draw operation.
+For a window run, the surface supplies the render target of each frame.
+A surface supplies a separate texture for each frame.
+Every draw writes the complete frame into the render target.
+The passes after the draw read the frame from the texture of the target within the same submission.
+
+The caller picks the command encoder of each draw into a render target.
+Every command encoder of the engine reaches every engine target.
+
+Each draw attaches the render target to the render pass as the single attachment of the pass.
+The attachment loads the clear value of the draw at the start of the pass.
+At the end of the pass, the attachment stores the frame.
+The render pass holds zero depth attachments and zero stencil attachments.
+Each draw records three vertices in a single instance, with zero vertex buffers.
+The prepared program writes every channel of each pixel, with zero blending.
+
+A renderer holds a single prepared program.
+That prepared program holds a single fragment program for a single texture format.
+An engine holds a renderer for each pair of fragment program and texture format.
+Each render target takes the prepared program of the renderer that draws into that target.
+
+\subsection{Shader Programs}\label{sec:arch-programs}
+
+A shader program holds text in the WebGPU Shading Language for a single PolyASM function.
+The Shader Machine of Polytime holds each shader program of Polyverse.
+A shader program serves as a fragment program or as a compute program.
+A renderer takes the attributes of the fragment program of that renderer.
+A kernel takes the workgroup width of the compute program of that kernel.
+
+Figure~\ref{fig:arch-program-aware} describes the operations that take a shader program.
+
+\begin{spectable}{Shader Program Aware Operations}{|L{110bp}|D{336.48bp}|}{\spechd{Operation} & \spechd{Details}}\label{fig:arch-program-aware}
+
+Prepare & The Prepare operation takes a fragment program together with a texture format.{} \tabularnewline\cline{1-2}
+
+Draw & The Draw operation records the prepared program of a fragment program into a render pass.{} \tabularnewline\cline{1-2}
+
+Kernel & The Kernel operation compiles a compute program into a kernel with the workgroup width of that program.{} \tabularnewline\cline{1-2}
+
+Dispatch & The Dispatch operation records the kernel of a compute program over a partition.{} \tabularnewline\cline{1-2}
+
+Run & The view of the Run operation names the fragment program of the window run.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+For each shader program, the attributes include the following:
+
+\begin{pvarchbullets}
+\item The entry points of the program.
+
+\item The pixel value kind for each fragment program.
+
+\item The workgroup width of a compute program.
+
+\item The binding layout of a compute program.
+\end{pvarchbullets}
+
+For every shader program, the engine takes the following actions:
+
+\begin{pvarchbullets}
+\item Compiles the program on the device of the engine.
+
+\item Reports each compilation error of the program to the caller.
+
+\item Holds the program with zero surfaces and zero windows.
+\end{pvarchbullets}
+
+\subsection{Partitions}\label{sec:arch-partitions}
+
+A partition holds a set of invocations in a single storage buffer of an engine.
+Each partition belongs to the engine whose device creates the storage buffer of that partition.
+A partition holds 1 invocation or more.
+Each invocation of a partition fills 388 bytes.
+The size limit of a storage binding bounds the size of each partition.
+
+For every partition, the engine takes the following actions:
+
+\begin{pvarchbullets}
+\item Encodes each register of each invocation with the least significant byte first, at the upload.
+
+\item Keeps the partition on the graphics processor across every dispatch.
+
+\item Decodes the invocations of the partition at a download and hands the invocations to a callback.
+\end{pvarchbullets}
+
+A browser and a server running the same compute program each upload a partition of their own.
+The caller carries the network transport of each partition and the scheduling over a cluster.
+
+\subsection{Adapters}\label{sec:arch-adapters}
+
+An adapter serves as the smallest unit holding the devices of a graphics processor.
+A graphics interface reports an adapter for each graphics processor of the platform.
+The software adapter runs the graphics interface on the central processor.
+Each engine belongs to a single adapter.
+An adapter holds zero engines or more.
+
+A window run picks a single adapter for the surface of the window.
+The request of the run names the surface of the window as the compatible surface.
+Where the view sets the software adapter choice, the run requests the software adapter.
+The caller of a handed engine picks the adapter of the graphics engine of the caller.
+
+Each device of an adapter forms a resource boundary.
+A texture view of a device serves the engines of that device alone.
+Each partition of a device serves the kernels of that device alone.
+A shader program compiles on each device as a separate program.
+Every engine of a device ends at a device loss.
+Section~\ref{ch:error-reporting-and-recovery} describes the handling of a device loss.
+
+The same shader program produces the same pixels on every adapter, within the floating precision of each adapter.
+The limits of each device bound the partitions and the dispatches of the engines of that device.
+
+\section{Encoder Models}\label{sec:arch-encoders}
+
+The Polyverse interface rests on a paired command encoder and queue mechanism.
+Passes enter a command encoder through the caller or through a window run.
+The queue of the engine runs each finished command buffer.
+Under the shared encoder model, every renderer of the engine records into the command encoders of the caller.
+Section~\ref{sec:arch-shared-encoders} defines the shared encoder model.
+Under the owned encoder model, a window run records each frame into a separate command encoder.
+Section~\ref{sec:arch-owned-encoders} defines the owned encoder model.
+
+A command encoder records the passes of a single command buffer.
+Each pass holds the commands of a render pass or of a compute pass.
+The finished encoder yields the command buffer of those passes.
+A submission hands a set of command buffers to the queue in a single call.
+The queue runs the command buffers of each submission in submission order.
+Within a command buffer, the graphics processor runs the passes in recording order.
+Section~\ref{sec:arch-encoder-attributes} describes the attributes that hold for both models.
+
+\subsection{Shared Encoder Model}\label{sec:arch-shared-encoders}
+
+A texture view of a caller follows the shared encoder model.
+The caller owns every command encoder of that model.
+A single encoder carries the draws of every renderer of the engine.
+The same encoder carries the dispatches of every kernel of the engine as well.
+The caller picks the pass order of each encoder.
+Polyverse records into an encoder of the caller and submits zero command buffers.
+
+\subsubsection{Renderer Setup and Initialization}\label{sec:arch-renderer-setup}
+
+To set up and initialize a renderer for use, the caller follows these steps:
+
+\begin{pvarchsteps}
+\item Takes the device and the queue of a graphics engine.
+
+\item Hands that device and that queue to Polyverse as the engine.
+
+\item Reads the device limits of the engine.
+
+\item Picks the texture format of each render target.
+
+\item Prepares a renderer for each fragment program and texture format through the Prepare operation.
+
+\item Compiles a kernel for each compute program through the Kernel operation.
+
+\item Uploads each partition of invocations through the Upload operation.
+\end{pvarchsteps}
+
+At the end of this process, each renderer and each kernel stands ready for draws and dispatches.
+
+\subsubsection{Encoder Usage}\label{sec:arch-encoder-usage}
+
+The caller creates a command encoder on the device of the engine for each submission.
+Each draw records a single render pass into the encoder.
+Each dispatch records a single compute pass into the encoder.
+Passes of a submission follow recording order.
+The caller finishes the encoder into a command buffer.
+A submission hands that buffer to the queue of the engine.
+
+A pass reaches the graphics processor when the caller submits the command buffer that holds the pass.
+A pass completes when the graphics processor ends the last command of the pass.
+The caller records every pass of an encoder before finishing that encoder.
+Finishing an encoder consumes that encoder.
+
+A download reads a partition after the queued dispatches of that partition complete.
+A native event loop polls the device of the engine for the callback of each download.
+In a browser, the event loop of the browser drives the callback of each download.
+The callback receives the decoded invocations of the partition.
+Every other pass of the engine keeps running during the download.
+
+\subsection{Owned Encoder Model}\label{sec:arch-owned-encoders}
+
+For a window run, each frame takes a separate command encoder of the engine of the run.
+The window run records a single draw into that encoder.
+The run then submits the command buffer and presents the texture of the surface.
+The caller records zero passes into the encoders of a window run.
+The graphics interface delivers each frame to the surface of the window.
+
+\subsubsection{Frames and Data Transfers}\label{sec:arch-frames}
+
+This section describes each frame of a window run, together with the data transfer of the frame.
+A frame serves as the Polyverse unit of information exchange in a window run.
+A frame holds a surface texture together with the command buffer of the draw into that texture.
+Every pixel of a frame stays on the graphics processor from the draw to the presentation.
+
+A frame texture comes from the surface of the window at each redraw request.
+The texture holds the pixels of the frame at the size of the surface configuration.
+Each frame texture serves a single frame.
+
+A frame takes a single command buffer.
+That command buffer holds a single render pass with the draw of the frame.
+The queue of the engine runs the command buffer before the presentation of the frame.
+
+\subsubsection{Surface Creation}\label{sec:arch-surface-creation}
+
+A window run creates the surface of the window before the request of the adapter.
+Surface creation links the window of the platform to the graphics interface.
+The run then requests an adapter for that surface.
+The run requests a device and a queue from that adapter.
+Each surface takes the texture format of the default configuration of the adapter.
+
+\subsubsection{Surface Configuration and Surface Answers}\label{sec:arch-surface-answers}
+
+The window run configures the surface with the device of the engine.
+The surface configuration names the texture format, the width, the height, and the presentation mode.
+The width and the height follow the inner size of the window, with a floor of 1 pixel.
+For each frame, the run asks the surface for the next texture.
+Figure~\ref{fig:arch-surface-answers} defines each answer of the surface and the action of the run.
+
+\begin{spectable}{Surface Answers}{|C{70bp}|D{376.48bp}|}{\spechd{Answer} & \spechd{Definition}}\label{fig:arch-surface-answers}
+
+Texture & The run draws the frame into the texture and presents the frame.{} \tabularnewline\cline{1-2}
+
+Reconfiguration & The run draws the frame into the texture, presents the frame, and then reconfigures the surface.{} \tabularnewline\cline{1-2}
+
+Timeout & The run draws zero frames for that redraw request and requests the next redraw.{} \tabularnewline\cline{1-2}
+
+Occluded & The run draws zero frames for that redraw request and requests the next redraw.{} \tabularnewline\cline{1-2}
+
+Configuration Change & The run reconfigures the surface and requests the next redraw.{} \tabularnewline\cline{1-2}
+
+Surface Loss & The run creates a replacement surface and requests the next redraw.{} \tabularnewline\cline{1-2}
+
+Surface Error & The run ends with the Error status.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+\subsubsection{Surface Replacement}\label{sec:arch-surface-replacement}
+
+A window run replaces the surface of the window at a surface loss.
+The run creates a replacement surface for the same window from the instance of the graphics interface.
+Then the run configures the replacement with the configuration of the run.
+The engine and the renderer of the run serve the replacement surface.
+A surface replacement keeps the window, the engine, and the renderer of the run.
+
+The configuration of the run keeps the texture format of the surface.
+Thus, the prepared program of the renderer serves the replacement surface as written.
+The frame of the surface loss reaches zero presentations, and the frame count stays the same.
+At the next redraw request, the run draws the next frame.
+An error at the creation of the replacement surface ends the run with the Error status.
+
+A surface replacement differs from an engine level reset, as Section~\ref{sec:arch-engine-reset} describes.
+An engine level reset drops the engine and the renderer together with the surface.
+A surface replacement keeps the engine, and the window run keeps presenting through that engine.
+The run replaces the surface within the redraw request that reports the loss.
+
+\subsection{Encoder Attributes}\label{sec:arch-encoder-attributes}
+
+This section describes the workgroup width, the presentation mode, and the coordination of encoders.
+These attributes hold for every engine of Polyverse.
+The workgroup width bounds each dispatch of the shared encoder model.
+The presentation mode times each frame of the owned encoder model.
+The coordination of encoders spans every thread of the caller.
+
+\subsubsection{Workgroup Width}\label{sec:arch-workgroup-width}
+
+A compute program fixes the width of each workgroup in the text of the program.
+The kernel of the program carries the same width.
+The workgroup count of a dispatch equals the invocation count of the partition over the width, rounded up.
+Each dispatch keeps the workgroup count within the workgroup limit of the device for a single dimension.
+A dispatch of zero workgroup count ends with an extent error.
+
+\subsubsection{Presentation Mode}\label{sec:arch-presentation-mode}
+
+A window run presents each frame with vertical synchronization.
+The run sets the presentation mode of the surface configuration to the automatic vertically synchronized mode.
+That mode picks a vertically synchronized mode that the surface supports.
+A texture view of a caller presents zero frames, and the caller picks the presentation of each frame.
+
+\subsubsection{Encoder Coordination}\label{sec:arch-encoder-coordination}
+
+A single queue serves every command encoder of an engine.
+The caller records the encoders of an engine on the threads of the caller.
+Each thread holds a separate command encoder.
+Each thread of the caller holds a clone of the engine.
+Every clone reaches a single device through a single queue.
+
+Each Prepare operation creates objects on the device of the engine.
+Each Kernel operation creates objects on that device as well.
+The caller orders those operations with the threads that record encoders of the same device.
+A renderer reaches the threads of the caller after the Prepare operation completes.
+A kernel reaches those threads after the Kernel operation completes.
+
+Every thread submits the finished command buffers of that thread to the single queue.
+The queue runs each submission in arrival order.
+For each frame, the caller sets the arrival order of the submissions.
+The caller holds the details of that coordination.
+A window run records every frame on the main thread of the event loop.
+
+\section{Draw Processing}\label{sec:arch-processing}
+
+This section describes the draw issue and completion mechanism.
+It also describes how a caller builds each submission and how each frame completes.
+The caller records each draw after the Prepare operation completes for the renderer of that draw.
+
+\subsection{Draw Ordering Requirements}\label{sec:arch-ordering}
+
+Each draw stands as a separate unit of work, with zero reference to other draws.
+Every draw clears the render target to the clear value of that draw.
+For example, two draws into the same render target keep the frame of the second draw.
+The queue runs the passes of a command buffer in recording order.
+Command buffers of a submission run in submission order.
+The caller orders the draws of a frame through the recording order.
+
+\subsection{Shared Submissions}\label{sec:arch-shared-submissions}
+
+A shared submission joins the compute dispatches and the draws of a frame in a single queue submission.
+The Engine operation of the Renderer Operation Set supports shared submissions.
+That operation hands the device and the queue of a renderer to the caller.
+
+A shared submission follows these requirements:
+
+\begin{pvarchbullets}
+\item Dispatches and draws enter encoders of a single engine.
+
+\item Each pass reading a frame follows the draw of that frame in recording order.
+
+\item Each pass reading a partition follows the dispatches of that partition.
+
+\item Every pass of the submission runs in recording order.
+\end{pvarchbullets}
+
+\subsection{Atomic Operations}\label{sec:arch-atomic}
+
+The WebGPU Shading Language specification defines the atomic operations of a shader program.
+Each invocation of a compute program reads and writes the element of that invocation alone.
+Two invocations of a dispatch share zero elements of the storage array.
+Each fragment of a draw writes the pixel of that fragment alone.
+
+\subsection{Workgroup Launch}\label{sec:arch-launch}
+
+After a dispatch reaches the queue, the graphics processor launches each workgroup of the dispatch.
+A dispatch completes when every workgroup of the dispatch ends.
+Upon completion, every write of the dispatch reaches the passes after that dispatch.
+The graphics processor picks the launch order of each workgroup of a dispatch.
+Figure~\ref{fig:arch-launch} shows the launch of each workgroup of a dispatch.
+
+\def\pvarchlaunch{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 118.25);
+  \foreach \y in {2.04, 33.72, 65.40, 97.07} {%
+    \filldraw[fill=specslot, draw=black, line width=0.57bp] (137.85, \y) rectangle (222.96, \y+21.12);
+    \foreach \x in {192.01, 195.88, 199.75, 203.62, 207.48, 211.35, 215.22, 219.09}
+      \draw[line width=0.57bp] (\x, \y) -- (\x, \y+21.12);
+  }
+  \begin{scope}[nodes={anchor=base east, inner sep=0pt, font=\specnarrowfont\fontsize{14.13bp}{17bp}\selectfont}]
+    \node at (131.00, 16.83) {Group 0};
+    \node at (131.00, 48.50) {Group 1};
+    \node at (131.00, 80.18) {Group 2};
+    \node at (131.00, 111.85) {Group \textit{N}};
+  \end{scope}
+  \node[specnode] (rr) at (334.66, 61.00) {Order};
+  \draw[specarb] (222.96, 13.60) -- (312.00, 45.80);
+  \draw[specarb] (222.96, 44.28) -- (307.80, 55.40);
+  \draw[specarb] (222.96, 75.96) -- (307.80, 66.00);
+  \draw[specarb] (222.96, 107.63) -- (311.60, 75.00);
+  \draw[line width=1.7bp, line cap=round, -{Triangle[length=15.1bp, width=10bp]}]
+    (277.20, 12.80).. controls (262.50, 14.00) and (252.00, 72.00).. (281.40, 107.60);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Workgroup Launch Order\label{fig:arch-launch}}
+\pvarchlaunch%
+\end{specdrawing}
+
+Each workgroup reaches the other groups of the dispatch through the storage array alone.
+The length of the storage array bounds the last workgroup of the dispatch.
+An invocation whose index reaches the array length ends with zero work.
+For a draw, the fragment stage runs the prepared program for each pixel of the render target.
+The graphics processor picks the fragment order of a draw.
+
+\subsection{Pending Draws}\label{sec:arch-pending}
+
+A draw stands pending under these conditions:
+
+\begin{pvarchbullets}
+\item The caller submits the command buffer of the draw to the queue.
+
+\item The queue holds that command buffer with passes left to run.
+
+\item The engine of the draw keeps the device of the draw.
+\end{pvarchbullets}
+
+A submitted draw completes at any of these events:
+
+\begin{pvarchbullets}
+\item The graphics processor ends the last pass of the command buffer of the draw.
+
+\item A window run presents the frame of the draw.
+
+\item A device loss ends the engine of the draw.
+\end{pvarchbullets}
+
+A pending draw holds the render target of the draw.
+The caller keeps the texture of that target alive during the pending condition.
+A download of a partition waits for every pending dispatch of that partition.
+After a device loss, the caller reads zero frames from the render targets of that device.
+A renderer level reset waits for every pending draw of the renderer, as Section~\ref{sec:arch-renderer-reset} describes.
+The window run counts a frame after the presentation of that frame.
+
+\section{Engine Initialization}\label{sec:arch-initialization}
+
+This section describes the procedure for initializing an engine.
+
+\subsection{Handed Engine Initialization}\label{sec:arch-init-handed}
+
+After the caller initializes a graphics engine, the caller takes these steps:
+
+\begin{pvarchsteps}
+\item The caller takes the device and the queue of that graphics engine.
+
+\item The caller hands that device and that queue to Polyverse as the engine.
+
+\item The caller reads the device limits of the engine.
+
+\item The caller determines the texture format of each render target.
+
+\item The caller prepares a renderer through the Prepare operation.
+\begin{pvarchsteps}
+\item The engine compiles the fragment program on the device of the engine.
+
+\item The engine creates the prepared program for the texture format of the renderer.
+
+\item The engine reports each compilation error in the completion of the Prepare operation.
+\end{pvarchsteps}
+
+\item The caller waits for the completion of the Prepare operation.
+
+\item If the caller holds compute programs, then the caller compiles a kernel for each program.
+\begin{pvarchsteps}
+\item The engine reads the compute entry point and the workgroup width of the program.
+
+\item The engine matches binding 0 of the program with the layout of an invocation.
+
+\item The engine creates the kernel on the device of the engine.
+\end{pvarchsteps}
+
+\item If the caller holds partitions, then the caller uploads each partition through the Upload operation.
+\end{pvarchsteps}
+
+After these steps, the engine stands ready to process the draws and the dispatches of the caller.
+
+\subsection{Requested Engine Initialization}\label{sec:arch-init-requested}
+
+The caller hands a view to the Run operation of the Window Operation Set.
+The window run opens a window under the title and at the size of the view.
+Next, the run creates the surface of the window and requests the engine of the run.
+The run then prepares the fragment program of the view and configures the surface.
+Figure~\ref{fig:arch-flow} shows a ladder diagram that describes the initialization of a window run.
+
+\def\pvarchflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 278.81);
+  \draw[speclife] (129.13, 0.76) -- (129.13, 277.67);
+  \draw[speclife] (315.80, 0.76) -- (315.80, 277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13, 103.66) rectangle (315.79, 126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47, 118.10) {ADAPTER SELECTED};
+  \draw[specmsg] (129.13, 20.74) -- (315.80, 26.45);
+  \draw[specmsg] (315.80, 39.92) -- (129.59, 45.00);
+  \draw[specmsg] (129.13, 68.47) -- (315.80, 74.18);
+  \draw[specmsg] (315.58, 89.18) -- (129.38, 94.25);
+  \draw[specmsg] (129.13, 149.62) -- (315.80, 155.32);
+  \draw[specmsg] (315.58, 169.52) -- (129.38, 174.60);
+  \draw[specmsg] (129.13, 217.42) -- (315.80, 223.13);
+  \draw[specmsg] (315.58, 238.03) -- (129.38, 243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47, 16.98) {Surface Request};
+    \node at (222.47, 35.85) {Surface Created};
+    \node at (222.47, 64.72) {Adapter Request};
+    \node at (222.47, 85.10) {Adapter Returned};
+    \node at (222.47, 145.86) {Device Request};
+    \node at (222.47, 165.44) {Device and Queue};
+    \node at (222.47, 213.66) {Prepare Request};
+    \node at (222.47, 233.96) {Prepared Program};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70, \y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42, 90.96) {Default format and};
+    \node at (45.89, 102.97) {limits returned};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (66.18, 270.61) {WINDOW RUN};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04, 270.61) {GRAPHICS INTERFACE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04, 202.64) {Polled each turn};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49, 146.40).. controls (342, 146.40) and (348.01, 150).. (348.01, 165)
+    -- (348.01, 236).. controls (348.01, 250) and (342, 254.36).. (319.49, 254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Window Run Initialization Flow\label{fig:arch-flow}}
+\pvarchflow%
+\end{specdrawing}
+
+The window run takes these initialization steps after the window opens:
+
+\begin{pvarchsteps}
+\item The run creates the surface of the window.
+
+\item The run requests an adapter for the surface. If the view sets the software adapter choice, then the run requests the software adapter.
+
+\item The run requests a device and a queue from the adapter. The request names the default limits of the graphics interface and zero vendor specific features.
+
+\item The run takes the default surface configuration of the adapter for the inner size of the window.
+
+\item The run sets the presentation mode of that configuration to the automatic vertically synchronized mode.
+
+\item The run prepares the fragment program of the view for the texture format of the configuration.
+
+\item The run configures the surface with the device of the engine.
+
+\item The run sets the run status to Running and requests the first redraw.
+\end{pvarchsteps}
+
+The run holds the Starting status during these steps.
+
+\subsection{Browser Canvas Initialization}\label{sec:arch-init-browser}
+
+The initialization of a browser canvas follows the steps of Section~\ref{sec:arch-init-requested}.
+The event loop of the browser drives those steps.
+After the window run appends the canvas, the run takes these steps:
+
+\begin{pvarchsteps}
+\item The run returns to the caller with the run status of the run.
+
+\item The event loop polls the initialization of the run at each turn of the loop.
+
+\item Each request of the run completes through the event loop of the browser.
+
+\item The run sets the run status to Running after the last step of the initialization.
+
+\item The animation frames of the page drive each redraw of the run.
+\end{pvarchsteps}
+
+After the initialization, the caller reads the run status at any turn of the event loop.
+
+\subsection{Engine Ready Modes}\label{sec:arch-ready-modes}
+
+A window run follows either of two ready modes:
+
+\begin{pvarchbullets}
+\item Native Return: the window run returns to the caller when the window closes. The return carries the run status of the closed run.
+
+\item Browser Return: the window run returns to the caller before the first frame. The caller reads the run status at any turn of the event loop.
+\end{pvarchbullets}
+
+The platform of the window run picks the ready mode of the run.
+
+\subsection{Errors During Initialization}\label{sec:arch-init-errors}
+
+An error at any step of the initialization ends the window run.
+The errors of the initialization include the following:
+
+\begin{pvarchbullets}
+\item An error of the window at the opening of the window.
+
+\item An error of the surface at the creation of the surface.
+
+\item An error of the surface at the configuration of the surface.
+
+\item An error of the adapter at the request of the adapter.
+
+\item An error of the device at the request of the device.
+
+\item An error of the program at the preparation of the fragment program.
+\end{pvarchbullets}
+
+Upon such an error, the run takes these actions:
+
+\begin{pvarchsteps}
+\item The run sets the run status to Error with that error.
+
+\item The run ends the event loop.
+
+\item A native window run returns that error to the caller.
+
+\item A browser canvas run keeps the Error status for the caller to read.
+\end{pvarchsteps}
+
+The Error status names the source of the error: the window, the surface, the adapter, the device, or the program.
+The text of the error carries the message of the graphics interface.
+A preparation error carries each compilation error of the fragment program.
+
+\section{Shutdown Processing}\label{sec:arch-shutdown}
+
+This section describes the procedure for closing a window run.
+Polyverse closes a window run through two mechanisms.
+The window close ends the window.
+Section~\ref{sec:arch-native-close} describes the window close of a native window.
+Section~\ref{sec:arch-browser-close} describes the window close of a browser canvas.
+The engine close ends the engine, as Section~\ref{sec:arch-engine-close} describes.
+A close request of the window or the frame limit of the view starts a window close.
+
+Figure~\ref{fig:arch-close} describes the interactions of the run status with the window, the engine, and the frames.
+
+\begin{spectable}{Window Run Close Interactions}{|C{60bp}|C{50bp}|C{50bp}|C{50bp}|D{143.28bp}|C{50bp}|}{\spechd{Run Status} & \spechd{Window Open} & \spechd{Engine Ready} & \spechd{Draws Frames} & \spechd{Condition of the Run} & \spechd{Run Ended}}\label{fig:arch-close}
+
+Starting\pvarchnoteone{} & 1 & \multicolumn{2}{c|}{0} & The run initializes the engine.\pvarchnotetwo{} & 0\tabularnewline\cline{1-6}
+
+Running & \multicolumn{3}{c|}{1} & The run presents frames. & 0\tabularnewline\cline{1-6}
+
+Closed & \multicolumn{3}{c|}{0} & The window stands closed. & 1\tabularnewline\cline{1-6}
+
+Error & \multicolumn{3}{c|}{0} & An error ends the run. & 1\tabularnewline\cline{1-6}
+
+\specnotes{6}{\item A suspension of the window drops the engine and returns the run to the Starting status.
+\item A browser canvas run returns to the caller during the Starting status.}
+\end{spectable}
+
+\subsection{Native Window Close}\label{sec:arch-native-close}
+
+A native window run closes in these steps:
+
+\begin{pvarchsteps}
+\item The event loop delivers a close request, or the frame count reaches the frame limit of the view.
+
+\item The run sets the run status to Closed with the count of presented frames.
+
+\item The run ends the event loop of the process.
+
+\item The run returns the run status to the caller.
+\end{pvarchsteps}
+
+The window run stands closed when the run status holds Closed at the end of the event loop.
+Each process holds a single native window run, because each process creates a single event loop.
+
+\subsection{Browser Canvas Close}\label{sec:arch-browser-close}
+
+A browser canvas run closes at a close request of the canvas or at the frame limit of the view.
+The run sets the run status to Closed with the count of presented frames.
+The event loop of the browser then draws zero frames for the canvas.
+The caller reads the Closed status at a turn of the event loop.
+
+\subsection{Engine Close}\label{sec:arch-engine-close}
+
+An engine close ends the renderer, the surface, and the engine of a window run together.
+The close of a window run starts an engine close.
+For a handed engine, the device of the caller outlives each renderer.
+Dropping a renderer drops the prepared program of that renderer.
+The device of a handed engine keeps every other resource of the caller.
+
+A kernel ends when the caller drops the kernel.
+Dropping a partition frees the storage buffer of that partition.
+A pending download keeps a staging copy of the partition until the callback of the download runs.
+An engine close of a requested engine ends every pending frame of the window run.
+The caller holds zero references to the engine of a window run.
+
+After an engine close, the window run holds zero devices of the adapter.
+The adapter of a requested engine stays available to other engines of the platform.
+A handed engine ends when the caller drops the last renderer and every clone of the engine.
+
+\section{Resets}\label{sec:arch-resets}
+
+This section describes the engine level reset, the surface level reset, and the renderer level reset.
+
+\subsection{Engine Level Reset}\label{sec:arch-engine-reset}
+
+An engine level reset starts when the platform suspends the window of a run.
+An engine level reset takes these actions:
+
+\begin{pvarchbullets}
+\item The run drops the pending initialization of the run.
+
+\item The run drops the renderer, the surface, and the engine of the run.
+
+\item The run sets the run status to Starting.
+\end{pvarchbullets}
+
+When the platform resumes the window, the run repeats the initialization of Section~\ref{sec:arch-init-requested}.
+The resumed run requests a separate engine from an adapter.
+The frame count of the run persists across an engine level reset.
+
+\subsection{Surface Level Reset}\label{sec:arch-surface-reset}
+
+These events start a surface level reset:
+
+\begin{pvarchbullets}
+\item A resize of the window.
+
+\item A surface answer of Configuration Change.
+
+\item A surface answer of Reconfiguration.
+
+\item A surface loss.
+\end{pvarchbullets}
+
+A surface level reset takes these actions:
+
+\begin{pvarchbullets}
+\item For a surface loss, the run creates a replacement surface for the same window.
+
+\item The run sets the width and the height of the configuration to the inner size of the window.
+
+\item The run configures the surface with the device of the engine.
+\end{pvarchbullets}
+
+A surface level reset keeps the engine and the renderer of the run.
+A window of zero width or zero height draws zero frames.
+A resize to a width and a height of 1 pixel or more restores the draws of the run.
+After a surface level reset, the run requests the next redraw of the window.
+
+\subsection{Renderer Level Reset}\label{sec:arch-renderer-reset}
+
+The caller resets a renderer by dropping the renderer and preparing a replacement renderer.
+In this process, the caller waits for each pending draw of the renderer to complete.
+The caller prepares the replacement for the texture format of the render target.
+A renderer level reset serves a change of the texture format of a render target.
+A renderer level reset keeps the engine and every other renderer of the caller.
+
+A change of the fragment program calls for a renderer level reset as well.
+The replacement renderer compiles the replacement fragment program on the device of the engine.
+The Prepare operation reports each compilation error of the replacement to the caller.
+During the preparation, the caller keeps drawing with the renderer that the reset replaces.
+After the Prepare operation completes, the caller drops the replaced renderer.
+
+Each engine level reset of a window run includes a renderer level reset.
+The run prepares the fragment program of the view for the texture format of the replacement surface.
+A surface level reset keeps the renderer, because the texture format of the surface stays the same.
+A kernel holds zero bonds to a renderer, and a renderer level reset keeps every kernel of the engine.
+
+\section{Partition Capacity Model}\label{sec:arch-capacity}
+
+This section describes the capacity of an engine for partitions and dispatches.
+
+\subsection{Overview}\label{sec:arch-capacity-overview}
+
+An engine reports capacity information for the entities of the engine.
+This capacity reporting model covers the device of the engine, each storage buffer, and each partition.
+The same model covers each dispatch of a kernel over a partition.
+Figure~\ref{fig:arch-capacity-single} shows the relationships of these entities within an engine.
+
+The capacity of a storage buffer holds the invocations of a single partition.
+That storage buffer holds every byte of each invocation of that partition.
+Each invocation fills 388 bytes of the storage buffer, as Section~\ref{sec:ds-partition} defines.
+
+The capacity of a device holds the storage buffers of the partitions of the engine.
+That device holds every byte of each storage buffer.
+The device limits of the engine bound the size of each storage buffer.
+
+Each dispatch consists of a workgroup for each width of invocations.
+Each invocation of a partition belongs to a single workgroup of a dispatch.
+A workgroup holds a contiguous range of invocations, at the workgroup width of the kernel.
+The last workgroup of a dispatch holds the invocations that remain at the end of the partition.
+
+The Upload operation assigns the capacity of a device to a partition.
+The Upload operation creates the storage buffer of the partition as part of that assignment.
+The Dispatch operation divides a partition into a workgroup for each width of invocations.
+
+\subsection{Partition Organization Examples}\label{sec:arch-capacity-examples}
+
+The caller organizes the invocations of an engine into partitions to serve the work of the caller.
+
+The following examples show an engine with every partition on a single device.
+Each kernel of the examples holds a workgroup width of 4.
+Each example holds 16 invocations in total.
+
+\subsubsection{Single-Partition Engine}\label{sec:arch-capacity-single}
+
+Figure~\ref{fig:arch-capacity-single} shows an example of an engine where a single dispatch reaches every invocation.
+The work of the caller takes the largest dispatch, and that dispatch launches every workgroup.
+All invocations share a single storage buffer and a single partition.
+
+\def\pvarchcapacitysingle{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 243.05);
+  \draw[line width=0.71bp] (59.09, 0.58) rectangle (407.73, 241.06);
+  \filldraw[fill=specgroup, draw=black, line width=0.71bp] (67.64, 69.29) rectangle (251.98, 219.59);
+  \filldraw[fill=specset, draw=black, line width=0.71bp] (139.97, 0.58) rectangle (174.69, 26.34);
+  \draw[line width=0.48bp] (157.31, 26.34) -- (157.31, 39.23);
+  \filldraw[fill=specset, draw=black, line width=0.71bp] (72.38, 75.73) rectangle (247.24, 204.03);
+  \filldraw[fill=specrose, draw=black, line width=0.71bp] (67.25, 39.23) rectangle (251.58, 64.99);
+  \foreach \x in {80.47, 127.14, 174.59, 221.64} {%
+    \foreach \y in {86.47, 112.23, 138.00, 163.76}
+      \filldraw[fill=white, draw=black, line width=0.71bp] (\x, \y) rectangle +(17.11, 17.17);
+    \foreach \m in {95.05, 120.82, 146.59, 172.35}
+      \draw[draw=pvarchworkgroup, line width=0.71bp] (\x, \m) -| (\x-4.27, 64.99);
+  }
+  \draw[line width=0.48bp] (283.68, 22.05) rectangle (399.17, 219.59);
+  \filldraw[fill=white, draw=black, line width=0.71bp] (360.68, 47.82) rectangle (377.79, 64.99);
+  \draw[draw=pvarchworkgroup, line width=0.71bp] (373.51, 103.64) -| (369.24, 73.58);
+  \filldraw[fill=specset, draw=black, line width=0.71bp] (359.76, 125.11) rectangle (394.88, 150.88);
+  \filldraw[fill=specgroup, draw=black, line width=0.71bp] (359.76, 170.92) rectangle (394.88, 199.55);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10bp}{12bp}\selectfont] at (157.33, 16.34) {Queue};
+    \node[font=\speccalibrifont\fontsize{10.03bp}{12bp}\selectfont] at (159.42, 55.02) {Kernel};
+    \node[font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (159.81, 197.83) {Partition 1};
+    \node[font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont] at (159.81, 213.70) {Storage Buffer 1};
+    \node[font=\speccalibrifont\fontsize{12bp}{14.4bp}\selectfont] at (233.41, 234.05) {Engine};
+    \node[font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (377.32, 144.63) {Part 1};
+    \node[font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont] at (377.32, 193.63) {Buffer 1};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{10bp}{12bp}\selectfont}]
+    \node[font=\speccalibrifont\bfseries\fontsize{10.03bp}{12bp}\selectfont] at (287.71, 34.47) {Key:};
+    \node at (304.84, 57.41) {Invocation};
+    \node at (304.84, 91.81) {Workgroup};
+    \node at (304.84, 137.67) {Partition};
+    \node at (304.84, 183.52) {Storage};
+    \node at (304.84, 194.97) {Buffer};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Single-Partition Engine\label{fig:arch-capacity-single}}
+\pvarchcapacitysingle%
+\end{specdrawing}
+
+The Invocation List of this example holds 16 invocations in a single partition.
+The workgroup count of the dispatch of this example equals 4.
+Each workgroup holds four invocations.
+
+\subsubsection{Four-Partition Engine}\label{sec:arch-capacity-four}
+
+Figure~\ref{fig:arch-capacity-four} shows an example of an engine where the caller isolates four partitions.
+That isolation comes at the cost of the dispatch count.
+Each partition takes a separate storage buffer and a separate dispatch of the same kernel.
+The download of each partition reads the storage buffer of that partition alone.
+
+\def\pvarchcapacityfour{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 252.65);
+  \draw[line width=0.75bp] (50.00, 0.00) rectangle (417.50, 252.40);
+  \filldraw[fill=specset, draw=black, line width=0.75bp] (214.50, 0.00) rectangle (251.50, 26.90);
+  \draw[line width=0.48bp] (233.00, 26.90) -- (233.00, 40.65);
+  \filldraw[fill=specrose, draw=black, line width=0.75bp] (56.50, 40.65) rectangle (408.00, 67.40);
+  \foreach \g/\n in {0/1, 90/2, 180/3, 270/4} {%
+    \filldraw[fill=specdomain, draw=black, line width=0.75bp] (57.00+\g, 72.15) rectangle (138.00+\g, 229.40);
+    \filldraw[fill=white, draw=black, line width=0.75bp] (68.25+\g, 80.90) rectangle (124.75+\g, 211.65);
+    \foreach \y in {89.90, 116.90, 143.90, 170.90}
+      \filldraw[fill=white, draw=black, line width=0.75bp] (88.00+\g, \y) rectangle +(18.75, 18.25);
+    \draw[draw=pvarchworkgroup, line width=0.75bp] (84.00+\g, 67.40) -- (84.00+\g, 180.03);
+    \foreach \m in {99.03, 126.03, 153.03, 180.03}
+      \draw[draw=pvarchworkgroup, line width=0.75bp] (84.00+\g, \m) -- (88.00+\g, \m);
+    \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (96.50+\g, 205.45) {Partition \n};
+    \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8bp}{9.6bp}\selectfont] at (97.50+\g, 223.00) {Storage Buffer \n};
+  }
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\speccalibrifont\fontsize{10bp}{12bp}\selectfont] at (233.00, 16.40) {Queue};
+    \node[font=\speccalibrifont\fontsize{10.03bp}{12bp}\selectfont] at (232.25, 57.40) {Kernel};
+    \node[font=\speccalibrifont\fontsize{12bp}{14.4bp}\selectfont] at (233.75, 244.40) {Engine};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Four-Partition Engine\label{fig:arch-capacity-four}}
+\pvarchcapacityfour%
+\end{specdrawing}
+
+The Invocation Lists of this example hold four partitions.
+Each partition holds four invocations and takes a single dispatch.
+Each dispatch holds a single workgroup of four invocations.
+
+\subsection{Capacity Reporting}\label{sec:arch-capacity-reporting}
+
+The device limits of an engine describe the capacity of the device for partitions.
+For a handed engine, those limits come from the device that the caller hands to Polyverse.
+A requested engine takes the default limits of the graphics interface.
+The caller reads the device limits from the device of the engine.
+
+Two size limits bound each partition: the size limit of a storage binding, and the size limit of each buffer.
+The largest partition holds the invocations that fit in the smaller limit, at 388 bytes each.
+An upload over the smaller limit completes with the Extent value.
+The workgroup limit of a single dimension bounds the workgroup count of each dispatch.
+The largest dispatch thus reaches that limit times the workgroup width, in invocations.
+A dispatch with a workgroup count over the limit completes with the Extent value.
+
+Figure~\ref{fig:arch-capacity-usage} describes the capacity information of each creation.
+
+\begin{spectable}{Capacity Information Usage}{|C{110bp}|C{90bp}|D{235.68bp}|}{\spechd{Entity Being Created} & \spechd{Engine Model} & \spechd{Capacity Information Used\pvarchnoteone}}\label{fig:arch-capacity-usage}
+
+\multirow{2}{*}{Partition\pvarchnotefour{}} & Handed & The size limits of the device that the caller hands to Polyverse.\pvarchnotetwo{}\tabularnewline\cline{2-3}
+
+ & Requested & The default size limits of the graphics interface.\pvarchnotetwo{}\tabularnewline\cline{1-3}
+
+\multirow{2}{*}{Dispatch\pvarchnotefour{}} & Handed & The workgroup limit of the device that the caller hands to Polyverse.\pvarchnotethree{}\tabularnewline\cline{2-3}
+
+ & Requested & The default workgroup limit of the graphics interface.\pvarchnotethree{}\tabularnewline\cline{1-3}
+
+\specnotes{3}{\item The caller reads this information for the creation of the entity, and the engine bounds the entity by it.
+\item Two size limits bound the partition: the size limit of a storage binding, and the size limit of each buffer.
+\item The workgroup limit of a single dimension bounds the workgroup count of the dispatch.
+\item The Upload operation creates each partition, and the Dispatch operation records each dispatch.}
+\end{spectable}
+
+\section{Redraw Chain}\label{sec:arch-redraw}
+
+The redraw chain uses the redraw requests of a window as the drive of each frame of a window run.
+Each redraw request of the chain draws a frame and requests the next redraw.
+A stall of the chain shows as a run status that holds a fixed frame count.
+The redraw chain holds for native windows and browser canvases alike.
+
+The term redraw request refers to the event that the event loop delivers for a window to redraw.
+The platform of the window run defines:
+
+\begin{pvarchbullets}
+\item The delivery of each redraw request.
+
+\item The refresh of the display that paces the presentation of each frame.
+\end{pvarchbullets}
+
+\subsection{Control Flow Configuration}\label{sec:arch-control-flow}
+
+A window run sets the event loop to the polled control flow or to the waiting control flow.
+
+\begin{pvarchbullets}
+\item Polled control flow: the event loop starts each turn at the end of the turn ahead of it.
+
+\item Waiting control flow: the event loop waits for the next event of the platform, such as a redraw request.
+\end{pvarchbullets}
+
+The window run selects the polled control flow when the run starts the initialization.
+Under the polled control flow, the run polls the pending initialization at each turn of the event loop.
+The window run selects the waiting control flow when the initialization completes.
+Under the waiting control flow, the redraw chain supplies the event of each frame.
+
+\subsection{Redraw Chain Activation}\label{sec:arch-redraw-activation}
+
+The redraw chain stays active under these conditions:
+
+\begin{pvarchbullets}
+\item The run status holds Running.
+
+\item The window holds a width and a height of 1 pixel or more.
+
+\item The frame count stays below the frame limit of the view, for a view that sets a frame limit.
+\end{pvarchbullets}
+
+Under every other condition, the redraw chain stays idle.
+An idle chain requests zero redraws at the end of a redraw request.
+The completion of the initialization activates an idle redraw chain.
+At that completion, the run configures the surface for the inner size of the window.
+The run then requests the first redraw.
+A resize of a window of zero width or zero height to a visible size activates the chain as well.
+
+\subsection{Frame Based Redraw}\label{sec:arch-frame-redraw}
+
+For Frame Based Redraw, the run requests the next redraw at the end of each redraw request.
+The delivery of each redraw request shows a running event loop with an open window.
+A redraw request that draws zero frames requests the next redraw as well.
+Such requests include the surface answers Timeout, Occluded, Configuration Change, and Surface Loss.
+
+\subsubsection{Frame Based Redraw on a Native Window}\label{sec:arch-frame-native}
+
+The event loop of the process delivers each redraw request of a native window.
+For each request, the run takes the next texture of the surface and draws the frame.
+The run then presents the frame, counts the frame, and requests the next redraw.
+The vertically synchronized presentation mode paces the frames of the chain to the refresh of the display.
+
+Figure~\ref{fig:arch-redraw-limit} shows the redraw chain of a window run whose frame limit holds 2 frames.
+Redraw request 1 presents frame 1, and the run requests the next redraw.
+Redraw request 2 presents frame 2, and the frame count reaches the frame limit.
+The run then closes with the Closed status and a frame count of 2.
+
+\def\pvarchredrawlimit{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 122.50);
+  \fill[pvarchtimeline] (10.95, 32.82) rectangle (443.00, 33.52);
+  \fill[pvarchtimeline] (443.00, 30.18) -- (449.00, 33.17) -- (443.00, 36.18) -- cycle;
+  \foreach \x in {49.52, 120.78, 231.02, 410.27}
+    \draw[draw=pvarchtimeline, line width=0.75bp] (\x, 22.88) -- (\x, 44.33);
+  \draw[line width=1.5bp] (228.75, 51.93).. controls (228.75, 60.27) and (222.03, 67.03).. (213.75, 67.03)
+    -- (153.75, 67.03).. controls (145.47, 67.03) and (138.75, 73.79).. (138.75, 82.13).. controls (138.75, 73.79) and (132.03, 67.03).. (123.75, 67.03)
+    -- (63.75, 67.03).. controls (55.47, 67.03) and (48.75, 60.27).. (48.75, 51.93);
+  \draw[line width=1.5bp] (409.50, 52.38).. controls (409.50, 60.72) and (402.78, 67.48).. (394.50, 67.48)
+    -- (334.50, 67.48).. controls (326.22, 67.48) and (319.50, 74.24).. (319.50, 82.58).. controls (319.50, 74.24) and (312.78, 67.48).. (304.50, 67.48)
+    -- (244.50, 67.48).. controls (236.22, 67.48) and (229.50, 60.72).. (229.50, 52.38);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt, font=\fontsize{9bp}{10.8bp}\selectfont}]
+    \node at (49.52, 10.84) {Redraw}; \node at (49.52, 21.16) {request 1};
+    \node at (120.78, 10.84) {Frame 1}; \node at (120.78, 21.16) {presented};
+    \node at (231.02, 11.68) {Redraw}; \node at (231.02, 22.00) {request 2};
+    \node at (410.27, 9.64) {Frame 2}; \node at (410.27, 19.96) {presented};
+    \node at (138.75, 103.36) {Frame 1};
+    \node at (319.50, 104.56) {Frame 2};
+    \node at (228.00, 87.88) {Frame count 1,}; \node at (228.00, 98.20) {next redraw};
+    \node at (228.00, 108.52) {requested};
+    \node at (407.00, 88.72) {Frame count 2,}; \node at (407.00, 99.04) {frame limit};
+    \node at (407.00, 109.48) {reached, run}; \node at (407.00, 119.80) {closed};
+  \end{scope}
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Window Run with a Frame Limit of 2\label{fig:arch-redraw-limit}}
+\pvarchredrawlimit%
+\end{specdrawing}
+
+\subsubsection{Frame Based Redraw on a Browser Canvas}\label{sec:arch-frame-browser}
+
+The animation frames of the page deliver each redraw request of a browser canvas.
+For each animation frame, the run takes the next texture of the canvas surface and draws the frame.
+The browser presents the frame with the next refresh of the page.
+The run counts the frame and requests the next animation frame.
+
+The browser delivers the animation frames of a page at the refresh rate of the display.
+The window run returns to the caller ahead of the first animation frame.
+Section~\ref{sec:arch-ready-modes} describes that return.
+The caller reads the frame count from the run status at any turn of the event loop of the browser.
+In a browser, the notification of the window ahead of each presentation holds zero actions.
+The browser composes the canvas into the page at each refresh of the page.
+A canvas of zero width or zero height draws zero frames, as a minimized native window does.
+A resize of the canvas to a visible size restores the chain of that canvas.
+
+\subsection{Event Based Redraw}\label{sec:arch-event-redraw}
+
+For Event Based Redraw, the run requests a redraw at an event of the window.
+The following events of the window request a redraw:
+
+\begin{pvarchbullets}
+\item A resize of the window, after the run configures the surface for the size of the window.
+
+\item The end of an occlusion, when the window becomes visible on the display.
+
+\item The completion of the initialization of the run.
+\end{pvarchbullets}
+
+An event based redraw restarts an idle redraw chain on a window of a visible size.
+For a window of zero width or zero height, the redraw request draws zero frames.
+The chain of that window stays idle until a resize restores a visible size.
+
+\subsection{Redraw Chain End}\label{sec:arch-redraw-end}
+
+If the run status of a window run leaves Running, then the redraw chain of the run ends.
+A close request, the frame limit, and an error each end the chain.
+The window run then takes these actions:
+
+\begin{pvarchbullets}
+\item Records the Closed status with the count of presented frames, or the Error status with the error.
+
+\item Ends the event loop of the process.
+
+\item For a native window, returns to the caller with the run status of the end.
+\end{pvarchbullets}
+
+A suspension of the window ends the chain with the Starting status, and the event loop keeps running.
+Section~\ref{sec:arch-engine-reset} describes that suspension.
+The resumed run activates the chain at the completion of the initialization.
+
+The window run counts each presented frame in the run status.
+The frame count of the Closed status equals the count of frames that the surface presented.
+A redraw request that draws zero frames keeps the frame count.
+At the exit of the event loop, the run keeps the Error status of a run that met an error.
+For every other run, the run records the Closed status with the frame count at that exit.
+
+\section{Process Scope Actions}\label{sec:arch-process}
+
+An action of process scope acts on the process that holds the engine.
+That action reaches every engine of the process.
+The actions of process scope include the following:
+
+\begin{pvarchbullets}
+\item The creation of the event loop of the process at the Run operation.
+
+\item The end of the event loop of the process at the close of a window run.
+
+\item The opening of a native window on the desktop, and the addition of a canvas to the document of a page.
+
+\item The occupation of the main thread of the process by a native window run.
+\end{pvarchbullets}
+
+A process creates a single event loop.
+A second Run operation in the same process completes with the Event Loop error.
+The caller of a native window issues the Run operation on the main thread of the process.
+After the close, the caller reads the run status of the first window run.
+
+\section{Shader Program Replacement Process}\label{sec:arch-replacement}
+
+This section describes the replacement of a shader program for a renderer, a kernel, and a window run.
+
+A replacement on a renderer takes these steps:
+
+\begin{pvarchsteps}
+\item The caller takes the replacement fragment program from the Shader Machine of Polytime.
+A Frontend of Polytime carries the replacement function in the form that a Backend of Polytime defines.
+
+\item The caller prepares a replacement renderer through the Prepare operation.
+The replacement renderer serves the texture format of the render target.
+\begin{pvarchsteps}
+\item The Prepare operation compiles the replacement program on the device of the engine.
+
+\item During the preparation, the caller keeps drawing with the replaced renderer.
+\end{pvarchsteps}
+
+\item The caller completes the renderer level reset of Section~\ref{sec:arch-renderer-reset}.
+
+\item The caller records each draw after the reset with the replacement renderer.
+\end{pvarchsteps}
+
+A replacement on a kernel takes these steps:
+
+\begin{pvarchsteps}
+\item The caller takes the replacement compute program from the Shader Machine of Polytime.
+
+\item The caller compiles a replacement kernel through the Kernel operation.
+\begin{pvarchsteps}
+\item The Kernel operation reads the compute entry point and the workgroup width of the program.
+
+\item The Kernel operation matches binding 0 of the program with the layout of an invocation.
+
+\item If binding 0 holds another layout, then the Kernel operation completes with the Compilation error.
+\end{pvarchsteps}
+
+\item The caller records each dispatch after the compilation with the replacement kernel.
+
+\item The caller drops the replaced kernel.
+\end{pvarchsteps}
+
+Each partition of the engine serves the replacement kernel as written.
+Every kernel shares the layout of an invocation, and a partition keeps that layout across the replacement.
+A partition holds the registers of each invocation from the dispatches of the replaced kernel.
+The first dispatch of the replacement kernel reads those registers as written.
+
+A replacement on a window run takes these steps:
+
+\begin{pvarchsteps}
+\item The caller takes the replacement fragment program from the Shader Machine of Polytime.
+
+\item The caller closes the window run through a close request or through the frame limit of the view.
+
+\item A separate process issues the Run operation with a view that names the replacement program.
+For a browser canvas, a separate load of the page issues that Run operation.
+\end{pvarchsteps}
+
+The view of a window run holds a single fragment program for the life of the run.
+Each process creates a single event loop, and the replacement for a window run takes a separate process.
+
+If the replacement program meets a compilation error, then the Prepare operation reports that error.
+The caller then keeps drawing with the replaced renderer.
+For a kernel, the caller keeps dispatching with the replaced kernel.
+For a window run, a compilation error of the replacement program ends the separate run with the Error status.
+Section~\ref{sec:arch-init-errors} describes that error.

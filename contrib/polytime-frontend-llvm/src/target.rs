@@ -122,11 +122,11 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
         offloads,
     } = translating;
     let started = Instant::now();
-    let native =
-        ::polytime_machine_host::options::NativeMachineOptions::default();
+    let native = ::polytime_machine_host::NativeMachine::default();
     let statuses = module::Statuses {
         returned: native.status_returned,
         trapped: native.status_trapped,
+        declined: native.status_declined,
         stops: tuning.stops,
     };
     codegen::initialize();
@@ -151,7 +151,7 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
     // 크다: 모듈 한 개로 컴파일한다.
     // 묶음의 값은 칸 표의 초기값이므로 열쇠에 모두 든다.
     let choices = ::std::format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}",
         codegen::REVISION,
         tuning.triple,
         cpu.name,
@@ -160,6 +160,7 @@ pub(crate) fn translate(translating: &Translating<'_>) -> Result<Vec<Vec<u8>>> {
         flat.describe(),
         statuses.returned,
         statuses.trapped,
+        statuses.declined,
         ::polytime_core::geometry::stack_top_for(
             ::polyasm_format::syscall::PointerWidth::Bits32
         ),

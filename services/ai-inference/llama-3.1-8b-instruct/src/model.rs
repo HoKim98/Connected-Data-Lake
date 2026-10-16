@@ -20,42 +20,79 @@
 //! 메타데이터·저장공간 어댑터이고, 장치 명령은 그 View를 받는 op가 정한다.
 //! TUC opcode(isa.rs): LOADSFR 4, EXEC 16, WAIT 17, DMA_W 22. EXEC 단어는
 //! 16<<25 | context<<24 | Main<<16 | unit mask다(EXEC_FIELDS.md). 프로그램의
-//! 명령열: dpe gemm = X·W panel DMA_W → Main0·TRF image LOADSFR → EXEC TRF
-//! 0x21000141 → EXEC DPE 0x20000027(K ≤ 1024) 또는 0x2000002f(K group 누산)
-//! → WAIT, bias·잔차 run은 FP32 합 위 vector pair Main(EXEC 0x2000002b).
-//! dpe attend = DPE Q·Kᵀ(scale은 그 pass의 VRD Mul, EXEC 0x2000002f) →
-//! vector mask·softmax Main(EXEC 0x2000020b 행 max·합, 0x2000002b exp·÷) →
-//! DPE 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다 Main0 image
+//! 명령열: stage는 두 fused cluster의 8 PE에 걸치고, decode에서 cluster마다
+//! projection의 N과 KV head를 나누어 맡으며 Normalize 행은 cluster 0이,
+//! 나머지 vector 행은 두 cluster가 N을 나누어 돌고, 의존하는 행 사이를
+//! Barrier step이 잇는다. dpe gemm = X·W panel DMA_W → Main·TRF image
+//! LOADSFR → EXEC TRF 0x21000141 → EXEC DPE 0x20000027(route 9 stationary,
+//! K ≤ 1024) 또는 0x2000002f(route 11 K group 누산, VRU 0x0143) → WAIT이고,
+//! decode 잔차는 route 11 pass가 group 누산 뒤에 더하고(VRU 0x3145,
+//! register file module 0x10 연산 0x26의 Clip Add 0xf0000000010003, FP32→
+//! BF16 commit), prefill 잔차는 FP32 pass 뒤 교대 run Main(EXEC
+//! 0x2000002b, register file module 0x10의 Clip Add 0x88000000020023)이
+//! 더한다. dpe
+//! attend = DPE Q·Kᵀ(scale은 그 pass의 VRD Mul, EXEC 0x2000002f) → mask
+//! run → softmax Main(EXEC 0x2000020b 행 max·exp 합, 0x2000002b ÷) → DPE
+//! 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다 Main image
 //! 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행 max·합과
-//! 0x2000002b exp·÷. vector-normalize = EXEC 0x2000020b 제곱합과 ε/G Clip
-//! Add → FPU √ mode 2·Div 1/x(register file) → 곱 Main(EXEC 0x2000002b,
-//! Mul0 gain, Mul1 역수). dma = 256 B tensor DMA_W descriptor(Gather·
-//! Scatter·Convert·Fill)와 WAIT다.
+//! 0x2000002b exp·÷. vector-normalize = 통계 Main(EXEC 0x2000002b, VRU
+//! 0x1543, 8 byte SRAM cell) → 역수 Main(EXEC 0x2000020b, FP route
+//! 0x200060, FPU √·Div 1/x) → 곱 Main(0x2000002b, Mul0 역수, Mul1 gain).
+//! dma = 256 B tensor DMA_W descriptor(Gather·Scatter·Convert·Fill)와
+//! WAIT다. EXEC 단어는 Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과
+//! Main1(0x2001xxxx)을 번갈아 쓴다.
 
 //! 공식 명령: furiosa-ai/Llama-3.1-8B-Instruct binary_bundle.zip(artifact
 //! 3.0, compiler b4e5762f15, PAGED_ATTENTION, npu:0:0-7)의 EDF PE 기계어다.
 //! runner inspect가 EDF를 읽는다. stage는 tokenwise(T = 1·2·4·…·1024
 //! bucket: embedding·norm·QKV·rope 또는 o_proj·잔차·norm·MLP·다음 층 QKV)와
-//! attention(batch·q_len·kv_len bucket)이 층마다 교대한다. decode MID =
-//! 8cd6f75314feee424de74296b2d5682b.edf(T = 1, 333467 B, Main 0xeca0; BF16
-//! fetch 0x80080, FPU_SIGMOID 6, Mul0, VRU cast 0x16, Commit cast 0; EXEC
-//! 0x23×18·0x10023×16, 0x27×2·0x10027×2, 0x2b×24·0x1002b×14, 0x33×6·
-//! 0x10033×8, 0x3f×10·0x1003f×16, 0x20b×2·0x1020b×2, TRF 0x141×4).
-//! 공식 task는 Main0·Main1 image와 EXEC mask 0x23(fetch·commit)·0x33(tensor
-//! unit)·0x3f를 0x27·0x2b·0x20b·0x141 곁에 쓴다. 우리 stage step은 Main0
-//! image와 mask 0x141·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다.
+//! attention(batch·q_len·kv_len bucket)이 층마다 교대한다. decode MID
+//! 8cd6f75314feee424de74296b2d5682b.edf(T = 1, 333467 B)는 cluster마다 581
+//! 명령과 EXEC 70을 Main0·Main1 엄격 교대로 낸다(괄호는 cluster 0의 명령
+//! 번호): o_proj DPE 0x3f(31) → 잔차 run(52) → RMS 통계 VRU 0x1543 group
+//! 5(58)·역수(68)·곱 FP route 0x406000(74)·γ FMA(81) → gate DPE 0x3f×4
+//! (95·104·123·142, 사이마다 누산 run) → SiLU(161) → up DPE 0x3f×4(179·190·
+//! 210·233) → SiLU × up(261) → down DPE 0x3f×4(283·293·312·334) → OP10·
+//! tensor 0x33(356·364) → run(375·405) → RMS(411·420·427·434) → Q DPE
+//! 0x3f(457) → K·V DPE 0x1003f(495·514) → rope DPE 0x27 route 9(535·542) →
+//! run(558). DPE EXEC은 fetch·DPE·vector·tensor·commit을 함께 여는 0x3f
+//! (route 15, feed [2,0,8,1,0,0,0,3], VRU 0x143)이고, 0x23 relayout·0x33
+//! tensor unit·opcode 12 TRF 적재가 그 앞뒤를 잇는다.
+//! 우리 stage는 Main image를 공식과 같은 엄격한 Main0·Main1 교대로 cluster마다
+//! 싣고 mask 0x141·0x241·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다(decode
+//! stage-00019 cluster 0: EXEC 0x27×192·0x10027×193, 0x2b×335·0x1002b×332,
+//! 0x2f×512·0x1002f×512, 0x20b×64·0x1020b×65, TRF 0x141×1409·0x241×385;
+//! cluster 1: 0x27×192·0x10027×192, 0x2b×116·0x1002b×115, 0x2f×512·
+//! 0x1002f×512, 0x20b×32·0x1020b×32, TRF 0x141×1408·0x241×320). 공식
+//! decode MID와
+//! unit 필드가 같은 Main: SiLU Main(161), RMS 역수 Main(68·420), RMS γ FMA
+//! Main(81·434)과 같은 SiLU × up pair Main(공식 SiLU × up 261과는 branch
+//! 필드만 다름). prefill 잔차 교대 run Main은 공식 run(52)의 필드에 fetch
+//! 형 변환(+0x0c: 우리 0x80, 공식 0x80080)과 split·concat layer(+0x3f2·
+//! +0x3f3: 우리 1·1)를 달리 둔다. decode attention task
+//! 69c29618f094d9e56cbaab286d1e8bcd.edf(bucket 1,1,1024)는 cluster마다 229
+//! 명령과 EXEC 25다: K·V paged cache 기록(relayout·tensor unit, 12…87) →
+//! Q·Kᵀ DPE 0x2f route 11(106, scale은 VRD Mul) → mask select×4(138…151,
+//! Main1 image 하나를 SETSFR 주소 편집으로 네 번 실행) → max·exp 합 VRU
+//! 0x1543 group 6(161·173) → ÷(182) → P·V DPE 0x2f(193). 우리 Attend의 ÷
+//! Main은 182와 unit 필드가 같다.
 //! "기능 동일"은 그 줄 연산의 공식 명령 구성(unit, TUC opcode, EXEC 단어,
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
 //! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
 //! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은
 //! runner plan(prompt 8, token 4, benchmarks/serving-notes-plans-*)의
-//! LlamaModel::forward 전체 stage(prefill stage-00018 8행 1223 step·71763
-//! 명령, decode stage-00019..21 775 step·68202 명령), compute_logits
-//! stage-00022(1907 명령)와 Linear::forward 호출 bucket의 stage(stage-00000
-//! ..17)다. K 4096·14336의 dpe gemm은 K group walk(DPE
-//! 0x2000002f)이고 decode 잔차는 그 pair Main(0x2000002b)이다. prefill
+//! LlamaModel::forward 전체 stage(prefill stage-00018 8행, cluster 0·1의
+//! 1633·1096 step, 42089·35600 명령; decode stage-00019..21 994·617 step,
+//! 38373·33363 명령), compute_logits stage-00022(cluster마다 V/2, 962·956
+//! 명령)와 fp8::Linear·Linear::forward 호출 bucket의 stage(stage-00000
+//! ..17)다. K 4096·14336의 dpe gemm은 K group walk(DPE 0x2000002f)이고
+//! decode 잔차는 그 pass의 commit이 더한다. prefill
 //! attention은 dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax →
-//! dpe gemm P·V 행 사슬이고 K·V·P 배치는 dma Fill·Convert다.
+//! dpe gemm P·V 행 사슬이고 K·V·P 배치는 dma Fill·Convert다. 이 bundle의
+//! 공식 serve는 노드의 SDK 2026.3.0에서 bundle 역직렬화로 멈추므로, 같은
+//! model.rs의 llama-3.1-8b-instruct-v2026.3 노드 실행(benchmarks/
+//! serving-notes-tokens-*/llama-v2026-3-alone.json, prompt 8)이
+//! 같은 가중치의 공식 token id를 4/4 요청에서 그대로 답한다.
 
 //! Furiosa `llama.LlamaForCausalLM`: BF16 projections, NeoX rotary matrices,
 //! full causal attention, SiLU-gated MLP and the reference residual order.
@@ -111,25 +148,25 @@ impl LlamaMlp {
 
     fn forward(&self, x: View) -> Option<Tensor> {
         // LLAMA:103 self.gate_proj(x) · HF:182
-        // RNGD dpe gemm 4096→14336(EXEC 0x141·0x2f). 공식 MID gate dot
+        // RNGD dpe gemm 4096→14336, cluster당 7168(0x2f). 공식 0x3f×4(95…142)
         let gate = self.gate_proj.forward(x)?;
         // LLAMA:103 self.act_fn(…) BF16 출력 · HF:182
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut act = Tensor::empty(code::BF16, gate.sizes());
         // LLAMA:103 self.act_fn(self.gate_proj(x)) · HF:182 act_fn
-        // RNGD vector chain MapUnary SiLU(EXEC 0x2b). 공식 MID 0xeca0
+        // RNGD vector SiLU Main(0x2b), N/2씩 = 공식 MID SiLU Main(161) 필드
         op::silu(act.out(), gate.view()).ok()?;
         // LLAMA:103 … * self.up_proj(x) · HF:182
-        // RNGD dpe gemm 4096→14336(EXEC 0x141·0x2f). 공식 MID up dot
+        // RNGD dpe gemm 4096→14336, cluster당 7168(0x2f). 공식 0x3f×4(179…233)
         let up = self.up_proj.forward(x)?;
         // LLAMA:103 x = act * up BF16 출력 · HF:182
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut gated = Tensor::empty(code::BF16, up.sizes());
         // LLAMA:103 x = self.act_fn(self.gate_proj(x)) * self.up_proj(x)
-        // RNGD vector chain MapBinary mul(EXEC 0x2b). 공식 MID Mul0
+        // RNGD vector pair Main(0x2b) = 공식 81·434 필드, 261과 branch만 다름
         op::mul(gated.out(), act.view(), up.view()).ok()?;
         // LLAMA:104 x = self.down_proj(x) · HF:182
-        // RNGD dpe gemm K group(0x2f), decode 잔차 pair 0x2b. 공식 MID down
+        // RNGD dpe gemm(0x2f), decode 잔차는 그 commit. 공식 0x3f×4(283…334)
         self.down_proj.forward(gated.view())
     }
 }
@@ -250,22 +287,22 @@ impl LlamaAttention {
         attention_mask: View,
     ) -> Option<Tensor> {
         // LLAMA:241 q = self.q_proj(hidden_states) · HF:263
-        // RNGD dpe gemm 4096→4096(EXEC 0x141·0x2f). 공식 FIRST/MID Q dot
+        // RNGD dpe gemm 4096→4096, cluster당 N/2(0x2f). 공식 MID Q 0x3f(457)
         let q = self.q_proj.forward(hidden_states)?;
         // LLAMA:242 k = self.k_proj(hidden_states) · HF:264
-        // RNGD dpe gemm 4096→1024(EXEC 0x141·0x2f). 공식 FIRST/MID K dot
+        // RNGD dpe gemm 4096→1024, cluster당 N/2(0x2f). 공식 MID K 0x1003f(495)
         let k = self.k_proj.forward(hidden_states)?;
         // LLAMA:243 v = self.v_proj(hidden_states) · HF:265
-        // RNGD dpe gemm 4096→1024(EXEC 0x141·0x2f). 공식 FIRST/MID V dot
+        // RNGD dpe gemm 4096→1024, cluster당 N/2(0x2f). 공식 MID V 0x1003f(514)
         let v = self.v_proj.forward(hidden_states)?;
         // LLAMA:244 q, k = self.rotary_emb(position_ids, q, k) · HF:268
         // CPU: 회전 호출이 답하는 쌍.
         let (q, k) =
             // LLAMA:244 self.rotary_emb(position_ids, q, k) · HF:268
-            // RNGD vector-maps Convert·chain 곱·합, Gather는 stage당 1회
+            // RNGD Convert·chain 곱·합, Gather stage당 1회. 공식 0x27(535·542)
             self.rotary_emb.forward(position_ids, q.view(), k.view())?;
         // LLAMA:245 attn_output = self.attn(q, k, v, kv_cache, …) · HF:280
-        // RNGD decode는 dpe attend 한 행, prefill은 행 사슬. 공식 attention
+        // RNGD decode는 cluster마다 Attend 행, prefill은 행 사슬. 공식 att task
         let attn_output = self.attn(
             // LLAMA:245 self.attn(q, …) · HF:282 query_states
             // CPU: q의 View.
@@ -282,7 +319,7 @@ impl LlamaAttention {
             attention_mask,
         )?;
         // LLAMA:246 output = self.o_proj(attn_output) · HF:291
-        // RNGD dpe gemm 4096→4096(0x2f), decode 잔차 pair 0x2b. 공식 MID O
+        // RNGD dpe gemm(0x2f), decode 잔차는 그 commit. 공식 O 0x3f(31)·run(52)
         self.o_proj.forward(attn_output.view())
     }
 
@@ -345,7 +382,7 @@ impl LlamaAttention {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scores = Tensor::empty(code::BF16, &scores_shape);
         // ATT:93 query @ key.transpose(-2, -1) · HF:211 torch.matmul(…)
-        // RNGD decode Attend Q·Kᵀ(0x2f); prefill dpe gemm(0x27). 공식 QK
+        // RNGD decode Attend Q·Kᵀ(0x2f); prefill dpe gemm(0x27). 공식 0x2f(106)
         op::matmul(
             // ATT:93 attn_score · HF:211 attn_weights
             // CPU: 출력 View.
@@ -362,26 +399,26 @@ impl LlamaAttention {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scaled = Tensor::empty(code::BF16, &scores_shape);
         // ATT:93 (query @ key.transpose(-2, -1)) * scale · HF:211 * scaling
-        // RNGD decode Q·Kᵀ pass의 VRD Mul; prefill chain mul(0x2b). 공식 QK
+        // RNGD decode Q·Kᵀ pass의 VRD Mul; prefill chain mul(0x2b). 공식 106
         op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
         // ATT:95-101 _apply_attention_mask(…) · HF:214 + causal_mask
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut masked = Tensor::empty(code::BF16, &scores_shape);
         // ATT:95-101 _apply_attention_mask(attn_mask, …) · HF:214
-        // RNGD decode Attend mask run; prefill chain add(0x2b). 공식 mask
+        // RNGD decode Attend mask run; prefill chain add. 공식 select(138…151)
         op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
         // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:216
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
         // ATT:116 torch.softmax(masked_attn_score, dim=-1) · HF:216
-        // RNGD Attend(decode)·vector-softmax(prefill) Main(0x20b, 0x2b)
+        // RNGD Attend·vector-softmax Main(0x20b, 0x2b). 공식 161·173·182
         op::softmax(attn_weights.out(), masked.view(), 3, false).ok()?;
         let mut attended =
             // ATT:118 return attn_weight @ value · HF:218
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
         // ATT:118 return attn_weight @ value · HF:218 torch.matmul(…)
-        // RNGD decode Attend Vᵀ·P·V; prefill dma Fill·Convert, gemm P·V
+        // RNGD decode Attend Vᵀ·P·V; prefill Fill·Convert·gemm. 공식 0x2f(193)
         op::matmul(attended.out(), attn_weights.view(), value_states.view())
             // ATT:118 attn_weight @ value · HF:218
             // CPU: Answer를 Option으로 전달.
@@ -465,7 +502,7 @@ impl LlamaDecoder {
         // LLAMA:342 residual = hidden_states · HF:317
         let residual = hidden_states;
         // LLAMA:344 hidden_states = self.input_layernorm(…) · HF:318
-        // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 norm
+        // RNGD normalize 통계 group 6·역수(= 공식 420)·곱. 공식 Main 411…434
         let normalized = self.input_layernorm.forward(residual.view())?;
         // LLAMA:346 hidden_states = self.self_attn(…) · HF:320
         // RNGD: attention 블록의 row, LlamaAttention의 주석.
@@ -483,13 +520,13 @@ impl LlamaDecoder {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
         // LLAMA:353 hidden_states = residual + hidden_states · HF:330
-        // RNGD prefill vector-maps add; decode o_proj gemm의 pair. 공식 MID
+        // RNGD add run(0x2b); decode는 o_proj gemm의 commit. 공식 MID run(52)
         op::add(hidden.out(), residual.view(), attended.view(), 1.0).ok()?;
         // LLAMA:356 residual = hidden_states · HF:333
         let residual = hidden;
         let normalized =
             // LLAMA:357 self.post_attention_layernorm(…) · HF:334
-            // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 MID
+            // RNGD normalize 통계 group 6·역수(= 공식 68)·곱. 공식 Main 58…81
             self.post_attention_layernorm.forward(residual.view())?;
         // LLAMA:358 hidden_states = self.mlp(hidden_states) · HF:335
         // RNGD: MLP 블록의 row, LlamaMlp의 주석.
@@ -498,7 +535,7 @@ impl LlamaDecoder {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hidden = Tensor::empty(code::BF16, residual.sizes());
         // LLAMA:369 hidden_states = hidden_states + residual · HF:336
-        // RNGD prefill vector-maps add; decode down gemm의 pair. 공식 MID
+        // RNGD add run(0x2b); decode는 down gemm의 commit. 공식 run(375·405)
         op::add(hidden.out(), mixed.view(), residual.view(), 1.0).ok()?;
         // LLAMA:371 return hidden_states · HF:337
         // CPU: 결과 소유권 반환.
@@ -523,7 +560,11 @@ impl LlamaModel {
         // ROPE:578 rotary_matrix = cos_sin_cache[positions]
         // CPU: 공개 checkpoint의 cache 이름 검색.
         let published = parameters
+            // ROPE:578 rotary_matrix = cos_sin_cache[positions]
+            // CPU: checkpoint 이름 목록.
             .keys()
+            // LROPE:91-93 register_buffer(cos_sin_cache)
+            // CPU: 공개 cache 이름의 존재.
             .any(|name| name.ends_with(".rotary_emb.cos_sin_cache"));
         let rotary_cache = if published {
             None
@@ -545,7 +586,11 @@ impl LlamaModel {
             // LROPE:75-93 cos_sin_cache 이름
             // CPU: 공유 View 이름 바인딩.
             parameters.insert(
+                // LROPE:75-93 cos_sin_cache 이름
+                // CPU: 이름 String.
                 "model.layers.0.self_attn.rotary_emb.cos_sin_cache".into(),
+                // LROPE:91-93 register_buffer(…)
+                // CPU: cache의 View.
                 cache.view(),
             );
             // LROPE:91-93 register_buffer(…)
@@ -626,7 +671,7 @@ impl LlamaModel {
             )?;
         }
         // LLAMA:509 hidden_states = self.norm(hidden_states) · HF:432
-        // RNGD vector-normalize(EXEC 0x20b, FPU √ mode 2, Mul0). 공식 LAST
+        // RNGD vector-normalize(0x2b Σx², 0x20b 1/√, 0x2b 곱). 공식 LAST
         self.norm.forward(hidden_states.view())
     }
 }
@@ -644,7 +689,7 @@ impl LlamaForCausalLM {
     /// holds `vocab_size` rows) times `logit_scale`.
     fn compute_logits(&self, hidden_states: View) -> Option<Tensor> {
         // LOGITS:105 logits = self.lm_head(hidden_states) · HF:500
-        // RNGD compute_logits stage: dpe gemm 4096→128256. 공식 LAST lm_head
+        // RNGD compute_logits stage: dpe gemm 4096→128256, V/2씩. 공식 lm_head
         let logits = self.lm_head.forward(hidden_states)?;
         // LOGITS:89 if self.scale != 1.0:
         if self.config.logit_scale == LOGIT_SCALE {

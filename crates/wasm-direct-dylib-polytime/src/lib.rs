@@ -2,6 +2,7 @@
 #![feature(const_trait_impl)]
 #![feature(decl_macro)]
 #![feature(macro_attr)]
+#![feature(thread_local)]
 #![recursion_limit = "256"]
 
 extern crate alloc;
@@ -150,9 +151,7 @@ pub fn compile_wasm_module(
 /// The runtime it reads the container with is the PolyASM frontend alone:
 /// where the linker put the guest's bytes is a question the frontend answers
 /// by itself.
-pub fn reserve_aot_guest_memory(
-    poly: &Path,
-) -> Result<::polytime_machine_host::sys::linux::virtual_memory::GuestMapping> {
+pub fn reserve_aot_guest_memory(poly: &Path) -> Result<AotGuestMemory> {
     use ::wasm_direct_core::primitive::Primitive;
 
     let progress = crate::settings::settings().aot_progress;
@@ -186,16 +185,12 @@ pub fn reserve_aot_guest_memory(
     // publishes where the kernel placed it for exactly as long as it stands,
     // so a caller that holds this holds both and a caller that drops it has
     // neither.
-    let reserved =
-        ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping::map(
-            bytes,
+    let reserved = AotGuestMemory::map(bytes).map_err(|_| {
+        error!(
+            OutOfMemory,
+            "the kernel places no reservation of {bytes} guest bytes"
         )
-        .map_err(|_| {
-            error!(
-                OutOfMemory,
-                "the kernel places no reservation of {bytes} guest bytes"
-            )
-        })?;
+    })?;
     let base = reserved.base();
     if progress {
         ::wasm_direct_core::tracing::info!(
@@ -251,6 +246,64 @@ pub fn reserve_aot_guest_memory(
         ::wasm_direct_core::tracing::info!("Polytime AOT reserve ready");
     }
     Ok(reserved)
+}
+
+/// One reservation of the guest's memory, and the address it publishes.
+///
+/// A mapping and the address a guest reads are one state machine with two
+/// states. Closed: nothing is mapped and the window shows nothing. Open: this
+/// value holds the reservation and the window shows where the kernel placed
+/// it. Mapping is the only transition that opens it and dropping is the only
+/// one that closes it, so an address outlives no mapping and no order of
+/// operations reaches a window whose reservation is gone.
+#[derive(Debug)]
+pub struct AotGuestMemory {
+    /// The reservation this published the address of.
+    reserved: ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping,
+}
+
+impl AotGuestMemory {
+    /// Reserves a guest window of `len` bytes wherever the kernel has room,
+    /// and publishes it.
+    fn map(len: usize) -> Result<Self> {
+        let reserved =
+            ::polytime_machine_host::sys::linux::virtual_memory::GuestMapping::map(
+                len,
+            )?;
+        self::global::publish_linear_memory_base(reserved.base().addr());
+        Ok(Self { reserved })
+    }
+
+    /// Answers where the kernel placed this mapping.
+    #[inline]
+    pub fn base(&self) -> *mut u8 {
+        self.reserved.base()
+    }
+
+    /// Answers how many bytes of guest window this mapping holds: the `len`
+    /// given to [`AotGuestMemory::map`]. The guarded reservation past it stays
+    /// unreadable and unwritable.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.reserved.len()
+    }
+
+    /// Answers whether this mapping covers nothing.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Drop for AotGuestMemory {
+    /// Closes the window before the reservation goes.
+    ///
+    /// The order is forced: a window left open over a released reservation
+    /// shows an address that maps nothing, and an emitted guest reading it
+    /// forms every access against memory the kernel has taken back.
+    fn drop(&mut self) {
+        self::global::withdraw_linear_memory_base();
+    }
 }
 
 /// Makes the object lane stop the writes the image itself forbids.

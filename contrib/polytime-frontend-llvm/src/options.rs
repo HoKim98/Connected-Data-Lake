@@ -559,15 +559,6 @@ impl LlvmFrontendOptions {
 #[derive(Clone, Debug, Args)]
 #[group(id = "polytime-frontend-llvm-target")]
 pub(crate) struct TargetOptions {
-    /// Target triple PolyASM is translated into, absent where the translation
-    /// ends at PolyASM.
-    #[arg(
-        id = "llvm-target",
-        long = "llvm-target",
-        env = "POLYTIME_LLVM_TARGET"
-    )]
-    pub(crate) target: Option<String>,
-
     /// Target CPU the code is generated for; `native` names this host's CPU
     /// and its features.
     #[arg(
@@ -747,7 +738,6 @@ impl Default for TargetOptions {
     #[inline]
     fn default() -> Self {
         Self {
-            target: None,
             target_cpu: String::from(crate::consts::target::tune::CPU),
             target_features: String::new(),
             target_inline: crate::consts::target::tune::INLINE,

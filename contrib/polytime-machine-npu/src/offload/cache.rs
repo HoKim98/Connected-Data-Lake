@@ -23,7 +23,7 @@ use alloc::{
     vec::Vec,
 };
 use std::time::Instant;
-use std::{path::Path, time::UNIX_EPOCH};
+use std::{path::Path, sync::Mutex, time::UNIX_EPOCH};
 
 use crate::compiler::{
     compile::{
@@ -51,6 +51,26 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The object key of one `.poly` the process holds, computed once for its
+/// bytes: the phase record of a served work stores under it on the work's
+/// own thread.
+fn key(bytes: &[u8]) -> String {
+    static KEYS: Mutex<Vec<((usize, usize), String)>> = Mutex::new(Vec::new());
+    let held = (bytes.as_ptr().addr(), bytes.len());
+    if let Some(key) = KEYS.lock().ok().and_then(|keys| {
+        keys.iter()
+            .find(|&&(at, _)| at == held)
+            .map(|(_, key)| key.clone())
+    }) {
+        return key;
+    }
+    let key = sha256(bytes);
+    if let Ok(mut keys) = KEYS.lock() {
+        keys.push((held, key.clone()));
+    }
+    key
 }
 
 fn file_record(path: &Path) -> Value {
@@ -177,7 +197,7 @@ pub(crate) fn store_outcome(bytes: &[u8], outcome: &Value) {
 /// Store the phase record of one `.poly`: the lifecycle phases its
 /// deployment entered and the served-work counters.
 pub(crate) fn store_phase(bytes: &[u8], phase: &Value) {
-    let name = format!("{AREA}/{}/phase.json", sha256(bytes));
+    let name = format!("{AREA}/{}/phase.json", key(bytes));
     if let Err(error) =
         store().and_then(|store| write_json(&*store, &name, phase))
     {

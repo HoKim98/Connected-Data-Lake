@@ -26,11 +26,13 @@ clap = { workspace = true, features = ["derive", "env", "error-context", "help",
 libc = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true, features = [
     "builtins-clock",
+    "builtins-fs",
+    "builtins-pipe",
     "builtins-socket",
     "builtins-stdio",
     "clap",
     "dylib-wasm-wasmtime",
-    "edma-blocking",
+    "edma-io-uring",
     "runtime",
     "std",
 ] }

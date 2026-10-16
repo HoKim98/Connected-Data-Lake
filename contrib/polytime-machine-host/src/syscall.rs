@@ -1,13 +1,11 @@
 use core::ops::Range;
 
-use polyasm::{
-    Syscall, ValueType, polyasm_format::syscall::Id as PortableSyscall,
-};
+use polyasm::{Syscall, polyasm_format::syscall::Id as PortableSyscall};
 
 use ::polytime_core::portable::error::{Error, ErrorKind, InSite, Result};
 use ::polytime_core::portable::site::Site;
 
-use crate::{portable::memory::PortableGuestMemory, value::Value};
+use crate::portable::memory::PortableGuestMemory;
 
 /// The directionally restricted guest-memory view for a syscall.
 #[derive(Debug)]
@@ -19,15 +17,9 @@ pub enum SyscallBuffer<'memory> {
 }
 
 impl SyscallBuffer<'_> {
-    /// Returns whether the transfer buffer is empty.
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Returns the transfer-buffer length.
     #[inline]
-    pub const fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         match self {
             Self::GuestRead(memory) => memory.len(),
             Self::GuestWrite(memory) => memory.len(),
@@ -54,76 +46,12 @@ pub enum SyscallRequest {
 }
 
 impl SyscallRequest {
-    pub fn from_values(
-        syscall: Syscall,
-        args: &[Value],
-        memory_len: usize,
-        site: Option<Site>,
-    ) -> Result<Self> {
-        if args.len() != syscall.parameters().len()
-            || args.iter().any(|value| value.ty() != ValueType::U64)
-        {
-            return Err(Error::in_site(InSite {
-                kind: ErrorKind::InvalidArgument,
-                site,
-            }));
-        }
-        let value = |index: usize| {
-            args.get(index)
-                .ok_or_else(|| {
-                    Error::in_site(InSite {
-                        kind: ErrorKind::InvalidArgument,
-                        site,
-                    })
-                })
-                .and_then(|value| value.as_u64(site))
-        };
-        let (offset, len) = syscall.memory_parameters();
-        let memory =
-            memory_range(value(offset)?, value(len)?, memory_len, site)?;
-        match syscall {
-            Syscall::EdmaRead | Syscall::EdmaWrite => Ok(Self::Edma {
-                endpoint: value(0)?,
-                memory,
-                operation: syscall,
-                remote_offset: value(1)?,
-            }),
-            Syscall::EpipeReceive | Syscall::EpipeSend => Ok(Self::Epipe {
-                memory,
-                operation: syscall,
-                pipe: value(0)?,
-            }),
-        }
-    }
-
-    /// Returns whether the request transfers no bytes.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Returns the requested transfer length.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.memory().len()
-    }
-
     /// Returns the admitted guest-memory range.
     #[inline]
-    pub fn memory(&self) -> Range<usize> {
+    pub(crate) fn memory(&self) -> Range<usize> {
         match self {
             Self::Edma { memory, .. } | Self::Epipe { memory, .. } => {
                 memory.clone()
-            }
-        }
-    }
-
-    /// Returns the stable PolyASM syscall operation.
-    #[inline]
-    pub const fn operation(&self) -> Syscall {
-        match self {
-            Self::Edma { operation, .. } | Self::Epipe { operation, .. } => {
-                *operation
             }
         }
     }
@@ -198,7 +126,7 @@ pub trait Host {
     ///
     /// `memory` is exactly the range returned by `request.memory()`. Its
     /// variant enforces the transfer direction. The
-    /// returned transferred-byte count must stay within `request.len()`.
+    /// returned transferred-byte count must stay within that range's length.
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -271,34 +199,4 @@ impl Host for UnsupportedHost {
             site,
         }))
     }
-}
-
-fn memory_range(
-    offset: u64,
-    len: u64,
-    memory_len: usize,
-    site: Option<Site>,
-) -> Result<Range<usize>> {
-    let start = usize::try_from(offset).map_err(|_| {
-        Error::in_site(InSite {
-            kind: ErrorKind::InvalidArgument,
-            site,
-        })
-    })?;
-    let len = usize::try_from(len).map_err(|_| {
-        Error::in_site(InSite {
-            kind: ErrorKind::InvalidArgument,
-            site,
-        })
-    })?;
-    let end = start
-        .checked_add(len)
-        .filter(|end| *end <= memory_len)
-        .ok_or_else(|| {
-            Error::in_site(InSite {
-                kind: ErrorKind::MemoryOutOfBounds,
-                site,
-            })
-        })?;
-    Ok(start..end)
 }

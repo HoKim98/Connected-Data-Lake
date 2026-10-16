@@ -47,6 +47,7 @@ use crate::consts::compiler::native_matmul::cross_slice::{
 pub(super) use crate::consts::compiler::native_matmul::cross_slice::{
     FOLD, ROUTE_ROWS, WEIGHT_TAG,
 };
+use crate::consts::compiler::native_stream::RING;
 
 /// K groups take the narrow widths under FORMS.
 pub(super) fn narrow(forms: u8) -> bool {
@@ -78,6 +79,8 @@ pub(super) struct Chunks {
     /// Short slices that carry `short` columns; the short slices past them
     /// hold zero columns alone.
     pub(super) data: u64,
+    /// Columns of a whole chunk.
+    pub(super) width: u64,
 }
 
 impl Chunks {
@@ -113,6 +116,7 @@ impl Chunks {
                         short: (units - 1) * UNIT,
                         entries,
                         data: group - hi,
+                        width: units * UNIT,
                     });
                 }
                 let hi = columns / (units * UNIT);
@@ -126,6 +130,7 @@ impl Chunks {
                         short: rest / lo,
                         entries,
                         data: lo,
+                        width: units * UNIT,
                     },
                 )
             })
@@ -153,12 +158,39 @@ impl Chunks {
             .or(Some(chunks))
     }
 
+    /// The leaves of the supplied tasks' square projections: eight slices
+    /// a K group, each a chunk of K/8 columns in whole flits with no zero
+    /// columns (the mid O projection Main `0xbc70` of
+    /// `b0377e65585f5c0f9658b0978b5ddf50.edf`: K = 896 as eight leaves of
+    /// 112 columns, `acc_info` L = 7, VRU route mask 7, log 3).
+    pub(super) fn leaf(columns: u64) -> Option<Self> {
+        let width = columns / 8;
+        if !columns.is_multiple_of(8 * FLIT_COLUMNS)
+            || width > stationary::MAX_K
+        {
+            return None;
+        }
+        let units = width.div_ceil(UNIT);
+        let fit = (16 / units).min(MAX_ENTRIES);
+        let entries = if fit >= 2 { 1 << fit.ilog2() } else { 0 };
+        (entries >= 2).then_some(Self {
+            group: 8,
+            log: 3,
+            units,
+            hi: 8,
+            short: 0,
+            entries,
+            data: 0,
+            width,
+        })
+    }
+
     pub(super) fn lo(self) -> u64 {
         self.group - self.hi
     }
 
     pub(super) fn columns(self) -> u64 {
-        self.units * UNIT
+        self.width
     }
 
     pub(super) fn row_bytes(self) -> u64 {
@@ -256,6 +288,82 @@ pub(super) fn main_template(
     Ok(sfr)
 }
 
+/// [`main_template`] whose group sums take `x · sigmoid(x)` on the
+/// arithmetic unit on their way to Commit: the vector route and the unit
+/// fields of the supplied MLP Main `0xfb50`
+/// (`b0377e65585f5c0f9658b0978b5ddf50.edf`) past the group accumulator.
+/// Each sum enters the FPU sigmoid and a register-file ring (SplitLayer
+/// writer); Mul0 multiplies the sigmoid by the ring copy.
+pub(super) fn activated_template(
+    shape: Shape,
+    output: MatrixOutput,
+    chunks: Chunks,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output, chunks, 0)?;
+    // VRU: IO ← VAU, GACC ← VRU, Reduce ← DataPath, Arithmetic ←
+    // DistributeChannel.
+    sfr.set_u16(0x160, 0x3145)?;
+    sfr.set_u8(0x3f2, 1)?;
+    sfr.set_u8(0x3f3, 1)?;
+    sfr.set_u16(0x24e, 0xf001)?;
+    // IO → FPU (sigmoid, mode 6) → Mul0 (× ring operand) → IO.
+    sfr.set_u32(0x338, 0x0040_2060)?;
+    sfr.set_u32(0x360, 0xf000_0106)?;
+    sfr.set_u32(0x380, 0x0001_0021)?;
+    sfr.set_u32(0x384, 0x00f0_0000)?;
+    sfr.set_u8(0x44c, 0x0d)?; // reader 4: FpMul0
+    sfr.set_u8(0x44d, 0x13)?; // writer 5: SplitLayer
+    sfr.set_u8(0x454, 0x23)?; // reader 4: OperandRead, access unit 2
+    sfr.set_u8(0x455, 0x02)?; // writer 5: OperandWrite
+    for indexer in [0x4e8_usize, 0x508] {
+        for axis in 0..8 {
+            sfr.set_u16(indexer + axis * 2, 1)?;
+        }
+        sfr.set_u16(indexer, RING as u16)?;
+        sfr.set_u16(indexer + 16, 16)?;
+    }
+    Ok(sfr)
+}
+
+/// [`main_template`] whose group sums take the channel bias by the
+/// arithmetic unit's Clip Add on their way to Commit: the vector route and
+/// the Clip fields of the supplied projection Mains `0xabb8` and `0x13790`
+/// past the group accumulator. Register-file rows from `row` hold the K
+/// group's FP32 bias, one 32-byte row an accumulator entry; reader 0 reads
+/// entry e's row for every packet of e, `rows` rows of packets a slice.
+pub(super) fn biased_template(
+    shape: Shape,
+    output: MatrixOutput,
+    chunks: Chunks,
+    row: u64,
+) -> Result<MainSfrImage, String> {
+    let mut sfr = main_template(shape, output, chunks, 0)?;
+    // VRU: IO ← VAU, GACC ← VRU, Reduce ← DataPath, Arithmetic ←
+    // DistributeChannel.
+    sfr.set_u16(0x160, 0x3145)?;
+    // Clip Add takes reader 0's register-file operand.
+    sfr.set_u32(0x3f8, 0x1004)?;
+    sfr.set_u32(0x400, 0x0001_0003)?;
+    sfr.set_u32(0x404, 0x00f0_0000)?;
+    sfr.set_u8(0x448, 0x10)?; // reader 0: ClipAdd
+    sfr.set_u8(0x450, 0x26)?; // reader 0: ContiguousRead, access unit 2
+    sfr.set_u16(
+        0x458,
+        u16::try_from(32 * row).map_err(|_| "bias register-file row")?,
+    )?;
+    for (axis, (limit, stride)) in [(shape.entries as u16, 32_u16), (1, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        sfr.set_u16(0x468 + 2 * axis, limit)?;
+        sfr.set_u16(0x478 + 2 * axis, stride)?;
+    }
+    for axis in 2..8 {
+        sfr.set_u16(0x468 + 2 * axis, 1)?;
+    }
+    Ok(sfr)
+}
+
 /// Main templates and TRF images of COLUMNS per entry count, widest first,
 /// or `None` outside the form.
 pub(super) fn block(
@@ -290,11 +398,14 @@ pub(super) fn block(
     Ok(Some(label))
 }
 
-/// The whole-run fragment of a K off the 128-column units: the greatest
-/// common divisor of the whole and short chunk bytes, a multiple of 32 bytes
-/// up to 8 KiB. K of whole units keeps the aligned 256-byte fragments.
+/// The whole-run fragment of a K or a chunk off the 128-column units: the
+/// greatest common divisor of the whole and short chunk bytes, a multiple of
+/// 32 bytes up to 8 KiB. Chunks of whole units keep the aligned 256-byte
+/// fragments.
 pub(super) fn runs(chunks: Chunks) -> Option<u64> {
-    if chunks.short.is_multiple_of(UNIT) {
+    if chunks.short.is_multiple_of(UNIT)
+        && chunks.columns().is_multiple_of(UNIT)
+    {
         return None;
     }
     let (mut x, mut y) = (2 * chunks.columns(), 2 * chunks.short);

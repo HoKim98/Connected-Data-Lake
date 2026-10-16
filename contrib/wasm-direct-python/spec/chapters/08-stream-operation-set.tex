@@ -1,2 +1,599 @@
-\chapter{Stream Operation Set}
-\label{ch:stream-operation-set}
+\chapter{Stream Operation Set}\label{ch:stream-operation-set}
+
+The Stream Operation Set defines the operations that a program submits to a stream descriptor.
+Section~\ref{sec:stream-common} describes Stream operations common to all stream descriptors.
+Stream operations that move the bytes of a standard stream follow in Section~\ref{sec:stream-transfer}.
+
+The data structures of Section~\ref{ch:data-structures} hold the call entry of each ring call.
+The same section defines the completion slot of each ring call.
+Section~\ref{ch:error-reporting-and-recovery} defines the status values common to all Stream operations.
+Each section below defines the parameters and the outcome of a single Stream operation.
+
+Stream operations on standard output and standard error proceed for every condition of standard input.
+For example, a standard input with zero ready bytes delays zero Write operations on standard output.
+
+Figure~\ref{fig:stream-ops} defines all Stream operations.
+Figure~\ref{fig:arch-support} defines the descriptor kinds that serve each descriptor operation.
+
+\begin{spectable}{Stream Operations}{|L{108bp}|L{88bp}|L{174.88bp}|C{54bp}|}{\spechd{Operation} & \spechd{Data Transfer} & \spechd{Result} & \spechd{Reference}}
+\multicolumn{4}{|c|}{\textbf{Common Stream Operations}\label{fig:stream-ops}}\tabularnewline\cline{1-4}
+
+Close & Zero Transfers & The stream stays open, and the descriptor keeps the stream. &\ref{sec:stream-close}\tabularnewline\cline{1-4}
+
+Poll & Guest to Program & The ready events of each entry of the poll list. &\ref{sec:stream-poll}\tabularnewline\cline{1-4}
+
+Seek & Zero Transfers & The Fixed Position status. &\ref{sec:stream-seek}\tabularnewline\cline{1-4}
+
+Set Blocking & Zero Transfers & The Blocking field of standard input. &\ref{sec:stream-blocking}\tabularnewline\cline{1-4}
+
+Status & Guest to Program & The status data structure of the stream. &\ref{sec:stream-status}\tabularnewline\cline{1-4}
+
+Terminal Query & Guest to Program & The value 0 for each stream descriptor. &\ref{sec:stream-terminal}\tabularnewline\cline{1-4}
+
+\multicolumn{4}{|c|}{\textbf{Data Transfer Operations}}\tabularnewline\cline{1-4}
+
+Read & Pipe to Program & The count of bytes read. &\ref{sec:stream-read}\tabularnewline\cline{1-4}
+
+Write & Program to Pipe & The count of bytes written. &\ref{sec:stream-write}\tabularnewline\cline{1-4}
+
+\specnotes{4}{\item Each operation outside this figure forms a reserved operation.
+\item Zero Transfers: the operation moves zero bytes of data.}
+\end{spectable}
+
+A program reaches each Stream operation through a Python construct on the guest thread.
+The guest serves those operations in program order.
+Each operation completes before the next operation of the program starts.
+A program names each stream by descriptor 0, 1, or 2 and names zero pipes of the runtime.
+
+Figure~\ref{fig:stream-python} lists the Python construct that reaches each Stream operation.
+The interpreter maps each construct to the operation upon each call of the construct.
+
+\begin{spectable}{Stream Operations and Python Constructs}{|L{140bp}|D{306.48bp}|}{\spechd{Operation} & \spechd{Python Construct}}\label{fig:stream-python}
+
+Close & The function that closes a descriptor, for descriptors 0, 1, and 2.{} \tabularnewline\cline{1-2}
+
+Poll & Each wait of the select module on a descriptor.{} \tabularnewline\cline{1-2}
+
+Seek & The function that moves the position of a descriptor, with the seek methods of a stream object.{} \tabularnewline\cline{1-2}
+
+Set Blocking & The function that sets the blocking mode of a descriptor.{} \tabularnewline\cline{1-2}
+
+Status & The function that answers the status of a descriptor, with the creation of each stream object.{} \tabularnewline\cline{1-2}
+
+Terminal Query & The function that answers the terminal flag of a descriptor, with the same method of an object.{} \tabularnewline\cline{1-2}
+
+Read & Each read of descriptor 0, with each fill of the buffered reader of standard input.{} \tabularnewline\cline{1-2}
+
+Write & Each write to descriptor 1 or 2, with each write of a buffered writer of those streams.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The interpreter presents each standard stream to the program as a stream object.
+Figure~\ref{fig:stream-taxonomy} shows a taxonomy of the standard streams, along with examples.
+Standard input carries bytes from the caller of the work to the program.
+Standard output and standard error carry bytes from the program to the caller.
+
+\def\pystreamtaxonomy{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 179.47);
+  \node[anchor=base, font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 11.84) {PolyASM Python Standard Streams};
+  \draw[spectree] (220.41, 21.44) -- (220.41, 55.29);
+  \draw[spectree] (206.91, 22.59) -- (62.54, 57.41);
+  \draw[spectree] (233.90, 22.59) -- (383.05, 52.91);
+  \begin{scope}[nodes={anchor=base, inner sep=0pt}]
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 70.06) {Standard Input};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (59.31, 81.36) {Reads Take a Read Buffer};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (59.31, 92.23) {Filled by Immediate Reads};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 67.96) {Standard Output};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (220.41, 79.26) {Writes Reach the Pipe};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (220.41, 90.11) {under Block Buffering};
+    \node[font=\bfseries\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 67.96) {Standard Error};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 79.26) {Writes Reach the Pipe};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont] at (384.17, 90.11) {under Line Buffering};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont] at (384.17, 100.98) {of the Interpreter};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (59.31, 149.40) {Example Construct};
+    \node[font=\fontsize{9.1bp}{11bp}\selectfont, text=specsteel] at (59.31, 162.06) {Line Input Function};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (220.41, 149.40) {Example Constructs};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 160.70) {Print Function};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (220.41, 172.93) {Writes to Descriptor 1};
+    \node[font=\bfseries\itshape\fontsize{10.44bp}{12.5bp}\selectfont] at (384.17, 149.40) {Example Constructs};
+    \node[font=\fontsize{9.08bp}{11bp}\selectfont, text=specsteel] at (384.17, 160.70) {Stack Traces};
+    \node[font=\fontsize{10.44bp}{12.5bp}\selectfont, text=specsteel] at (384.17, 172.93) {(Python Errors)};
+  \end{scope}
+  \draw[spectree] (59.31, 98.17) -- (59.31, 136.55);
+  \draw[spectree] (220.41, 98.17) -- (220.41, 136.55);
+  \draw[spectree] (384.17, 104.97) -- (384.17, 136.55);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Taxonomy of Standard Streams\label{fig:stream-taxonomy}}
+\pystreamtaxonomy%
+\end{specdrawing}
+
+The Start Interpreter operation creates the three stream objects before the main module runs.
+Section~\ref{sec:work-start} defines that operation.
+Figure~\ref{fig:stream-objects} lists the values that each stream object takes upon creation.
+Each stream object joins a text layer, a buffered layer, and a raw layer over the descriptor of the stream.
+
+\begin{spectable}{Stream Object – Creation Values}{|L{100bp}|L{108.29bp}|L{108.29bp}|L{108.30bp}|}{\spechd{Item} & \spechd{Standard Input} & \spechd{Standard Output} & \spechd{Standard Error}}\label{fig:stream-objects}
+
+Descriptor & 0 & 1 & 2{} \tabularnewline\cline{1-4}
+
+Buffered Layer & A buffered reader of up to 131,072 bytes. & A buffered writer of up to 131,072 bytes. & A buffered writer of up to 131,072 bytes.{} \tabularnewline\cline{1-4}
+
+Buffering & Each read of the layer takes the bytes of a Read operation. & Block buffering. & Line buffering.{} \tabularnewline\cline{1-4}
+
+Text Encoding & The 8-bit Unicode Transformation Format. & The 8-bit Unicode Transformation Format. & The 8-bit Unicode Transformation Format.{} \tabularnewline\cline{1-4}
+
+Error Handler & The surrogate escape handler. & The surrogate escape handler. & The backslash replace handler.{} \tabularnewline\cline{1-4}
+
+Line End & The line feed. & The line feed. & The line feed.{} \tabularnewline\cline{1-4}
+
+Close of the Object & The descriptor stays open. & The descriptor stays open. & The descriptor stays open.{} \tabularnewline\cline{1-4}
+
+\end{spectable}
+
+Block buffering writes the buffer of the object once the bytes of the program exceed the room of the buffer.
+The same buffering writes the buffer upon each flush and upon the end of the program.
+Line buffering writes the buffer upon each line feed as well.
+The Terminal Query operation answers the value 0 for the descriptor of standard output.
+That answer selects block buffering for standard output.
+The interpreter selects line buffering for descriptor 2 under every answer.
+
+\section{Common Stream Operations}\label{sec:stream-common}
+
+This section describes Stream operations common to all stream descriptors.
+Descriptors 0, 1, and 2 serve each operation of this section.
+Each stream descriptor holds the entry of the stream for the length of the run.
+The guest reads that entry before each operation.
+
+Four operations answer with success for every stream descriptor:
+
+\begin{itemize}
+\item Close.
+\item Set Blocking.
+\item Status.
+\item Terminal Query.
+\end{itemize}
+
+The Seek operation completes with the Fixed Position status for every stream descriptor.
+The Poll operation completes with the count of ready entries, or with the status of a fill of a read buffer.
+
+Two File operations complete with the status value 22 on a stream descriptor.
+The Truncate operation meets that status, and the Sync operation meets the same status.
+Section~\ref{ch:file-operation-set} defines both operations.
+
+The Poll operation reaches the pipe ring for a fill of standard input and the time ring for each pause.
+Every other operation of this section completes with zero ring calls.
+The guest answers those operations from guest memory.
+The answers stay the same on every Machine that holds the guest.
+
+\subsection{Close operation}\label{sec:stream-close}
+
+The Close operation on a stream descriptor keeps the stream open.
+The guest keeps the entry of the descriptor, and the descriptor stays a standard descriptor.
+The read buffer of standard input keeps the pending bytes, and the End field keeps the value.
+A Read operation after the close reads those bytes.
+A Write operation after the close reaches the pipe of the stream.
+The close reaches zero rings, and the pipes of the work stay open for the length of the run.
+
+The pipes of the work end with the guest.
+Section~\ref{sec:arch-shutdown} describes the shutdown of a guest.
+The caller of the work reads the end of standard output and of standard error upon that shutdown.
+
+A stream object of the interpreter keeps the descriptor upon the close of the object.
+The close of the object writes the buffer of the object first and then ends the object alone.
+The descriptor then serves the next stream object that the program opens on the descriptor.
+
+The Close operation uses the parameter of Figure~\ref{fig:stream-close-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Close – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-close-par}
+
+Descriptor & Specifies the stream descriptor as a signed 32-bit integer: 0, 1, or 2.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Close operation, the guest presents the status to the program.
+The Close operation completes with success for every stream descriptor.
+The next operation that opens an entry takes the lowest free descriptor from 3 upward.
+Descriptors 0, 1, and 2 stay standard descriptors for every status of the operation.
+
+\subsection{Poll operation}\label{sec:stream-poll}
+
+The Poll operation waits until an entry of a poll list holds ready events, or until the time limit of the poll ends.
+The poll list names descriptors of every kind, and this section defines the operation for every poll list.
+Section~\ref{sec:pyds-pl} defines the Poll List.
+Section~\ref{sec:arch-arbitration} describes how the guest orders the visits.
+
+The guest takes the following actions in sequence for each Poll operation.
+
+\begin{steps}
+\item For a time limit from zero upward, the guest reads the Monotonic Clock and adds the time limit to the reading.
+\item The guest visits each entry of the poll list in list order and writes the Ready Events field of the entry.
+
+\begin{steps}
+\item An entry with a descriptor below zero receives zero ready events.
+\item An entry with a free descriptor receives the Descriptor Outside the Table event.
+\item For standard input with zero pending bytes, a request of the Input Ready event fills the read buffer first.
+\item Each other entry receives the ready events of the descriptor kind.
+\end{steps}
+\item If 1 entry or more holds ready events, then the operation completes with the count of those entries.
+\item If the Monotonic Clock reaches the sum of the first action, then the operation completes with zero ready entries.
+\item The guest pauses for the Retry Pause and returns to the second action.
+\end{steps}
+
+A fill of standard input takes a single immediate call of the pipe ring, for a read buffer with zero bytes alone.
+The call asks for up to the Read Size and appends the answered bytes to the read buffer.
+An answer of zero bytes writes 1 into the End field of the read buffer.
+Upon a wait status of the call, the read buffer keeps zero bytes, and the visit reports zero events.
+Each other status of the call completes the Poll operation with the same status.
+Figure~\ref{fig:stream-poll-events} lists the events that a poll reports for each stream entry.
+
+\begin{spectable}{Poll – Stream Ready Events}{|L{170bp}|D{276.48bp}|}{\spechd{Stream Entry} & \spechd{Events Reported}}\label{fig:stream-poll-events}
+
+Pending bytes on standard input & The Input Ready event.{} \tabularnewline\cline{1-2}
+
+Zero pending bytes on an open standard input & Zero events.{} \tabularnewline\cline{1-2}
+
+The end of standard input with zero pending bytes & The Input Ready event and the Stream End event.{} \tabularnewline\cline{1-2}
+
+Standard output & The Output Ready event, at every visit.{} \tabularnewline\cline{1-2}
+
+Standard error & The Output Ready event, at every visit.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The poll reports each event of Figure~\ref{fig:stream-poll-events} that the program requests.
+The poll reports the Stream End event for every request.
+Figure~\ref{fig:pyds-re} lists the ready events of every other descriptor kind.
+The Descriptor Outside the Table event reaches the answer for every value of the Events field.
+
+A poll with a zero time limit visits the list once and completes.
+A poll list of zero entries completes with the count 0 upon the end of the time limit.
+With zero time limits, the poll pauses until an entry holds ready events.
+Each pause of the Retry Pause takes a single Sleep call of the time ring.
+Section~\ref{ch:clock-operation-set} defines the Monotonic Clock.
+
+The Poll operation uses the parameters of Figure~\ref{fig:stream-poll-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Poll – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-poll-par}
+
+Poll List & Specifies the poll list in guest memory, with a poll entry of 8 bytes for each descriptor.{} \tabularnewline\cline{1-2}
+
+Entry Count & Specifies the count of poll entries, from zero upward.{} \tabularnewline\cline{1-2}
+
+Time Limit & Specifies the time limit of the poll in milliseconds as a signed 32-bit integer.
+A value below zero names zero time limits.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Poll operation, the guest presents the count of ready entries to the program.
+The Ready Events field of each entry holds the events of the last visit.
+The status of a fill reaches the program as a Python error, with the error value from Figure~\ref{fig:pyds-rs}.
+
+For example, a program polls standard input and standard output with a time limit of 100 milliseconds.
+The request names the Input Ready event for standard input, together with the Output Ready event for standard output.
+The first visit reports the Output Ready event for standard output, and the poll answers a single ready entry.
+Upon a wait status of the fill, standard input receives zero ready events in that visit.
+
+\subsection{Seek operation}\label{sec:stream-seek}
+
+The Seek operation moves the position of a descriptor.
+A stream descriptor holds a fixed position.
+The Seek operation completes with the Fixed Position status for every stream descriptor.
+That status holds for every offset and every origin of the operation.
+The guest answers the status from guest memory, and the operation reaches zero rings.
+
+The method of a stream object that answers the position submits a Seek operation from the position.
+That method completes with the Fixed Position status as well.
+The method of a stream object that answers the seek support reads the same status and answers false.
+The stream objects of the interpreter keep every byte in stream order upon that answer.
+
+The Seek operation uses the parameters of Figure~\ref{fig:stream-seek-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Seek – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-seek-par}
+
+Descriptor & Specifies the stream descriptor as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Offset & Specifies the offset of the position as a signed 64-bit integer.{} \tabularnewline\cline{1-2}
+
+Origin & Specifies the origin of the offset: the start, the position, or the end.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Seek operation, the guest presents the status to the program.
+Figure~\ref{fig:stream-seek-status} defines the status values of the Seek operation on a stream descriptor.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Seek – Operation Specific Status Values}\label{fig:stream-seek-status}
+
+29 & \textbf{Fixed Position:} the descriptor names a standard stream.
+Every stream descriptor answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+\subsection{Set Blocking operation}\label{sec:stream-blocking}
+
+The Set Blocking operation sets the Blocking field of standard input.
+Standard input starts with the value 1 in the Blocking field.
+Under the value 1, each Read operation waits through pauses of the Retry Pause.
+Under the value 0, a Read operation with zero bytes ready completes with the Wait Required status.
+On standard output and on standard error, the Set Blocking operation completes with zero changes.
+Figure~\ref{fig:stream-blocking-values} lists the operations of each stream under each value of the field.
+
+\begin{spectable}{Set Blocking – Blocking Field Values}{|L{110bp}|L{164.28bp}|L{164.28bp}|}{\spechd{Stream} & \spechd{Value 1} & \spechd{Value 0}}\label{fig:stream-blocking-values}
+
+Standard input & Each Read operation waits until bytes reach the read buffer, or until the stream ends. & A Read operation with zero bytes ready completes with the Wait Required status.{} \tabularnewline\cline{1-3}
+
+Standard output & Each Write operation asks the pipe ring for every byte of the operation. & Each Write operation asks the pipe ring for every byte of the operation.{} \tabularnewline\cline{1-3}
+
+Standard error & Each Write operation asks the pipe ring for every byte of the operation. & Each Write operation asks the pipe ring for every byte of the operation.{} \tabularnewline\cline{1-3}
+
+\end{spectable}
+
+The Poll operation keeps the same visits under both values of the field.
+A program that sets the value 0 waits for standard input through the Poll operation.
+Each Read operation that meets the Wait Required status raises a Python error with the error value 11.
+
+The Set Blocking operation uses the parameters of Figure~\ref{fig:stream-blocking-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Set Blocking – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-blocking-par}
+
+Descriptor & Specifies the stream descriptor as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Blocking & If this field holds 1, then each Read operation of standard input waits for bytes.
+If this field holds 0, then each Read operation completes with zero waits.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Set Blocking operation, the entry of standard input holds the field of the operation.
+The Set Blocking operation completes with success for every stream descriptor.
+The operation reaches zero rings, and every ring call of the stream stays an immediate call.
+
+\subsection{Status operation}\label{sec:stream-status}
+
+The Status operation answers the status data structure of a descriptor.
+For a stream descriptor, the guest answers the stream values of Figure~\ref{fig:stream-status-values}.
+Figure~\ref{fig:pyds-st} defines the status data structure.
+The Mode field joins the kind value 1 with the Stream Mode, for a mode of 4,480 in all.
+The Stream Mode grants read and write access to the owner alone, as Figure~\ref{fig:arch-properties} defines.
+
+\begin{spectable}{Status – Stream Status Values}{|L{120bp}|D{326.48bp}|}{\spechd{Field} & \spechd{Value}}\label{fig:stream-status-values}
+
+Mode & The value 4,480: the kind value 1 and the permission value 384.{} \tabularnewline\cline{1-2}
+
+Size & The value 0.{} \tabularnewline\cline{1-2}
+
+Access Time & The value 0.{} \tabularnewline\cline{1-2}
+
+Modification Time & The value 0.{} \tabularnewline\cline{1-2}
+
+Change Time & The value 0.{} \tabularnewline\cline{1-2}
+
+Serial Number & The value 0.{} \tabularnewline\cline{1-2}
+
+Device Number & The value 0.{} \tabularnewline\cline{1-2}
+
+Link Count & The value 1.{} \tabularnewline\cline{1-2}
+
+User Identifier & The value 0.{} \tabularnewline\cline{1-2}
+
+Group Identifier & The value 0.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The three stream descriptors answer the same values for every run.
+The interpreter reads the status of each stream descriptor upon the creation of the stream object.
+The kind bits of that status name a stream, and the creation of the object completes.
+A program reads the descriptor kind from the kind bits of the Mode field.
+
+The Status operation uses the parameter of Figure~\ref{fig:stream-status-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Status – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-status-par}
+
+Descriptor & Specifies the stream descriptor as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Status operation, the guest presents the status data structure to the program.
+The Status operation completes with success for every stream descriptor.
+The operation reaches zero rings.
+
+\subsection{Terminal Query operation}\label{sec:stream-terminal}
+
+The Terminal Query operation answers the terminal flag of a descriptor.
+The guest answers the value 0 for every descriptor, and the program reads that answer as false.
+Every standard stream of the guest reaches a pipe of the work, and the work holds zero terminals.
+The operation reaches zero rings.
+
+The interpreter reads the terminal flag upon the creation of each stream object.
+The line input function reads the same flag upon each call.
+Figure~\ref{fig:stream-terminal-outcomes} lists the outcome of the value 0 for each construct.
+
+\begin{spectable}{Terminal Query – Outcomes of the Value 0}{|L{140bp}|D{306.48bp}|}{\spechd{Construct} & \spechd{Outcome}}\label{fig:stream-terminal-outcomes}
+
+Standard output object & The object takes block buffering of up to 131,072 bytes.{} \tabularnewline\cline{1-2}
+
+Standard error object & The object takes line buffering, the rule of the interpreter for descriptor 2.{} \tabularnewline\cline{1-2}
+
+Line input function & Standard error takes a flush first.
+The prompt then reaches standard output, followed by a flush of that stream.
+A line of standard input completes the call.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+The Terminal Query operation uses the parameter of Figure~\ref{fig:stream-terminal-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Terminal Query – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-terminal-par}
+
+Descriptor & Specifies the descriptor as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Terminal Query operation, the guest presents the value 0 to the program.
+The Terminal Query operation completes with success for every call.
+
+A program that chooses the form of the output by the terminal flag takes the form for a pipe on every run.
+For example, a program that adds control codes for a terminal writes text with zero control codes on the guest.
+The caller of the work reads that text from the pipe of standard output.
+
+\section{Data Transfer Operations}\label{sec:stream-transfer}
+
+This section describes Stream operations that move the bytes of a standard stream.
+The Read operation serves standard input, and the Write operation serves standard output and standard error.
+Each operation of this section reaches the pipe ring.
+The Read operation moves bytes from the caller of the work to the program.
+The Write operation moves bytes from the program to the caller.
+
+Standard input holds a read buffer in guest memory, as Section~\ref{sec:pyds-rb} defines.
+The bytes after the request line form the first bytes of that buffer.
+The Read Request operation leaves those bytes in the buffer, as Section~\ref{sec:work-read} defines.
+Each immediate call of the pipe ring appends up to the Read Size to the read buffer.
+A Read operation takes the bytes from the front of the read buffer.
+The guest moves each byte from the ring into the read buffer once.
+Figure~\ref{fig:arch-polled-read} shows the flow of a read that waits for bytes.
+
+The guest holds zero buffers for standard output and standard error.
+Each Write operation reaches the pipe of the stream through a single call of the pipe ring.
+The stream objects of the interpreter hold the buffers of those streams, as Figure~\ref{fig:stream-objects} lists.
+The buffered writer of the standard output object holds up to 131,072 bytes.
+That buffered writer submits a Write operation once the bytes of the program exceed the room of the buffer.
+The same buffered writer submits a Write operation upon each flush and upon the end of the program as well.
+The standard error object writes the buffer upon each line feed.
+The stack trace of a Python error reaches standard error through the same buffer.
+Section~\ref{sec:work-start} defines the writes at the end of the program.
+
+Standard output and standard error reach two separate pipes of the work.
+The caller reads the bytes of each pipe in the sequence of the Write operations on that pipe.
+A program that writes to both streams flushes standard output before each write to standard error.
+That flush keeps the text of the two pipes in program sequence.
+
+\subsection{Read operation}\label{sec:stream-read}
+
+The Read operation moves bytes of standard input into a buffer of the program.
+The operation takes the bytes of the read buffer first.
+For a read buffer with zero bytes, an immediate call of the pipe ring fills the buffer.
+That call asks for up to the Read Size.
+
+With a Blocking field of 1, the operation waits for bytes.
+The guest takes the following actions in sequence for each Read operation.
+
+\begin{steps}
+\item If the read buffer holds zero bytes with an End field of 0, then an immediate call fills the read buffer.
+\item If the read buffer holds bytes, then the guest copies those bytes from the front of the buffer.
+\item That copy takes up to the count of the operation, removes the copied bytes, and completes the operation.
+\item Upon an End field of 1 with zero bytes buffered, the operation completes with zero bytes.
+\item For an operation that waits, the guest pauses for the Retry Pause and returns to the first action.
+\item Each other operation completes with the Wait Required status.
+\end{steps}
+
+The immediate call answers zero bytes at the end of standard input.
+The guest then writes 1 into the End field of the read buffer.
+Upon a wait status of the call, the read buffer keeps zero bytes.
+Each other status of the call completes the operation with the same status.
+After the end of standard input, each Read operation completes with zero bytes and reaches zero rings.
+
+The buffered reader of the standard input object asks each Read operation for up to 131,072 bytes.
+The answer holds up to the bytes of the read buffer, and a single fill answers up to the Read Size.
+The text layer of the object turns those bytes into text for the program.
+
+The Read operation uses the parameters of Figure~\ref{fig:stream-read-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Read – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-read-par}
+
+Descriptor & Specifies descriptor 0 as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that receives the bytes.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the length of the buffer as a count of bytes, from zero upward.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of a Read operation, the guest presents the count of bytes read to the program.
+The buffer of the program holds those bytes from the first byte of the buffer.
+For a count of 1 or more, the answer zero marks the end of standard input.
+Figure~\ref{fig:stream-read-status} defines the status values of the Read operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Read – Operation Specific Status Values}\label{fig:stream-read-status}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names standard output or standard error.
+Those streams serve writes alone.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Wait Required:} the read buffer holds zero bytes, and the stream continues.
+The Blocking field holds the value 0, and the operation waits zero times.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+For example, a caller writes the request line and two lines of text to the standard input of the work.
+The caller then closes the pipe.
+The Read Request operation leaves both lines in the read buffer.
+The first call of the line input function reaches a Read operation, and that operation answers both lines.
+The second call answers the second line from the buffer of the stream object.
+The third call reaches a Read operation that answers zero bytes.
+The line input function then raises the end-of-file error of Python.
+
+\subsection{Write operation}\label{sec:stream-write}
+
+The Write operation moves the bytes of a buffer of the program to the pipe of standard output or of standard error.
+The guest takes the following actions in sequence for each Write operation.
+
+\begin{steps}
+\item The guest submits a call of the pipe ring with every byte of the operation and the value 1 in the Immediate field.
+\item The blocking ring kind completes that call in place, with the count of bytes that the call moved.
+\item The operation completes with that count.
+\end{steps}
+
+The call names the buffer of the program as the guest buffer of the call.
+The pipe ring takes the bytes from guest memory, with zero copies into a guest buffer.
+The count of the answer covers the bytes that the pipe takes from the buffer.
+For a pipe with room for a part of the bytes, that count covers the part.
+The buffered writer of the stream object submits a Write operation for the remaining bytes of a partial count.
+Each status of the call completes the operation with the Python error of that status.
+
+The Write operation uses the parameters of Figure~\ref{fig:stream-write-par}.
+The operation reserves all other operation specific fields.
+
+\begin{spectable}{Write – Operation Parameters}{|L{90bp}|D{356.48bp}|}{\spechd{Parameter} & \spechd{Description}}\label{fig:stream-write-par}
+
+Descriptor & Specifies descriptor 1 or descriptor 2 as a signed 32-bit integer.{} \tabularnewline\cline{1-2}
+
+Buffer & Specifies the buffer of the program that holds the bytes to write.{} \tabularnewline\cline{1-2}
+
+Count & Specifies the count of bytes to write, from zero upward.{} \tabularnewline\cline{1-2}
+
+\end{spectable}
+
+Upon completion of the Write operation, the guest presents the count of bytes written to the program.
+The caller of the work reads those bytes from the pipe in buffer order.
+Figure~\ref{fig:stream-write-status} defines the status values of the Write operation.
+The guest raises each such status as a Python error, with the status value as the error number.
+
+\begin{specvalues}{Write – Operation Specific Status Values}\label{fig:stream-write-status}
+
+9 & \textbf{Descriptor Outside the Table:} the descriptor names standard input.
+That stream serves reads alone.
+\tabularnewline\cline{1-2}
+
+11 & \textbf{Wait Required:} the pipe ring answers a wait status, and the operation waits zero times.
+\tabularnewline\cline{1-2}
+
+32 & \textbf{Pipe Closed:} the caller of the work closed the reading end of the pipe.
+The pipe ring answers this status.
+\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+For example, a program prints two lines before the main module ends.
+The text layer of the standard output object appends both lines to the buffered writer.
+Upon the end of the main module, the interpreter writes the buffer through a single Write operation.
+The caller then reads both lines from the pipe of standard output.

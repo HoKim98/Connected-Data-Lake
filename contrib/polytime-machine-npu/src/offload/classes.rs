@@ -101,6 +101,9 @@ pub(super) struct Observation {
     pub(crate) guest: usize,
     /// Candidate calls observed before this bucket's first call.
     pub(crate) sequence: u64,
+    /// The callees of the candidate calls open around this bucket's first
+    /// call.
+    pub(crate) within: BTreeSet<u32>,
 }
 
 /// The calls of one callee that load one set of value words and dereference
@@ -142,6 +145,7 @@ pub(super) fn snapshot(
                             capture: bucket.capture.clone(),
                             guest: bucket.guest,
                             sequence: bucket.sequence,
+                            within: bucket.within.clone(),
                         })
                         .collect(),
                 })

@@ -170,7 +170,7 @@ Syntax errors of a source unit take this value, as images outside the image form
 25 & \textbf{Other Stop:} the stop sits outside every named status value.
 & Frontend, Machine, Runtime.\tabularnewline\cline{1-3}
 
-26 & \textbf{Memory Exhausted:} the role runs out of memory or out of budget.
+26 & \textbf{Memory Exhausted:} the role reaches zero free memory or zero free budget.
 & Frontend, Backend, Machine, Runtime.\tabularnewline\cline{1-3}
 
 27 & \textbf{Privilege Required:} the operation asks for access outside the grant of the caller.
@@ -250,7 +250,7 @@ Loops Plugin & Every guard stop value.
 
 The Ahead-of-Time Backend sets the scope the first stop of a walk ends.
 Figure~\ref{fig:bos-aot-stop} defines the stop policy values of that scope.
-Under the Per Record value, the stopped record stays out of the image.
+Under the Per Record value, the first stop ends the stopped record alone.
 The compilation then lays every other record.
 Under the Whole Compilation value, the first stop ends the compilation.
 
@@ -470,8 +470,8 @@ The caller reads those contents for stop reporting alone.
 The caller retries the record, or the caller reports the stop to the software calling the Runtime.
 
 For the same model on the same device, Polytime and the reference produce a device binary each.
-A difference of the device binary of Polytime from the reference device binary marks a defect of Polytime.
-Polytime reports the difference as a defect and closes the defect at the role where the difference arises.
+Each byte at which the two device binaries differ marks a difference from the defined behavior.
+Polytime reports that difference and closes it at the role where the difference arises.
 Identity of the device binaries decides the sameness of a compiled model and the reference.
 A gap in run duration across two runs of the same model marks two differing models.
 
@@ -555,7 +555,7 @@ A Runtime losing a Machine performs the following steps to determine the end of 
 \item Wait for the device to stop processing the record.
 \begin{steps}
 \item If the record body polls the command queue of the device, then wait for the Stalled record status.
-\item If the Machine waits on a completion of the device, then wait for the completion limit to run out.
+\item If the Machine waits on a completion of the device, then wait for the completion limit to reach zero.
 \item Receive the Faulted availability value of Polylogy for the device.
 \end{steps}
 \item Recover the device through Polylogy.
@@ -566,8 +566,8 @@ A Runtime losing a Machine performs the following steps to determine the end of 
 \end{steps}
 
 The wait of step 2 ends within the poll limit or within the completion limit.
-Each stalled queue answers the Stalled record status once the poll limit runs out.
-Each silent device answers the Timed Out status value once the completion limit runs out.
+Each stalled queue answers the Stalled record status once the poll limit reaches zero.
+Each silent device answers the Timed Out status value once the completion limit reaches zero.
 The wait of step 2 thus ends for every device.
 
 \subsection{Record Retry After Machine Loss}\label{sec:err-retry}

@@ -27,6 +27,8 @@ base64 = { workspace = true, features = ["alloc"] }
 sha1 = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
+    "builtins-fs",
+    "builtins-pipe",
     "builtins-socket",
     "macros",
     "panic",

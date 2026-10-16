@@ -1,8 +1,10 @@
 //! `LlamaConfig`: the decoder shape the checkpoint's `config.json` states.
 //!
-//! LLAMA = furiosa/models/language/architecture/llama.py. 아래 호출은 호스트
-//! CPU가 config.json을 해석하는 일이다. 공식 artifact는 같은 값을
-//! artifact.json `hf_configs`에 담는다.
+//! LLAMA = furiosa/models/language/architecture/llama.py. QCT =
+//! core/quantization/configs/compressed_tensors.py, QUTILS =
+//! core/quantization/utils.py, CLOAD = common/load/config_loader.py. 아래
+//! 호출은 호스트 CPU가 config.json을 해석하는 일이다. 공식 artifact는 같은
+//! 값을 artifact.json `hf_configs`에 담는다.
 
 use cdl_model_ai_inference::config::{Config, Value, flag, real, size};
 
@@ -54,20 +56,40 @@ impl Config for LlamaConfig {
         // LLAMA:265 quant_config: Optional[QuantizationConfig]
         // CPU: config.json의 quantization_config 필드.
         if let Some(quantization) =
+            // CLOAD:20 getattr(…, "quantization_config", None)
+            // CPU: config.json의 quantization_config 필드(null 제외).
             value.get("quantization_config").filter(|q| !q.is_null())
         {
+            // QUTILS:30 elif quant_method == "compressed-tensors":
+            // CPU: quant_method 문자열 비교.
             if quantization["quant_method"].as_str()? != "compressed-tensors" {
                 return None;
             }
+            // QCT:95-99 config_groups = config.get("config_groups", {})
+            // CPU: config_groups의 각 group.
             for group in quantization["config_groups"].as_object()?.values() {
                 let activation = &group["input_activations"];
                 let weight = &group["weights"];
+                // QCT:115 activation_dynamic = activations_config.get(…)
+                // CPU: 활성화 dynamic 플래그.
                 if !activation["dynamic"].as_bool()?
+                    // QCT:111 activations_config = group_config.get(…)
+                    // CPU: 활성화 num_bits 8.
                     || activation["num_bits"].as_u64()? != 8
+                    // QCT:111 activations_config  ("type": "float")
+                    // CPU: 활성화 type float.
                     || activation["type"].as_str()? != "float"
+                    // QCT:111 activations_config  ("symmetric": true)
+                    // CPU: 활성화 symmetric.
                     || !activation["symmetric"].as_bool()?
+                    // QCT:106 weights_config = group_config.get("weights", {})
+                    // CPU: 가중치 num_bits 8.
                     || weight["num_bits"].as_u64()? != 8
+                    // QCT:106 weights_config  ("type": "float")
+                    // CPU: 가중치 type float.
                     || weight["type"].as_str()? != "float"
+                    // QCT:106 weights_config  ("symmetric": true)
+                    // CPU: 가중치 symmetric.
                     || !weight["symmetric"].as_bool()?
                 {
                     return None;
@@ -102,6 +124,8 @@ impl Config for LlamaConfig {
             // LLAMA:288-289 getattr(config, "attention_bias", False) or …
             // CPU: config.json 필드 둘.
             attention_bias: flag(value, "attention_bias").unwrap_or(false)
+                // LLAMA:288-289 … or getattr(config, "bias", False)
+                // CPU: config.json의 bias 필드.
                 || flag(value, "bias").unwrap_or(false),
             // LLAMA:291 mlp_bias = getattr(config, "mlp_bias", False)
             // CPU: config.json 필드 하나.

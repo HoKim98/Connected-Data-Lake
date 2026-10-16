@@ -31,9 +31,7 @@ use wasm_direct_core::{
     primitive::U64Primitive,
 };
 
-use crate::{
-    NativeMachineInput, NativeMachineOptions, native::Pending, record::Waiting,
-};
+use crate::{NativeMachineInput, native::Pending, record::Waiting};
 
 /// The instruction set of an ELF image, independent of the compiling host.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -285,15 +283,12 @@ impl Storage {
     ) -> NativeMachineInput<'_> {
         NativeMachineInput {
             code: &mut self.code,
+            data_placements: &[],
+            function_placements: &[],
             capabilities,
             register_file: &mut self.file,
             landings: &mut self.landings,
             linear_memory: &mut self.linear,
-            options: NativeMachineOptions {
-                status_returned: 0,
-                status_trapped: 1,
-                ..NativeMachineOptions::default()
-            },
             pending_relocations: &mut self.pending,
             waiting_transfers: &mut self.waiting,
         }

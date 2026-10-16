@@ -435,7 +435,7 @@ The Compile operation requests the Backend to compile a whole program over a set
 Each record serves as the unit of placement.
 The Backend asks the Placement a single time for each record.
 The Backend then directs the record into the Machine of the answer.
-A record the Placement leaves to the stepping form stays out of every Machine.
+A record the Placement leaves to the stepping form keeps to the stepping form, and zero Machines receive that record.
 The compilation goes on with the other records.
 Each body thus holds a place, and the Placement stays total.
 
@@ -628,7 +628,7 @@ Figure~\ref{fig:bos-aot-object} shows the format of the object.
 \tabularnewline\cline{1-2}
 
 2 & \textbf{Laying:} this field holds every record the Backend directs step by step.
-This field also holds the cause of each record the compilation keeps out of the image.
+This field also holds the cause of each stopped record, and the image holds zero bytes of a stopped record.
 \tabularnewline\cline{1-2}
 
 \end{spectable}
@@ -698,7 +698,7 @@ Figure~\ref{fig:bos-aot-stop} defines the values of this setting.
 
 \begin{specvalues}{Ahead-of-Time Form \textendash{} Stop Policy Values}[Definition][100bp]\label{fig:bos-aot-stop}
 
-Per Record & The stopped record stays out of the image, and the first stop of the record names the cause.
+Per Record & The image holds zero bytes of the stopped record, and the first stop of the record names the cause.
 The compilation lays every other record.
 Each record walks first over a counter, and the counter spells zero instructions and admits every directive.
 The record then walks over a scratch Machine, where the caller lends a scratch Machine.
@@ -800,7 +800,7 @@ This section describes the Backend operations of the stepping form.
 The Interpret Backend defines the stepping form of the target.
 The Backend of the stepping form performs each body and compiles zero bodies.
 The Interpret Backend reads a step and performs the step.
-The Machine spells zero instructions for the run, and every target stays out of the run.
+The Machine spells zero instructions for the run, and the run directs zero targets.
 
 The Interpret Backend steps through the environment of a Machine.
 The environment holds the memory a guest addresses, the registers of the guest, and the outgoing calls.

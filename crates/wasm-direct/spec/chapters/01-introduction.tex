@@ -18,7 +18,7 @@ The Backend of Polytime defines the form of that target.
 This specification defines the commands, the services, and the core layer that every guest shares.
 
 \section{Overview}\label{sec:overview}
-The runtime interface allows a caller to run a guest on a node.
+The runtime interface enables a caller to run a guest on a node.
 This interface serves every guest compiled into PolyASM bytecode.
 The interface reaches every Machine of the node through the offload of Polytime.
 The Polytime Base Specification defines the mapping of the offload to a specific Machine.
@@ -29,7 +29,7 @@ A Frontend of Polytime carries the PolyASM IR of the record to the target.
 The Frontend carries that code in the form that the Backend defines, for the Machine.
 The Machine stands as the target.
 The central processor, the graphics processor, and the neural processor each serve as a Machine.
-The data processor and the packet path of the kernel serve as Machines in the same way.
+The data processor and the packet path of the kernel likewise serve as Machines.
 Section~\ref{ch:offload-operation-set} defines the offload.
 
 A guest reaches every service of the node through eDMA rings in the linear memory of the guest.
@@ -91,12 +91,12 @@ Every guest stores files through the file store of the runtime.
 The runtime provides five commands to a caller.
 The Run command opens an image and enters each work of the image that the caller selects.
 A Build command compiles a guest package and leaves an artifact for each engine.
-The Bench command measures the works of a guest on each engine.
-A Gateway command serves the works of guests over the Hypertext Transfer Protocol.
-The Pipe command runs a standalone element pipeline that a text describes.
+The Measure command measures the works of a guest on each engine.
+A Gateway command serves the works of guests for web requests.
+The Pipe command runs a standalone element graph that a text describes.
 Section~\ref{ch:command-set} defines each command.
 
-The gateway loads each image that appears in a watched directory.
+The gateway loads each image that a caller places in a watched directory.
 Every image of the gateway publishes a single work, the handler of the requests of a route.
 A served model reaches the Machines of the node through the same offload as every other guest.
 Section~\ref{ch:gateway-operation-set} defines the gateway.
@@ -116,7 +116,7 @@ The runtime defines five commands:
 \begin{enumerate}
 \item Run command.
 \item Build command.
-\item Bench command.
+\item Measure command.
 \item Gateway command.
 \item Pipe command.
 \end{enumerate}
@@ -125,18 +125,18 @@ Section~\ref{ch:command-set} defines each command.
 
 This document uses the generic term command where the context determines the specific command.
 
-\section{Outside of Scope}\label{sec:outside-scope}
+\section{Outside Scope}\label{sec:outside-scope}
 Each command and each operation set defines the node interface for each usage model of a guest.
 Thus, each guest chooses the usage model of that guest.
 A guest serves as a model server, an object store, a game, a packet filter, or a Python interpreter.
-The AI Inference Serving Specification and the PolyASM Python Specification define usage models.
+The guest specifications for AI Inference Serving and for PolyASM Python define usage models.
 
 This specification defines requirements and behaviors that hold for every implementation.
 Each instance of the runtime gives these requirements and behaviors the form of that instance.
 For example, an instance of the runtime under this specification runs on a general-purpose server.
 Another instance runs on a virtual machine or in a container.
 
-This interface stands above the management of each accelerator device.
+The management of each accelerator device stands beneath this interface.
 The Machine of a device abstracts each command stream and each other management task of the device.
 
 The Machine of each device and the file store keep the caching algorithms and techniques of each.
@@ -158,7 +158,7 @@ A figure prints the name of a field in bold with a colon after the name.
 The description of the field follows the colon.
 Each bit range runs from the high bit to the low bit, as in 31:16.
 
-Every statement of this specification in the present tense binds each implementation.
+Every declarative statement of this specification binds each implementation.
 The keywords of Section~\ref{sec:keywords} mark the level of each statement.
 Section~\ref{sec:numeric} defines the numeric descriptions of this specification.
 The units of data, from the byte to the double word, follow in Section~\ref{sec:byte-word}.
@@ -166,7 +166,7 @@ The units of data, from the byte to the double word, follow in Section~\ref{sec:
 \subsection{Keywords}\label{sec:keywords}
 This specification uses four keywords to differentiate the levels of requirements.
 Each keyword applies to the statement that carries the keyword or to the figure that names it.
-A statement in the present tense with zero keywords carries the level of the required keyword.
+A declarative statement with zero keywords carries the level of the required keyword.
 A field of a figure carries the level of the keyword that the figure names for that field.
 A reserved field carries the level of the reserved keyword.
 A figure with too little space for a keyword writes the abbreviation of that keyword.
@@ -181,7 +181,7 @@ A figure uses that abbreviation where the full word exceeds the space of a cell.
 
 \subsubsection{Required}
 A keyword that marks items that every implementation provides as this specification defines them.
-Every statement of this specification in the present tense carries the level of this keyword.
+Every declarative statement of this specification carries the level of this keyword.
 Designers provide every required item, so that every implementation works with every other.
 
 \subsubsection{Reserved}
@@ -199,7 +199,7 @@ Each eDMA kind serves the same defined values and reports the same reserved code
 The register fields of a device follow the published specification of that device.
 Section~\ref{ch:device-operation-set} names the published specification of each device.
 
-\subsection{Numerical Descriptions}\label{sec:numeric}
+\subsection{Numeric Descriptions}\label{sec:numeric}
 A zero-based value uses a numbering scheme in which the number 0 represents a count of 1 item.
 In that scheme, the number 1 represents 2 items, and the number 2 represents 3 items.
 This numbering scheme represents every count from 1 item upward.
@@ -250,7 +250,7 @@ Figure~\ref{fig:units} shows the symbols that represent these values.
 
 The \textasciicircum{} operator raises a number, a symbol, or an expression to the power after the operator.
 
-Some parameters hold text in the 8-bit Unicode Transformation Format.
+A text parameter holds text in the 8-bit Unicode Transformation Format.
 Such text holds the byte values that sections 1 to 3 of Request for Comments 3629 define.
 The letter C occupies the first byte of the name Copyright.
 The letter after the C occupies the second byte of that name.
@@ -343,10 +343,6 @@ The Placement of Polytime chooses each Machine from the availability.
 Every device enters the runtime through the availability.
 The Polylogy Base Specification defines the availability.
 
-\subsection{Bench Command}
-The command measuring the works of a guest on each engine and reporting each measure.
-Section~\ref{ch:command-set} defines the Bench command.
-
 \subsection{Build Command}
 The command compiling a guest package and leaving an artifact for each engine of the request.
 Section~\ref{ch:command-set} defines the Build command.
@@ -368,7 +364,7 @@ Each completion ring pairs with a single submission ring.
 \subsection{Core Layer}
 The layer of the runtime beneath every command.
 The core layer holds the eDMA rings, the runtime of guest works, and the direct memory access.
-The PCIe bus belongs to the core layer as well.
+The core layer holds the PCIe bus as well.
 The same layer holds the memory mapping, the tracing, the error model, and the runtime settings.
 Section~\ref{ch:architecture} defines the core layer.
 
@@ -381,10 +377,10 @@ Section~\ref{ch:device-operation-set} defines the operations on a device.
 \subsection{Direct Memory Access}
 The transfer of data by a device to and from the buffers mapped for that device.
 
-\subsection{Element Pipeline}
+\subsection{Element Graph}
 A graph of elements that carries a stream of buffers from each source of the graph to each sink.
 A text names the elements of the graph and the links of the elements.
-Section~\ref{ch:epipe-operation-set} defines the element pipelines.
+Section~\ref{ch:epipe-operation-set} defines the element graphs.
 
 \subsection{Engine}
 The part of the runtime opening a module and entering the works of that module.
@@ -393,15 +389,15 @@ Each WebAssembly engine opens a WebAssembly module.
 The native engine opens a native shared object.
 
 \subsection{Error}
-A value that names an error kind and completes an operation in place of a result.
+A value that names an error kind and completes an operation with that error kind.
 The error kinds follow the error kinds of the kernel.
 Each error kind maps to a single error code of the kernel.
 Every operation of the runtime completes with a result or with an error.
 Section~\ref{ch:error-reporting-and-recovery} defines the error kinds.
 
 \subsection{Gateway Command}
-The command serving the works of guests over the Hypertext Transfer Protocol.
-The gateway watches a directory and loads each image that appears in the directory.
+The command serving the works of guests for web requests.
+The gateway watches a directory and loads each image that a caller places in the directory.
 The gateway registers the route that each image publishes.
 For each request, the gateway calls the work of the route of the request.
 Section~\ref{ch:gateway-operation-set} defines the gateway.
@@ -413,8 +409,12 @@ A guest names zero devices, zero device programs, and zero placements.
 The runtime offloads a guest with zero change to the code of the guest.
 A guest keeps the same shape for every set of devices that the node presents.
 
+\subsection{Measure Command}
+The command timing the works of a guest on each engine and reporting each measure.
+Section~\ref{ch:command-set} defines the Measure command.
+
 \subsection{Memory Mapping}
-A range of the address space of the runtime mapping a file, the registers of a device, or memory.
+An address range of the runtime mapping a file, the registers of a device, or memory.
 A memory mapping names the size of the range and the paging of the range.
 
 \subsection{Module}
@@ -432,11 +432,11 @@ Section~\ref{ch:offload-operation-set} defines the offload.
 \subsection{Operation Set}
 The operations of a single service, defined together in a section of this specification.
 The files, the sockets, the pipes, and the processes each hold an operation set.
-The clocks, the time, the element pipelines, and the devices each hold an operation set as well.
+The clocks, the time, the element graphs, and the devices each hold an operation set as well.
 
 \subsection{Pipe Command}
-The command running a standalone element pipeline from a text of the caller.
-Section~\ref{ch:epipe-operation-set} defines the element pipelines.
+The command running a standalone element graph from a text of the caller.
+Section~\ref{ch:epipe-operation-set} defines the element graphs.
 
 \subsection{Register Map}
 The registers of a device that the runtime maps into the address space of the runtime.
@@ -491,8 +491,9 @@ Every component of the runtime reaches tracing through a single surface of the c
 With tracing turned off, the runtime keeps every event in place at zero cost.
 
 \subsection{Watched Directory}
-The directory that the gateway watches for images.
-The gateway loads each image that appears in the directory and unloads each image that leaves it.
+The directory whose images the gateway tracks.
+The gateway loads each image that a caller places in the directory.
+The gateway unloads each image that the caller removes from the directory.
 
 \subsection{Work}
 A function that an image publishes for a caller to call.
@@ -564,7 +565,7 @@ Polytime holds separate roles that a Runtime of Polytime binds together as types
 Each role does the work of that role alone.
 A Frontend governs everything from source to target.
 A Backend defines the form of the target, and the Machine stands as the target.
-A Plugin adds checks and rewrites, and a Placement chooses the Machine for each record.
+A Plugin adds guards and rewrites, and a Placement chooses the Machine for each record.
 The runtime of this specification hands the Machines and the availability to a Runtime of Polytime.
 
 \subsection{Backend}
@@ -584,7 +585,7 @@ A Machine runs a record on a real device.
 The role that selects the Machine for each record.
 
 \subsection{Plugin}
-The role that adds checks and rewrites to PolyASM IR\@.
+The role that adds guards and rewrites to PolyASM IR\@.
 
 \subsection{PolyASM IR}
 The intermediate representation of Polytime.
@@ -616,7 +617,7 @@ The Rust Reference defines the language of every guest.
 The PCIe Base Specification defines the bus of every device of the node.
 The NVMe Base Specification defines the storage devices of the device operation set.
 The standard for the 8-bit Unicode Transformation Format defines the bytes of each name.
-The semantics of the Hypertext Transfer Protocol define the requests of the gateway.
+Request for Comments 9110 defines the semantics of the web requests of the gateway.
 The WebAssembly Core Specification defines the modules of the WebAssembly engines.
 The documentation of the Linux kernel defines the ring interface of the first eDMA kind.
 
@@ -643,7 +644,7 @@ Polytime Base Specification.
 Request for Comments 3629, the 8-bit Unicode Transformation Format.
 Available from \url{https://www.rfc-editor.org/info/rfc3629}.
 
-Request for Comments 9110, Semantics of the Hypertext Transfer Protocol.
+Request for Comments 9110, the semantics of web requests.
 Available from \url{https://www.rfc-editor.org/info/rfc9110}.
 
 The Rust Reference.

@@ -1421,7 +1421,7 @@ The caller builds a Machine through a default or through the command line struct
 Every caller reaches a Machine through the Machine role interface and the Runtime alone.
 
 PolyASM IR holds a complex instruction set for a single thread on heterogeneous devices across nodes.
-An operation in frequent use with device support holds a dedicated opcode.
+Each common operation with device support holds a dedicated opcode.
 A Machine finds that operation by the opcode alone, with zero pattern search.
 A specialized opcode carries a default emission in the role interface.
 A Machine with zero device forms for the opcode takes the default emission.
@@ -1474,7 +1474,7 @@ Section~\ref{sec:mos-ground} defines the ground of a Machine.
 A Machine runs on a real device, and the work of a record runs on that device.
 The caller takes the Machines of a Runtime from the availability Polylogy reports.
 Every device of a node enters a Runtime through that availability.
-The Runtime holds zero fixed device addresses and zero fixed slot lists.
+The Runtime holds zero fixed device addresses, and the Placement makes each device choice.
 Section~\ref{ch:placement-operation-set} defines the availability.
 
 \section{Machine Properties}\label{sec:mos-properties}
@@ -1696,7 +1696,7 @@ A Machine runs an image of the width of the Machine.
 \subsection{Field 4 \textendash{} Page Size}\label{sec:mos-page}
 
 This property indicates the count of bytes in a page of the Machine.
-A heap of the guest grows by pages of this size.
+The guest heap grows by pages of this size.
 A Machine with a single flat memory reports a value of 0.
 
 \begin{specproperty}{Field 4 \textendash{} Page Size}\label{fig:mos-page}
@@ -1813,7 +1813,7 @@ A Machine with this bit at `1' sets bit 00 to `1' as well.
 
 PolyASM reserves zero scratch registers.
 A walk placing a constant into the register file writes the register the step writes.
-Each Machine of Polytime sets the Fold Immediate bit to `1' for that reason.
+Each Machine of Polytime sets the Fold Immediate bit to `1' for this placement of constants.
 The widest vector of a Machine follows from the highest vector bit at `1'.
 Each memory run opcode carries an Emit operation of the opcode.
 The Machine spells those opcodes by the spellings of the Machine, and zero family bits name those opcodes.
@@ -1914,7 +1914,7 @@ A Machine with separate storage for the two banks reports this field as outside 
 
 A part with a single physical file serves both banks as two views of that file.
 The Machine divides the file and reports the division in the Vector Base field.
-The floating registers stand below the base, and the vector registers stand at the base and beyond.
+The floating registers stand below the base, and the vector registers start at the base.
 A step naming a bank outside the Machine stops at that step.
 The step stops by name, and the Machine leaves the file beside the bank aside.
 The central processor Machine keeps both banks in memory and reports separate storage.
@@ -1942,7 +1942,7 @@ A design compiled to hardware reports every field, because the design comes from
 5 & Read & 0b & \textbf{Store:} this field indicates the cycles of a store after the memory port frees.
 \tabularnewline\cline{1-4}
 
-6 & Read & 0b & \textbf{Taken Branch:} this field indicates the cycles a taken transfer adds over the next step.
+6 & Read & 0b & \textbf{Taken Branch:} this field indicates the cycles a taken transfer adds over the sequential step.
 \tabularnewline\cline{1-4}
 
 7 & Read & 0b & \textbf{Call:} this field indicates the cycles of a call and the return of the call together.
@@ -2074,7 +2074,7 @@ A value of 0 indicates the Machine demands zero attributes.
 
 The Placement meets this property with the attributes the Plugins establish.
 The Placement leaves the attributes the image requests out of this weighing.
-A Machine demanding an attribute zero Plugins of the chain establish takes zero records.
+A Machine requiring an attribute that zero Plugins of the chain establish takes zero records.
 The demands of a Machine combine the bits of this property with the attributes of each required Plugin.
 Section~\ref{sec:mos-requires} defines the required Plugins.
 
@@ -2094,7 +2094,7 @@ A list of 0 roles indicates the emission stands on the Machine alone.
 \tabularnewline\cline{1-2}
 1 & \textbf{Cost:} the Plugin counts the cost of a body in the currency of the Machine.
 \tabularnewline\cline{1-2}
-2 & \textbf{Fuel:} the Plugin spends a budget as a body retires steps and stops the body at the end of the budget.
+2 & \textbf{Fuel:} the Plugin spends a budget as a body completes steps and stops the body at the end of the budget.
 \tabularnewline\cline{1-2}
 3 & \textbf{Loops:} the Plugin establishes that every loop of a body ends.
 \tabularnewline\cline{1-2}
@@ -2108,7 +2108,7 @@ A list of 0 roles indicates the emission stands on the Machine alone.
 The Runtime meets this list with the Plugin chain a single time, at the assembly of the chain.
 A role outside the chain stops the whole target, and the stop names the role outside the chain.
 This property stays with the build of the Machine.
-A description read from elsewhere reports a list of 0 roles.
+A description read from a store or from a device reports a list of 0 roles.
 The eBPF Machine requires the Loops Plugin.
 The data processor Machine requires the Bounds Plugin and the Loops Plugin.
 
@@ -2541,7 +2541,7 @@ Upon completion of the Warmed Entry operation, the Machine holds the shapes of t
 The Machine answers zero values beyond the status of the operation.
 The default answer of the role interface completes with success and keeps the Machine as the Machine stands.
 The neural processor Machine keeps each warm entry as a bucket of the record.
-That Machine lowers the buckets of the record into the stage set of the record at the Region operation.
+That Machine maps the buckets of the record onto the stage set of the record at the Region operation.
 Figure~\ref{fig:mos-warmed-status} defines the Warmed Entry operation specific status values.
 
 \begin{spectable}{Warmed Entry \textendash{} Operation Specific Status Values}{|L{100bp}|D{346.48bp}|}{\spechd{Status Value} & \spechd{Description}}\label{fig:mos-warmed-status}
@@ -2620,7 +2620,7 @@ The Label operation uses the Step field, and every other operation specific fiel
 
 \end{spectable}
 
-Upon completion of the Label operation, the Machine holds a landing mark at the next step.
+Upon completion of the Label operation, the Machine holds a landing mark at the following step.
 The Machine answers zero values beyond the status of the operation.
 The Join hints of Section~\ref{sec:mos-step-hints} come before the Label operation.
 Those hints name the count of edges reaching the landing mark as a single edge or more edges.
@@ -2772,9 +2772,9 @@ That write-back keeps the operands of the step, because the step reads those ope
 
 The Backend issues the Forwarded hint right before each step, with a hint of zero cells at the other steps.
 A Machine keeps a single field for the hint and writes each hint into that field.
-The Machine reads that field at the next step and clears zero fields of the Machine.
+The Machine reads that field at the following step and clears zero fields of the Machine.
 The Forwarded hint carries the reach of the right it grants.
-The reach names the next step alone or every step up to the next write of the carrier.
+The reach names the following step alone or every step up to the next write of the carrier.
 
 The Backend issues the Pressure hint before the Open operation of each record.
 A Machine buying the widest slots with a save at the opening reads the hint.
@@ -2886,25 +2886,25 @@ The operation uses the Hint and Value fields, and every other operation specific
 
 1 & \textbf{Hint:} this field specifies the hint the Backend gives.
 \begin{specsubvalues}[Definition][56.04bp]
-At Cell & The next step reaches the promoted cell of the frame.
+At Cell & The following step reaches the promoted cell of the frame.
 \tabularnewline\cline{1-2}
-Off Cell & The next step stays off the promoted cell.
+Off Cell & The following step stays off the promoted cell.
 \tabularnewline\cline{1-2}
 Joined & More edges reach the next landing mark.
 \tabularnewline\cline{1-2}
 Entered Once & A single edge reaches the next landing mark.
 \tabularnewline\cline{1-2}
-On Chain & The next step sits on a chain a loop carries over the back edge of the loop.
+On Chain & The following step sits on a chain a loop carries over the back edge of the loop.
 \tabularnewline\cline{1-2}
-Off Chain & Zero loops wait on the answer of the next step.
+Off Chain & Zero loops wait on the answer of the following step.
 \tabularnewline\cline{1-2}
-On Loaded Base & The next step forms the address out of a register the record loads from memory.
+On Loaded Base & The following step forms the address out of a register the record loads from memory.
 \tabularnewline\cline{1-2}
-Off Loaded Base & The next step builds the address from a base whose last writer differs from a load step.
+Off Loaded Base & The following step builds the address from a base whose last writer differs from a load step.
 \tabularnewline\cline{1-2}
-Program Counter & The guest program counter of the next step.
+Program Counter & The guest program counter of the following step.
 \tabularnewline\cline{1-2}
-Float Load Pair & An indexed integer load the next step makes, with the bit copy into the floating bank after the load.
+Float Load Pair & An indexed integer load of the following step, with the bit copy into the floating bank after the load.
 \tabularnewline\cline{1-2}
 \end{specsubvalues}
 \tabularnewline\cline{1-2}
@@ -2937,7 +2937,7 @@ The Backend offers that pair at each load whose integer result serves zero reade
 
 \subsubsection{Operation Completion}\label{sec:mos-step-hints-completion}
 
-Upon completion of the Step Hints operation, the Machine holds the hint for the next step.
+Upon completion of the Step Hints operation, the Machine holds the hint for the following step.
 For the Float Load Pair hint, the Machine answers the choice to spell the pair.
 An answer of `0' keeps the emission and registers as the emission and registers stand.
 The Backend then emits the two rows of the pair.
@@ -3111,7 +3111,7 @@ Every field of the answer travels as a value.
 A description written for a single build reaches a store or the device running the image.
 Every party reads the same answers.
 The Required Plugins field stays with the build of the Machine.
-A description read from elsewhere reports a list of 0 roles.
+A description read from a store or from a device reports a list of 0 roles.
 Figure~\ref{fig:mos-capabilities-answer} defines the answer of the Capabilities operation.
 
 \begin{spectable}{Capabilities \textendash{} Completion Fields}{|C{35.4bp}|D{411.08bp}|}{\spechd{Field} & \spechd{Description}}\label{fig:mos-capabilities-answer}
@@ -3494,7 +3494,7 @@ Figure~\ref{fig:mos-observe} defines each observe operation.
 
 \begin{spectable}{Observe Operations}{|L{70bp}|L{110bp}|D{245.68bp}|}{\spechd{Operation} & \spechd{Fields Used} & \spechd{Event}}\label{fig:mos-observe}
 
-Retired & Record, Step Index. & A step of the record retires.
+Completed & Record, Step Index. & A step of the record completes.
 The Step Index field names the index of the step within the body of the record.
 \tabularnewline\cline{1-3}
 
@@ -3509,7 +3509,7 @@ Returned & Zero fields. & The run returns out of the innermost entered record.
 Upon completion of an observe operation, the environment holds the event.
 The operation answers zero values and completes for every event.
 The neural processor Machine reads the Returned event to mark an answered work.
-That Machine reads the Retired event to join an operator row the stepping run performs to the open call.
+That Machine reads the Completed event to join an operator row the stepping run performs to the open call.
 The warm-up ranks, traces, and deploys the device stages at the boundaries of a work.
 
 \subsection{Identity Machine}\label{sec:mos-identity}
@@ -3573,7 +3573,7 @@ The Machine spells the access with zero guards.
 \tabularnewline\cline{1-2}
 
 Stop on Base 0 & The base register plus a signed displacement.
-The Machine stops the guest on a base of 0, and the rest of the access follows the Offset family.
+The Machine stops the guest on a base of 0, and each access on a base of 1 or greater follows the Offset family.
 \tabularnewline\cline{1-2}
 
 Guarded & The base of the memory plus the guest address, held to a bound the step carries.
@@ -4216,7 +4216,7 @@ The accumulate forms read and write the same register in place.
 \subsection{Integer Bit Operations}\label{sec:mos-op-bits}
 
 The Integer Bit operations combine, shift, rotate, count, and reverse the bits of integer values.
-The logical forms combine two values bit by bit.
+The logical forms combine two values at each bit position.
 The shift forms move the bits of a value by an amount the step names.
 A shift by register 3 takes the amount modulo the width.
 A shift by a constant takes the amount the Shift by Constant word carries.
@@ -4438,7 +4438,7 @@ A Machine spelling a byte order of the target reads these forms for the loads an
 \subsection{Integer Comparison and Selection Operations}\label{sec:mos-op-compare}
 
 The Integer Comparison and Selection operations rank integer values and write the outcome.
-Each Set opcode writes 1 into register 1 where the comparison holds and 0 elsewhere.
+Each Set opcode writes 1 into register 1 for a true comparison and 0 for a false comparison.
 The Lower Value and Higher Value forms write the lower or the higher of two values.
 The Select forms write register 3 or register 4 by a condition register.
 Figure~\ref{fig:mos-op-compare-defs} defines each Integer Comparison and Selection operation.
@@ -4526,11 +4526,11 @@ The Machine writes the higher signed value of registers 2 and 3 in 64 bits.
 \tabularnewline\cline{1-2}
 
 4314 & \textbf{Select by Condition, 32-Bit:} the step carries the layout Select Registers.
-The Machine writes register 3 for a set condition in register 2, and register 4 elsewhere.
+The Machine writes register 3 for a set condition in register 2, and register 4 for a clear condition.
 \tabularnewline\cline{1-2}
 
 4315 & \textbf{Select by Condition, 64-Bit:} the step carries the layout Select Registers.
-The Machine writes register 3 for a set condition in register 2, and register 4 elsewhere.
+The Machine writes register 3 for a set condition in register 2, and register 4 for a clear condition.
 \tabularnewline\cline{1-2}
 
 4918 & \textbf{Set If Signed Higher, 32-Bit:} the step carries the layout Packed Registers.
@@ -5011,7 +5011,7 @@ The Machine reloads each preserved register and closes the frame.
 \tabularnewline\cline{1-2}
 
 4268 & \textbf{Reserve Stack Bytes:} the step carries the layout Word Constant.
-The Machine lowers the stack pointer by the byte count of the constant.
+The Machine decrements the stack pointer by the byte count of the constant.
 \tabularnewline\cline{1-2}
 
 4269 & \textbf{Release Stack Bytes:} the step carries the layout Word Constant.
@@ -5201,11 +5201,11 @@ The Machine writes 1 where float register 2 stays at or below float register 3.
 \tabularnewline\cline{1-2}
 
 4374 & \textbf{Float Select by Condition, Single:} the step carries the layout Select Registers.
-The Machine writes float register 3 for a set condition, and register 4 elsewhere.
+The Machine writes float register 3 for a set condition, and register 4 for a clear condition.
 \tabularnewline\cline{1-2}
 
 4375 & \textbf{Float Select by Condition, Double:} the step carries the layout Select Registers.
-The Machine writes float register 3 for a set condition, and register 4 elsewhere.
+The Machine writes float register 3 for a set condition, and register 4 for a clear condition.
 \tabularnewline\cline{1-2}
 
 4402 & \textbf{Copy Sign, Single:} the step carries the layout Packed Registers.
@@ -6457,7 +6457,7 @@ Every other Machine enters the record through the default of the Emit operation.
 The default enters the record as the Call with 1 Argument opcode enters a record.
 
 A guest reaches each row through the math module of the core library.
-A frequent operation a device speeds holds a row, and Polytime finds the operation by the row alone.
+A common operation a device speeds holds a row, and Polytime finds the operation by the row alone.
 Polytime optimizes each common operation for each device, for every model alike.
 The neural processor Machine answers each row with the engines of the card.
 Those engines cover the tensor engines, the vector engines, and the direct memory access engines.
@@ -7328,7 +7328,7 @@ Vector work fuses into the data flow of the engines.
 The processor attached to the card carries zero parts of that work.
 Every function the card speeds runs on the card through the commands of the card.
 The processing element core of the card submits batches of commands and waits.
-That core runs zero compute programs and zero glue loops.
+That core runs zero compute programs, and the commands of the card carry every loop of the work.
 
 Each operator row and each stage compiles to the commands of the card as a single static command schedule per stage.
 Every lowering follows the way a production compiler of such a device maps the pattern to the engines.
@@ -7338,7 +7338,7 @@ A fully compiled function runs on the card with zero work on the processor attac
 
 \subsubsection{Device Programs}\label{sec:mos-npu-programs}
 
-The Machine compiles each part of a marked function into a program element in the official form of the device.
+The Machine holds each part of a marked function as a program element in the official form of the device.
 The program elements pack into the device binary of the device.
 The official serving of the vendor loads that device binary as the binary stands.
 The driver loads the compiled binary the same way the driver loads an official model.
@@ -7412,7 +7412,7 @@ Figure~\ref{fig:mos-npu-answers} defines the answer of each operation of the Mac
 Warmed Entry & The Machine traces a warm entry of a record over the lifted records and keeps the entry as a bucket.
 \tabularnewline\cline{1-2}
 
-Region & The Machine lowers the buckets of the record into the stage set of the record and writes the bytes.
+Region & The Machine maps the buckets of the record onto the stage set of the record and writes the bytes.
 Each stage holds a static command schedule.
 \tabularnewline\cline{1-2}
 
@@ -7422,10 +7422,10 @@ Upper Bound & The count of units of the stage set of the record.
 Emit & A stop for each row of a sequential walk, because the Machine takes records as units.
 \tabularnewline\cline{1-2}
 
-Read At & The device bytes of the guest range an outgoing call reads, brought back to the guest.
+Read At & The device bytes of the guest range an outgoing call reads, copied into the guest.
 \tabularnewline\cline{1-2}
 
-Observe & The Returned event marks an answered work, and the Retired event joins a stepped row to the open call.
+Observe & The Returned event marks an answered work, and the Completed event joins a stepped row to the open call.
 \tabularnewline\cline{1-2}
 
 Capabilities & The offer of the card to a Placement: processing element cores of the Arm architecture.
@@ -7448,7 +7448,7 @@ A body on this Machine runs upon a trigger.
 The loader of the image arranges that a descriptor arriving on a queue runs the record.
 A body reads the memory of the node through a window the driver registers for the bus.
 A caller crossing into the Machine hands the base of that window in the register the convention reserves.
-An address outside the window stays out of reach of the body.
+The body reaches the addresses within the window alone.
 A call out of the Machine crosses the bus, and a record making such a call takes the role of the poll of a work.
 The record returns, and the unit runs another thread during the answer of the doorbell.
 Figure~\ref{fig:mos-dpu-caps} defines the capabilities the Machine reports.
@@ -7638,7 +7638,7 @@ The Machine reads the Design property of Section~\ref{sec:mos-design} for each b
 
 This section describes the Machine operations of the Shader Machine.
 The Shader Machine stands as the target of a graphics engine running the programs of the Machine.
-The Machine lowers the integer and floating instructions of PolyASM into the shading language of the engine.
+The Machine runs the integer and floating instructions of PolyASM in the shading language of the engine.
 The engine runs the same program on a graphics processor of a node or in a browser.
 Each instruction lowers through a typed emission operation of the instruction.
 

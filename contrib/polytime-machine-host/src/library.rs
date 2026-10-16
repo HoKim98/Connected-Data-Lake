@@ -12,12 +12,13 @@
     target_arch = "x86_64",
 ))]
 pub use crate::consts::library::LINKER_ENVIRONMENT;
+pub(crate) use crate::consts::library::{
+    ELEMENTARY_SYMBOL_PREFIX, OPERATOR_SYMBOL_PREFIX,
+};
 pub use crate::consts::library::{
-    ELEMENTARY_SYMBOL_PREFIX, EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX,
-    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
-    OFFLOAD_DECLINED, OPERATOR_SYMBOL_PREFIX, RUNTIME_WORK_ABORT_SYMBOL,
-    RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-    RUNTIME_WORK_WAKE_SYMBOL,
+    EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX, LINEAR_MEMORY_BASE_SYMBOL,
+    LINKER_PROGRAM, RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
+    RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
 };
 
 /// Expands to the literal every host operation symbol begins with.
@@ -50,7 +51,7 @@ pub macro operator_symbol_prefix() {
 /// Expands to the symbol of the thread-local linear-memory base word.
 ///
 /// A macro beside [`LINEAR_MEMORY_BASE_SYMBOL`] for the reason
-/// [`host_call_symbol_prefix`] is one: [`crate::global`] publishes the word
+/// [`host_call_symbol_prefix`] is one: the defining side publishes the word
 /// under this literal.
 pub macro linear_memory_base_symbol() {
     "wasm-direct::runtime::polytime::linear-memory-base"

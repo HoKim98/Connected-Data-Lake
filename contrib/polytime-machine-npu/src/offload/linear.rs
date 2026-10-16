@@ -95,6 +95,9 @@ pub(crate) trait LinearDevice: Send {
     fn name(&self) -> &'static str;
     /// PE virtual address of region byte 0 through the write-back alias.
     fn alias(&self) -> u64;
+    /// PE virtual address of region byte 0 through the identity Device map:
+    /// a read there reaches HBM past the PE caches.
+    fn direct(&self) -> u64;
     /// Host uploads reach HBM past the PE caches: the launcher discards them.
     fn cached(&self) -> bool;
     fn upload(&mut self, offset: u64, bytes: &[u8]) -> Result<(), String>;
@@ -157,6 +160,10 @@ impl LinearDevice for LinearResident {
 
     fn alias(&self) -> u64 {
         self.region_base() + crate::runtime::pe_bootstrap::HBM_WRITE_BACK_ALIAS
+    }
+
+    fn direct(&self) -> u64 {
+        self.region_base()
     }
 
     fn cached(&self) -> bool {
@@ -251,7 +258,11 @@ impl Loaded {
         } else {
             0
         };
-        words[word::UPLOADS] = alias + layout.uploads;
+        // The launcher reads the upload list the host wrote through the
+        // Device map: a cached line of the list (read by an earlier call, or
+        // fetched ahead past its end) holds stale pairs, and `dc ivac` over a
+        // stale start faults.
+        words[word::UPLOADS] = self.device.direct() + layout.uploads;
         words[word::STACK_POINTER] = stack;
         words[word::ARGC] = arguments.len().to_u64();
         words.extend_from_slice(arguments);
@@ -2067,7 +2078,8 @@ unsafe extern "C" fn linear_call(
     context: *const LinearContext,
     stack: u64,
 ) -> u64 {
-    let declined = polytime_machine_host::library::OFFLOAD_DECLINED;
+    let declined =
+        polytime_machine_host::NativeMachine::default().status_declined;
     if file.is_null() || memory.is_null() || context.is_null() {
         return declined;
     }
@@ -2109,8 +2121,8 @@ unsafe extern "C" fn linear_call(
     answer
 }
 
-/// Serve one placed call of `callee`: the lane body (`OFFLOAD_DECLINED`),
-/// the host kernel or the NPU.
+/// Serve one placed call of `callee`: the lane body (the host machine's
+/// declined status), the host kernel or the NPU.
 #[allow(clippy::too_many_arguments)]
 fn serve(
     execution: &LinearExecution,
@@ -2122,9 +2134,8 @@ fn serve(
     capacity: usize,
     stack: u64,
 ) -> u64 {
-    let options =
-        polytime_machine_host::options::NativeMachineOptions::default();
-    let declined = polytime_machine_host::library::OFFLOAD_DECLINED;
+    let host = polytime_machine_host::NativeMachine::default();
+    let declined = host.status_declined;
     match choice {
         Choice::Lane | Choice::Host => declined,
         Choice::Npu => {
@@ -2144,7 +2155,7 @@ fn serve(
                     if let Ok(mut placement) = execution.placement.lock() {
                         placement.device_ran(callee, operand, call);
                     }
-                    u64::from(options.status_returned)
+                    u64::from(host.status_returned)
                 }
                 Ok(Ok(None)) => declined,
                 Ok(Err(error)) => {

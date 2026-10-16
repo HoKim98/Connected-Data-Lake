@@ -1,2 +1,1259 @@
-\chapter{Data Structures}
-\label{ch:data-structures}
+\chapter{Data Structures}\label{ch:data-structures}
+This section describes data structures used by the interface of AI Inference Serving.
+
+Section~\ref{sec:ds-request} describes the request entries that a client sends.
+The response entries follow in Section~\ref{sec:ds-response} with the status values.
+Section~\ref{sec:ds-snapshot} describes the layouts of snapshot data.
+The configuration values follow in Section~\ref{sec:ds-values} with their defaults.
+Section~\ref{sec:ds-identifiers} gives informative examples of the identifiers.
+The list data structures follow in Section~\ref{sec:ds-lists} with their entries.
+Section~\ref{sec:ds-names} describes the served model names.
+The processing of Unicode strings in Section~\ref{sec:ds-strings} closes this section.
+
+Each request body and each response body holds an object of the JavaScript Object Notation.
+Request for Comments 8259 defines that notation.
+An object holds members.
+Each member pairs a field name with a value.
+Each figure of this section names each field in words.
+The OpenAI platform documentation gives the spelling of each field.
+The Level column of a figure names the level of each field, as Section~\ref{sec:intro-keywords} defines.
+A field with zero content holds the zero value of the notation.
+The zero value differs from the number 0 in every field.
+Every number in this section prints in decimal form.
+Each range of bytes names the higher byte first, as in bytes 07:00 of a field.
+
+\section{Request Entry}\label{sec:ds-request}
+This section describes the entries of the requests of a client.
+Section~\ref{sec:ds-common-request} defines the fields that both request forms share.
+Section~\ref{sec:ds-text-request} adds the fields of text completion requests.
+
+\subsection{Chat Completion and Text Completion Common Request Entry}\label{sec:ds-common-request}
+Each Common Request Format request spans up to 65,536 bytes.
+Five fields hold common definitions for both request forms.
+Figure~\ref{fig:ds-crf} names those five fields.
+Each request holds the Model field.
+The other four fields stay optional in each request.
+Figure~\ref{fig:ds-sampling} defines the Sampling Parameters.
+
+\begin{spectable}{Sampling Parameters}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-sampling}
+Optional & \textbf{Temperature:} the divisor of the scores before each draw.
+The field holds a value of 0 or more.
+A temperature below 0.00001 selects the token of the highest score.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Top Probability:} the share of probability that a draw keeps.
+Each draw keeps the smallest set of tokens whose probabilities reach that share.
+Values over 0 and up to 1 sit in the range of the field.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Top Count:} the count of top-scoring tokens that a draw keeps.
+The field holds an integer.
+Values of 1 or more keep that count of tokens.
+The value 0 keeps every token of the vocabulary.
+The value minus 1 keeps every token as well.
+Every other value stays outside the range of this field.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Probability Floor:} the smallest probability of a kept token.
+A floor of 0.1 keeps each token with a tenth or more of the highest probability.
+The field holds a value from 0 to 1 inclusive.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Token Floor:} the count of generated tokens before a stop token ends the text.
+The sampler holds every stop token out of the draws for that count of tokens.
+Each value of 0 or more sits in the range.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Repetition Penalty:} the penalty on each token of the prompt or of the generated text.
+The sampler divides each score over 0 of such a token by the penalty.
+Scores below 0 take the product of the score with the penalty.
+This field holds a value over 0 in every request.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Seed:} the seed of the draws of the sampler.
+The field holds an integer of 0 or more.
+Section~\ref{sec:ds-seed} describes the seed of a request with zero copies of this field.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Choice Count:} the count of choices of the response.
+The integer 1 holds the single value in the range.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Through Stop Tokens:} the switch that runs the generated text through each stop token.
+With true, the generated text ends at the largest token count.
+With false, the first stop token ends the generated text.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Drop Control Tokens:} the switch that drops the control tokens from the decoded text.
+With true, the decoded text holds zero control tokens of the vocabulary.
+With false, the decoded text keeps those tokens.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each field with zero copies in a request takes the default value that Section~\ref{sec:ds-values} defines.
+A field set to the zero value takes the same default.
+Every request names each field once.
+
+Figure~\ref{fig:ds-crf} defines the Common Request Format.
+Every other request form defines the format of that form.
+
+\begin{spectable}{Common Request Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-crf}
+Required & \textbf{Model:} the served model name of the request, as text.
+Section~\ref{sec:ds-name-compare} defines the comparison of this field with the served model name.
+A request for a model outside the model service completes with an error status.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Sampling Parameters:} the fields that Figure~\ref{fig:ds-sampling} defines.
+These fields hold common definitions for all requests.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Largest Token Count:} the largest count of generated tokens.
+The field holds an integer from 0 to 4,096 tokens.
+Chat completion requests name this field under two spellings of the request form.
+Each request names a single spelling.
+For chat completion requests, the value 0 completes the request with zero model calls.
+That response carries a message of zero letters with the reason length.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Stream:} the switch that selects an event stream for the response.
+With true, the model service answers with an event stream, as Section~\ref{sec:ds-stream} defines.
+With false, a single response entry answers the request.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Return Token Identifiers:} the switch that adds token identifiers to the response.
+With true, the response carries the token identifiers of the generated text.
+The same response carries the token identifiers of the prompt.
+With false, the response carries zero lists of token identifiers.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Chat completion requests support the fields of Figure~\ref{fig:ds-chat} beside the common fields.
+Section~\ref{ch:inference-operation-set} defines these requests in detail.
+
+\begin{spectable}{Common Request Format – Chat Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-chat}
+Required & \textbf{Messages:} the conversation.
+The field holds a Message List, as Section~\ref{sec:ds-message-list} defines.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Log Probabilities:} the switch that adds the log probability of each token.
+With true, the response carries the log probability report.
+With false, the response carries zero log probabilities.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Top Log Probabilities:} the count of candidate tokens for each generated token.
+The log probability report lists that count of candidates.
+Integers from 0 to 20 sit in the range.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Add Generation Prompt:} the switch that closes the prompt with the model role.
+With true, the prompt closes with the message header of the model role.
+With false, the prompt closes with the last message of the conversation.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Continue Final Message:} the switch that continues the last message.
+With true, the model continues the last message in place.
+With false, the model writes a separate message.
+A request with true in this field and in the Add Generation Prompt field stays outside the form.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Reasoning Level:} the depth of reasoning of the model.
+The three levels run from low over medium to high.
+Model services with a chat template of a reasoning channel read this field.
+For every other model service, this field stays outside the request form.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Text Completion Request Entry}\label{sec:ds-text-request}
+Figure~\ref{fig:ds-text} shows the common request entry for text completion requests.
+These requests carry the common fields of Figure~\ref{fig:ds-crf} as well.
+Such a request continues a prompt as given, outside every chat template.
+The prompt takes a form that Figure~\ref{fig:ds-prompt} defines.
+
+\begin{spectable}{Text Completion Request – Request Entry Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-text}
+Required & \textbf{Prompt:} the prompt of the request.
+Figure~\ref{fig:ds-prompt} defines the forms of the prompt.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Log Probabilities:} the count of candidate tokens for each generated token.
+The field holds an integer from 0 to 20, or the zero value.
+A count turns on the log probability report of the response.
+For the zero value, the response holds the zero value at the place of the report.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{specvalues}{Text Completion Request – Prompt Forms}[Description][52bp]\label{fig:ds-prompt}
+Text & \textbf{Prompt Text:} text for the tokenizer.
+The tokenizer encodes that text into the tokens of the prompt.
+\tabularnewline\cline{1-2}
+Array & \textbf{Token Identifier List:} the token identifiers of the prompt in order.
+Section~\ref{sec:ds-token-list} defines that list.
+The model service uses each token identifier as given.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+Each other value of the Prompt field stays outside the request form.
+The model service encodes a prompt of text with the tokenizer of the snapshot.
+A token identifier at or over the vocabulary size stays outside the array form.
+For a prompt of zero tokens, the request completes with an error status.
+Figure~\ref{fig:ds-specific} names that status.
+
+\section{Response Entry}\label{sec:ds-response}
+This section describes the entries of the responses of a model service.
+A single response entry answers each request with false in the Stream field.
+Requests with true in the Stream field receive an event stream.
+Every response with an error carries the error entry that Section~\ref{sec:ds-status} defines.
+
+\subsection{Chat Completion and Text Completion Common Response Entry}\label{sec:ds-common-response}
+The Common Response Entry Layout holds seven fields.
+Figure~\ref{fig:ds-layout} describes the layout of the response entry.
+The model service writes the fields in that sequence.
+Each request form defines the contents of the Choices field.
+Each request form also defines the Request Specific field.
+Figure~\ref{fig:ds-response-fields} defines the common fields.
+The model service writes each response entry once, after the last decode step of the request.
+
+\def\aidslayout{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt, anchor=base, font=\fontsize{9bp}{10.35bp}\selectfont}]
+  \useasboundingbox (0, 0) rectangle (468, 78.22);
+  \fill[specyellow] (15.86, 0.72) rectangle (51.14, 11.02);
+  \fill[specyellow] (15.86, 11.74) rectangle (51.14, 22.04);
+  \fill[specyellow] (15.86, 22.76) rectangle (51.14, 33.06);
+  \fill[specyellow] (15.86, 33.78) rectangle (51.14, 44.08);
+  \fill[specyellow] (15.86, 44.80) rectangle (51.14, 55.10);
+  \fill[specyellow] (15.86, 55.82) rectangle (51.14, 66.12);
+  \fill[specyellow] (15.86, 66.84) rectangle (51.14, 77.14);
+  \fill[specshade] (51.86, 55.82) rectangle (452.11, 66.12);
+  \draw[line width=0.72bp] (15.50, 0.36) -- (452.47, 0.36);
+  \draw[line width=0.72bp] (15.50, 11.38) -- (452.47, 11.38);
+  \draw[line width=0.72bp] (15.50, 22.40) -- (452.47, 22.40);
+  \draw[line width=0.72bp] (15.50, 33.42) -- (452.47, 33.42);
+  \draw[line width=0.72bp] (15.50, 44.44) -- (452.47, 44.44);
+  \draw[line width=0.72bp] (15.50, 55.46) -- (452.47, 55.46);
+  \draw[line width=0.72bp] (15.50, 66.48) -- (452.47, 66.48);
+  \draw[line width=0.72bp] (15.50, 77.50) -- (452.47, 77.50);
+  \draw[line width=0.72bp] (15.50, 0.36) -- (15.50, 77.50);
+  \draw[line width=0.72bp] (51.50, 0.36) -- (51.50, 77.50);
+  \draw[line width=0.72bp] (452.47, 0.36) -- (452.47, 77.50);
+  \begin{scope}[nodes={font=\bfseries\itshape\fontsize{9bp}{10.35bp}\selectfont}]
+    \node at (33.50, 9.48) {M1};
+    \node at (33.50, 20.50) {M2};
+    \node at (33.50, 31.52) {M3};
+    \node at (33.50, 42.54) {M4};
+    \node at (33.50, 53.56) {M5};
+    \node at (33.50, 64.58) {M6};
+    \node at (33.50, 75.60) {M7};
+  \end{scope}
+  \node at (251.99, 9.48) {Identifier};
+  \node at (251.99, 20.50) {Object Name};
+  \node at (251.99, 31.52) {Creation Second};
+  \node at (251.99, 42.54) {Model};
+  \node at (251.99, 53.56) {Choices};
+  \node at (251.99, 64.58) {Request Specific};
+  \node at (251.99, 75.60) {Usage};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Common Response Entry Layout\label{fig:ds-layout}}
+\aidslayout%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-usage} defines the Usage field.
+
+\begin{spectable}{Response Entry – Common Fields}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-response-fields}
+Required & \textbf{Identifier:} the completion identifier of the request.
+Section~\ref{sec:ds-completion-id} describes the format of that identifier.
+\tabularnewline\cline{1-2}
+Required & \textbf{Object Name:} the name of the response object.
+Chat completion requests receive the chat completion object name.
+Text completion requests receive the text completion object name.
+\tabularnewline\cline{1-2}
+Required & \textbf{Creation Second:} the creation of the response, in whole seconds.
+Section~\ref{sec:ds-creation} describes the format of this field.
+\tabularnewline\cline{1-2}
+Required & \textbf{Model:} the served model name of the model service.
+Every response names the full served model name.
+\tabularnewline\cline{1-2}
+Required & \textbf{Choices:} the choices of the response, as an array of a single choice.
+Figure~\ref{fig:ds-chat-choice} defines the choice for chat completion requests.
+Figure~\ref{fig:ds-text-choice} defines the choice for text completion requests.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Request Specific:} the fields that each request form adds.
+For chat completion requests, this field starts with the Prompt Log Probabilities field.
+That field holds the zero value.
+Both request forms then add the Prompt Token Identifiers field.
+The added field carries the token identifiers of the prompt.
+A request with true in the Return Token Identifiers field receives that field.
+\tabularnewline\cline{1-2}
+Required & \textbf{Usage:} the token counts of the request.
+Figure~\ref{fig:ds-usage} defines this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Response Entry – Usage}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-usage}
+Required & \textbf{Prompt Tokens:} the count of tokens of the prompt.
+The count covers every token of the rendered prompt.
+\tabularnewline\cline{1-2}
+Required & \textbf{Completion Tokens:} the count of generated tokens.
+The closing stop token stays outside this count.
+\tabularnewline\cline{1-2}
+Required & \textbf{Total Tokens:} the sum of the two counts of this figure.
+The response writes this field after both counts.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Prompt Token Details:} two counts at 0 for chat completion requests.
+The first count names the cached prompt tokens.
+The second count names the audio tokens.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Completion Token Details:} four counts at 0 for chat completion requests.
+Accepted prediction tokens take the first count.
+The audio tokens take the second count.
+Reasoning tokens take the third count.
+The last count covers the dropped prediction tokens.
+Responses with reasoning text of a letter or more carry zero copies of this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-chat-choice} defines the choice for chat completion requests.
+
+\begin{spectable}{Choice Format – Chat Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-chat-choice}
+Required & \textbf{Index:} the index of the choice.
+The field holds the value 0 for the single choice.
+\tabularnewline\cline{1-2}
+Required & \textbf{Message:} the generated message.
+Figure~\ref{fig:ds-message-out} defines the fields of that message.
+\tabularnewline\cline{1-2}
+Required & \textbf{Finish Reason:} the cause that ends the generated text.
+The field holds the reason stop or the reason length.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Token Identifiers:} the token identifiers of the generated text.
+A request with true in the Return Token Identifiers field receives this field.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Log Probabilities:} the log probability report of the generated tokens.
+Figure~\ref{fig:ds-chat-report} defines that report.
+A request with true in the Log Probabilities field receives this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Choice Format – Generated Message}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-message-out}
+Required & \textbf{Role:} the model role.
+Every generated message carries that role.
+\tabularnewline\cline{1-2}
+Required & \textbf{Content:} the generated text of the answer channel.
+A reasoning template with answer text of zero letters writes the zero value here.
+\tabularnewline\cline{1-2}
+Required & \textbf{Reasoning:} the generated text of the reasoning channel.
+Reasoning text of zero letters gives the zero value.
+\tabularnewline\cline{1-2}
+Required & \textbf{Tool Calls:} the tool calls of the message.
+The field holds an array of zero entries.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-text-choice} defines the choice for text completion requests.
+
+\begin{spectable}{Choice Format – Text Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-text-choice}
+Required & \textbf{Index:} the index of the choice.
+The field holds the value 0 for the single choice.
+\tabularnewline\cline{1-2}
+Required & \textbf{Text:} the generated text.
+Section~\ref{sec:ds-strings} describes the bytes of that text.
+\tabularnewline\cline{1-2}
+Required & \textbf{Log Probabilities:} the log probability report of the generated tokens.
+Figure~\ref{fig:ds-text-report} defines that report.
+For the zero value in the request field, this field holds the zero value as well.
+\tabularnewline\cline{1-2}
+Required & \textbf{Finish Reason:} the cause that ends the generated text.
+The field holds the reason stop or the reason length.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Token Identifiers:} the token identifiers of the generated text.
+A request with true in the Return Token Identifiers field receives this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-chat-report} defines the log probability report for chat completion requests.
+
+\begin{spectable}{Log Probability Report – Chat Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-chat-report}
+Required & \textbf{Content:} the token entries.
+The field holds an entry for each generated token, in generation order.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each token entry follows the format that Figure~\ref{fig:ds-report-entry} defines.
+
+\begin{spectable}{Log Probability Report – Token Entry}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-report-entry}
+Required & \textbf{Token:} the text of the token.
+Section~\ref{sec:ds-strings} describes the decoding of that text.
+\tabularnewline\cline{1-2}
+Required & \textbf{Log Probability:} the log probability of the token.
+A token of zero probability reports minus 9,999 as the log probability.
+\tabularnewline\cline{1-2}
+Required & \textbf{Bytes:} the byte values of the text of the token.
+Each entry of that array holds a byte value from 0 to 255 inclusive.
+\tabularnewline\cline{1-2}
+Required & \textbf{Top Log Probabilities:} the candidate tokens of the highest probabilities.
+Each candidate holds the first three fields of this figure.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Figure~\ref{fig:ds-text-report} defines the log probability report for text completion requests.
+
+\begin{spectable}{Log Probability Report – Text Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-text-report}
+Required & \textbf{Text Offsets:} the token offsets.
+Each offset counts the bytes of the generated text ahead of the token.
+Offsets count from 0 at the first token.
+\tabularnewline\cline{1-2}
+Required & \textbf{Token Log Probabilities:} the log probability of each generated token.
+A token of zero probability reports minus 9,999 as the log probability.
+\tabularnewline\cline{1-2}
+Required & \textbf{Tokens:} the text of each generated token.
+Section~\ref{sec:ds-strings} describes the decoding of that text.
+\tabularnewline\cline{1-2}
+Required & \textbf{Top Log Probabilities:} an object for each generated token.
+Each object maps the text of each candidate token to the log probability of that token.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Event Stream Common Response Entry}\label{sec:ds-stream}
+Figure~\ref{fig:ds-chunk} shows the common response entry for event streams.
+Each event of a stream carries a single chunk.
+An event starts with the event prefix.
+The chunk follows that prefix.
+The event end closes the event, as Figure~\ref{fig:ds-event} shows.
+The event prefix spells the field name data of Server-Sent Events, then a colon and a space.
+Two line feeds make up the event end.
+Each stream response names the media format of Server-Sent Events.
+
+\def\aidsevent{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (124.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (125.40, 18.65) rectangle (349.65, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (350.76, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (78.68, 44.73) {Event Prefix};
+    \node at (237.53, 44.73) {Chunk};
+    \node at (395.78, 44.73) {Event End};
+  \end{scope}
+  \begin{scope}[nodes={inner sep=0pt, anchor=base west, font=\specnarrowfont\fontsize{11.21bp}{14.3bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (115.20, 13.89) {5};
+    \node at (128.60, 13.89) {6};
+    \node at (311.00, 14.16) {\textit{N}-3};
+    \node at (352.40, 14.16) {\textit{N}-2};
+    \node at (414.80, 14.16) {\textit{N}-1};
+    \node at (174.29, 89.12) {Event of Size \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Event Stream – Event Format\label{fig:ds-event}}
+\aidsevent%
+\end{specdrawing}
+
+Figure~\ref{fig:ds-chunk} defines each chunk.
+
+\begin{spectable}{Event Stream – Chunk Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-chunk}
+Required & \textbf{Identifier:} the completion identifier of the request.
+Every chunk of a stream holds the same identifier.
+\tabularnewline\cline{1-2}
+Required & \textbf{Object Name:} the name of the chunk object.
+Chat completion requests receive the chat completion chunk name.
+Text completion requests receive the text completion object name.
+\tabularnewline\cline{1-2}
+Required & \textbf{Creation Second:} the creation of the response.
+All chunks of a stream share the same value.
+\tabularnewline\cline{1-2}
+Required & \textbf{Model:} the served model name of the model service.
+Each chunk names the full served model name.
+\tabularnewline\cline{1-2}
+Required & \textbf{Choices:} the choice of the chunk, as an array of a single choice.
+Figure~\ref{fig:ds-chat-chunk} defines the choice for chat completion requests.
+Figure~\ref{fig:ds-text-chunk} defines the choice for text completion requests.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Prompt Token Identifiers:} the token identifiers of the prompt.
+The first chunk carries this field if the request asks for token identifiers.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Chunk Choice – Chat Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-chat-chunk}
+Required & \textbf{Index:} the index of the choice.
+The field holds the value 0 for the single choice.
+\tabularnewline\cline{1-2}
+Required & \textbf{Delta:} the piece of the chunk.
+The piece takes a form of the following table.
+\begin{specsubvalues}[Definition][36bp]
+1 & \textbf{Role Piece:} the Role field with the model role.
+The first chunk of a stream holds this form.
+\tabularnewline\cline{1-2}
+2 & \textbf{Role Piece with Content:} the Role field with a Content field of zero letters.
+The first chunk holds this form if the request asks for token identifiers.
+\tabularnewline\cline{1-2}
+3 & \textbf{Content Piece:} a Content field with the text of an answer token.
+\tabularnewline\cline{1-2}
+4 & \textbf{Reasoning Piece:} a Reasoning field with the text of a reasoning token.
+\tabularnewline\cline{1-2}
+5 & \textbf{Finish Piece:} zero fields.
+The last chunk of a stream holds this form.
+\tabularnewline\cline{1-2}
+6 & \textbf{Finish Piece with Content:} a Content field of zero letters.
+The last chunk holds this form if the request asks for token identifiers.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+Optional & \textbf{Log Probabilities:} the zero value.
+A chunk with a list of token identifiers carries this field.
+\tabularnewline\cline{1-2}
+Required & \textbf{Finish Reason:} the cause that ends the generated text.
+Each chunk before the last chunk holds the zero value.
+The last chunk holds the reason stop or the reason length.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Token Identifiers:} the token identifiers of the chunk.
+A request with true in the Return Token Identifiers field receives this field.
+Each content piece carries the single token identifier of that piece.
+The last chunk holds a list of zero entries.
+On the first chunk, this field holds the zero value.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Chunk Choice – Text Completion Requests}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-text-chunk}
+Required & \textbf{Index:} the index of the choice.
+The field holds the value 0 for the single choice.
+\tabularnewline\cline{1-2}
+Required & \textbf{Text:} the text that the token of the chunk adds.
+The last chunk carries the text of the bytes that the model service holds at the end.
+\tabularnewline\cline{1-2}
+Required & \textbf{Log Probabilities:} the log probability report of the token of the chunk.
+Figure~\ref{fig:ds-text-report} defines that report.
+For the zero value in the request field, this field holds the zero value.
+The last chunk holds the zero value as well.
+\tabularnewline\cline{1-2}
+Required & \textbf{Finish Reason:} the cause that ends the generated text.
+Each chunk before the last chunk holds the zero value.
+The last chunk holds the reason stop or the reason length.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Token Identifiers:} the token identifier of the chunk.
+A request with true in the Return Token Identifiers field receives this field.
+The last chunk holds a list of zero entries.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\subsection{Status Field Definition}\label{sec:ds-status}
+The Status field defines the status of the request named in the response.
+The status code of the response carries that field.
+Request for Comments 9110 defines the status codes.
+A value of 200 marks a successful request completion with zero error conditions.
+For a request with two or more error conditions, the model service returns the status of the first condition.
+Figure~\ref{fig:ds-specific} sets the sequence of the conditions.
+
+Responses with each other status code carry an error entry.
+Figure~\ref{fig:ds-error} defines that entry.
+
+\begin{spectable}{Error Entry Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-error}
+Required & \textbf{Message:} a sentence that names the error condition.
+Section~\ref{sec:ds-specific} lists the conditions.
+\tabularnewline\cline{1-2}
+Required & \textbf{Error Class:} the class of the error.
+Figure~\ref{fig:ds-classes} defines the classes.
+\tabularnewline\cline{1-2}
+Required & \textbf{Parameter:} the request field that the error names.
+Every error of this specification holds the zero value here.
+\tabularnewline\cline{1-2}
+Required & \textbf{Code:} the code of the error.
+Each error of this specification holds the zero value here as well.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each error entry names the class of the reported error.
+Figure~\ref{fig:ds-classes} specifies the error class values and descriptions.
+
+\begin{spectable}{Status Code – Error Class Values}{|C{60bp}|D{386.48bp}|}{\spechd{Status} & \spechd{Description}}\label{fig:ds-classes}
+400 and 413 & \textbf{Request Error:} a request outside the form.
+Requests over a limit of the model service take the same class.
+\tabularnewline\cline{1-2}
+404 & \textbf{Model Error:} a request for a model outside the model service.
+\tabularnewline\cline{1-2}
+500 & \textbf{Server Error:} a decode step that completed with an error.
+\tabularnewline\cline{1-2}
+503 & \textbf{Service Error:} a model service with zero placed snapshots for the request.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The Status field in the response names detailed status information for each completion.
+Each status value belongs to a status group.
+Section~\ref{sec:ds-generic} defines the generic status values that every request form shares.
+Section~\ref{sec:ds-specific} defines the status values of each request form.
+
+\subsubsection{Generic Status Definition}\label{sec:ds-generic}
+Responses with a generic status value name a status that every request form shares.
+Figure~\ref{fig:ds-generic} lists the generic status values.
+
+\begin{specvalues}{Status Code – Generic Status Values}\label{fig:ds-generic}
+200 & \textbf{Successful Completion:} the request completed with zero errors.
+\tabularnewline\cline{1-2}
+400 & \textbf{Request Outside the Form:} the request stays outside the request form.
+A field value outside the range of the field gives the same status.
+\tabularnewline\cline{1-2}
+404 & \textbf{Model Outside the Service:} the request names a model outside the model service.
+\tabularnewline\cline{1-2}
+413 & \textbf{Content Too Large:} a request with a body or a context over a limit.
+\tabularnewline\cline{1-2}
+500 & \textbf{Internal Error:} a decode step of the request completed with an error.
+\tabularnewline\cline{1-2}
+503 & \textbf{Snapshot Placement Pending:} the model service holds zero placed snapshots.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+This specification reserves every other status value.
+
+\subsubsection{Request Specific Status Definition}\label{sec:ds-specific}
+Responses with a request specific status value name an error condition of a request form.
+Figure~\ref{fig:ds-specific} lists each condition with the requests that the condition covers.
+The model service takes up the conditions from the first row of the figure to the last row.
+
+\begin{spectable}{Status Code – Request Specific Status Values}{|C{35.4bp}|D{300.28bp}|L{100bp}|}{\spechd{Value} & \spechd{Description} & \spechd{Requests}}\label{fig:ds-specific}
+413 & \textbf{Body Too Large:} a body over the limit.
+The size limit holds 65,536 bytes.
+& Both forms.
+\tabularnewline\cline{1-3}
+400 & \textbf{Request Outside the Form:} a request body outside the request form.
+Text outside the 8-bit Unicode Transformation Format gives this status.
+A field outside the form gives this status, as does a field named twice.
+A value outside the range of a field gives the same status.
+A conversation of 33 messages or more completes with this status as well.
+Requests with zero copies of a required field take the same status.
+& Both forms.
+\tabularnewline\cline{1-3}
+404 & \textbf{Model Outside the Service:} a Model field that names a model outside the model service.
+& Both forms.
+\tabularnewline\cline{1-3}
+400 & \textbf{Token Count Beyond Capacity:} a token count field over 4,096 tokens.
+& Both forms.
+\tabularnewline\cline{1-3}
+503 & \textbf{Snapshot Placement Pending:} a placement of the snapshot for another request.
+A node with free memory below the snapshot size plus 1,073,741,824 bytes gives the same status.
+& Both forms.
+\tabularnewline\cline{1-3}
+503 & \textbf{Snapshot Shape Difference:} a snapshot that differs from the decoder shape of the configuration file.
+A snapshot file outside the format of that file gives the same status.
+& Both forms.
+\tabularnewline\cline{1-3}
+400 & \textbf{Message Order Outside the Template:} the chat template takes an instruction message as the first message alone.
+& Chat completion.
+\tabularnewline\cline{1-3}
+400 & \textbf{Prompt Outside the Vocabulary:} a prompt with text outside the vocabulary of the tokenizer.
+& Both forms.
+\tabularnewline\cline{1-3}
+400 & \textbf{Conversation With Zero Tokens:} a rendered prompt of zero tokens.
+& Chat completion.
+\tabularnewline\cline{1-3}
+400 & \textbf{Prompt With Zero Tokens:} a prompt of zero tokens.
+& Text completion.
+\tabularnewline\cline{1-3}
+400 & \textbf{Token Identifier Beyond the Vocabulary:} a token identifier at or over the vocabulary size.
+& Text completion.
+\tabularnewline\cline{1-3}
+413 & \textbf{Context Length Exceeded:} prompt tokens plus the largest token count over 8,192 tokens.
+& Both forms.
+\tabularnewline\cline{1-3}
+500 & \textbf{Decode Step Error:} a decode step that completed with an error.
+& Both forms.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+The Message field of each error entry names the condition of the figure in a sentence.
+For text outside the vocabulary, that sentence also names the byte offset of the first such text.
+The same sentence quotes up to 32 letters of that text.
+A decode step error within a stream ends the stream with zero error entries.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each condition.
+
+\subsection{Stream End Marker}\label{sec:ds-end-marker}
+The Stream End Marker marks the end of an event stream.
+The Finish Reason field of each chunk works with that marker.
+\begin{itemize}
+\item Each chunk ahead of the last holds the zero value.
+\item The last chunk holds the closing reason.
+\end{itemize}
+
+After the last chunk of a stream, the model service posts the closing event.
+That event places the Stream End Marker after the event prefix.
+The event end follows the marker, as Figure~\ref{fig:ds-done} shows.
+The marker holds the four capital letters of the word done within square brackets.
+A client reads the marker as the end of the stream.
+The model service posts zero events after the closing event.
+A decode step that completes with an error closes the stream after the events posted.
+
+\begin{spectable}{Closing Event}{|C{56.07bp}|C{56.07bp}|C{56.07bp}|C{56.07bp}|C{56.07bp}|C{56.07bp}|C{56.07bp}|}{\spechd{Bytes} & \spechd{05:00} & \spechd{06} & \spechd{07} & \spechd{08} & \spechd{09} & \spechd{10}}\label{fig:ds-done}
+\textbf{Value} & Prefix & 91 & 68 & 79 & 78 & 69
+\tabularnewline\cline{1-7}
+\end{spectable}
+
+Byte 06 holds the opening bracket.
+
+\begin{spectable}{Closing Event – End}{|C{145.22bp}|C{145.22bp}|C{145.22bp}|}{\spechd{Bytes} & \spechd{11} & \spechd{13:12}}\label{fig:ds-done-end}
+\textbf{Value} & 93 & 10
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+Bytes 13:12 hold two line feeds.
+Figure~\ref{fig:ds-done} and Figure~\ref{fig:ds-done-end} show the bytes of the closing event.
+Bytes 05:00 hold the event prefix.
+
+\subsection{Stream End Marker Example}\label{sec:ds-end-example}
+Figure~\ref{fig:ds-stream-example} shows an example of the events of a stream.
+The model service generates tokens, and the client reads the events.
+This example covers a stream of four decode steps for chat completions.
+
+\begin{spectable}{Event Stream Example}{|C{35.4bp}|D{200bp}|D{200.28bp}|}{\spechd{T}\textsuperscript{1} & \spechd{Condition} & \spechd{Event}}\label{fig:ds-stream-example}
+0 & The client sends a request with true in the Stream field.
+& Zero events.
+\tabularnewline\cline{1-3}
+1 & The model service opens the stream.
+& A chunk with the role piece.
+\tabularnewline\cline{1-3}
+2 & Decode step 1 yields a token with the text of a full word.
+& A chunk with the content piece of that word.
+\tabularnewline\cline{1-3}
+3 & Decode step 2 yields the first byte of a letter of two bytes.
+& Zero events.
+\tabularnewline\cline{1-3}
+4 & Decode step 3 yields the second byte of that letter.
+& A chunk with the content piece of that letter.
+\tabularnewline\cline{1-3}
+5 & Decode step 4 yields a stop token.
+& The last chunk, with the reason stop.
+\tabularnewline\cline{1-3}
+6 & The model service closes the stream.
+& The closing event.
+\tabularnewline\cline{1-3}
+\specnotes{3}{\item T names the step of the example.}
+\end{spectable}
+
+At step 0, the client sends the request.
+The model service answers with the status 200 for a stream.
+
+At step 1, the model service posts the first chunk.
+That chunk holds the role piece with the zero value in the Finish Reason field.
+
+At step 2, the first decode step yields a token with the text of a full word.
+The model service posts a chunk with the content piece of that word.
+
+At step 3, the second decode step yields the first byte of a letter.
+The model service holds that byte with zero events.
+
+At step 4, the third decode step yields the second byte of the letter.
+The model service then posts a chunk with the content piece of the letter.
+
+At step 5, the fourth decode step yields a stop token.
+The last chunk carries the finish piece with the reason stop.
+
+At step 6, the model service posts the closing event and closes the stream.
+The response counts three completion tokens over five events.
+
+\section{Snapshot Data Layouts}\label{sec:ds-snapshot}
+This section describes the data structures that describe the layout of snapshot data.
+Both the model service and the node read these layouts.
+
+\subsection{Tensor Entry and Weight File}\label{sec:ds-tensor}
+A tensor entry describes a single tensor within a weight file.
+Tensor entries serve as the index of the tensor data for transfers into the memory of the node.
+Each tensor entry names the byte range of that tensor.
+The model service then reads each tensor by that range.
+
+Figure~\ref{fig:ds-weight-layout} shows the layout of a weight file.
+A weight file opens with the Header Size field.
+The Header field comes next.
+The Tensor Data field follows the Header field.
+The Header Size field determines the size of the Header field.
+
+\def\aidsweight{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0, 0) rectangle (468, 85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06, 18.65) rectangle (124.29, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (125.40, 18.65) rectangle (275.40, 62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (276.51, 18.65) rectangle (440.79, 62.99);
+  \begin{scope}[nodes={inner sep=0pt, anchor=base, text=white, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node at (78.68, 44.73) {Header Size};
+    \node at (200.40, 44.73) {Header};
+    \node at (358.65, 44.73) {Tensor Data};
+  \end{scope}
+  \begin{scope}[nodes={inner sep=0pt, anchor=base west, font=\specnarrowfont\fontsize{11.21bp}{14.3bp}\selectfont}]
+    \node at (21.90, 14.87) {Byte 0};
+    \node at (115.20, 13.89) {7};
+    \node at (128.60, 13.89) {8};
+    \node at (240.00, 14.16) {\textit{N}+7};
+    \node at (279.10, 14.16) {\textit{N}+8};
+    \node at (420.80, 14.16) {End};
+    \node at (151.29, 89.12) {Weight File with a Header of \textit{N} Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29, 71.86) -- (33.29, 81.20);
+  \draw[line width=0.74bp] (443.02, 71.63) -- (443.02, 80.96);
+  \draw[line width=0.74bp] (33.06, 76.29) -- (443.02, 76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Weight File Layout\label{fig:ds-weight-layout}}
+\aidsweight%
+\end{specdrawing}
+
+Each weight file of a snapshot follows this layout.
+The header names every tensor of the file ahead of the first byte of the tensor data.
+The model service reads the header first, as Section~\ref{ch:checkpoint-operation-set} defines.
+Figure~\ref{fig:ds-weight-format} defines the weight file.
+
+\begin{specbytes}{Weight File Format}[56bp]\label{fig:ds-weight-format}
+07:00 & \textbf{Header Size:} the count of bytes of the Header field.
+The count spans 8 bytes with the least significant byte first.
+Values up to 16,777,216 bytes sit in the range.
+\tabularnewline\cline{1-2}
+\textit{N}+7:08 & \textbf{Header:} an object of the JavaScript Object Notation of \textit{N} bytes.
+The object holds a tensor entry for each tensor name.
+The metadata region of Section~\ref{sec:ds-metadata} sits in the same object.
+\tabularnewline\cline{1-2}
+End:\textit{N}+8 & \textbf{Tensor Data:} the elements of every tensor of the weight file.
+Each tensor entry names the bytes of a single tensor within this field.
+\tabularnewline\cline{1-2}
+\end{specbytes}
+
+Figure~\ref{fig:ds-tensor-entry} defines the tensor entry.
+
+\begin{spectable}{Tensor Entry – Format, Shape, and Offsets}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-tensor-entry}
+Required & \textbf{Data Format:} the element format of the tensor.
+Figure~\ref{fig:ds-element-formats} lists the element formats.
+\tabularnewline\cline{1-2}
+Required & \textbf{Shape:} the extents of the tensor, as an array of integers.
+The outermost extent comes first.
+\tabularnewline\cline{1-2}
+Required & \textbf{Data Offsets:} the byte range of the tensor within the Tensor Data field.
+The field holds two integers.
+The first integer names the start offset of the tensor.
+The second integer names the offset after the last byte of the tensor.
+Byte 8 plus the Header Size plus the start offset holds the first byte of the tensor.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each tensor entry names an element format that Figure~\ref{fig:ds-element-formats} lists.
+The weight file format defines the spelling of each element format.
+
+\begin{spectable}{Element Formats}{|C{35.4bp}|D{411.08bp}|}{\spechd{Bits} & \spechd{Description}}\label{fig:ds-element-formats}
+16 & \textbf{Brain Floating Point:} a floating point number with 8 exponent bits.
+The fraction holds 7 bits.
+\tabularnewline\cline{1-2}
+16 & \textbf{Half Precision Floating Point:} a Standard 754 number with 5 exponent bits.
+\tabularnewline\cline{1-2}
+32 & \textbf{Single Precision Floating Point:} a Standard 754 number with 8 exponent bits.
+\tabularnewline\cline{1-2}
+64 & \textbf{Double Precision Floating Point:} a Standard 754 number with 11 exponent bits.
+\tabularnewline\cline{1-2}
+8 & \textbf{Floating Point with 4 Exponent Bits:} a floating point number with 3 fraction bits.
+\tabularnewline\cline{1-2}
+8 & \textbf{Floating Point with 5 Exponent Bits:} a floating point number with 2 fraction bits.
+\tabularnewline\cline{1-2}
+8 & \textbf{Signed Integer:} an integer with a sign bit.
+\tabularnewline\cline{1-2}
+8 & \textbf{Byte Integer:} an integer from 0 to 255 inclusive.
+\tabularnewline\cline{1-2}
+16 & \textbf{Signed Integer:} an integer with a sign bit.
+\tabularnewline\cline{1-2}
+32 & \textbf{Signed Integer:} an integer with a sign bit.
+\tabularnewline\cline{1-2}
+64 & \textbf{Signed Integer:} an integer with a sign bit.
+\tabularnewline\cline{1-2}
+8 & \textbf{Truth Value:} a single byte for false or true.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The model service places each tensor of these element formats in the memory of the node.
+A tensor entry of each other element format stays in the index.
+For such a tensor, the model service places zero bytes.
+Across all weight files of a snapshot, the tensor entries name each tensor name once.
+A header over 16,777,216 bytes stays outside the weight file format.
+
+\subsection{Snapshot Index}\label{sec:ds-index}
+A snapshot index describes the weight files of a snapshot from the snapshot directory.
+The snapshot index names the weight file of each tensor of the snapshot.
+A snapshot with zero index files holds a single weight file.
+Each index file spans up to 16,777,216 bytes.
+Figure~\ref{fig:ds-index} defines the snapshot index.
+
+\begin{spectable}{Snapshot Index Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-index}
+Required & \textbf{Weight Map:} an object with a member for each tensor name.
+The value of each member names the weight file of that tensor.
+\tabularnewline\cline{1-2}
+Optional & \textbf{Metadata:} the metadata of the snapshot.
+The model service takes zero values from this field.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+The model service reads each weight file that the weight map names once.
+The read sequence follows the byte order of the file names.
+A weight map of zero members stays outside the format of a snapshot index.
+
+\subsection{Metadata Region}\label{sec:ds-metadata}
+The definition of the metadata region stays model specific.
+Each model specification defines the applicability and the details of that region.
+The metadata region sits in the header of each weight file, as a member of the header object.
+The weight file format reserves the name of that member.
+The value of the member holds an object of text fields.
+Each text field pairs a metadata name with a metadata value.
+A metadata value names a property of the weight file, such as the framework of the reference model.
+The metadata region adds zero tensor entries to the header.
+The model service reads zero values from the metadata region.
+Tensor Data fields hold zero bytes of the metadata region.
+A snapshot index carries a separate metadata field, as Figure~\ref{fig:ds-index} defines.
+That field holds values such as the total byte count of the tensors of the snapshot.
+The model service reads zero values from that field as well.
+Every tensor entry thus keeps the same meaning for every model specification.
+
+\section{Configuration Values}\label{sec:ds-values}
+The configuration file of a snapshot defines the operating parameters of the model.
+The file of generation settings adds the stop tokens of the model.
+The fields of each request define the operating parameters of the model service for that request.
+Field names group and identify the operating parameters.
+Each field holds values that steer the behavior of the model service.
+
+Each request field takes two settings: the default value and the active value.
+Figure~\ref{fig:ds-defaults} defines the default value of each field.
+The default value stays fixed for every model service.
+The active value of a field holds the value in use by the model service for that request.
+A request sets the active value of each field that the request names, as Figure~\ref{fig:ds-active} defines.
+
+\begin{spectable}{Active Value of a Request Field}{|L{150bp}|D{296.48bp}|}{\spechd{Field in the Request} & \spechd{Active Value}}\label{fig:ds-active}
+Named, with a value in the range of the field. & Set to the value of the request.
+\tabularnewline\cline{1-2}
+Named zero times, or set to the zero value. & Set to the default value.
+\tabularnewline\cline{1-2}
+Named, with a value outside the range of the field. & The request completes with the status Request Outside the Form.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+\begin{spectable}{Request Field Default Values}{|L{150bp}|D{296.48bp}|}{\spechd{Field} & \spechd{Default Value}}\label{fig:ds-defaults}
+Largest Token Count & 256 for chat completions.
+Text completions take 16 tokens.
+\tabularnewline\cline{1-2}
+Stream & False, for a single response entry.
+\tabularnewline\cline{1-2}
+Return Token Identifiers & False, with zero lists of token identifiers.
+\tabularnewline\cline{1-2}
+Temperature & 1.0, for draws over the scores as given.
+\tabularnewline\cline{1-2}
+Top Probability & 1.0, with every token kept.
+\tabularnewline\cline{1-2}
+Probability Floor & 0.0, with every token kept.
+\tabularnewline\cline{1-2}
+Top Count & Every token of the vocabulary.
+\tabularnewline\cline{1-2}
+Token Floor & 0 tokens.
+\tabularnewline\cline{1-2}
+Repetition Penalty & 1.0, with zero penalty.
+\tabularnewline\cline{1-2}
+Seed & A seed drawn for each request, as Section~\ref{sec:ds-seed} describes.
+\tabularnewline\cline{1-2}
+Choice Count & 1 choice.
+\tabularnewline\cline{1-2}
+Through Stop Tokens & False, with an end at the first stop token.
+\tabularnewline\cline{1-2}
+Drop Control Tokens & True, with zero control tokens in the decoded text.
+\tabularnewline\cline{1-2}
+Log Probabilities & False for chat completions.
+Text completions take the zero value.
+\tabularnewline\cline{1-2}
+Top Log Probabilities & 0 candidates, for chat completions alone.
+\tabularnewline\cline{1-2}
+Add Generation Prompt & True, for chat completions alone.
+\tabularnewline\cline{1-2}
+Continue Final Message & False, for chat completions alone.
+\tabularnewline\cline{1-2}
+Reasoning Level & Medium, for chat completions alone.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Every model service holds the serving limits of Figure~\ref{fig:ds-limits} for each model.
+
+\begin{specvalues}{Serving Limit Values}[Description][60bp]\label{fig:ds-limits}
+65,536 & \textbf{Request Body Size:} the largest count of bytes of a request body.
+\tabularnewline\cline{1-2}
+32 & \textbf{Message Count:} the largest count of messages of a conversation.
+\tabularnewline\cline{1-2}
+4,096 & \textbf{Generation Capacity:} the largest value of the Largest Token Count field.
+\tabularnewline\cline{1-2}
+8,192 & \textbf{Served Context:} the largest count of prompt tokens plus generated tokens.
+\tabularnewline\cline{1-2}
+20 & \textbf{Candidate Count:} the largest count of candidate tokens for each generated token.
+\tabularnewline\cline{1-2}
+16,777,216 & \textbf{Header Size:} the largest count of bytes of a header or of a snapshot index.
+\tabularnewline\cline{1-2}
+\end{specvalues}
+
+The stop tokens of a model service come from the end of sequence field of the file of generation settings.
+For a snapshot with zero such files, the configuration file supplies the same field.
+That field holds a token identifier or an array of token identifiers.
+The Through Stop Tokens field of a request clears the stop tokens of that request.
+
+\section{Identifier Format and Layout}\label{sec:ds-identifiers}
+This section provides informative guidance for the identifiers of the response entries.
+
+\subsection{Completion Identifier}\label{sec:ds-completion-id}
+The response entry and each chunk carry the Completion Identifier.
+The model service assigns the value for each request.
+Each identifier holds a prefix followed by 32 hexadecimal digits.
+For the digits, the model service draws 16 bytes from the random source of the node.
+Each byte becomes two lowercase hexadecimal digits, with the high digit first.
+Chat completions take a prefix of 9 bytes.
+Text completions take a prefix of 5 bytes.
+Chat completions with zero tokens of output take a fixed identifier.
+That identifier holds the chat prefix followed by the word control.
+
+Example.
+\begin{itemize}
+\item The request names a chat completion.
+\item The first random byte holds 58 in decimal form.
+\end{itemize}
+
+\begin{spectable}{Chat Prefix}{|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|C{36bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03} & \spechd{04} & \spechd{05} & \spechd{06} & \spechd{07} & \spechd{08}}\label{fig:ds-id-chat}
+\textbf{Value} & 99 & 104 & 97 & 116 & 99 & 109 & 112 & 108 & 45
+\tabularnewline\cline{1-10}
+\end{spectable}
+
+Two digits follow the prefix.
+Figure~\ref{fig:ds-id-chat} shows the bytes of the chat prefix.
+
+\begin{spectable}{Digit Example}{|C{145.22bp}|C{145.22bp}|C{145.22bp}|}{\spechd{Bytes} & \spechd{09} & \spechd{10}}\label{fig:ds-id-digits}
+\textbf{Value} & 51 & 97
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+These digits encode the first random byte.
+Bytes 40:11 hold the digits of the other random bytes.
+Figure~\ref{fig:ds-id-text} shows the prefix of text completions.
+
+\begin{spectable}{Text Prefix}{|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|C{67.21bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03} & \spechd{04}}\label{fig:ds-id-text}
+\textbf{Value} & 99 & 109 & 112 & 108 & 45
+\tabularnewline\cline{1-6}
+\end{spectable}
+
+Text completions carry this shorter prefix.
+
+\subsection{Creation Second}\label{sec:ds-creation}
+The response entry and each chunk carry the Creation Second field.
+The value counts whole seconds from the epoch of the node clock up to the request.
+The field writes that count in decimal digits with zero commas.
+Every chunk of a stream carries the value of the first chunk.
+
+Example.
+\begin{itemize}
+\item The field holds 1,800,000,000 seconds.
+\end{itemize}
+
+The field of that example holds ten digits, with the digit 1 first.
+
+\subsection{Seed}\label{sec:ds-seed}
+A request with zero copies of the Seed field takes a seed from the random source of the node.
+The model service draws 8 bytes for that request.
+Those bytes make up an integer with the least significant byte first.
+For a temperature below 0.00001, the model service draws zero bytes.
+The draws of the sampler then start from the seed of value 0 for that request.
+A request that names the Seed field keeps that seed for every draw of the request.
+Two requests with equal fields draw the same tokens.
+The seed covers the draws of the sampler alone.
+
+Example.
+\begin{itemize}
+\item Bytes 00 to 07 hold the values 1 to 8 in sequence.
+\end{itemize}
+
+\begin{spectable}{Seed Example}{|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|C{41.2bp}|}{\spechd{Bytes} & \spechd{00} & \spechd{01} & \spechd{02} & \spechd{03} & \spechd{04} & \spechd{05} & \spechd{06} & \spechd{07}}\label{fig:ds-seed}
+\textbf{Value} & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8
+\tabularnewline\cline{1-9}
+\end{spectable}
+
+Byte 07 holds the high byte of that seed.
+Figure~\ref{fig:ds-seed} shows the bytes of that example.
+Byte 00 holds the low byte of the same seed.
+Each draw of the sampler advances the draw sequence of the seed.
+The model service keeps that sequence for the request alone.
+
+\section{List Data Structures}\label{sec:ds-lists}
+This section describes list data structures used in this specification.
+
+\subsection{Message List}\label{sec:ds-message-list}
+A Message List, defined in Figure~\ref{fig:ds-message-list}, holds the messages of a conversation in order.
+The list holds 1 to 32 messages.
+
+\begin{spectable}{Message List Format}{|C{45.48bp}|D{401bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:ds-message-list}
+0 & \textbf{Message 0:} the first message of the conversation.
+\tabularnewline\cline{1-2}
+1 & \textbf{Message 1:} the second message of the conversation, if present.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Message 2 to Message \textit{N}-2:} the messages that follow, in conversation order.
+\tabularnewline\cline{1-2}
+\textit{N}-1 & \textbf{Message \textit{N}-1:} the last message of the conversation, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each message follows the format of Figure~\ref{fig:ds-message}.
+
+\begin{spectable}{Message Format}{|C{45.48bp}|D{401bp}|}{\spechd{Level} & \spechd{Description}}\label{fig:ds-message}
+Required & \textbf{Role:} the speaker of the message.
+The field names a role of the following table, in the words of the request form.
+\begin{specsubvalues}[Definition][36bp]
+1 & \textbf{Instruction Role:} the instruction prompt of the conversation.
+\tabularnewline\cline{1-2}
+2 & \textbf{Developer Role:} the developer of the client.
+\tabularnewline\cline{1-2}
+3 & \textbf{User Role:} the user of the client.
+\tabularnewline\cline{1-2}
+4 & \textbf{Model Role:} the model of the model service.
+\tabularnewline\cline{1-2}
+\end{specsubvalues}
+\tabularnewline\cline{1-2}
+Required & \textbf{Content:} the text of the message.
+The model service keeps the escapes of the text until the chat template renders the message.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each message names each field once.
+A message holds zero other fields.
+
+\subsection{Token Identifier List}\label{sec:ds-token-list}
+A Token Identifier List, defined in Figure~\ref{fig:ds-token-list}, holds token identifiers in order.
+The list follows the positions of the tokens, from the lowest position to the highest position.
+The prompt of a text completion takes this format.
+The Token Identifiers field of a response takes the same format.
+The Prompt Token Identifiers field takes that format as well.
+
+\begin{spectable}{Token Identifier List Format}{|C{45.48bp}|D{401bp}|}{\spechd{Entry} & \spechd{Description}}\label{fig:ds-token-list}
+0 & \textbf{Token Identifier 0:} the token of the lowest position.
+\tabularnewline\cline{1-2}
+1 & \textbf{Token Identifier 1:} the token of the second-lowest position, if present.
+\tabularnewline\cline{1-2}
+\dots & \textbf{Token Identifier 2 to Token Identifier \textit{N}-1:} the tokens that follow.
+\tabularnewline\cline{1-2}
+\textit{N} & \textbf{Token Identifier \textit{N}:} the token of the highest position, if present.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
+Each token identifier holds an integer below the vocabulary size.
+The value 0 names the first token of the vocabulary.
+The decimal form of each token identifier holds zero commas.
+A list of zero entries holds zero token identifiers.
+The last chunk of a stream with token identifiers carries such a list.
+For a prompt, the model service reads each entry as given.
+An entry at or over the vocabulary size completes the request with an error status.
+Every response list holds the token identifiers in generation order.
+The prompt list holds the tokens of the prompt alone.
+The generated list holds the tokens of the generated text alone.
+The closing stop token stays outside the generated list.
+
+\section{Served Model Names}\label{sec:ds-names}
+Each model service carries a served model name for request routing.
+The registration of a model service specifies the served model name.
+A served model name stays fixed for the lifetime of the model service.
+Section~\ref{sec:ds-name-format} defines the format of a served model name.
+Section~\ref{sec:ds-name-compare} defines the comparison of names.
+
+\subsection{Served Model Name Format}\label{sec:ds-name-format}
+A served model name holds Unicode text with the following properties.
+\begin{itemize}
+\item The encoding follows the 8-bit format.
+\item The dash and the dot serve in formatting.
+\item A single slash divides the two parts.
+\end{itemize}
+
+Request for Comments 3629 defines that 8-bit format.
+
+The format consists of the following parts.
+\begin{itemize}
+\item The first part names the organization.
+\item The slash follows the first part.
+\item The second part names the reference model.
+\end{itemize}
+
+The following strings give examples of served model names.
+\begin{itemize}
+\item The string “example/chat-model” names a chat model.
+\item The string “example/text-model” names a text model.
+\end{itemize}
+
+Each model service compares served model names with zero text processing specific to Unicode.
+Section~\ref{sec:ds-strings} describes that processing.
+
+\subsection{Model Name Comparison}\label{sec:ds-name-compare}
+The model service compares the Model field of each request with the served model name.
+The Model field names the model service in two cases.
+\begin{enumerate}
+\item The field equals the full served model name.
+\item The field equals the part after the slash.
+\end{enumerate}
+
+For each other value, the request completes with the status Model Outside the Service.
+Each response names the full served model name in the Model field.
+A model service of the name “example/chat-model” answers both “example/chat-model” and “chat-model” in requests.
+That service completes a request for “example/text-model” with the status Model Outside the Service.
+The comparison covers each byte of both names.
+Two names match if both hold the same bytes in the same sequence.
+The comparison keeps capital letters distinct from small letters.
+The model service applies zero Unicode normalization to either name.
+A trailing space makes a name differ from the same name with zero trailing spaces.
+The client sends the served model name in the exact spelling of the registration.
+
+\section{Unicode Transformation Format String Processing}\label{sec:ds-strings}
+Clients and model services process each string of the request form as binary data.
+Such processing covers the storage of strings.
+The comparison of strings follows the same rule.
+That processing applies zero text processing specific to Unicode or to a locale.
+A search for byte values outside the format gives an example of text processing.
+A Unicode normalization gives another example.
+Text processing occurs in two places alone.
+\begin{enumerate}
+\item Strings take text processing upon entry.
+\item Strings keep every byte upon receipt.
+\end{enumerate}
+
+Points 1 and 3 in Figure~\ref{fig:ds-strings} mark the entry of strings.
+Points 2 and 4 mark the receipt of strings.
+At point 1, the client processes each string upon entry, such as through a user interface.
+The model service processes each string upon entry at point 3, such as a string of the snapshot.
+Upon receipt at point 2, the client keeps every byte of each string from the model service.
+At point 4, the model service keeps every byte of each string from the client.
+
+\def\aidsstrings{%
+\begin{tikzpicture}[spec, nodes={inner sep=0pt}]
+  \useasboundingbox (0, 0) rectangle (468, 240.00);
+  \draw[line width=0.72bp] (64.80, 12.66) rectangle (130.50, 39.66);
+  \draw[line width=0.72bp] (286.20, 10.86) rectangle (418.50, 38.76);
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (97.65, 31.30) {Client};
+  \node[anchor=base, font=\speccalibrifont\fontsize{14.5bp}{17.4bp}\selectfont] at (352.35, 30.40) {Model Service};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (99.00, 57.66) {String Entry};
+  \node[anchor=base, font=\speccalibrifont\fontsize{7bp}{8.4bp}\selectfont] at (351.00, 57.66) {String Entry};
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (95.40, 62.00) -- (95.40, 228.66);
+  \draw[draw=specsteel, line width=0.75bp, -{Triangle[length=9bp, width=9bp]}] (352.80, 62.00) -- (352.80, 228.66);
+  \draw[line width=0.72bp] (108.90, 71.16) rectangle (191.70, 134.16);
+  \draw[line width=0.72bp] (249.30, 71.16) rectangle (343.80, 135.06);
+  \draw[line width=0.72bp] (108.00, 149.46) rectangle (189.90, 209.76);
+  \draw[line width=0.72bp] (253.80, 149.46) rectangle (342.90, 212.46);
+  \begin{scope}[nodes={anchor=base west, font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (112.00, 83.00) {Text};
+    \node at (112.00, 99.00) {processed};
+    \node at (112.00, 115.00) {upon entry};
+    \node at (112.00, 131.00) {to Client};
+    \node at (252.50, 83.00) {Text processed};
+    \node at (252.50, 99.00) {upon entry to};
+    \node at (252.50, 115.00) {Model Service};
+    \node at (111.00, 162.00) {Bytes kept};
+    \node at (111.00, 178.00) {upon receipt};
+    \node at (257.00, 162.00) {Bytes kept};
+    \node at (257.00, 178.00) {upon receipt};
+  \end{scope}
+  \draw[line width=0.5bp] (66.60, 104.46) circle[radius=16bp];
+  \draw[line width=0.5bp] (66.60, 180.96) circle[radius=16bp];
+  \draw[line width=0.5bp] (385.20, 104.46) circle[radius=16bp];
+  \draw[line width=0.5bp] (385.20, 180.96) circle[radius=16bp];
+  \begin{scope}[nodes={font=\speccalibrifont\fontsize{11bp}{13.2bp}\selectfont}]
+    \node at (66.60, 104.46) {1};
+    \node at (66.60, 180.96) {2};
+    \node at (385.20, 104.46) {3};
+    \node at (385.20, 180.96) {4};
+  \end{scope}
+  \draw[line width=0.75bp, dash pattern=on 5bp off 3bp] (50.40, 144.06) -- (405.00, 144.06);
+  \draw[draw=specnavy, line width=1bp, {Triangle[length=12bp, width=12bp]}-{Triangle[length=12bp, width=12bp]}] (95.40, 228.66) -- (352.80, 228.66);
+  \node[fill=white, inner sep=1.5bp, font=\speccalibrifont\fontsize{9bp}{10.8bp}\selectfont] at (224.10, 228.66) {Gateway};
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Unicode String Input Processing\label{fig:ds-strings}}
+\aidsstrings%
+\end{specdrawing}
+
+Response strings take the escapes of the notation.
+Request for Comments 8259 defines those escapes.
+Quotation marks and reverse solidus letters take escapes of two letters.
+Line feeds and carriage returns take escapes of two letters as well.
+Tabs take the same form.
+Each other control letter below the code point 32 takes an escape of six letters.
+That escape ends with four lowercase hexadecimal digits.
+Every other letter keeps the bytes of that letter.
+
+The text of each token in a log probability report holds the bytes of that token.
+The model service decodes those bytes with the replacement letter of the Unicode Standard.
+That letter, with the code point 65,533, stands for each byte sequence outside the format.
+Within a stream, the model service holds the bytes of a letter that two or more tokens carry.
+The letter enters the stream once the last byte of that letter arrives.

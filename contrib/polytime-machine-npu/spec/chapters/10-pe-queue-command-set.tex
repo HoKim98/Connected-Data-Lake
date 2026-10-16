@@ -1,2 +1,1293 @@
-\chapter{PE Queue Command Set}
-\label{ch:pe-queue-command-set}
+\chapter{PE Queue Command Set}\label{ch:pe-queue-command-set}
+\def\peqnoteone{\textsuperscript{1}}%
+\def\peqnotetwo{\textsuperscript{2}}%
+\def\peqnotethree{\textsuperscript{3}}%
+
+The PE Queue Command Set defines the commands that the node posts to the PE queue of a cluster.
+Section~\ref{sec:peq-common} describes the stage task commands for the first core of a cluster.
+The Element Transfer command of the first core follows in Section~\ref{sec:peq-transfer}.
+Section~\ref{sec:peq-clusters} describes the PE queue commands of a group of two clusters.
+The submission of each PE queue command follows in Section~\ref{sec:peq-submission}.
+
+Section~\ref{sec:ds-pe-entry} defines the PE queue entry with the fields common to all commands.
+The completion entry with the fields common to all commands follows in Section~\ref{sec:ds-pe-cqe}.
+This section defines the command specific fields of the frame body and of the reply frame.
+Those fields cover the body of each stage task frame, the payload of each reply, and each status.
+
+Every PE queue command completes at every fill level of the management queue of the card.
+For example, a Run command completes beside a management command in flight.
+The PE queue of a cluster holds the stage tasks of the cluster alone.
+The PE queue of the other cluster of the card runs beside it with zero locks across the two queues.
+
+The first core processes PE queue commands once the Start Group command of the cluster completes.
+Section~\ref{sec:mgmt-start} defines the Start Group command.
+Each stage task command enters the PE queue under the Command Request opcode of Figure~\ref{fig:ds-prh}.
+The Operation field of the frame header names each command, as Figure~\ref{fig:peq-opcodes} shows.
+Figure~\ref{fig:peq-opcodes} defines all PE queue commands.
+The following subsections provide the definition of each command.
+
+The Operation column of Figure~\ref{fig:peq-opcodes} holds the Operation field of each command.
+The Task Identifier column names the commands with the task identifier of a stage.
+The Entry Opcode column holds the Opcode field of the record header of each command.
+Every value of the figure prints in decimal form.
+
+\begin{spectable}{Opcodes for PE Queue Commands}{|C{52bp}|C{50bp}|C{56bp}|L{206.08bp}|C{50bp}|}{\spechd{Operation\peqnoteone} & \spechd{Task Identifier\peqnotetwo} & \spechd{Entry Opcode\peqnotethree} & \spechd{Command} & \spechd{Reference}}\label{fig:peq-opcodes}
+
+1 & Cluster & 1 & Initialize. &\ref{sec:peq-initialize}\tabularnewline\cline{1-5}
+
+2 & Stage & 1 & Load. &\ref{sec:peq-load}\tabularnewline\cline{1-5}
+
+3 & Stage & 1 & Run. &\ref{sec:peq-run}\tabularnewline\cline{1-5}
+
+4 & Cluster & 1 & Copy. &\ref{sec:peq-copy}\tabularnewline\cline{1-5}
+
+5 & Stage & 1 & Run with Copies. &\ref{sec:peq-copies}\tabularnewline\cline{1-5}
+
+6 & Stage & 1 & Run Cached. &\ref{sec:peq-cached}\tabularnewline\cline{1-5}
+
+7 & Cluster & 1 & Run Batch. &\ref{sec:peq-batch}\tabularnewline\cline{1-5}
+
+8 & Cluster & 1 & Place. &\ref{sec:peq-place}\tabularnewline\cline{1-5}
+
+Reserved & Cluster & 128 & Element Transfer. &\ref{sec:peq-transfer}\tabularnewline\cline{1-5}
+
+\specnotes{5}{\item Operations outside this figure stay reserved.
+\item Stage names a frame with the task identifier of a stage.
+Cluster names a frame for the whole cluster, with 0 in the Task Identifier field.
+\item The Opcode field of the record header, as Figure~\ref{fig:ds-prh} defines.
+Opcode 0, the Write Request, takes a reply of a single record.
+Every frame of this set thus takes opcode 1 in the entry.}
+\end{spectable}
+
+Figure~\ref{fig:peq-replies} lists the reply of each stage task command.
+Each reply opens with the reply frame header of Figure~\ref{fig:ds-rfh}.
+The Reply Records column holds the Payload Count field of the record header of the reply.
+
+\begin{spectable}{PE Queue Commands \textendash{} Reply Frames}{|L{110bp}|C{60bp}|D{266.48bp}|}{\spechd{Command} & \spechd{Reply Records} & \spechd{Reply Fields}}\label{fig:peq-replies}
+
+Copy. & 2 & The reply frame header with the Status field.\tabularnewline\cline{1-3}
+
+Initialize. & 2 & The reply frame header with the Status field.\tabularnewline\cline{1-3}
+
+Load. & 2 & The reply frame header with the Status field.\tabularnewline\cline{1-3}
+
+Place. & 2 & The reply frame header with the Status field.\tabularnewline\cline{1-3}
+
+Run. & 4 & The reply frame header, then the Program Copy Ticks field with the Task Ticks field.\tabularnewline\cline{1-3}
+
+Run Batch. & 4 & The reply frame header, then the sums of the ticks of the tasks of the batch.\tabularnewline\cline{1-3}
+
+Run Cached. & 4 & The reply of the cached frame in the slot of the command.\tabularnewline\cline{1-3}
+
+Run with Copies. & 4 & The reply frame header, then the Program Copy Ticks field with the Task Ticks field.\tabularnewline\cline{1-3}
+
+\end{spectable}
+
+% ---------------------------------------------------------------------------
+\section{Stage Task Commands}\label{sec:peq-common}
+
+This section describes the PE queue commands that the node posts to the first core of a cluster.
+Each such command enters the submission queue as a stage task frame in a Command Request entry.
+Figure~\ref{fig:peq-layout} shows the format of a stage task frame.
+The frame header spans bytes 15:00 of the frame, and the frame body follows the header.
+The payload records of the entry carry the frame in byte order, 8 bytes in each record.
+
+\def\peqdrawlayout{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,85.61);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specmidblue] (33.06,18.65) rectangle (162.29,62.99);
+  \filldraw[draw=white, line width=0.99bp, rounded corners=3.4bp, fill=specnavy] (163.40,18.65) rectangle (440.79,62.99);
+  \begin{scope}[nodes={inner sep=0pt, font=\specnarrowfont\fontsize{11.95bp}{14.3bp}\selectfont}]
+    \node[anchor=base, text=white] at (97.68,44.73) {Frame Header};
+    \node[anchor=base, text=white] at (302.10,44.73) {Frame Body of the Operation};
+  \end{scope}
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\specnarrowfont\fontsize{11.21bp}{13.5bp}\selectfont}]
+    \node at (21.90,14.87) {Byte 0};
+    \node at (148.63,13.89) {15};
+    \node at (166.48,13.89) {16};
+    \node at (427.59,14.16) {(\textit{N}-1)};
+    \node at (168.29,89.12) {Stage Task Frame of Size N Bytes};
+  \end{scope}
+  \draw[line width=0.74bp] (33.29,71.86) -- (33.29,81.20);
+  \draw[line width=0.74bp] (443.02,71.63) -- (443.02,80.96);
+  \draw[line width=0.74bp] (33.06,76.29) -- (443.02,76.29);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{Stage Task Frame Format\label{fig:peq-layout}}
+\peqdrawlayout%
+\end{specdrawing}
+
+The size N of a frame runs from 16 bytes up to 1,000 bytes, in records of 8 bytes.
+The first core reads the size of each frame from the Payload Count field of the record header.
+The Body Length field of the frame header holds the size N minus 16 bytes.
+Figure~\ref{fig:ds-sfh} defines the frame header.
+
+The first core reads the Signature field of each frame ahead of every other field.
+A Signature outside the bytes 80, 84, 78, and 48 ends the frame with an encoding status.
+The status holds the Argument Outside Encoding value of Figure~\ref{fig:ds-sv}.
+An Operation outside Figure~\ref{fig:peq-opcodes} ends the frame with the same status.
+Bytes 07:06 of the header hold the Frame Cache Slot field of each Run frame.
+Each Run with Copies frame holds the same field in the same bytes.
+Every other frame holds `0' in each bit of bytes 07:06 of the header.
+Section~\ref{sec:peq-run-cache} defines the Frame Cache Slot field.
+
+The first core holds a single frame at a time, up to the post of the reply of the frame.
+The submission queue keeps each frame after the frame in hand up to the reply.
+Each reply carries the Request Identifier field of the entry of the frame.
+Section~\ref{sec:peq-submission} defines the post of each entry and the read of each reply.
+
+The subsections of this section follow the alphabetical order of the command names.
+Each subsection names the fields that the command uses, with the reply of the command.
+The completion of each command closes the subsection of the command.
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Copy Command and Reply}\label{sec:peq-copy}
+
+The Copy command moves bytes within the address space of the first processing element.
+Each copy record of the frame names a source address, a destination address, and a length.
+The first core runs the copy records in record sequence and posts the reply after the last record.
+The Copy frames of a call reach the cluster ahead of the Run frames of the call.
+Section~\ref{sec:sos-frame-cache} describes the Copy frames of a call.
+
+The Copy command uses the Copy Records field of the frame body.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-copy-body} defines the frame of the command.
+The fields of each copy record follow in Figure~\ref{fig:peq-copy-record}.
+
+\begin{specbytes}{Copy \textendash{} Stage Task Frame}\label{fig:peq-copy-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 4 with the task identifier 0 of the cluster.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+39:16 & \textbf{Copy Record 0:} this field specifies the first copy record of the command.
+Figure~\ref{fig:peq-copy-record} defines this field.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Copy Records 1 and Up:} this field specifies the next copy records, 24 bytes each.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\begin{specbytes}{Copy Record}\label{fig:peq-copy-record}
+07:00 & \textbf{Source Address:} this field specifies the address of the first source byte.
+The address counts in the address space of the first processing element.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Destination Address:} this field specifies the address of the first destination byte.
+The address counts in the address space of the first processing element.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Length:} this field specifies the count of bytes that the record moves.
+A Length of 0 moves zero bytes.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Copy Record requirements}\label{sec:peq-copy-records}
+
+A Copy frame holds a single copy record or more, and the frame spans 40 bytes or more.
+The last byte of each copy record stands within the frame.
+The first core splits each record into blocks of up to 8,388,608 bytes.
+For each block, the first core takes the following steps:
+
+\begin{steps}
+\item The first core writes a direct memory access descriptor for the rows of 256 bytes of the block.
+
+\item The first core posts the descriptor to the descriptor queue of the processing element.
+
+\item The first core waits for the descriptor through the completed index of the queue.
+
+\item The first core moves each byte beyond the last row with stores of 8 bytes or of single bytes.
+\end{steps}
+
+The descriptor queue holds 32 slots, and the first core takes the slot at the tail of the queue.
+The first core bounds the wait for each descriptor at 25,000,000 counts of the counter of the core.
+The counter of the core runs at 25 MHz, and the bound thus spans a second.
+Section~\ref{sec:ds-descriptor} defines the direct memory access descriptor.
+
+Each record moves the bytes of the record ahead of the bytes of the next record.
+A record reading the destination of a record ahead of it in the frame reads the moved bytes.
+The stores of the core reach card memory ahead of the post of the reply.
+The source address and the destination address of a record take any byte boundary.
+A block with both addresses on a boundary of 8 bytes moves the last bytes through stores of 8 bytes.
+Every other block moves the last bytes through stores of single bytes.
+
+\subsubsection{Command Completion}\label{sec:peq-copy-completion}
+
+Upon completion of the Copy command, the first core posts the reply frame to the completion queue.
+The reply carries 2 records: the reply frame header with the Status field.
+The destination of each record then holds the bytes of the source of the record.
+The source bytes keep their values through the move.
+The Runtime then posts the Run frames of the call, as Section~\ref{sec:sos-run} describes.
+
+Each value of Figure~\ref{fig:peq-copy-status} takes the error code of Figure~\ref{fig:ds-sv}.
+A record with an error code ends the command at the record.
+The records after it move zero bytes, and the reply carries the error code of the record.
+The destination of the record with the error code holds the blocks up to the block of the error.
+
+\begin{specvalues}{Copy \textendash{} Command Specific Status Values}\label{fig:peq-copy-status}
+
+22 & \textbf{Record Outside Frame:} a record ends beyond the frame.
+A frame below 40 bytes takes this value as well.\tabularnewline\cline{1-2}
+
+110 & \textbf{Timed Out:} a descriptor of the command holds the queue through the whole wait bound.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The driver posts the Copy frames of a call with the addresses of the arena of the driver.
+Ahead of the post, the driver matches each range of each record with the arena of the card.
+A range outside the arena ends the call with the Argument Outside Encoding status.
+The first core thus reads the records of a frame within the arena alone.
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Initialize Command and Reply}\label{sec:peq-initialize}
+
+The Initialize command starts the task loop of the first core for the tasks of a group.
+After the Start Group command, the driver posts an Initialize frame to each first core.
+Each first core then holds the identity of the cluster for the tasks of the cluster.
+The first core also keeps the time limit of each task with the mode of the program cache.
+
+The Initialize command uses the seven fields of the frame body.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-init-body} defines the frame of the command.
+
+\begin{specbytes}{Initialize \textendash{} Stage Task Frame}\label{fig:peq-init-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 1 with the task identifier 0 of the cluster.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Card:} this field specifies the index of the card of the cluster within the grant.\tabularnewline\cline{1-2}
+
+23:20 & \textbf{Processing Element:} this field specifies the place of the first processing element.
+The place counts from 0 to 7 on the card.\tabularnewline\cline{1-2}
+
+27:24 & \textbf{Virtual Card Identifier:} this field specifies the identifier of the card in the peer group.
+A card outside every peer group holds the identifier 0 in the field.\tabularnewline\cline{1-2}
+
+31:28 & \textbf{Group Virtual Card Identifier:} this field specifies the value of bytes 27:24 of the frame.\tabularnewline\cline{1-2}
+
+39:32 & \textbf{Task Time Limit:} this field specifies the time limit of a task.
+The limit counts the ticks of the counter of the core at 25 MHz.
+The driver writes 25,000 ticks for each millisecond of the time limit of the group.\tabularnewline\cline{1-2}
+
+43:40 & \textbf{Program Cache Base:} this field specifies the first byte of region 0 of the cache.
+The driver writes the value 1,048,576 in the field.\tabularnewline\cline{1-2}
+
+47:44 & \textbf{Program Cache Enable:} this field specifies the mode of the program cache.
+\begin{specsubvalues}
+0 & \textbf{Streamed Texts:} the core copies the text of a task ahead of each run of the task.\tabularnewline\cline{1-2}
+
+1 & \textbf{Cached Texts:} the core keeps the text of a task in the cache from the first run.\tabularnewline\cline{1-2}
+
+\end{specsubvalues}\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Identity requirements}\label{sec:peq-init-identity}
+
+The first core keeps the Processing Element field for the tasks of the cluster.
+The first core keeps the Virtual Card Identifier field for the same tasks.
+A task of a fused group reaches the local memory of the first processing element through a window.
+The task computes the address of the window from the two fields.
+The window number holds 8 times the sum of 128 and the Virtual Card Identifier.
+The Processing Element modulo 4 adds to the product.
+The window number times 536,870,912 gives the first byte of the window.
+Section~\ref{sec:arch-addresses} describes the global addresses of the card.
+
+The Initialize command clears the frame cache of the first core.
+The driver clears the record of the frame cache of the cluster at the same command.
+The task table keeps the entry of each loaded task through the command.
+The program cache keeps the text of each placed task through the command as well.
+A Start Group command clears the task table with the program cache through the boot of each core.
+Each group thus meets a clean task table at the first Initialize command of the group.
+
+The Card field names the card for the driver and for the boot report of the card.
+The Group Virtual Card Identifier field repeats the identifier for the tasks of the group.
+The first core reads the Task Time Limit field and keeps the value for the tasks.
+
+\subsubsection{Command Completion}\label{sec:peq-init-completion}
+
+Upon completion of the Initialize command, the first core posts the reply frame.
+The reply carries the Status field alone.
+The first core then holds zero cached frames.
+The next Run frame with a slot thus starts the frame cache from the first byte.
+The tasks of the cluster read the identity of the cluster from the fields of the command.
+
+The driver posts an Initialize frame to every cluster of a group before the first Load frame.
+The driver reads the replies of every cluster ahead of the Load frames of the group.
+A reply with an error code ends the start of the group at the driver.
+The driver then reads the boot report of the processing elements of the group.
+
+The Initialize frame of a cluster spans 48 bytes.
+The frame names the task identifier 0, the identifier of the whole cluster.
+A reply to an Initialize frame carries the task identifier 0 as well.
+The driver matches the Operation 1 and the task identifier 0 of each reply.
+Figure~\ref{fig:peq-init-status} defines the status values specific to the Initialize command.
+Each value takes the error code of Figure~\ref{fig:ds-sv}.
+
+\begin{specvalues}{Initialize \textendash{} Command Specific Status Values}\label{fig:peq-init-status}
+
+22 & \textbf{Short Frame:} the frame spans below 48 bytes.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Load Command and Reply}\label{sec:peq-load}
+
+The Load command names the text of a task in card memory under the task identifier of the stage.
+The channel commands of the driver place the text in card memory ahead of the command.
+The first core writes the entry of the task in the task table of the core.
+Each Run frame of the task then enters the text through the entry.
+Section~\ref{sec:sos-load} defines the Load operation that posts each Load frame.
+
+The Load command uses the Text Address, Text Length, and Entry Offset fields.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-load-body} defines the frame of the command.
+
+\begin{specbytes}{Load \textendash{} Stage Task Frame}\label{fig:peq-load-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 2 with the task identifier of the stage.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Text Address:} this field specifies the address of the text of the task in card memory.
+The address counts in the address space of the first processing element.\tabularnewline\cline{1-2}
+
+27:24 & \textbf{Text Length:} this field specifies the size of the text in bytes.
+The size runs from 1 byte up to 1,048,576 bytes.\tabularnewline\cline{1-2}
+
+31:28 & \textbf{Entry Offset:} this field specifies the offset of the entry of the task in the text.
+The offset stays below the Text Length.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Task Table requirements}\label{sec:peq-load-table}
+
+The task table of the first core holds an entry of 16 bytes for each task identifier.
+The identifiers run from 1 to 4,095 within the cluster.
+Each entry holds the Text Address, the Text Length, and the Entry Offset of the task.
+An entry with a Text Length of 0 names a task with zero text.
+A Run frame for such a task ends with the Argument Outside Encoding status.
+The boot of the core writes `0' in each entry of the table.
+
+The Load command clears the program cache address of the task.
+The next run of the task thus copies the text of the task from card memory.
+The text of a task stays in card memory for the life of the group.
+A second Load command for the same task identifier replaces the entry of the task.
+The driver sends each Load frame to every cluster of the group.
+Section~\ref{sec:ds-task-id} defines the task identifier.
+
+The text of a task loads at a boundary of 256 bytes in card memory.
+The entry of the task sits at the Entry Offset from the first byte of the text.
+Ahead of the post, the driver matches the range of the text with the arena of the card.
+A text outside the arena completes the Load operation at the driver.
+The driver then records the Text Length of the task for the placement of the program cache.
+The same record drops the placement of the task from the layout of the driver.
+
+\subsubsection{Command Completion}\label{sec:peq-load-completion}
+
+Upon completion of the Load command, the task table holds the entry of the task.
+The first core posts the reply frame with the Status field.
+The task identifier of the reply equals the task identifier of the frame.
+The Load frame of a task spans 32 bytes.
+The driver posts the Load frame of a task to every cluster of the group.
+The driver then reads the reply of every cluster ahead of the next Load frame.
+
+A task with a loaded entry runs at each Run frame of the task.
+The first run of the task copies the text to the program cache or to address 0 of the core.
+The Place command moves the text of the task to a named address of the program cache.
+Section~\ref{sec:peq-place} defines the Place command.
+
+Figure~\ref{fig:peq-load-status} defines the status values specific to the Load command.
+Each value takes the error code of Figure~\ref{fig:ds-sv}.
+A reply with an error code leaves the entry of the task as the entry stands.
+
+\begin{specvalues}{Load \textendash{} Command Specific Status Values}\label{fig:peq-load-status}
+
+22 & \textbf{Task Outside Range:} the task stands outside the table.
+The table holds the task identifiers from 1 to 4,095 alone.\tabularnewline\cline{1-2}
+
+22 & \textbf{Text Outside Bounds:} the frame names a text of zero bytes or a text beyond 1,048,576 bytes.
+A frame with an Entry Offset at or beyond the Text Length takes this value as well.\tabularnewline\cline{1-2}
+
+22 & \textbf{Short Frame:} the frame spans below 32 bytes.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Place Command and Reply}\label{sec:peq-place}
+
+The Place command names the program cache address of each listed task.
+A task with a program cache address of 0 streams the text of the task ahead of each run.
+A task with a program cache address of 1 or greater keeps the text at the address.
+Section~\ref{sec:sos-program-cache} describes the program cache with the two regions of the cache.
+
+The Place command uses the Entry Count field with the Place Entries field.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-place-body} defines the frame of the command.
+The fields of each place entry follow in Figure~\ref{fig:peq-place-entry}.
+
+\begin{specbytes}{Place \textendash{} Stage Task Frame}\label{fig:peq-place-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 8 with the task identifier 0 of the cluster.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Entry Count:} this field specifies the count of place entries.
+The count runs from 1 to 122 entries.\tabularnewline\cline{1-2}
+
+23:20 & Reserved\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Place Entry 0:} this field specifies the first place entry of the command.
+Figure~\ref{fig:peq-place-entry} defines this field.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Place Entries 1 and Up:} this field specifies the next place entries, 8 bytes each.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\begin{specbits}{Place Entry}\label{fig:peq-place-entry}
+63:32 & \textbf{Program Cache Address:} this field specifies the place of the text.
+The address counts in the memory of the first core.
+A value of 0 names a task that streams the text ahead of each run.\tabularnewline\cline{1-2}
+
+31:00 & \textbf{Task Identifier:} this field specifies the task of the entry.
+The identifier runs from 1 to 4,095 within the cluster.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsubsection{Placement requirements}\label{sec:peq-place-requirements}
+
+A program cache address of 1 or greater sits on a page boundary of 4,096 bytes.
+The text of the task ends within the region of the address.
+Region 0 starts at byte 1,048,576 and ends at byte 2,097,151 of the core memory.
+Region 1 starts at byte 3,538,944 and ends at byte 3,670,015 of the core memory.
+
+The first core runs the place entries in two passes:
+
+\begin{steps}
+\item For each entry, the first core compares the address of the entry with the cache address of the task.
+If the two addresses differ, then the first core clears the cache address of the task.
+
+\item The first core moves the cursor of the program cache to the end of the cache.
+From the command on, the first run of a task takes zero bytes of the program cache.
+
+\item For each entry with an address of 1 or greater, the first core reads the cache address of the task.
+If the cache address holds 0, then the first core copies the text of the task to the entry address.
+The first core then writes the address of the entry as the cache address of the task.
+\end{steps}
+
+The first pass drops every moved text ahead of the second pass.
+The second pass thus writes over the bytes of dropped texts alone.
+Ahead of each copy, the first core discards the data cache lines of the destination.
+After each copy, the first core cleans and discards the same lines.
+After the last copy, the first core discards the instruction cache of the core.
+Each copy moves the text through the descriptor queue of Section~\ref{sec:peq-copy-records}.
+
+\subsubsection{Command Completion}\label{sec:peq-place-completion}
+
+Upon completion of the Place command, each listed task with an address holds the text there.
+Each listed task with the address 0 streams the text ahead of each run.
+The first core posts the reply frame with the Status field.
+Figure~\ref{fig:peq-place-status} defines the status values specific to the Place command.
+Each value takes the error code of Figure~\ref{fig:ds-sv}.
+
+\begin{specvalues}{Place \textendash{} Command Specific Status Values}\label{fig:peq-place-status}
+
+22 & \textbf{List Outside Bounds:} the list holds zero entries.
+A list beyond 122 entries takes this value as well.
+A frame that ends ahead of the last entry takes this value too.\tabularnewline\cline{1-2}
+
+22 & \textbf{Task Outside Range:} an entry names a task outside the task table.\tabularnewline\cline{1-2}
+
+22 & \textbf{Place Outside Cache:} an entry names an address off a page boundary of 4,096 bytes.
+An address outside both regions of the program cache takes this value as well.
+A text that ends beyond the region of the address takes this value too.\tabularnewline\cline{1-2}
+
+22 & \textbf{Zero Text Bytes:} an entry names a task with zero bytes of text.\tabularnewline\cline{1-2}
+
+110 & \textbf{Timed Out:} the copy of a text holds the descriptor queue through the whole wait bound.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The driver ranks the loaded tasks at the end of each work, as Section~\ref{sec:sos-program-cache} describes.
+A changed layout reaches the first core through Place frames of up to 122 entries each.
+The driver posts the Place frames to every cluster of the group and reads each reply.
+Each placement halves the count of runs of every task in the record of the driver.
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Run Command and Reply}\label{sec:peq-run}
+
+The Run command enters a resident task with the argument words of a call.
+The first core places the text of the task, enters the task, and posts the reply of the task.
+The task submits the batches of the schedule of the stage and waits for each batch.
+Section~\ref{sec:sos-run} defines the Run operation that posts each Run frame.
+
+The Run command uses the Argument Count field with the Argument Words field.
+The command also uses the Frame Cache Slot field of the frame header.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-run-body} defines the frame of the command.
+
+\begin{specbytes}{Run \textendash{} Stage Task Frame}\label{fig:peq-run-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 3 with the task identifier of the stage.
+Bytes 07:06 of the header hold the Frame Cache Slot field.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Argument Count:} this field specifies the count of argument words.
+The count runs from 0 to 122 words.\tabularnewline\cline{1-2}
+
+23:20 & \textbf{Copy Count:} this field holds 0 in a Run frame.\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Argument Word 0:} this field specifies the first argument word of the call.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Argument Words 1 and Up:} this field specifies the next argument words, 8 bytes each.
+Figure~\ref{fig:ds-bal} defines the argument words of a stage task.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Frame Cache Slot requirements}\label{sec:peq-run-cache}
+
+The Frame Cache Slot field names a place in the frame cache of the first core.
+The frame cache spans 262,144 bytes in the memory of the core.
+Slot number K names the byte at offset 8 times K minus 8 in the cache.
+A Frame Cache Slot of 0 leaves the frame cache as the frame cache stands.
+
+If the Frame Cache Slot holds 1 or greater, then the first core copies the frame into the slot.
+The frame ends within the 262,144 bytes of the cache.
+A frame beyond the cache ends with the Argument Outside Encoding status.
+The cursor of the frame cache then moves to the byte after the copied frame.
+A Run Cached frame names the slot of such a frame for each call with equal frame bytes.
+Section~\ref{sec:sos-frame-cache} describes the choice of each slot by the driver.
+
+The driver gives each slot to the first frame of a set of frame bytes.
+The driver counts the slots in the sequence of the frames.
+Each slot thus starts after the bytes of the slot ahead of it.
+An Initialize command clears every slot of the cluster.
+
+\subsubsection{Task Entry requirements}\label{sec:peq-run-entry}
+
+The first core enters the task of a Run frame through the following steps:
+
+\begin{steps}
+\item The first core reads the entry of the task in the task table.
+A task with a Text Length of 0 ends the frame with the Argument Outside Encoding status.
+
+\item The first core places the text of the task:
+
+\begin{steps}
+\item If the program cache holds the text of the task, then the first core takes the text in place.
+
+\item If the cache holds room for the text, then the first core copies the text into the next pages.
+The first core then writes the address of the pages as the cache address of the task.
+
+\item For a text beyond the room of the cache, the first core copies the text to address 0 of the core.
+\end{steps}
+
+\item The first core counts the ticks of the counter through the copy as the program copy ticks.
+
+\item The first core points the first argument register at the argument words of the frame.
+The second argument register holds the Argument Count.
+
+\item The first core enters the task at the text address plus the Entry Offset.
+The task runs on the stack of the task.
+
+\item The task returns the task status in the first argument register.
+The first core counts the ticks of the counter through the task as the task ticks.
+\end{steps}
+
+The argument words reach the task in the frame or in the argument area of the first core.
+A frame with two argument words, the first holding the marker of Figure~\ref{fig:ds-bal}, names the area.
+The second argument word of such a frame holds the count of words in the argument area.
+Section~\ref{sec:sos-arguments} describes the argument area with the copy record of the area.
+
+The program cache places each text in the sequence of the first runs of the tasks.
+Region 0 takes the texts first in the sequence of the runs.
+Region 1 takes each text beyond the room of region 0 in the same sequence.
+A text beyond the room of both regions streams to address 0 ahead of each run.
+A Program Cache Enable field of 0 streams every text ahead of each run.
+
+\subsubsection{Command Completion}\label{sec:peq-run-completion}
+
+Upon completion of the Run command, the first core posts the reply frame of the task.
+The reply carries 4 records: the reply frame header, then the two tick fields.
+Figure~\ref{fig:peq-run-reply} defines the reply of the command.
+
+\begin{specbytes}{Run \textendash{} Reply}\label{fig:peq-run-reply}
+15:00 & \textbf{Reply Frame Header:} this field indicates the reply frame header.
+The header names the Operation 3 with the task identifier of the frame.
+The Status field of the header holds the task status.
+Figure~\ref{fig:ds-rfh} defines this field.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Program Copy Ticks:} this field indicates the ticks of the counter through the copy.
+For a text in the program cache, the field holds the ticks of the cache lookup alone.\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Task Ticks:} this field indicates the ticks of the counter through the task.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+The Status field of the reply carries the task status of Figure~\ref{fig:ds-tsv} or an error code.
+Figure~\ref{fig:peq-run-status} defines the status values specific to the Run command.
+Section~\ref{sec:sos-run-completion} defines the action of the Runtime at each task status.
+
+\begin{specvalues}{Run \textendash{} Command Specific Status Values}\label{fig:peq-run-status}
+
+1 & \textbf{Guard Miss:} a guard of the stage stops the call.
+An integer of the call stands outside the range of the guard.\tabularnewline\cline{1-2}
+
+3 & \textbf{Task Error:} a part of the task reaches the error exit of the task.\tabularnewline\cline{1-2}
+
+37 & \textbf{Ring Stall:} the head of the command ring holds a place through the whole poll budget.\tabularnewline\cline{1-2}
+
+5 & \textbf{Input and Output Error:} the core takes an exception or a panic call during the task.
+The boot report of the processing element keeps the exception words of the core.\tabularnewline\cline{1-2}
+
+22 & \textbf{Task Outside Range:} the frame names a task outside the task table.
+A task with zero text takes this value as well.
+A list beyond 122 argument words takes this value too.
+A frame slot beyond the frame cache takes this value too.\tabularnewline\cline{1-2}
+
+110 & \textbf{Timed Out:} the copy of the text holds the descriptor queue to the end of the wait bound.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+The values 1, 3, and 37 take the task status of Figure~\ref{fig:ds-tsv}.
+The values 5, 22, and 110 take the error code of Figure~\ref{fig:ds-sv}.
+At an error code or a task status of 1 or greater, the first core fills the boot report.
+The report receives the head index, the tail index, and the cells of the command ring.
+The report also receives the event ring indices with the interrupt words of the core.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery from each status value.
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Run Batch Command and Reply}\label{sec:peq-batch}
+
+The Run Batch command enters the queued runs of a single cluster in list sequence.
+Each entry of the list names a task with a slot of the frame cache.
+The first core runs the cached frame of each entry as a Run Cached command runs the frame.
+The reply of the command carries the sums of the ticks of the tasks of the batch.
+Section~\ref{sec:sos-queued} describes the queued runs that make up each Run Batch frame.
+
+The Run Batch command uses the Entry Count field with the Batch Entries field.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-batch-body} defines the frame of the command.
+The fields of each batch entry follow in Figure~\ref{fig:peq-batch-entry}.
+
+\begin{specbytes}{Run Batch \textendash{} Stage Task Frame}\label{fig:peq-batch-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 7 with the task identifier 0 of the cluster.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Entry Count:} this field specifies the count of batch entries.
+The count runs from 1 to 122 entries.\tabularnewline\cline{1-2}
+
+23:20 & Reserved\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Batch Entry 0:} this field specifies the first batch entry of the command.
+Figure~\ref{fig:peq-batch-entry} defines this field.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Batch Entries 1 and Up:} this field specifies the next batch entries, 8 bytes each.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\begin{specbits}{Batch Entry}\label{fig:peq-batch-entry}
+63:48 & Reserved\tabularnewline\cline{1-2}
+
+47:32 & \textbf{Frame Cache Slot:} this field specifies the slot of the cached frame of the entry.
+The slot holds 1 or greater in each entry.\tabularnewline\cline{1-2}
+
+31:00 & \textbf{Task Identifier:} this field specifies the task of the cached frame.
+The identifier runs from 1 to 4,095 within the cluster.\tabularnewline\cline{1-2}
+
+\end{specbits}
+
+\subsubsection{Batch Sequence requirements}\label{sec:peq-batch-order}
+
+The first core copies the batch entries into the batch area of the core at the read of the frame.
+The driver holds every other frame of the cluster up to the reply of a running Run Batch frame.
+The first core runs each entry in these steps:
+
+\begin{steps}
+\item The first core reads the cached frame of the slot, as Section~\ref{sec:peq-cached-slot} defines.
+
+\item The first core runs the copy records of a cached Run with Copies frame.
+
+\item The first core enters the task of the entry, as Section~\ref{sec:peq-run-entry} defines.
+
+\item The first core adds the two tick counts of the entry to the sums of the batch.
+
+\item The first core consumes the pending events of the event ring of the Tensor Unit Controller.
+\end{steps}
+
+The copy records of an entry thus follow every task of the entries ahead of the entry.
+An error code or a task status of 1 or greater ends the batch at the entry.
+The first core runs zero entries after the entry, and the reply carries the status of the entry.
+A batch serves a group of a single cluster alone.
+
+\subsubsection{Command Completion}\label{sec:peq-batch-completion}
+
+Upon completion of the Run Batch command, the first core posts a single reply for the batch.
+The reply carries the Operation 7 with the task identifier 0 of the cluster.
+The Program Copy Ticks field holds the sum of the program copy ticks of the run entries.
+The Task Ticks field holds the sum of the task ticks of the run entries.
+The Status field holds the status of the last entry that runs.
+Figure~\ref{fig:peq-batch-status} defines the status values specific to the Run Batch command.
+
+\begin{specvalues}{Run Batch \textendash{} Command Specific Status Values}\label{fig:peq-batch-status}
+
+22 & \textbf{List Outside Bounds:} the list holds zero entries.
+A list beyond 122 entries takes this value as well.
+A frame that ends ahead of the last entry takes this value too.\tabularnewline\cline{1-2}
+
+22 & \textbf{Slot Outside Cache:} an entry names a slot outside the cached frames.
+An entry whose task differs from the task of the cached frame takes this value as well.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+Each entry also takes the status values of Figure~\ref{fig:peq-run-status}.
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Run Cached Command and Reply}\label{sec:peq-cached}
+
+The Run Cached command enters a task through a frame of the frame cache of the first core.
+The command names a slot of the cache together with the task of the slot.
+The first core copies the cached frame over the frame of the command and runs the cached frame.
+Each call after the first call with equal frame bytes thus reaches the cluster in 24 bytes.
+The driver keeps a record of the frames in the frame cache of each cluster.
+A frame with bytes equal to a recorded frame takes the Run Cached form at the driver.
+Section~\ref{sec:sos-frame-cache} describes the frame cache with the frames of a call.
+
+The Run Cached command uses the Frame Cache Slot field of the frame body.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-cached-body} defines the frame of the command.
+
+\begin{specbytes}{Run Cached \textendash{} Stage Task Frame}\label{fig:peq-cached-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 6 with the task identifier of the cached frame.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Frame Cache Slot:} this field specifies the slot of the cached frame.
+Bytes 19:16 hold a slot of 1 or greater.
+Bytes 23:20 hold `0'.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Cached Frame requirements}\label{sec:peq-cached-slot}
+
+The first core reads the cached frame of a slot under these conditions:
+
+\begin{archbullets}
+\item The frame header of the slot ends at or ahead of the cursor.
+
+\item Bytes 07:06 of the cached frame hold the slot.
+
+\item The Task Identifier field of the cached frame equals the task identifier of the command.
+
+\item The Body Length field of the cached frame plus 16 counts up to 1,000 bytes.
+
+\item The cached frame ends at or ahead of the cursor of the frame cache.
+
+\item The Operation field of the cached frame holds 3 or 5 for a run of a task.
+\end{archbullets}
+
+A slot that meets every condition copies the cached frame into the frame area of the first core.
+The cached frame then runs as the Run frame of the call.
+A slot that misses a condition ends the frame with the Argument Outside Encoding status.
+The frame cache keeps the cached frame in place for each Run Cached frame of the slot after it.
+The copy runs within the memory of the core and takes zero transfers of card memory.
+
+\subsubsection{Command Completion}\label{sec:peq-cached-completion}
+
+Upon completion of the Run Cached command, the first core posts the reply of the cached frame.
+The reply carries the Operation of the cached frame with the task of the frame.
+The driver matches the reply with the Operation of the cached frame.
+The reply follows Figure~\ref{fig:peq-run-reply} with the two tick fields of the task.
+Each status value of Figure~\ref{fig:peq-run-status} applies to the cached frame.
+
+The argument words of the cached frame reach the task in the same form as at the first call.
+Equal frame bytes hold equal argument words and equal copy records.
+The cached frame thus enters the task with the argument words of the call.
+A call with different argument words takes a Run frame for the call.
+Figure~\ref{fig:peq-cached-status} defines the status values specific to the Run Cached command.
+Each value takes the error code of Figure~\ref{fig:ds-sv}.
+
+\begin{specvalues}{Run Cached \textendash{} Command Specific Status Values}\label{fig:peq-cached-status}
+
+22 & \textbf{Slot Outside Cache:} the slot misses a condition.
+Section~\ref{sec:peq-cached-slot} lists the conditions of each slot.
+A frame with the slot 0 takes this value as well.
+A frame that spans below 24 bytes takes this value too.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\filbreak%
+\subsection{Run with Copies Command and Reply}\label{sec:peq-copies}
+
+The Run with Copies command runs the copy records of a call and then enters the task of the call.
+The command joins the Copy frame of a call with the Run frame of the call in a single frame.
+The first core runs each copy record right ahead of the entry of the task.
+The driver posts such a frame for a group of a single cluster.
+
+The Run with Copies command uses the Argument Count, Copy Count, and Argument Words fields.
+The command also uses the Copy Records field with the Frame Cache Slot field of the header.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-copies-body} defines the frame of the command.
+
+\begin{specbytes}{Run with Copies \textendash{} Stage Task Frame}\label{fig:peq-copies-body}
+15:00 & \textbf{Frame Header:} this field specifies the frame header.
+The header names the Operation 5 with the task identifier of the stage.
+Bytes 07:06 of the header hold the Frame Cache Slot field.
+Figure~\ref{fig:ds-sfh} defines this field.\tabularnewline\cline{1-2}
+
+19:16 & \textbf{Argument Count:} this field specifies the count of argument words.
+The count runs from 0 to 122 words.\tabularnewline\cline{1-2}
+
+23:20 & \textbf{Copy Count:} this field specifies the count of copy records.
+The count holds 1 or greater in this frame.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Argument Words:} this field specifies the argument words of the call.
+The words start at byte 24, and each word spans 8 bytes.\tabularnewline\cline{1-2}
+
+\dots & \textbf{Copy Records:} this field specifies the copy records, after the argument words.
+Each copy record spans 24 bytes.
+Figure~\ref{fig:peq-copy-record} defines each copy record.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsubsection{Frame Size requirements}\label{sec:peq-copies-size}
+
+The size of the frame equals 24 bytes, plus 8 bytes for each argument word.
+Each copy record adds 24 bytes to the size.
+A frame of a different size ends with the Argument Outside Encoding status.
+The frame fits within 1,000 bytes, as every stage task frame does.
+The driver joins the copies of a call into the frame once the frame fits within 1,000 bytes.
+A call beyond the size takes Copy frames ahead of a Run frame.
+
+The first core runs the copy records in record sequence, as Section~\ref{sec:peq-copy-records} defines.
+A copy record with an error code ends the frame, and the first core enters zero tasks for it.
+After the last copy record, the first core enters the task, as Section~\ref{sec:peq-run-entry} defines.
+
+A call with an argument list in the argument area takes a copy record for the list.
+The record moves the words from the buffer of the task to the argument area of the first core.
+The record joins the copy records of the call in the same frame.
+Section~\ref{sec:sos-arguments} describes the buffer of each task with the argument area.
+
+\subsubsection{Command Completion}\label{sec:peq-copies-completion}
+
+Upon completion of the Run with Copies command, the first core posts the reply frame of the task.
+The reply follows Figure~\ref{fig:peq-run-reply} with the Operation 5 of the command.
+Each status value of Figure~\ref{fig:peq-run-status} applies to the command.
+Each status value of Figure~\ref{fig:peq-copy-status} applies to the copy records of the command.
+
+The Program Copy Ticks field of the reply counts the copy of the text alone.
+The driver counts the time of the copy records within the time of the call.
+The copy records of the frame move the bytes of the call ahead of the task.
+A queued run with copy records thus moves the bytes of the call after the tasks ahead of it.
+The copies of each call meet the outputs of every call ahead of it.
+A Run Cached frame of the slot of the frame runs the same copy records at each call.
+The driver matches the task identifier of the reply with the Operation of the frame.
+
+% ---------------------------------------------------------------------------
+\section{Element Transfer Command and Reply}\label{sec:peq-transfer}
+
+The Element Transfer command carries a request of the first core to the node.
+The command moves bytes from the card memory of the cluster to the card memory of a peer card.
+A task of the cluster calls the transfer service of the first core with three values.
+The first core posts the values as an Element Transfer entry to the completion queue of the cluster.
+The task then waits for the answer of the node.
+The worker of the completion queue runs the transfer on a channel of the card.
+The worker answers through the submission queue of the cluster with a signed status.
+Section~\ref{ch:channel-command-set} defines the channels of a card.
+Section~\ref{sec:mgmt-start} describes the start of the worker of the completion queue.
+
+The Element Transfer command uses the Source Address, Destination Address, and Length fields.
+Every other command specific field stays reserved.
+Figure~\ref{fig:peq-transfer-entry} defines the completion queue entry of the command.
+
+\begin{specbytes}{Element Transfer \textendash{} Queue Entry}\label{fig:peq-transfer-entry}
+07:00 & \textbf{Record Header:} this field specifies the record header.
+The header holds the Opcode 128 with the Payload Count 3 of the entry.
+The header also holds the request identifier of the command.
+Figure~\ref{fig:ds-prh} defines this field.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Source Address:} this field specifies the address of the first source byte.
+The source sits in the card memory of the cluster.
+The address counts in the address space of the first processing element.\tabularnewline\cline{1-2}
+
+23:16 & \textbf{Destination Address:} this field specifies the address of the first destination byte.
+Bits 39:32 minus 128 name the peer window of the destination card.
+Bits 31:00 hold the offset of the destination in the card memory of the card.\tabularnewline\cline{1-2}
+
+31:24 & \textbf{Length:} this field specifies the count of bytes to move.
+The count runs from 1 byte up to 4,294,967,295 bytes.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+\subsection{Request Identifier requirements}\label{sec:peq-transfer-ids}
+
+Each Element Transfer command takes a request identifier from 1 to 254 within the cluster.
+The identifiers advance by 1 with each command and wrap from 254 to 1 at the end of the range.
+At the post, the first core marks the answer slot of the identifier as pending.
+The pending mark holds 2\textasciicircum{}63 minus 1, the largest signed value of 64 bits.
+
+The first core posts each entry once the completion queue holds 4 free records.
+The task then waits on the answer slot of the identifier.
+During the wait, the first core consumes the events of the event ring of the core.
+The first core also reads each entry of the submission queue during the wait.
+Each answer entry of the node writes the status of the answer into the slot of the identifier.
+The wait ends once the status of the node replaces the pending mark in the slot.
+
+The offset of the destination plus the Length stays at or below 4,294,967,296 bytes.
+The source bytes stand within the window of the processing element in card memory.
+The destination card holds a peer window of the peer group of the card.
+Section~\ref{sec:mgmt-peer} describes the peer windows of a group of cards.
+
+\subsection{Command Completion}\label{sec:peq-transfer-completion}
+
+Upon completion of the transfer, the worker of the completion queue posts the answer entry.
+The worker posts the entry once the submission queue holds 2 free records.
+Figure~\ref{fig:peq-transfer-answer} defines the answer entry.
+
+\begin{specbytes}{Element Transfer \textendash{} Answer Entry}\label{fig:peq-transfer-answer}
+07:00 & \textbf{Record Header:} this field indicates the record header.
+The header holds the Opcode 128 with the Payload Count 1 of the entry.
+The header also holds the request identifier of the command.
+Figure~\ref{fig:ds-prh} defines this field.\tabularnewline\cline{1-2}
+
+15:08 & \textbf{Status:} this field indicates the status of the transfer, as a signed number of 64 bits.
+A value of 0 names a completed transfer.
+Every other value holds 0 minus the error code of the transfer.\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+The worker reads the three payload records of each Element Transfer entry with the header.
+An Element Transfer entry holds 3 payload records.
+An entry with a different Payload Count turns the queue of the cluster faulted.
+The worker serves the transfers of a cluster in sequence from a list of pending transfers.
+Figure~\ref{fig:peq-transfer-status} defines the status values specific to the Element Transfer command.
+The values follow the error codes of the Linux Kernel Documentation.
+
+\begin{specvalues}{Element Transfer \textendash{} Command Specific Status Values}\label{fig:peq-transfer-status}
+
+19 & \textbf{Peer Group Idle:} the group stands idle.
+A faulted peer group takes this value as well.\tabularnewline\cline{1-2}
+
+22 & \textbf{Argument Outside Encoding:} the destination stands outside the peer region.
+A Length of zero bytes or of 4,294,967,296 bytes takes this value as well.
+A source outside the window of the processing element takes this value too.\tabularnewline\cline{1-2}
+
+110 & \textbf{Timed Out:} the transfer runs beyond a second from the read of the entry.\tabularnewline\cline{1-2}
+
+125 & \textbf{Operation Canceled:} the driver stops the group with the transfer in flight.\tabularnewline\cline{1-2}
+
+\end{specvalues}
+
+% ---------------------------------------------------------------------------
+\section{Multi-Cluster PE Queue Commands}\label{sec:peq-clusters}
+
+This section describes the PE queue commands of a group of two clusters.
+Each cluster of such a group holds a PE queue with a first core.
+The driver posts each stage task frame of the group to the PE queue of every cluster of the group.
+Section~\ref{sec:to-multi-cluster} describes the stages that span both clusters of a card.
+
+A group of two clusters keeps a frame cache in each cluster.
+The driver posts the same frames to both clusters in the same sequence.
+The slots of the two frame caches thus hold equal frames.
+A Run Cached frame of the group names a single slot for both clusters.
+The task identifiers of a stage hold the same values in both clusters.
+Each cluster holds the part of the stage that the stage deals to the cluster.
+Section~\ref{sec:arch-clusters} describes the parts of a stage across clusters.
+
+The commands of a group of two clusters keep the formats of Section~\ref{sec:peq-common}.
+The following subsections define the sequence of the frames and of the replies of such a group.
+
+\subsection{Frame Sequence over a Group of Clusters}\label{sec:peq-clusters-order}
+
+The driver posts the Initialize frame to the first core of each cluster with the place of the core.
+Each Load frame reaches the PE queue of every cluster of the group.
+Each call posts a Run frame to the first core of every cluster before the driver reads any reply.
+The first cores of the group thus run the parts of each stage side by side.
+A barrier joins the first cores ahead of each row reading stores of the other cluster.
+Section~\ref{sec:arch-clusters} describes the barriers of a stage across clusters.
+
+A group of two clusters takes zero Run Batch frames and zero Run with Copies frames.
+The driver posts the Copy frames of a call ahead of the Run frames of the call.
+Each Place frame reaches every cluster of the group as well.
+The program cache of each cluster thus holds the same layout.
+
+\subsection{Reply Sequence over a Group of Clusters}\label{sec:peq-clusters-reply}
+
+The driver reads the replies of the clusters in the sequence of the completion entries.
+The completion of a call follows the replies of every cluster of the group.
+A reply with an error status completes the call with the status.
+The driver then reads the boot report of the processing elements of the group.
+The report names the pending commands of the task in each cluster.
+
+The replies of a group arrive in any sequence of the clusters.
+The driver marks the reply of each cluster at the completion entry of the reply.
+A second completion entry for the same post completes the call with an encoding error.
+The tick fields of each reply count the time of the task of the cluster alone.
+The driver adds the ticks of every reply to the time of the call.
+Section~\ref{ch:error-reporting-and-recovery} defines the recovery of a call with an error status.
+
+% ---------------------------------------------------------------------------
+\section{PE Queue Command Submission}\label{sec:peq-submission}
+
+This section describes the procedure for submitting a PE queue command.
+The driver runs this procedure for each stage task frame of a cluster.
+A lock of the driver serves the submission queue of each first core.
+The worker of the completion queue serves the completion queue of each first core.
+The locations of the queues follow in Section~\ref{sec:peq-locations}.
+Section~\ref{sec:peq-procedure} defines the steps of each submission.
+The steps of each completion follow in Section~\ref{sec:peq-completion}.
+The command flow follows in Section~\ref{sec:peq-flow}.
+Section~\ref{sec:peq-node-access} describes the access of the Runtime to the queues.
+
+The driver binds the PE queue of a cluster at the Start Group command of the cluster.
+At the bind, the driver reads the two indices of the submission queue from the card.
+The driver then keeps a copy of each index for each post.
+If the copy of the head names room below the records of a frame, then the driver reads the head.
+The driver starts the worker of the completion queue ahead of the Start Group command.
+The worker serves the transfers of the management processor during the start of the group.
+At the stop of the group, the driver stops the worker.
+The driver then releases the completion queue.
+
+\subsection{PE Queue Locations}\label{sec:peq-locations}
+
+The submission queue of a cluster sits in the window of the first processing element of the cluster.
+The window sits within the window of the third Base Address Register.
+Each cluster takes a queue index equal to 8 times the virtual card identifier.
+The place of the first processing element adds to the product.
+Figure~\ref{fig:peq-locations} defines each location of the submission queue of the cluster.
+Each offset counts bytes from the start of the window of the first processing element.
+Each location of a cluster adds the index step times the queue index to the offset.
+The Submission Tail holds the slot after the last posted record of the queue.
+The Submission Records hold the 127 record slots of the queue, 8 bytes each.
+The Submission Head holds the slot of the next record for the first core to read.
+
+\begin{spectable}{Submission Queue Locations}{|L{110bp}|C{50.08bp}|C{56bp}|C{60bp}|C{56bp}|}{\spechd{Name} & \spechd{Size (in bytes)} & \spechd{Writer} & \spechd{Offset} & \spechd{Index Step}}\label{fig:peq-locations}
+
+\textbf{Submission Tail.} & 4 & Driver & 8,390,656 & 4\tabularnewline\cline{1-5}
+
+\textbf{Submission Records.} & 1,016 & Driver & 4,194,304 & 1,024\tabularnewline\cline{1-5}
+
+\textbf{Submission Head.} & 4 & First core & 8,390,912 & 4\tabularnewline\cline{1-5}
+
+\end{spectable}
+
+The completion queue of the cluster sits in node memory and spans 4,096 bytes.
+Figure~\ref{fig:ds-pcq} defines the completion queue.
+The Register Completion Queue command names the bus address of the memory to the card.
+Section~\ref{sec:mgmt-register} defines the Register Completion Queue command.
+
+Each index of the submission queue counts record slots from 0 to 126 and wraps to slot 0 at the end.
+Each index of the completion queue counts record slots from 0 to 254 and wraps to slot 0 at the end.
+A queue with equal indices holds zero posted records.
+The free records of a queue equal the head minus the tail minus 1, modulo the slot count.
+
+\subsection{Submission Procedure}\label{sec:peq-procedure}
+
+The driver submits each stage task frame through the following steps:
+
+\begin{steps}
+\item The driver copies the frame from the process memory of the Runtime.
+The frame spans from 1 byte up to 1,000 bytes.
+
+\item The driver takes the next request identifier of the cluster.
+The identifiers 0 and 4,294,967,295 complete the command with the Input and Output Error status.
+
+\item The driver holds the pending slot of the identifier modulo 256 for the command.
+A slot with a pending command completes the command with the Device Busy status.
+
+\item The driver waits for room in the submission queue:
+
+\begin{steps}
+\item The free records count up to the records of the frame plus a single record.
+
+\item The driver bounds the wait at 60,000 sleeps of a millisecond each.
+
+\item A longer wait completes the command with the Timed Out status.
+The same wait turns the queue of the cluster faulted.
+\end{steps}
+
+\item The driver writes the record header at the tail slot.
+The header holds the request identifier, the records of the frame, and the opcode of the entry.
+
+\item The driver writes the frame into the record slots after the header, 8 bytes in each slot.
+The last record holds `0' in each byte beyond the frame.
+
+\item The driver issues a release barrier and writes the next tail slot into the Submission Tail.
+\end{steps}
+
+At the end of these steps, the command stands posted, and the first core reads the entry.
+The time limit of the module bounds the pending span of each command.
+A command beyond the limit completes with the Timed Out status.
+The same command turns the queue of the cluster faulted.
+
+The first core reads each entry through the following steps:
+
+\begin{steps}
+\item The first core compares the Submission Tail with the Submission Head.
+Equal indices name a queue with zero posted records.
+
+\item The first core reads the record header at the head slot.
+The Payload Count of the header counts up to 125 records.
+
+\item The first core waits for the whole entry, the header with every payload record.
+
+\item The first core copies the payload records into the frame area of the core.
+
+\item The first core writes the slot after the entry into the Submission Head.
+\end{steps}
+
+An entry with the Element Transfer opcode carries the answer of the node to the command of the core.
+The first core writes the status of the answer into the answer slot of the identifier.
+Every other entry carries a stage task frame for the command of the frame.
+
+\subsection{Completion Procedure}\label{sec:peq-completion}
+
+The first core posts each reply through the following steps:
+
+\begin{steps}
+\item The first core waits for room in the completion queue for the reply records plus a single record.
+
+\item The first core writes the record header of the reply at the tail slot.
+The header keeps the opcode and the request identifier of the entry of the frame.
+The Payload Count of the header holds 2 records or 4 records.
+
+\item The first core writes the reply frame into the record slots after the header.
+
+\item The first core issues a data barrier and writes the next tail slot into the Tail Word.
+\end{steps}
+
+The worker of the completion queue reads each completion through the following steps:
+
+\begin{steps}
+\item The worker reads the Tail Word with the Head Word of the completion queue.
+An index of 255 or more turns the queue of the cluster faulted.
+
+\item The worker reads the record header at the head slot:
+
+\begin{steps}
+\item A header of 0 names an orphan completion of two records, and the worker steps beyond both.
+
+\item A Payload Count of 0, or of 255 or more, turns the queue of the cluster faulted.
+
+\item The worker waits for the whole entry, the header with every payload record.
+\end{steps}
+
+\item For the Write Request opcode or the Command Request opcode, the worker reads the command:
+
+\begin{steps}
+\item A pending command with a different identifier or opcode turns the queue faulted.
+
+\item A reply beyond the reply capacity of the command completes it with the Message Too Long status.
+
+\item For the Write Request opcode, a first record below 0 completes the command with the record.
+\end{steps}
+
+\item The worker copies the payload records into the reply buffer of the command.
+
+\item The worker writes the slot after the entry into the Head Word.
+
+\item The worker completes the command in the task of the submitter.
+A fault on the copy to the process completes the command with the Bad Address status.
+\end{steps}
+
+The worker polls the completion queue every 1 to 5 microseconds with pending commands in the queue.
+Under the resting policy of the driver, the worker rests 20 to 50 microseconds after each idle poll.
+The submitter of a command wakes a resting worker at the post of the command.
+A reply with an identifier of zero pending commands takes the head beyond the reply.
+A faulted queue completes each command after it with the Input and Output Error status.
+A reset of the card returns the queue to service.
+
+The Runtime reads the reply frame of each command from the reply buffer.
+The Runtime matches the Signature, the Operation, and the Task Identifier with the frame.
+A reply with a different identity completes the command with the Input and Output Error status.
+A Status field with an error code completes the command with the error code.
+
+\subsection{Command Flow}\label{sec:peq-flow}
+
+Figure~\ref{fig:peq-flow} shows a ladder diagram of the PE queue commands of a group.
+The driver stands on the left, and the first core stands on the right.
+The driver posts each frame, and the first core posts the reply of each frame.
+After the Load frames, each call posts the Run frame of the call.
+A call with a cached frame posts the frame in the Run Cached form.
+
+\def\peqdrawflow{%
+\begin{tikzpicture}[spec]
+  \useasboundingbox (0,0) rectangle (468,278.81);
+  \draw[speclife] (129.13,0.76) -- (129.13,277.67);
+  \draw[speclife] (315.80,0.76) -- (315.80,277.67);
+  \filldraw[fill=specfamilygray, draw=specbrace, line width=1bp] (129.13,103.66) rectangle (315.79,126.49);
+  \node[anchor=base, inner sep=0pt, font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (222.47,118.10) {TASKS LOADED};
+  \draw[specmsg] (129.13,20.74) -- (315.80,26.45);
+  \draw[specmsg] (315.80,39.92) -- (129.59,45.00);
+  \draw[specmsg] (129.13,68.47) -- (315.80,74.18);
+  \draw[specmsg] (315.58,89.18) -- (129.38,94.25);
+  \draw[specmsg] (129.13,149.62) -- (315.80,155.32);
+  \draw[specmsg] (315.58,169.52) -- (129.38,174.60);
+  \draw[specmsg] (129.13,217.42) -- (315.80,223.13);
+  \draw[specmsg] (315.58,238.03) -- (129.38,243.11);
+  \begin{scope}[nodes={speclabel, anchor=base}]
+    \node at (222.47,16.98) {Initialize Frame};
+    \node at (222.47,35.85) {Reply Frame};
+    \node at (222.47,64.72) {Load Frame};
+    \node at (222.47,85.10) {Reply Frame};
+    \node at (222.47,145.86) {Run Frame with a Slot};
+    \node at (222.47,165.44) {Reply Frame};
+    \node at (222.47,213.66) {Run Cached Frame};
+    \node at (222.47,233.96) {Reply Frame};
+  \end{scope}
+  \foreach \y in {186.80, 192.50, 198.30} \fill (223.70,\y) circle[radius=1.2bp];
+  \begin{scope}[nodes={anchor=base west, inner sep=0pt, font=\speccalibrifont\fontsize{9.73bp}{11.7bp}\selectfont}]
+    \node at (50.42,90.96) {Task table holds};
+    \node at (45.89,102.97) {the task entry};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (98.18,270.61) {DRIVER};
+    \node[font=\speccalibrifont\bfseries\fontsize{9.73bp}{11.7bp}\selectfont] at (323.04,270.61) {FIRST CORE};
+    \node[font=\speccalibrifont\fontsize{8.98bp}{10.8bp}\selectfont] at (356.04,202.64) {For each call};
+  \end{scope}
+  \draw[draw=specbrace, line width=0.75bp] (319.49,146.40).. controls (342,146.40) and (348.01,150).. (348.01,165)
+    -- (348.01,236).. controls (348.01,250) and (342,254.36).. (319.49,254.36);
+\end{tikzpicture}%
+}
+\begin{specdrawing}{PE Queue Command Flow\label{fig:peq-flow}}
+\peqdrawflow%
+\end{specdrawing}
+
+The flow of Figure~\ref{fig:peq-flow} stays the same for every call of a stage.
+The first call of a set of frame bytes posts a Run frame with a slot of the frame cache.
+Each call after it with equal frame bytes posts a Run Cached frame of 24 bytes.
+The queued runs of a cluster join such calls into Run Batch frames, as Section~\ref{sec:sos-queued} describes.
+The warm-up of the guest posts the Initialize frame with the Load frames.
+Each call after the warm-up posts the Run frame of the call in full or in the cached form.
+The Place frames run at the end of each work of the guest.
+The Copy frames run ahead of the Run frames of a call with copy records.
+Within a cluster, the driver posts each frame after the reply of the frame ahead of it.
+A group of a single cluster keeps a single Run Batch frame in flight beside the queue of runs.
+
+\subsection{Node Access}\label{sec:peq-node-access}
+
+The Runtime reaches the PE queue of each cluster through the file of the group in the driver.
+Each command enters the driver as a command of the asynchronous ring of the Linux kernel.
+Under the direct setting of the driver, a single command takes a direct control call of the file.
+Figure~\ref{fig:peq-descriptor} defines the command descriptor of the file.
+
+\begin{specbytes}{PE Queue \textendash{} Command Descriptor}\label{fig:peq-descriptor}
+07:00 & \textbf{Buffer Address:} this field specifies the address of the buffer in process memory.
+The buffer holds the frame at the post and the reply after the completion.\tabularnewline\cline{1-2}
+
+09:08 & \textbf{Reply Capacity:} this field specifies the size of the buffer in bytes.
+The capacity holds the Frame Length or more, up to 2,032 bytes.\tabularnewline\cline{1-2}
+
+11:10 & \textbf{Frame Length:} this field specifies the size of the frame, from 1 byte up to 1,000 bytes.\tabularnewline\cline{1-2}
+
+15:12 & Reserved\tabularnewline\cline{1-2}
+
+\end{specbytes}
+
+The Runtime posts the frames of a single call to every cluster of the group before any completion.
+The Runtime matches each completion of the ring with the post of the completion.
+Each completion with an identity outside the posts completes the call with an encoding error.
+The Runtime spins on the completions of the ring for 50 milliseconds and then sleeps in the kernel.
+The Runtime bounds the wait for a single command at 120 seconds.
+A longer wait completes the command with the Timed Out status, together with the boot report.

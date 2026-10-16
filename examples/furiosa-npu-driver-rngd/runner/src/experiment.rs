@@ -9,8 +9,10 @@
 //! | 3    | `gateway`    | `wasm-direct gateway` serving the PolyASM guest (`--guest`), the own module beside it |
 //! | 4    | `run`        | `wasm-direct run` of one work (`--work`) of the PolyASM guest over the leased cards   |
 //!
-//! Goal 4 runs a work in place of serving requests: per case (`--input`, the
-//! work's standard input) it runs the work `--warmup` times, their numbers
+//! Goal 4 runs a work in place of serving requests: the `--setup` works run
+//! once each first (a table the cases read lands in the VM's store), then
+//! per case (`--input`, the work's standard input) it runs the work
+//! `--warmup` times, their numbers
 //! left out (the first run's warm-up profile ranks the candidates the later
 //! runs bind), then `--requests` measured times, each in the run directory
 //! that holds the `--run-file` files, and keeps each run's exit status,
@@ -201,6 +203,15 @@ pub struct Experiment {
     /// reads on its standard input.
     #[arg(long, allow_hyphen_values = true)]
     pub input: Vec<String>,
+    /// A work goal 4 runs once before its cases, repeatable, as
+    /// `NAMESPACE/NAME=INPUT`: each reads INPUT on its standard input, in
+    /// the order given, and the cases read the store those runs leave.
+    #[arg(
+        long,
+        value_name = "NAMESPACE/NAME=INPUT",
+        allow_hyphen_values = true
+    )]
+    pub setup: Vec<String>,
     /// One file the runs of goal 4 read, repeatable, on this machine: it
     /// lands in the run directory every run works in.
     #[arg(long = "run-file", value_name = "PATH")]
@@ -427,6 +438,9 @@ impl Experiment {
         }
         for input in &self.input {
             out.push(format!("--input={input}"));
+        }
+        for setup in &self.setup {
+            out.push(format!("--setup={setup}"));
         }
         for parameter in &self.own_parameters {
             out.push(format!("--own-parameter={parameter}"));
@@ -1466,8 +1480,9 @@ pub(crate) fn vocabulary(config: &Value) -> u64 {
 }
 
 /// The gateway's command line over the run root `run_directory`: its
-/// binary under `gateway/`, its fs root `fs/`, its cache, home and watcher
-/// directories under `scratch` and its listener on `host`.
+/// binary under `gateway/`, its fs root `fs/`, its cache, home, watcher and
+/// ahead-of-time object directories under `scratch` and its listener on
+/// `host`.
 pub(crate) fn gateway_command(
     run_directory: &Path,
     scratch: &Path,
@@ -1493,6 +1508,8 @@ pub(crate) fn gateway_command(
         format!("{host}:{port}"),
         "--max-local-threads".to_owned(),
         "1".to_owned(),
+        "--polytime-aot-directory".to_owned(),
+        scratch("polytime-aot"),
     ]
 }
 
@@ -1638,35 +1655,52 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
 }
 
 /// The plan of goal 4: the run command over the guest image, the directory
-/// of the run files and the cases.
+/// of the run files, the setup runs and the cases.
 fn run_plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
     let work = arguments
         .work
         .as_deref()
         .ok_or_else(|| Fault::new("goal 4 runs the work --work names"))?;
-    let (namespace, name) = work.split_once('/').ok_or_else(|| {
-        Fault::new(format!("{work}: a work reads NAMESPACE/NAME"))
-    })?;
     let at = |name: &str| run_directory.join(name).display().to_string();
-    let mut command = vec![
-        at("gateway/wasm-direct"),
-        "--fs-cache-home".to_owned(),
-        "/tmp/cache".to_owned(),
-        "--fs-home".to_owned(),
-        "/tmp/home".to_owned(),
-        "run".to_owned(),
-        "--namespace".to_owned(),
-        namespace.to_owned(),
-        "--name".to_owned(),
-        name.to_owned(),
-    ];
-    command.extend(arguments.gateway_arguments.iter().cloned());
-    command.push(at("guest.poly"));
+    let command = |work: &str| -> Outcome<Vec<String>> {
+        let (namespace, name) = work.split_once('/').ok_or_else(|| {
+            Fault::new(format!("{work}: a work reads NAMESPACE/NAME"))
+        })?;
+        let mut command = vec![
+            at("gateway/wasm-direct"),
+            "--fs-cache-home".to_owned(),
+            "/tmp/cache".to_owned(),
+            "--fs-home".to_owned(),
+            "/tmp/home".to_owned(),
+            "run".to_owned(),
+            "--namespace".to_owned(),
+            namespace.to_owned(),
+            "--name".to_owned(),
+            name.to_owned(),
+            "--polytime-aot-directory".to_owned(),
+            "/tmp/polytime-aot".to_owned(),
+        ];
+        command.extend(arguments.gateway_arguments.iter().cloned());
+        command.push(at("guest.poly"));
+        Ok(command)
+    };
+    let setups = arguments
+        .setup
+        .iter()
+        .map(|setup| {
+            let (work, input) = setup.split_once('=').ok_or_else(|| {
+                Fault::new(format!(
+                    "{setup}: a setup reads NAMESPACE/NAME=INPUT"
+                ))
+            })?;
+            Ok(json!({"work": work, "command": command(work)?, "input": input}))
+        })
+        .collect::<Outcome<Vec<_>>>()?;
     Ok(
-        json!({"goal": arguments.goal.number(), "work": work, "command": command,
-        "files": at("files"), "inputs": arguments.input, "warmup": arguments.warmup,
-        "requests": arguments.requests, "load_seconds": arguments.load_seconds,
-        "vm_seconds": arguments.vm_seconds}),
+        json!({"goal": arguments.goal.number(), "work": work, "command": command(work)?,
+        "files": at("files"), "setups": setups, "inputs": arguments.input,
+        "warmup": arguments.warmup, "requests": arguments.requests,
+        "load_seconds": arguments.load_seconds, "vm_seconds": arguments.vm_seconds}),
     )
 }
 
@@ -2947,7 +2981,8 @@ fn block(
     Ok(record)
 }
 
-/// Goal 4: every case's warm-up runs, then its measured runs, in order.
+/// Goal 4: every setup run, then every case's warm-up runs and its measured
+/// runs, in order.
 fn runs(
     arguments: &Experiment,
     plan: &Value,
@@ -2957,6 +2992,25 @@ fn runs(
     let warm = plan["warmup"].as_u64().unwrap_or(0);
     let measured = plan["requests"].as_u64().unwrap_or(1);
     let mut records = Vec::new();
+    for (index, setup) in
+        plan["setups"].as_array().into_iter().flatten().enumerate()
+    {
+        let tag = format!("setup-{index}");
+        let mut staged = plan.clone();
+        staged["command"] = setup["command"].clone();
+        let mut record = run_once(
+            arguments,
+            &staged,
+            control,
+            functions,
+            &tag,
+            setup["input"].as_str().unwrap_or_default(),
+        )?;
+        record["setup"] = setup["work"].clone();
+        record["excluded"] = json!(true);
+        write_json(&control.join(format!("{tag}.json")), &record)?;
+        records.push(record);
+    }
     for (case, input) in plan["inputs"]
         .as_array()
         .into_iter()
