@@ -2184,6 +2184,58 @@ pub(crate) mod compiler {
             pub(crate) const SET_TABLE: u64 = R_W2_A - R_W_A;
 
             pub(crate) const SET_SLOTS: u64 = (SL_W2_A - SL_W_A) as u64;
+
+            /// Register-file byte of the SiLU operand ring past the group
+            /// accumulator, and the ring's turns: the reader 4 and writer 5
+            /// fields of the supplied MLP Main `0xfb50`.
+            pub(crate) const RING_BASE: u16 = 0x480;
+
+            pub(crate) const RING_TURNS: u16 = 10;
+
+            /// Slices of one K group of the quads pass and its log2: the
+            /// group of the supplied MLP Mains `0xef00` and `0xfb50`
+            /// (VRU route mask 3, `+0x165 = 2`).
+            pub(crate) const QUAD_GROUP: u64 = 4;
+
+            pub(crate) const QUAD_LOG: u8 = 2;
+
+            /// Channels a slice of the quads pass holds in its TRF: eight
+            /// accumulator entries of eight MAC rows.
+            pub(crate) const QUAD_CHANNELS: u64 = 64;
+
+            /// Input rows of one fetch input: four 16-byte vectors, two
+            /// 32-byte flits.
+            pub(crate) const QUAD_ROWS: u64 = 4;
+
+            /// Columns of one 16-byte vector.
+            pub(crate) const QUAD_FLIT_COLUMNS: u64 = 8;
+
+            /// Widest K chunk: 64 channel rows of 256 columns fill the 32 KiB
+            /// of a slice's TRF.
+            pub(crate) const QUAD_MAX_COLUMNS: u64 = 256;
+
+            /// DPE feed of `0xfb50`: flits per input 2, initial shift 8,
+            /// shift stride 1, pop and shift at the second iteration axis,
+            /// feed type 3.
+            pub(crate) const QUAD_FEED: [u8; 8] = [2, 0, 8, 1, 2, 2, 0, 3];
+
+            /// Register indexer strides of `0xfb50` (eight elements a read):
+            /// entry slot `2·i0 + i1` at `8·slot`, register block `4·i2 + i3`
+            /// at `64·block`.
+            pub(crate) const QUAD_REGISTERS: [i32; 4] = [16, 8, 256, 64];
+
+            /// Accumulator indexer strides of `0xfb50`: entry `2·i0 + i1`.
+            pub(crate) const QUAD_ACCUMULATORS: [u16; 2] = [2, 1];
+
+            /// Channel steps of the TRF Sub between the two halves of a
+            /// register-file row and between its four rows of one register
+            /// block: entry slot `2h + p` holds channel block `h + 4p`, so
+            /// the block the pass flushes k-th holds channels `8k..8k + 8`
+            /// (entries flush in the order their last accumulation runs,
+            /// slot `2h + p` as the `(h + 4p)`-th).
+            pub(crate) const QUAD_HALF_CHANNELS: u64 = 32;
+
+            pub(crate) const QUAD_ROW_CHANNELS: u64 = 8;
         }
 
         pub(crate) mod group_sum {

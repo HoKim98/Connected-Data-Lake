@@ -15,6 +15,7 @@ mod window;
 mod plan;
 mod scalar;
 mod count;
+mod stream;
 
 fn err(code: &str, message: impl Into<String>) -> SqlError {
     SqlError::new(code, message)
@@ -550,6 +551,15 @@ struct Executor<'a> {
     ctes: BTreeMap<String, Relation>,
     outer: Vec<OuterRow>,
     depth: usize,
+    rings: Option<&'a RingContext<'a>>,
+}
+
+/// Storage selected by the caller for SQL operator sub-rings.
+pub struct RingContext<'a> {
+    pub arena: &'a crate::subring::Arena,
+    pub ring: u64,
+    pub capacity: usize,
+    pub comparison: Option<&'a crate::subring_device::ComparisonDevice>,
 }
 
 struct RowScope<'a> {
@@ -618,7 +628,12 @@ fn column_value(executor: &Executor<'_>, scope: &RowScope<'_>, names: &[String])
 }
 
 pub fn run(catalog: &Catalog, query: &Query, params: &[Value]) -> SqlResult<ResultSet> {
-    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
+    execute(query, &executor).map(Relation::result)
+}
+
+pub fn run_with_rings(catalog: &Catalog, query: &Query, params: &[Value], rings: &RingContext<'_>) -> SqlResult<ResultSet> {
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: Some(rings) };
     execute(query, &executor).map(Relation::result)
 }
 
@@ -630,7 +645,7 @@ pub fn evaluate(catalog: &Catalog, expr: &Expr, columns: &[String], row: &[Value
     if columns.len() != row.len() {
         return Err(err("21000", "Expression input requires one value per column"));
     }
-    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
     let fields = input_fields(columns)?;
     bind(expr, &executor, &fields, false, false)?;
     eval(expr, &executor, &RowScope { fields: &fields, row, group: None, grouped_by: &[] })
@@ -641,7 +656,7 @@ pub fn predicate(catalog: &Catalog, expr: &Expr, columns: &[String], row: &[Valu
 }
 
 pub fn conflict_expression(catalog: &Catalog, expr: &Expr, columns: &[String], row: Option<&[Value]>, params: &[Value]) -> SqlResult<Value> {
-    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
     let mut fields = input_fields(columns)?;
     for field in &mut fields { if field.qualifier.as_deref() == Some("excluded") { field.hidden = true; } }
     bind(expr, &executor, &fields, false, false)?;
@@ -652,7 +667,7 @@ pub fn conflict_expression(catalog: &Catalog, expr: &Expr, columns: &[String], r
 }
 
 pub fn bind_expression(catalog: &Catalog, expr: &Expr, columns: &[String], params: &[Value]) -> SqlResult<()> {
-    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
     bind(expr, &executor, &input_fields(columns)?, false, false)
 }
 
@@ -662,12 +677,12 @@ impl MutationInput {
     pub fn source_width(&self, target_width: usize) -> usize { self.fields.len() - target_width }
 
     pub fn bind(&self, catalog: &Catalog, expr: &Expr, params: &[Value]) -> SqlResult<()> {
-        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
         bind(expr, &executor, &self.fields, false, false)
     }
 
     pub fn value(&self, catalog: &Catalog, expr: &Expr, row: &[Value], params: &[Value]) -> SqlResult<Value> {
-        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+        let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
         eval(expr, &executor, &RowScope { fields: &self.fields, row, group: None, grouped_by: &[] })
     }
 
@@ -699,7 +714,7 @@ impl MutationInput {
 }
 
 pub(crate) fn mutation_input(catalog: &Catalog, sources: &[TableWithJoins], columns: &[String], params: &[Value]) -> SqlResult<MutationInput> {
-    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0 };
+    let executor = Executor { catalog, params, ctes: BTreeMap::new(), outer: Vec::new(), depth: 0, rings: None };
     let mut relation = Relation::singleton();
     for table in sources {
         relation = join_rows(relation, joined_source(table, &executor)?, JoinKind::Cross, &JoinConstraint::None, &executor)?;
@@ -1542,6 +1557,14 @@ enum AggregateProjection<'a> { Key(usize), Aggregate { name: String, argument: O
 struct AggregateGroup { values: Vec<Value>, states: Vec<window::Running> }
 
 fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> SqlResult<Option<Relation>> {
+    match aggregate_select_inner(select, order, executor, true) {
+        Err(error) if error.code.starts_with("22") || error.code.starts_with("42") => aggregate_select_inner(select, order, executor, false),
+        result => result,
+    }
+}
+
+fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executor<'_>, streaming: bool) -> SqlResult<Option<Relation>> {
+    use scalar::Input as _;
     if select.having.is_some() || select.distinct { return Ok(None); }
     if select.group_by.is_empty() && !select.projection.iter().any(|item| contains_aggregate(&item.expr)) { return Ok(None); }
     if select.projection.iter().any(|item| !matches!(&item.expr, Expr::Identifier(_)) && !matches!(&item.expr, Expr::Function { name, distinct: false, filter: None, .. } if matches!(name.to_ascii_uppercase().as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"))) { return Ok(None); }
@@ -1554,12 +1577,15 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
             else { executor.catalog.tables.get(&key).map(|table| (key, alias, table.as_ref())) }
         } else { None }
     } else { None };
+    let streamed = if streaming && stored.is_none() { stream::Input::prepare(select, executor)? } else { None };
     let materialized;
     let (input, rows, key) = if let Some((key, alias, table)) = stored {
         let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
         let mut input = Relation { fields: table.columns.iter().map(|column| Field { qualifier: Some(qualifier.clone()), name: column.name.clone(), hidden: false }).collect(), rows: Vec::new() };
         if let Some(alias) = alias { rename_columns(&mut input, &alias.columns)?; }
         (input, table.rows.as_slice(), Some(key))
+    } else if let Some(streamed) = &streamed {
+        (Relation { fields: streamed.fields.clone(), rows: Vec::new() }, &[] as &[Vec<Value>], None)
     } else {
         materialized = plan::input(select, executor)?;
         (Relation { fields: materialized.fields.clone(), rows: Vec::new() }, materialized.rows.as_slice(), None)
@@ -1600,7 +1626,7 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
         }
     }
     if aggregates == 0 && grouped_columns.is_empty() { return Ok(None); }
-    if grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
+    if streamed.is_none() && grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
         let count = i64::try_from(rows.len()).map_err(|_| overflow())?;
         return Ok(Some(Relation { fields, rows: vec![vec![Value::Int(count); projection.len()]] }));
     }
@@ -1618,14 +1644,13 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
     let mut groups = if grouped_columns.is_empty() { vec![AggregateGroup { values: Vec::new(), states: states() }] } else { Vec::new() };
     let mut buckets: BTreeMap<Vec<CellKey>, Vec<usize>> = BTreeMap::new();
     let unit = Value::Int(1);
-    for position in candidates {
-        let row = &rows[position];
+    let mut consume = |left: &[Value], right: &[Value]| -> SqlResult<()> {
+        let scope = scalar::PairScope { fields: &input.fields, left, right };
         if let Some(predicate) = &predicate {
-            let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
-            if truth(&predicate.value(executor, &scope)?)? != Some(true) { continue; }
+            if truth(&predicate.value(executor, &scope)?)? != Some(true) { return Ok(()); }
         }
         let index = if grouped_columns.is_empty() { 0 } else {
-            let values = grouped_columns.iter().map(|column| row[*column].clone()).collect::<Vec<_>>();
+            let values = grouped_columns.iter().map(|column| scope.cell(*column).cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
             let candidates = buckets.entry(row_key(&values)?).or_default();
             let mut found = None;
             for index in candidates.iter() { if same_row(&groups[*index].values, &values)? { found = Some(*index); break; } }
@@ -1635,13 +1660,18 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
         let mut state = 0;
         for item in &projection {
             if let AggregateProjection::Aggregate { name, argument } = item {
-                let scope = RowScope { fields: &input.fields, row, group: None, grouped_by: &[] };
-                let value = match argument { Some(argument) => argument.value(executor, &scope)?, None => unit.clone() };
+                let value = match argument {
+                    Some(argument) => argument.borrowed(executor, &scope)?,
+                    None => alloc::borrow::Cow::Borrowed(&unit),
+                };
                 groups[index].states[state].push(&value, name)?;
                 state += 1;
             }
         }
-    }
+        Ok(())
+    };
+    if let Some(streamed) = &streamed { streamed.for_each(executor, &mut consume)?; }
+    else { for position in candidates { consume(&rows[position], &[])?; } }
     let mut records = Vec::new();
     for group in groups {
         let mut state = 0;
@@ -1872,7 +1902,7 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
             if matches!(op, BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq) {
                 let left = eval_row_expr(left, executor, scope)?;
                 let right = eval_row_expr(right, executor, scope)?;
-                return Ok(truth_value(compare_rows(&left, &right, *op)?));
+                return Ok(truth_value(compare_rows(&left, &right, *op, executor)?));
             }
             let a = eval(left, executor, scope)?;
             let b = eval(right, executor, scope)?;
@@ -1928,8 +1958,8 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
             let value = eval_row_expr(expr, executor, scope)?;
             let low = eval_row_expr(low, executor, scope)?;
             let high = eval_row_expr(high, executor, scope)?;
-            let a = compare_rows(&value, &low, BinaryOp::GtEq)?;
-            let b = compare_rows(&value, &high, BinaryOp::LtEq)?;
+            let a = compare_rows(&value, &low, BinaryOp::GtEq, executor)?;
+            let b = compare_rows(&value, &high, BinaryOp::LtEq, executor)?;
             let result = if a == Some(false) || b == Some(false) { Some(false) } else if a == Some(true) && b == Some(true) { Some(true) } else { None };
             Ok(truth_value(result.map(|value| value != *negated)))
         }
@@ -1937,7 +1967,7 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
             let value = eval_row_expr(expr, executor, scope)?;
             let mut unknown = false;
             for candidate in list {
-                match compare_rows(&value, &eval_row_expr(candidate, executor, scope)?, BinaryOp::Eq)? {
+                match compare_rows(&value, &eval_row_expr(candidate, executor, scope)?, BinaryOp::Eq, executor)? {
                     Some(true) => return Ok(Value::Bool(!negated)),
                     None => unknown = true,
                     Some(false) => {}
@@ -1951,7 +1981,7 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
             if relation.fields.len() != value.len() { return Err(err("21000", "IN subquery requires the left operand width")); }
             let mut unknown = false;
             for candidate in &relation.rows {
-                match compare_rows(&value, candidate, BinaryOp::Eq)? {
+                match compare_rows(&value, candidate, BinaryOp::Eq, executor)? {
                     Some(true) => return Ok(Value::Bool(!negated)),
                     None => unknown = true,
                     Some(false) => {}
@@ -1984,7 +2014,7 @@ fn eval(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> SqlResult
             if conditions.len() != results.len() { return Err(err("42601", "CASE requires one result per condition")); }
             let operand = operand.as_ref().map(|expr| eval_row_expr(expr, executor, scope)).transpose()?;
             for (condition, result) in conditions.iter().zip(results) {
-                let matched = if let Some(operand) = &operand { compare_rows(operand, &eval_row_expr(condition, executor, scope)?, BinaryOp::Eq)? == Some(true) }
+                let matched = if let Some(operand) = &operand { compare_rows(operand, &eval_row_expr(condition, executor, scope)?, BinaryOp::Eq, executor)? == Some(true) }
                     else { truth(&eval(condition, executor, scope)?)? == Some(true) };
                 if matched { return eval(result, executor, scope); }
             }
@@ -2019,14 +2049,14 @@ fn eval_row_expr(expr: &Expr, executor: &Executor<'_>, scope: &RowScope<'_>) -> 
     } else { Ok(vec![eval(expr, executor, scope)?]) }
 }
 
-fn compare_rows(left: &[Value], right: &[Value], op: BinaryOp) -> SqlResult<Option<bool>> {
+fn compare_rows(left: &[Value], right: &[Value], op: BinaryOp, executor: &Executor<'_>) -> SqlResult<Option<bool>> {
     if left.len() != right.len() { return Err(err("21000", "Row comparison requires equal widths")); }
     if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
         let mut unknown = false;
         for (a, b) in left.iter().zip(right) {
-            match compare_values(a, b)? {
-                Some(Ordering::Equal) => {}
-                Some(_) => return Ok(Some(matches!(op, BinaryOp::NotEq))),
+            match scalar::compare(a, b, BinaryOp::Eq, executor)? {
+                Some(true) => {}
+                Some(false) => return Ok(Some(matches!(op, BinaryOp::NotEq))),
                 None => unknown = true,
             }
         }

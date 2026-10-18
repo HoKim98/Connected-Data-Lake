@@ -31,11 +31,11 @@
 //! a bias or a decode residual of N rides the route-11 pass past the group
 //! accumulator (VRU 0x3145 route mask 7 group 3, Clip Add 0xf0000000010003
 //! from register-file module 0x10 operation 0x26, FP32 to BF16 commit: the
-//! fields of the MID Q, O and DOWN dot Mains, their slice group 4 and DPE
-//! feed apart); the gate pass commits FP32 (route 9) and the SiLU runs as
-//! its own vector Main (EXEC 0x2000002b, FP route 0x402060, FPU sigmoid
-//! 0xf0000106, Mul0 0xf0000000010021 by register-file modules 0xd/0x13: the
-//! vector fields MID 0xfb50 carries on the gate DPE pass); `dpe attend` =
+//! fields of the MID Q, O and DOWN dot Mains, their slice group 4 and DPE feed
+//! apart); at decode the gate and up passes take the quads walk (EXEC
+//! 0x2000002f route 11 group 2: the GATE · SiLU fields of MID 0x10078, the UP
+//! fields of MID 0xf4e8); at prefill the gate commits FP32 (route 9) and the
+//! SiLU runs as its own vector Main (0x2b); `dpe attend` =
 //! the DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier (route
 //! 11, VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main 0x9f00), the
 //! additive mask run and the softmax Mains (EXEC 0x2000020b row max and
@@ -63,30 +63,30 @@
 //! 0x2b×4·0x1002b×6, 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2,
 //! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images
 //! in the same strict Main0/Main1 alternation (decode stage-00018, cluster
-//! 0: EXEC 0x27×60·0x10027×61, 0x2b×239·0x1002b×236, 0x2f×72·0x1002f×72,
-//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×60·
-//! 0x10027×60, 0x2b×76·0x1002b×75, 0x2f×72·0x1002f×72, 0x20b×24·
+//! 0: EXEC 0x27×24·0x10027×48, 0x2b×239·0x1002b×212, 0x2f×96·0x1002f×97,
+//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×24·
+//! 0x10027×48, 0x2b×52·0x1002b×75, 0x2f×120·0x1002f×72, 0x20b×24·
 //! 0x1020b×24, TRF 0x141×264·0x241×96) and take the masks 0x141, 0x241,
 //! 0x27, 0x2f, 0x2b and 0x20b at the request's own extents on PE 0-7. The
-//! RMS statistic, inverse and product Mains hold the unit fields of the MID
-//! RMS Mains (the MID commands 413 and 433), the softmax max, exp-sum
-//! and divide Mains those of the prefill ATT_EDF (the decode ATT_EDF
-//! reduces max and exp-sum through VRU 0x1543), and the SiLU × up pair Main
-//! that of MID and LAST.
-//! The stages: Qwen2Model::forward whole (prefill stage-00017: 848 and 721
-//! steps, 16069 and 14827 commands on the two clusters at 128 rows; decode
-//! stage-00018..32: 746 and 465 steps, 13299 and 9555 commands),
-//! compute_logits (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
-//! (stage-00015..16), repeat_kv (stage-00034..49) and the Linear::forward,
-//! rotary and apply_rotary_emb calls of their own buckets (stage-00000..14,
-//! stage-00050..53), benchmarks/serving-notes-plans-*. "Function identical"
-//! marks a call whose official command composition (units, TUC opcodes,
-//! EXEC words, SFR field values and routes, tensor program, DMA_W
+//! RMS statistic, inverse and product Mains hold the unit fields of the MID RMS
+//! Mains (MID 413 and 433), the softmax max, exp-sum and divide Mains those of
+//! the prefill ATT_EDF (the decode ATT_EDF reduces max and exp-sum through VRU
+//! 0x1543), the SiLU × up pair Main that of MID and LAST, the prefill down pass
+//! that of MID 0xbc70, the decode quads passes those of MID 0x10078 and 0xf4e8.
+//! The stages: Qwen2Model::forward whole (prefill stage-00017: 849 and 722
+//! steps, 15925 and 14683 commands on the two clusters at 128 rows; decode
+//! stage-00018..32: 746 and 465 steps, 12912 and 9171 commands), compute_logits
+//! (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
+//! (stage-00015..16), the Linear, rotary, repeat_kv and apply_rotary_emb calls
+//! of their own buckets (stage-00000..14, -00034..49, -00050..53; repeat_kv
+//! rides the Attend row inside a stage), benchmarks/serving-notes-plans-*.
+//! "Function identical" marks a call whose official command composition (units,
+//! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the
-//! official tokens; the notes name the official counterpart beside the
-//! stage's composition, and a call whose Main fields equal the official
-//! Main names that match while its request extents and its PE split stand
-//! apart from the official T = 128 and B = 128 buckets on PE 0-3.
+//! official tokens; the notes name the official counterpart beside the stage's
+//! composition, and a call whose Main fields equal the official Main names that
+//! match while its request extents and its PE split stand apart from the
+//! official T = 128 and B = 128 buckets on PE 0-3.
 
 //! Qwen2 decoder in the structure of its reference,
 //! `furiosa.models.language.architecture.qwen2` (`Qwen2ForCausalLM`: the
@@ -144,16 +144,16 @@ impl Qwen2Mlp {
 
     fn forward(&self, x: View) -> Option<Tensor> {
         // Q2:101 self.gate_proj(x)  (FP32 sums) · HF:46
-        // RNGD dpe gemm route 9 FP32 (0x27); MID 0xfb50 GATE dot runs route 11.
+        // RNGD decode: quads 0x2f, MID 0x10078 fields; prefill: route 9 FP32.
         let gate = self.gate_proj.forward_f32(x)?;
         // Q2:101 self.act_fn(...)  (its BF16 output) · HF:46
         // CPU: allocation; arena place inside a stage.
         let mut act = Tensor::empty(code::BF16, gate.sizes());
         // Q2:101 self.act_fn(self.gate_proj(x)) · HF:46 act_fn
-        // RNGD vector SiLU Main (0x2b) = MID 0xfb50 vector fields, own EXEC.
+        // RNGD decode: in the gate quads pass, VRU 0x3145; prefill: own 0x2b.
         op::silu(act.out(), gate.view()).ok()?;
         // Q2:101 ... * self.up_proj(x) · HF:46
-        // RNGD dpe gemm, BF16 out (EXEC 0x141, 0x27); official MID 0xf4e8.
+        // RNGD decode: quads 0x2f, MID 0xf4e8 fields; prefill: route 9 (0x27).
         let up = self.up_proj.forward(x)?;
         // Q2:101 x = act * up  (its BF16 output) · HF:46
         // CPU: allocation; arena place inside a stage.
@@ -161,9 +161,9 @@ impl Qwen2Mlp {
         // Q2:101 x = self.act_fn(self.gate_proj(x)) * self.up_proj(x) · HF:46
         // RNGD vector mul pair Main (0x2b) = MID FMA 0x88000000020023 Main.
         op::mul(gated.out(), act.view(), up.view()).ok()?;
-        // Q2:102 x = self.down_proj(x) · HF:46; MID Main 0x114a8 FP32 dot
-        // RNGD dpe gemm K groups (0x2f); decode: residual in its commit.
-        self.down_proj.forward_f32(gated.view())
+        // Q2:102 x = self.down_proj(x) · HF:46; MID Main 0x114a8
+        // RNGD dpe gemm K groups BF16 = MID 0xbc70; decode: residual in commit.
+        self.down_proj.forward(gated.view())
     }
 }
 
@@ -283,8 +283,8 @@ impl Qwen2Attention {
             attention_mask,
         )?;
         // Q2:224 output = self.o_proj(attn_output) · HF:247; MID Main 0xbc70
-        // RNGD dpe gemm FP32 (prefill); decode: route 11, residual in commit.
-        self.o_proj.forward_f32(attn_output.view())
+        // RNGD dpe gemm route 9 BF16 (prefill); decode: route 11 + residual.
+        self.o_proj.forward(attn_output.view())
     }
 
     /// `AttentionLayer.forward` over `[1, positions, heads * head_dim]`
@@ -336,10 +336,10 @@ impl Qwen2Attention {
             // RNGD dma Scatter (prefill), Convert at the index (decode).
             cache.update(key_states, value_states, cache_position, end)?;
         // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:170
-        // RNGD dpe attend: a broadcast axis of the row, zero commands.
+        // RNGD dpe attend: broadcast axis, 0 commands; own bucket: dma Convert.
         let key_states = repeat_kv(keys, self.num_key_value_groups)?;
         // UTILS:48 value.repeat_interleave(q_heads // v_heads, -3) · HF:171
-        // RNGD dpe attend: a broadcast axis of the row, zero commands.
+        // RNGD dpe attend: broadcast axis, 0 commands; own bucket: dma Convert.
         let value_states = repeat_kv(values, self.num_key_value_groups)?;
         let scores_shape = [1, heads, positions, end];
         // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:173

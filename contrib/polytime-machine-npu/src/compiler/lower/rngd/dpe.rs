@@ -432,6 +432,7 @@ fn output_of(encoding: Encoding) -> Option<MatrixOutput> {
 enum Walk {
     Stationary,
     Groups,
+    Quads,
 }
 
 impl Walk {
@@ -439,6 +440,7 @@ impl Walk {
         match self {
             Self::Stationary => "matrix.stationary",
             Self::Groups => "matrix.groups",
+            Self::Quads => "matrix.quads",
         }
     }
 }
@@ -449,6 +451,12 @@ impl Walk {
 /// matrices); without estimates, the K-group walk for K of whole
 /// eight-slice groups over 16 rows or more, else the first that holds.
 fn walk(product: &Product, pes: usize) -> Option<Walk> {
+    // One quad of rows whose K and N the supplied MLP pass tiles takes its
+    // fields (`schedule::quads`): roots of eight products in K order, a lone
+    // SiLU past the group accumulator.
+    if schedule::quads_admits(product, pes) {
+        return Some(Walk::Quads);
+    }
     let walks = [
         (Walk::Stationary, schedule::stationary_admits(product)),
         (Walk::Groups, schedule::groups_admits(product, pes)),
@@ -519,6 +527,10 @@ fn product(
         Some(Walk::Groups) => {
             schedule::groups(&mut plan.schedule, product, pes)?;
             plan.walks.push(format!("groups {label}"));
+        }
+        Some(Walk::Quads) => {
+            schedule::quads(&mut plan.schedule, product, pes)?;
+            plan.walks.push(format!("quads {label}"));
         }
         None => return Err(format!("no DPE walk takes {label} on {pes} PEs")),
     }

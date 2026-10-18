@@ -1341,6 +1341,13 @@ impl PolytimeWork {
     /// addresses. The work retains the allocation through its complete
     /// lifecycle.
     pub fn alloc_uninit<V>(&mut self) -> Result<(u64, *mut V)> {
+        self.alloc_layout(::core::alloc::Layout::new::<V>())
+            .map(|(address, pointer)| (address, pointer.cast()))
+    }
+
+    /// Allocates a runtime-sized region through the guest heap.
+    /// The work retains its allocation through completion and release.
+    pub fn alloc_layout(&mut self, layout: ::core::alloc::Layout) -> Result<(u64, *mut u8)> {
         match &mut self.held {
             WorkHeld::Image { work, memory, .. } => {
                 // SAFETY: these entries are emitted with the three-word heap
@@ -1351,8 +1358,8 @@ impl PolytimeWork {
                 let (release, _) = unsafe {
                     work.image_symbol::<HeapEntry>(b"polytime_heap_dealloc")
                 }?;
-                let size = ::core::mem::size_of::<V>().to_u64();
-                let align = ::core::mem::align_of::<V>().to_u64();
+                let size = layout.size().to_u64();
+                let align = layout.align().to_u64();
                 let mut words = [size, align, 0];
                 let status = unsafe { allocate(&mut words) };
                 let address = words[0];
@@ -1378,7 +1385,7 @@ impl PolytimeWork {
                 let offset = usize::try_from(address).map_err(|_| {
                     error!(OutOfMemory, "guest allocation address")
                 })?;
-                let pointer = unsafe { memory.base().add(offset).cast::<V>() };
+                let pointer = unsafe { memory.base().add(offset) };
                 self.allocations.push(AotAllocation {
                     words: [address, size, align],
                     release,
@@ -1388,8 +1395,10 @@ impl PolytimeWork {
                 Ok((address, pointer))
             }
             WorkHeld::Stepped(work) => {
-                crate::map_result(work.alloc_uninit::<V>())
-                    .map(|(address, pointer)| (u64::from(address), pointer))
+                let size = u32::try_from(layout.size()).map_err(|_| error!(OutOfMemory, "guest allocation size"))?;
+                let align = u32::try_from(layout.align()).map_err(|_| error!(OutOfMemory, "guest allocation alignment"))?;
+                crate::map_result(work.alloc_raw(size, align))
+                    .map(|(address, pointer)| (u64::from(address), pointer.cast()))
             }
         }
     }

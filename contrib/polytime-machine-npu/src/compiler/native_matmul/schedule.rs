@@ -25,6 +25,7 @@
 //! |---|---|---|
 //! | [`stationary`] | K ≤ 1024 in whole flits, N in whole slices of 16 channels | weight panels per fused PE in two SRAM buffers, row blocks of up to 128 rows |
 //! | [`groups`] | K > 1024 in whole flits, N a multiple of `8E·pes` | K chunks over 8 or 16 slices, the group accumulator adds the slice partials ([`super::cross_slice`]) |
+//! | [`quads`] | one quad of rows, K in four chunks of whole 32-column blocks up to 256 columns, N in groups of 64 channels | the supplied MLP pass (`0xef00`, `0xfb50`): 64 channels a slice in the TRF over K chunk j of a four-slice group, four input rows a fetch input, roots of eight products ([`super::cross_slice::quad_template`]) |
 //!
 //! Loop bounds, addresses and strides resolve here into descriptor bytes,
 //! SFR images and operand cells; addresses that only the call knows (the
@@ -1938,6 +1939,162 @@ pub(crate) fn groups_admits(product: &Product, pes: usize) -> bool {
     group_plan(product, pes).is_some()
 }
 
+/// Whether [`quads`] takes `product`'s shape on `pes` fused PEs: one quad
+/// of rows, K a whole number of four chunks of whole register blocks (32
+/// columns) up to [`cross_slice::QUAD_MAX_COLUMNS`] a chunk, N in whole
+/// groups of 64 channels over at most 16 groups a PE, no step or a lone
+/// SiLU.
+pub(crate) fn quads_admits(product: &Product, pes: usize) -> bool {
+    let steps = product.post.iter().flatten().collect::<Vec<_>>();
+    let group = cross_slice::QUAD_GROUP;
+    matches!(steps.as_slice(), [] | [Post::Silu])
+        && product.rows <= cross_slice::QUAD_ROWS
+        && product
+            .columns
+            .is_multiple_of(4 * group * cross_slice::QUAD_FLIT_COLUMNS)
+        && product.columns / group <= cross_slice::QUAD_MAX_COLUMNS
+        && product.channels.is_multiple_of(cross_slice::QUAD_CHANNELS)
+        && product.channels / cross_slice::QUAD_CHANNELS
+            <= 64 / group * pes as u64
+        && check(product).is_ok()
+}
+
+/// The supplied MLP pass with the weights in the TRF as a static schedule
+/// ([`cross_slice::quad_template`]): the DPE, vector and Commit fields of
+/// the mid MLP Mains `0xef00` (UP) and `0xfb50` (GATE · SiLU), whose sums
+/// are roots of eight products in K order.
+///
+/// Groups of 64 channels part N in order: fused PE p takes groups
+/// `[first_p, first_p + count_p)`, and slice `4g + j` of its group g holds
+/// the group's 64 channel rows over K chunk j (K/4 columns) in its TRF and
+/// chunk j of every input row in its SRAM. The DPE pass streams the rows
+/// four a fetch input, the group accumulator adds the four chunks' packets
+/// and a lone SiLU rides past it (VRU `0x3145`). Group ordinal o commits
+/// the entries o and o + 4 of every row; one gather moves the 16-byte
+/// packets into slice 0 in channel order and one transfer per PE writes
+/// the rows into Y.
+pub(crate) fn quads(
+    schedule: &mut Schedule,
+    product: &Product,
+    pes: usize,
+) -> Result<(), String> {
+    if !quads_admits(product, pes) {
+        return Err(format!(
+            "quads walk stops at {}x{}x{}",
+            product.rows, product.channels, product.columns
+        ));
+    }
+    let group = cross_slice::QUAD_GROUP;
+    let activated = product
+        .post
+        .iter()
+        .flatten()
+        .any(|step| *step == Post::Silu);
+    let columns = product.columns / group;
+    let row = 2 * columns;
+    let groups = product.channels / cross_slice::QUAD_CHANNELS;
+    let pes64 = pes as u64;
+    // Groups of PE `pe`: its first group and count, the first `groups mod
+    // pes` PEs one more.
+    let share = |pe: usize| -> (u64, u64) {
+        let (each, extra, pe) = (groups / pes64, groups % pes64, pe as u64);
+        (pe * each + pe.min(extra), each + u64::from(pe < extra))
+    };
+    let element = element_bytes(product.element);
+    let packet = 8 * element;
+    let piece = cross_slice::QUAD_CHANNELS * element;
+    let group_slices = group * SLICE_STRIDE;
+    let (xs, ws, ys) = (
+        product.input.stride,
+        product.weights.stride,
+        product.output.stride,
+    );
+    let frag_x = run_fragment(product.input.align | xs, row)?;
+    let frag_w = run_fragment(product.weights.align | ws, row)?;
+    let mut shared = BTreeMap::new();
+    let table = schedule.place(&sram_page_table(), 256);
+    let trf = schedule.place(
+        &cross_slice::quad_trf_image(stationary::WEIGHTS, columns)?,
+        256,
+    );
+    let main = schedule.place(
+        cross_slice::quad_template(columns, 1, product.element, activated)?
+            .bytes(),
+        256,
+    );
+    let (mut weights, mut inputs, mut gathers, mut finals) = (
+        [None; MAX_PES],
+        [None; MAX_PES],
+        [None; MAX_PES],
+        [None; MAX_PES],
+    );
+    for pe in 0..pes {
+        let (first, count) = share(pe);
+        if count == 0 {
+            continue;
+        }
+        let channel = first * cross_slice::QUAD_CHANNELS;
+        let transfer = Transfer::new(
+            product.weights.at.offset((channel * ws) as i64),
+            Address::zero(SLICE_WINDOW + u64::from(stationary::WEIGHTS)),
+        )
+        .fragments(frag_w, row)
+        .axis(2, cross_slice::QUAD_CHANNELS, ws, row)
+        .axis(3, group, row, SLICE_STRIDE)
+        .axis(4, count, cross_slice::QUAD_CHANNELS * ws, group_slices);
+        weights[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+        let transfer = Transfer::new(
+            product.input.at,
+            Address::zero(SLICE_WINDOW + u64::from(stationary::INPUT)),
+        )
+        .fragments(frag_x, row)
+        .axis(2, product.rows, xs, row)
+        .axis(3, group, row, SLICE_STRIDE)
+        .axis(4, count, 0, group_slices);
+        inputs[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+        // Row t's packet of entry k sits in ordinal k mod 4 at
+        // `4p·t + p·⌊k / 4⌋`; it lands at `p·k` of the group's piece.
+        let gather = Transfer::new(
+            Address::zero(SLICE_WINDOW + cross_slice_commit()),
+            Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)),
+        )
+        .axis(0, 1, packet, packet)
+        .axis(1, group, SLICE_STRIDE, packet)
+        .axis(2, 2, packet, group * packet)
+        .axis(3, count, group_slices, piece)
+        .axis(4, product.rows, 4 * packet, count * piece);
+        gathers[pe] = Some(schedule.descriptor(&gather, pe, &mut shared)?);
+        let out_row = count * piece;
+        let destination = product.output.at.offset((channel * element) as i64);
+        let frag = run_fragment(
+            product.output.bits(0) | ys | (channel * element),
+            out_row,
+        )?;
+        let transfer = Transfer::new(
+            Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER)),
+            destination,
+        )
+        .fragments(frag, out_row)
+        .axis(2, product.rows, out_row, ys);
+        finals[pe] = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+    }
+    let (gather_tag, final_tag) = (9, 10);
+    schedule.preamble(table)?;
+    schedule.dma(weights, cross_slice::WEIGHT_TAG)?;
+    schedule.dma(inputs, 0)?;
+    schedule.wait_dma(cross_slice::WEIGHT_TAG);
+    schedule.load_trf(trf)?;
+    schedule.exec(true, 0x141);
+    schedule.wait_dma(0);
+    schedule.load_main(main)?;
+    schedule.exec(false, 0x2f);
+    schedule.dma(gathers, gather_tag)?;
+    schedule.wait_dma(gather_tag);
+    schedule.dma(finals, final_tag)?;
+    schedule.wait_dma(final_tag);
+    Ok(())
+}
+
 /// The K-group walk ([`super::cross_slice`]) as a static schedule.
 ///
 /// Slice `G·g + j` holds the `8E` channels of group g over K chunk j; the
@@ -1963,9 +2120,12 @@ pub(crate) fn groups(
     // unit past the group accumulator (VRU `0x3145`), as the supplied
     // projection Mains `0xabb8`, `0x13790` and MLP Main `0xfb50` carry them.
     let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
-    // A lone SiLU stays its own row: on the card the pass that carries it
-    // past the group accumulator answers other first tokens than the
-    // official serve, where its own row answers the official ones.
+    // A lone SiLU of one quad of rows rides the quads pass ([`quads`]); on
+    // this walk it stays its own row: the pass that carries it past the
+    // group accumulator over four leaves of K/4 columns sums each leaf in
+    // roots of sixteen products where the supplied MLP Main `0xfb50` sums
+    // roots of eight, and answers the official ids in 7 of 8 requests where
+    // the row answers 8.
     let (biased, activated) = match steps.as_slice() {
         [step @ Post::Add(Run::Channels { .. })] => (Some(*step), false),
         _ => (None, false),

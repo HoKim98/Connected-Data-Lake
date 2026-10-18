@@ -293,6 +293,14 @@ pub struct Client {
     stream: TcpStream,
 }
 
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for Client {
+    /// Borrows the connected socket while this client retains ownership.
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.stream)
+    }
+}
+
 impl Client {
     /// Connects to `address`, upgrading `route` with `protocol` as its
     /// subprotocol.

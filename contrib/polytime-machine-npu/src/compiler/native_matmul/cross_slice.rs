@@ -45,7 +45,12 @@ use crate::consts::compiler::native_matmul::cross_slice::{
     Y_ROW, ZERO_ADDRESS,
 };
 pub(super) use crate::consts::compiler::native_matmul::cross_slice::{
-    FOLD, ROUTE_ROWS, WEIGHT_TAG,
+    FOLD, QUAD_CHANNELS, QUAD_FLIT_COLUMNS, QUAD_GROUP, QUAD_MAX_COLUMNS,
+    QUAD_ROWS, ROUTE_ROWS, WEIGHT_TAG,
+};
+use crate::consts::compiler::native_matmul::cross_slice::{
+    QUAD_ACCUMULATORS, QUAD_FEED, QUAD_HALF_CHANNELS, QUAD_LOG, QUAD_REGISTERS,
+    QUAD_ROW_CHANNELS, RING_BASE, RING_TURNS,
 };
 use crate::consts::compiler::native_stream::RING;
 
@@ -362,6 +367,214 @@ pub(super) fn biased_template(
         sfr.set_u16(0x468 + 2 * axis, 1)?;
     }
     Ok(sfr)
+}
+
+/// Route-11 Main of the quads pass: the fetch, DPE, Commit and vector
+/// fields of the supplied MLP Mains `0xef00`/`0xf4e8` (UP) and, when
+/// `activated`, `0xfb50`/`0x10078` (GATE · SiLU) of
+/// `b0377e65585f5c0f9658b0978b5ddf50.edf`, over a K chunk of `columns`
+/// columns, with the slice's 64 channels in its TRF and `quads` quads of
+/// input rows by fetch. A fetch input holds four 16-byte vectors (two
+/// 32-byte flits): the four rows of a quad at one K flit of eight columns.
+/// Each DPE step reads eight register elements of one accumulator entry and
+/// sums eight products against each vector (four accumulator columns);
+/// entry `2·i0 + i1` adds the K flits of the chunk in K order and flushes
+/// its four column packets together once its last accumulation runs, so
+/// entry `2h + p` flushes `(h + 4p)`-th. The group accumulator adds the
+/// four slices' packets; packet `c + 4k + 32q` (row c of quad q, the k-th
+/// entry flushed) goes to group ordinal `k mod 4`, whose Commit writes it at
+/// `4p·c + p·⌊k / 4⌋ + 16p·q` (p: the Commit packet bytes).
+pub(super) fn quad_template(
+    columns: u64,
+    quads: u64,
+    output: MatrixOutput,
+    activated: bool,
+) -> Result<MainSfrImage, String> {
+    let small =
+        |value: u64| u16::try_from(value).map_err(|_| "quad field exceeds u16");
+    let wide = |value: u64| {
+        i32::try_from(value).map_err(|_| "quad stride exceeds i32")
+    };
+    let flits = columns / QUAD_FLIT_COLUMNS;
+    let row = 2 * columns;
+    let mut sfr = MainSfrImage::zeroed();
+    sfr.set_u32(0x0c, 0x80)?;
+    for i in 0..8 {
+        sfr.set_u8(0x10 + i, 0xff)?;
+    }
+    sfr.set_u32(0x18, INPUT as u32)?;
+    sfr.set_u8(0x1c, 16)?;
+    // [16-byte vector, the quad's rows, K flits, quads].
+    for (axis, limit) in [1, QUAD_ROWS, flits, quads, 1, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
+        sfr.set_u16(0x20 + 2 * axis, small(limit)?)?;
+    }
+    for (axis, stride) in [16, row, 16, QUAD_ROWS * row].into_iter().enumerate()
+    {
+        sfr.set_i32(0x30 + 4 * axis, wide(stride)?)?;
+    }
+    sfr.set_u32(
+        0x50,
+        u32::try_from(QUAD_ROWS * flits * quads / 2)
+            .map_err(|_| "quad flits exceed u32")?,
+    )?;
+    sfr.set_u16(0x54, 8)?;
+    sfr.set_u8(0x59, 8)?;
+    sfr.set_u8(0x5c, 1)?;
+    sfr.set_u8(0x80, 11)?;
+    for (i, v) in QUAD_FEED.into_iter().enumerate() {
+        sfr.set_u8(0x90 + i, v)?;
+    }
+    // [entry slot pairs, slot halves, register blocks a row of four, the
+    // four, quads].
+    for (axis, limit) in
+        [4, 2, flits / 4, 4, quads, 1, 1, 1].into_iter().enumerate()
+    {
+        sfr.set_u16(0xa0 + 2 * axis, small(limit)?)?;
+    }
+    for (axis, stride) in QUAD_REGISTERS.into_iter().enumerate() {
+        sfr.set_i32(0xb0 + 4 * axis, stride)?;
+    }
+    for (axis, stride) in QUAD_ACCUMULATORS.into_iter().enumerate() {
+        sfr.set_u16(0xd0 + 2 * axis, stride)?;
+    }
+    // Limit: the chunk's K flits; four columns; major.
+    sfr.set_u32(0xe0, 0x1004_0000 | u32::from(small(flits)?))?;
+    for (i, v) in [0, 3, 4, 8, 0, 0, 0, 0, 3, 3, 0, 0].into_iter().enumerate() {
+        sfr.set_u8(0xe8 + i, v)?;
+    }
+    sfr.set_u32(0x108, COMMIT as u32)?;
+    sfr.set_u8(0x10c, 32)?;
+    let packet = match output {
+        MatrixOutput::F32 => {
+            sfr.set_u8(0x10d, 32)?;
+            32
+        }
+        MatrixOutput::Bf16 => {
+            sfr.set_u8(0x100, 1)?;
+            sfr.set_u8(0x10d, 16)?;
+            16
+        }
+    };
+    for (axis, limit) in [4, 2, quads, 1, 1, 1, 1, 1].into_iter().enumerate() {
+        sfr.set_u16(0x110 + 2 * axis, small(limit)?)?;
+    }
+    for (axis, stride) in
+        [4 * packet, packet, 16 * packet].into_iter().enumerate()
+    {
+        sfr.set_i32(0x120 + 4 * axis, wide(stride)?)?;
+    }
+    for i in 0..32 {
+        sfr.set_u8(0x140 + i, 0xff)?;
+    }
+    // VRU: IO ← DistributeChannel, GACC ← VRU, Reduce ← DataPath; packet n
+    // to group ordinal ⌊n / 4⌋ mod 4.
+    sfr.set_u16(0x160, 0x0143)?;
+    sfr.set_u8(0x164, (QUAD_GROUP - 1) as u8)?;
+    sfr.set_u8(0x165, QUAD_LOG)?;
+    for (axis, (bound, stride)) in [(4, 0), (4, 1), (2 * quads, 0)]
+        .into_iter()
+        .chain(std::iter::repeat((1, 0)))
+        .take(8)
+        .enumerate()
+    {
+        sfr.set_u16(0x168 + 2 * axis, small(bound)?)?;
+        sfr.set_u16(0x178 + 2 * axis, small(stride)?)?;
+    }
+    // VRD Add ← cluster IO, cluster IO ← Add.
+    sfr.set_u32(0x1c8, 0x0001_0005)?;
+    sfr.set_u32(0x1e8, 0x0001_0002)?;
+    sfr.set_u32(0x1ec, 0x00f0_0000)?;
+    // Logic, fixed-point, FP and clip stages pass the packet through.
+    sfr.set_u32(0x250, 0x0060_0000)?;
+    sfr.set_u32(0x2d0, 0x0005_0000)?;
+    sfr.set_u32(0x338, 0x0060_0000)?;
+    sfr.set_u32(0x3f8, 0x4000)?;
+    if activated {
+        // VRU: IO ← VAU, GACC ← VRU, Reduce ← DataPath, Arithmetic ←
+        // DistributeChannel.
+        sfr.set_u16(0x160, 0x3145)?;
+        sfr.set_u8(0x3f2, 1)?;
+        sfr.set_u8(0x3f3, 1)?;
+        sfr.set_u16(0x24e, 0xf001)?;
+        // IO → FPU (sigmoid, mode 6) → Mul0 (× ring operand) → IO.
+        sfr.set_u32(0x338, 0x0040_2060)?;
+        sfr.set_u32(0x360, 0xf000_0106)?;
+        sfr.set_u32(0x380, 0x0001_0021)?;
+        sfr.set_u32(0x384, 0x00f0_0000)?;
+        sfr.set_u8(0x44c, 0x0d)?; // reader 4: FpMul0
+        sfr.set_u8(0x44d, 0x13)?; // writer 5: SplitLayer
+        sfr.set_u8(0x454, 0x23)?; // reader 4: OperandRead, access unit 2
+        sfr.set_u8(0x455, 0x02)?; // writer 5: OperandWrite
+        sfr.set_u16(0x460, RING_BASE)?;
+        sfr.set_u16(0x462, RING_BASE)?;
+        for indexer in [0x4e8_usize, 0x508] {
+            for axis in 0..8 {
+                sfr.set_u16(indexer + axis * 2, 1)?;
+            }
+            sfr.set_u16(indexer, RING as u16)?;
+            sfr.set_u16(indexer + 2, RING_TURNS)?;
+            sfr.set_u16(indexer + 16, 16)?;
+        }
+    }
+    Ok(sfr)
+}
+
+/// The Sub image that loads a quads-pass slice's 64 channel rows of
+/// `columns` BF16 at `base` into its TRF (EXEC `0x141`): MAC row m of
+/// entry slot `2h + p` holds channel `m + QUAD_ROW_CHANNELS·h +
+/// QUAD_HALF_CHANNELS·p`, register block `4a + b` holds K flit
+/// `a + (kf/4)·b` of eight columns (kf the chunk's flits), two entry slots
+/// a 32-byte register-file row.
+pub(super) fn quad_trf_image(
+    base: u32,
+    columns: u64,
+) -> Result<[u8; 256], String> {
+    let small = |value: u64| {
+        u16::try_from(value).map_err(|_| "quad TRF field exceeds u16")
+    };
+    let wide = |value: u64| {
+        u32::try_from(value).map_err(|_| "quad TRF stride exceeds u32")
+    };
+    let flits = columns / QUAD_FLIT_COLUMNS;
+    let row = 2 * columns;
+    let mut trf = [0_u8; 256];
+    let put16 = |bytes: &mut [u8; 256], at: usize, value: u16| {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |bytes: &mut [u8; 256], at: usize, value: u32| {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put32(&mut trf, 0x00, base);
+    // [8-byte words of a vector, row halves, rows of a block, K flits b,
+    // K flits a, MAC rows].
+    for (i, limit) in [2, 2, 4, 4, flits / 4, 8, 1, 1].into_iter().enumerate() {
+        put16(&mut trf, 0x10 + 2 * i, small(limit)?);
+    }
+    for (i, stride) in [
+        8,
+        QUAD_HALF_CHANNELS * row,
+        QUAD_ROW_CHANNELS * row,
+        4 * flits,
+        16,
+        row,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put32(&mut trf, 0x20 + 4 * i, wide(stride)?);
+    }
+    let rows = 4 * flits;
+    put16(&mut trf, 0x40, small(8 * rows)?);
+    put16(&mut trf, 0x44, small(32 * rows)?);
+    trf[0x49] = 6;
+    trf[0x4c] = 1;
+    trf[0x70] = 16;
+    let geometry = 0x0010_0100_0000_0000_u64 | (8 << 2) | rows << 28;
+    trf[0x80..0x88].copy_from_slice(&geometry.to_le_bytes());
+    Ok(trf)
 }
 
 /// Main templates and TRF images of COLUMNS per entry count, widest first,

@@ -25,6 +25,7 @@ std = ["wasm-direct-core/std"]
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
     "alloc",
+    "builtins-clock",
     "builtins-socket",
     "macros",
     "panic",

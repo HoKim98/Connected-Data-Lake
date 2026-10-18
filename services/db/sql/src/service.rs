@@ -221,7 +221,7 @@ async fn statement(
 
 fn execute_statement(engine: &mut Engine, sql: &syntax::Statement, parameters: &[Value], data: Option<&str>) -> SqlResult<StatementResult> {
     let result = (|| match sql {
-        syntax::Statement::Copy { table, columns, delimiter, quote, header, null } => {
+        syntax::Statement::Copy { table, columns, source: None, delimiter, quote, header, null } => {
             let data = data.ok_or_else(|| SqlError::new("55000", "COPY FROM STDIN uses the request data field"))?;
             let rows = copy_data(data, *delimiter, *quote, *header, null)?;
             engine.copy_rows(table, columns, rows, parameters)
@@ -233,57 +233,9 @@ fn execute_statement(engine: &mut Engine, sql: &syntax::Statement, parameters: &
 }
 
 fn copy_data(data: &str, delimiter: char, quote: Option<char>, header: bool, null: &str) -> SqlResult<Vec<Vec<Value>>> {
-    let mut input = data.chars().peekable();
-    let mut field = String::new();
-    let mut row = Vec::new();
-    let mut rows = Vec::new();
-    let mut quoted = false;
-    let mut within = false;
-    let mut closed = false;
-    let value = |field: &mut String, quoted: bool| {
-        if !quoted && field == null { field.clear(); Value::Null }
-        else {
-            let text = core::mem::take(field);
-            if quote.is_some() { Value::Text(text) }
-            else {
-                let mut result = String::new();
-                let mut chars = text.chars();
-                while let Some(character) = chars.next() {
-                    if character == '\\' {
-                        match chars.next() { Some('t') => result.push('\t'), Some('n') => result.push('\n'), Some('r') => result.push('\r'), Some(character) => result.push(character), None => result.push('\\') }
-                    } else { result.push(character); }
-                }
-                Value::Text(result)
-            }
-        }
-    };
-    while let Some(character) = input.next() {
-        if within {
-            if Some(character) == quote {
-                if input.peek().copied() == quote { input.next(); field.push(character); }
-                else { within = false; closed = true; }
-            } else { field.push(character); }
-        } else if Some(character) == quote && field.is_empty() && !closed {
-            quoted = true;
-            within = true;
-        } else if character == delimiter || character == '\n' || character == '\r' {
-            row.push(value(&mut field, quoted));
-            quoted = false;
-            closed = false;
-            if character != delimiter {
-                if character == '\r' && input.peek() == Some(&'\n') { input.next(); }
-                rows.push(core::mem::take(&mut row));
-            }
-        } else if closed { return Err(SqlError::new("22P04", "COPY CSV closing quote requires a field separator")); }
-        else { field.push(character); }
-    }
-    if within { return Err(SqlError::new("22P04", "COPY CSV field requires its closing quote")); }
-    if !field.is_empty() || !row.is_empty() || quoted {
-        row.push(value(&mut field, quoted));
-        rows.push(row);
-    }
-    if header && !rows.is_empty() { rows.remove(0); }
-    Ok(rows)
+    let mut decoder = crate::copy::Decoder::new(delimiter, quote, header, null);
+    decoder.push(data.as_bytes())?;
+    decoder.finish()
 }
 
 async fn execute(fs: Filesystem, owner: &str, request: Request) -> Response {

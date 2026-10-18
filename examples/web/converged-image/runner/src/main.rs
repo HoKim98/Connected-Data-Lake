@@ -21,6 +21,7 @@ use wasm_direct_core::{
     runtime::LocalRuntime,
 };
 use wasm_direct_example_web::{
+    Client,
     demo::NvmeDemo,
     json::{self, Value, json},
     workspace::Workspace,
@@ -96,6 +97,13 @@ struct Stored {
     lba: u64,
     blocks: u32,
     bytes: usize,
+}
+
+/// Owns the connection whose CNV1 response reader runs inside the image guest.
+struct InputConnection {
+    client: Client,
+    nsid: u32,
+    next_id: u32,
 }
 
 /// Reads stable image ordering within the requested dataset selection.
@@ -175,74 +183,96 @@ fn store(ns: &mut Namespace, path: &Path, lba: &mut u64) -> io::Result<Stored> {
     })
 }
 
-/// Fetches original image bytes using CNV1 READ completions.
-fn read(ns: &mut Namespace, stored: &Stored) -> io::Result<Vec<u8>> {
-    let mut output = Vec::with_capacity(stored.blocks as usize * 4096);
-    for offset in (0..stored.blocks).step_by(MAX_DATA / 4096) {
-        let blocks = (stored.blocks - offset).min((MAX_DATA / 4096) as u32);
-        let payload =
-            ns.exchange(READ, stored.lba + u64::from(offset), blocks, &[])?;
-        if payload.len() != blocks as usize * 4096 {
-            return Err(io::Error::other(
-                "CNV1 READ completion length differs from its request",
-            ));
-        }
-        output.extend(payload);
-    }
-    output.truncate(stored.bytes);
-    Ok(output)
-}
-
-/// Runs one image preparation call inside a fresh WebAssembly instance.
+/// Lends the namespace descriptor and source range to one image guest.
 fn preprocess(
     template: &WasmWorkTemplate<u32>,
     runtime: &LocalRuntime,
-    input: &[u8],
+    source: &mut InputConnection,
+    stored: &Stored,
     width: u32,
     height: u32,
     mode: u32,
 ) -> io::Result<(Vec<u8>, Value)> {
     let (guest_side, mut host_side) = UnixStream::pair()?;
-    let length = u32::try_from(input.len()).map_err(io::Error::other)?;
+    let length = u32::try_from(stored.bytes).map_err(io::Error::other)?;
+    if length == 0 || length.div_ceil(4096) != stored.blocks {
+        return Err(io::Error::other(
+            "PNG source requires its complete block range",
+        ));
+    }
+    let next_id = source
+        .next_id
+        .checked_add(stored.blocks.div_ceil((MAX_DATA / 4096) as u32))
+        .ok_or_else(|| io::Error::other("CNV1 request ID range exhausted"))?;
+    let metadata = [
+        stored.lba,
+        u64::from(stored.blocks),
+        u64::from(length),
+        u64::from(source.nsid),
+        u64::from(source.next_id),
+        u64::from(width),
+        u64::from(height),
+        u64::from(mode),
+    ];
     std::thread::scope(|scope| {
-        let transfer = scope.spawn(move || -> io::Result<Vec<u8>> {
-            host_side.write_all(input)?;
-            host_side.shutdown(Shutdown::Write)?;
+        let transfer = scope.spawn(move || -> io::Result<_> {
+            let mut ready = [0; 20];
+            host_side.read_exact(&mut ready)?;
+            let input_ready = Instant::now();
             let mut output = Vec::new();
             host_side.read_to_end(&mut output)?;
-            Ok(output)
+            Ok((output, ready, input_ready))
         });
-        let outcome: wasm_direct_core::result::Result<(u32, u128, u128)> =
-            runtime.block_on(async {
-                let start = Instant::now();
-                let mut guest: TypedGuestWork<
-                    (i32, u32, u32, u32, u32),
-                    u32,
-                    _,
-                > = template.instantiate()?.typed()?;
-                let instance_ns = start.elapsed().as_nanos();
-                let start = Instant::now();
-                let bytes =
-                    guest(guest_side.as_raw_fd(), length, width, height, mode)
-                        .await?;
-                Ok((bytes, instance_ns, start.elapsed().as_nanos()))
-            });
+        let outcome: wasm_direct_core::result::Result<(
+            u32,
+            u128,
+            Instant,
+            u128,
+        )> = runtime.block_on(async {
+            let start = Instant::now();
+            let mut guest: TypedGuestWork<(i32, i32, u32), u32, _> =
+                template.instantiate()?.typed()?;
+            let (metadata, _) = guest.alloc(metadata)?;
+            let instance_ns = start.elapsed().as_nanos();
+            let start = Instant::now();
+            let bytes = guest(
+                source.client.as_raw_fd(),
+                guest_side.as_raw_fd(),
+                metadata,
+            )
+            .await?;
+            Ok((bytes, instance_ns, start, start.elapsed().as_nanos()))
+        });
         let _ = guest_side.shutdown(Shutdown::Both);
-        let (bytes, instance_ns, guest_ns) =
+        let transferred = transfer.join();
+        let (bytes, instance_ns, execution_start, guest_ns) =
             outcome.map_err(io::Error::other)?;
-        let output = transfer
-            .join()
+        let (output, ready, input_ready) = transferred
             .map_err(|_| io::Error::other("image transfer thread ended"))??;
         if output.len().to_u64() != u64::from(bytes)
             || output.get(..4) != Some(b"CIMG")
+            || ready[..4] != *b"CINP"
+            || ready[4..8] != length.to_le_bytes()
+            || ready[8..16] != (u64::from(stored.blocks) * 4096).to_le_bytes()
+            || ready[16..20] != (next_id - 1).to_le_bytes()
         {
             return Err(io::Error::other(
-                "guest output header or completion length differs",
+                "guest input completion or model output differs from its range",
             ));
         }
+        let input_ready_ns = input_ready
+            .saturating_duration_since(execution_start)
+            .as_nanos();
+        source.next_id = next_id;
         Ok((
             output,
-            json!({"guestInstantiationNs":instance_ns,"guestExecutionNs":guest_ns}),
+            json!({
+                "guestInstantiationNs":instance_ns,"guestInputReadyNs":input_ready_ns,
+                "guestExecutionNs":guest_ns,"guestInputBytes":length,
+                "cnv1PayloadBytes":u64::from(stored.blocks)*4096,
+                "firstRequestId":metadata[4],"lastRequestId":next_id-1,
+                "hostInputStagingBytes":0,
+            }),
         ))
     })
 }
@@ -321,7 +351,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &runner,
         &storage_module,
         &namespace_path,
-        1,
+        2,
         Some(capacity),
     )?;
     let storage_runtime: Value = json::from_slice(&fs::read(
@@ -347,6 +377,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ns.exchange(FLUSH, 0, 0, &[])?;
     let import_ns = import_start.elapsed().as_nanos();
+    drop(ns);
+    if backend.block_size != 4096 {
+        return Err("image namespace requires 4096-byte blocks".into());
+    }
+    let mut source = InputConnection {
+        client: Client::connect(
+            &backend.address,
+            "/nvme",
+            Some("converged-nvme-v1"),
+        )?,
+        nsid: backend.nsid,
+        next_id: 1,
+    };
     let preparation = Instant::now();
     let engine = args.engine.build().map_err(io::Error::other)?;
     let module = engine
@@ -364,13 +407,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut records = Vec::new();
     let pixels = args.width as usize * args.height as usize;
     for (image, (picture, annotation)) in images.iter().zip(&stored) {
-        let start = Instant::now();
-        let input = read(&mut ns, picture)?;
-        let storage_read_ns = start.elapsed().as_nanos();
         let (output, stages) = preprocess(
             &template,
             &runtime,
-            &input,
+            &mut source,
+            picture,
             args.width,
             args.height,
             0,
@@ -394,13 +435,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut mask_path = Value::Null;
         let mut mask_stages = Value::Null;
         if let Some(annotation) = annotation {
-            let start = Instant::now();
-            let input = read(&mut ns, annotation)?;
-            let read_ns = start.elapsed().as_nanos();
-            let (output, mut stages) = preprocess(
+            let (output, stages) = preprocess(
                 &template,
                 &runtime,
-                &input,
+                &mut source,
+                annotation,
                 args.width,
                 args.height,
                 1,
@@ -417,7 +456,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "|u1",
                 &output[24..],
             )?;
-            stages["storageReadNs"] = json!(read_ns);
             mask_stages = stages;
             mask_path = json!(path);
         }
@@ -428,7 +466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sourceWidth":source_width,"sourceHeight":source_height,
             "tensor":tensor_path,"preview":preview_path,"mask":mask_path,
             "storageLba":picture.lba,"storageBlocks":picture.blocks,
-            "storageReadNs":storage_read_ns,"stages":stages,"maskStages":mask_stages,
+            "stages":stages,"maskStages":mask_stages,
         });
         println!(
             "{}",
@@ -446,6 +484,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "processingRuntime":"Wasmtime","processingTarget":"wasm32-unknown-unknown",
         "processingModule":image_module,"processingEdma":args.runtime.edma.edma_kind.to_string(),
         "storageTransport":"CNV1 over WebSocket","storageBackend":"dedicated buffered file",
+        "inputDelivery":"CNV1 READ response payload received directly into a fixed guest allocation; guest PNG decoding consumes the original image length",
+        "inputOwnership":"Host owns the connected socket and source-range metadata; one guest reader owns every response through completion",
+        "hostInputStagingBytes":0,
+        "hostInputStagingBasis":"Code-path buffer policy for preprocessing READ input; namespace population uses storageImportNs",
+        "stageScopes":{
+            "guestInstantiationNs":"Wasmtime instance creation and source-range metadata allocation",
+            "guestInputReadyNs":"Guest entry through host observation of the input-ready marker; includes guest allocation, CNV1 requests, frame parsing, all padded READ payload bytes, marker delivery and host scheduling",
+            "guestExecutionNs":"Guest entry through CNV1 input, PNG decoding, resize, normalization and result-socket transmission",
+            "timingRelation":"Input-ready observation and guest execution are overlapping measurements reported independently",
+        },
         "storageAddress":backend.address,"storageCapacity":capacity,
         "storageRuntime":storage_runtime,
         "storageImportNs":import_ns,"modulePreparationNs":preparation_ns,
@@ -454,7 +502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.output.join("manifest.json"),
         json::to_vec_pretty(&manifest)?,
     )?;
-    drop(ns);
+    drop(source);
     drop(backend);
     if !args.keep_namespace {
         fs::remove_file(&namespace_path)?;

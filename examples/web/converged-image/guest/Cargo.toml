@@ -23,6 +23,7 @@ crate-type = ["cdylib", "rlib"]
 png = { version = "=0.18.1", default-features = false }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
+    "builtins-clock",
     "builtins-socket",
     "foreign-lang-items",
     "macros",

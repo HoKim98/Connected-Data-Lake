@@ -7,7 +7,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 - stepping walk: row 출력은 미지 byte, loop nest는 index map으로 대신한다. 제어·주소가 row 출력을 읽으면 deriving walk로 넘어간다.
 - deriving walk: row는 자기 body로 출력을 계산하고 그 byte를 row-written으로 표시한다. code가 row-written 정수 `x`(4·8 byte, 그 place는 argument word 또는 allocation)를 읽으면 그 값은 형식 `add + scale·x`(`Derived::Linear`)를 갖고, 비교는 `x`의 구간 `low..=high` 또는 그 바깥(`Derived::Truth`)이 된다. Add·Sub·Mul·Shl·Shr·Neg·확장·32 bit 이상 truncation·Madd·Select가 형식을 잇고, 매 연산은 traced 값에서 같은 bit를 낸다.
 - 제어(문장 predicate, loop 계속·exit, Select 조건)가 형식을 읽으면 traced 쪽이 `x`의 구간이 된다: 정수마다 `ReplayEvent::Guard {source, low, high, except}` 하나에 모인다. allocation 크기, copy·fill byte 수, 비주소 descriptor word, stage가 보는 곳에 저장된 값, nest의 trip·index map은 traced 값 하나로 고정된다(`pin`).
-- argument buffer의 host byte에서 call 자신의 code가 읽는 정수(4·8 byte, argument structure field 밖)도 deriving walk에서 형식 `x`를 갖는다(source는 그 argument word): 제어는 guard가 되고, 같은 폭 그대로 저장된 정수는 읽은 곳에서의 byte `Convert` row가 되며 저장된 byte는 row-written이 된다(`unchanged`). 이 저장 규칙은 row-written 정수에도 같다. stepping walk가 그런 읽기를 만나면 deriving walk가 이어 돈다(`host_read`).
+- argument buffer의 host byte에서 call 자신의 code가 읽는 정수(1·2·4·8 byte, argument structure field 밖; 층의 `bool` flag 같은 1 byte 정수 포함)도 deriving walk에서 형식 `x`를 갖는다(source는 그 argument word): 제어는 guard가 되고, 같은 폭 그대로 저장된 정수는 읽은 곳에서의 byte `Convert` row가 되며 저장된 byte는 row-written이 된다(`unchanged`). 이 저장 규칙은 row-written 정수에도 같다. stepping walk가 그런 읽기를 만나면 deriving walk가 이어 돈다(`host_read`).
 - 선택·나눗셈(`chosen`): row-written 정수와 아는 값의 Min·Max는 traced 쪽 형식이고 그 쪽을 고르는 비교가 `x`를 좁힌다. 나누는 수가 scale(몫은 addend도)을 나누는 Div·Rem은 일차식·상수이고 unsigned 연산·나머지는 피제수 ≥ 0이 `x`를 좁힌다. 아는 값과의 unsigned 곱 상위 word(`MulHiU64`, overflow 검사)는 `x`가 곱이 64 bit에 드는 구간 밖에 놓일 때 참인 `Truth`다.
 - 형식 밖 연산의 결과가 형식 있는 operand 모두 한 정수 `x`만 읽으면 `Derived::Bound {source}`다: 제어·고정은 `x`를 traced 값에 고정(pin)한다.
 - 형식 있는 operand가 여러 정수(8개까지)를 읽으면 `Derived::Bounds`다(두 extent의 곱, 그 signed overflow 검사 `MulHiS64`): 제어·고정은 정수마다 traced 값에 고정한다.
@@ -32,6 +32,8 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
   - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`).
   - 원소를 건너뛰는 index 목록(index 묶음 표의 한 열)의 take는 목록 encoding `Convert`의 dense 사본을 읽는다(`dense_lists`). index로 움직이는 주소는 그 arena allocation 구간(`rows::Index::bounds`) 안에 있고 DMA 겹침 판정이 그 구간을 쓴다.
 - `Event::Guard`는 `rows::Step::Guard`, index는 late `rows::Index`가 된다.
+  - segmented text의 window에 late field를 쓰는 store 앞에 `DC CIVAC`가 그 line을 PE cache에서 내보낸다(`rows::Compiled::resolve_fields`): segment load가 window byte를 cache 밑에서 바꾸므로 store는 적재된 byte에 field를 합치고 `DC CVAC`가 그 line을 memory에 쓴다. GPT-OSS model stage(callee 727, 층마다 late expert operand)는 이 규칙으로 한 cluster에서 돈다.
+  - 한 command 위치의 barrier는 skip·landing처럼 그 위치의 gate record를 나눈다(`rows::Compiled::lower_in`의 `separators`): 그 위치의 header는 step 순서로 gate, barrier가 번갈아 서고, barrier 뒤 step의 guard와 late field는 만남 뒤에 읽는다. command 없는 step(barrier, guard)이 이어진 cluster에서 앞 epoch의 guard가 다른 cluster의 다음 epoch 쓰기 전에 읽으므로, GPT-OSS DecoderLayer stage(callee 696)가 두 cluster(PE 0-7)에서 돈다.
 
 - 주소: row descriptor의 address word는 port, arena, rewrite 상수에서 센다
 - CPU: unit program이 모든 row를 받는 stage가 장치에서 돌고, 나머지는 CPU body로 돈다(`replay::schedulable`)

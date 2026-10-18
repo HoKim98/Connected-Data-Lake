@@ -184,7 +184,7 @@ pub enum AlterTableAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Statement {
     Query(Query),
-    Copy { table: String, columns: Vec<String>, delimiter: char, quote: Option<char>, header: bool, null: String },
+    Copy { table: String, columns: Vec<String>, source: Option<String>, delimiter: char, quote: Option<char>, header: bool, null: String },
     CreateTable { name: String, if_not_exists: bool, columns: Vec<Column>, constraints: Vec<TableConstraint> },
     CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Query },
     Insert { table: String, columns: Vec<String>, source: InsertSource, #[serde(default)] conflict: Option<Conflict>, returning: Vec<SelectItem> },
@@ -1127,7 +1127,9 @@ impl Parser {
             let table = self.object_name()?;
             let columns = self.optional_identifiers()?;
             self.expect_keyword("from")?;
-            self.expect_keyword("stdin")?;
+            let source = if self.eat_keyword("stdin") { None }
+                else if let TokenKind::String(value) = self.token().kind.clone() { self.at += 1; Some(value) }
+                else { return Err(self.error("COPY source string or STDIN")); };
             self.eat_keyword("with");
             let options = self.eat_symbol('(');
             let mut csv = false;
@@ -1158,7 +1160,7 @@ impl Parser {
             }
             if options { self.expect_symbol(')')?; }
             if !csv { quote = None; }
-            return Ok(Statement::Copy { table, columns, delimiter: delimiter.unwrap_or(if csv { ',' } else { '\t' }), quote, header, null: null.unwrap_or_else(|| if csv { String::new() } else { "\\N".into() }) });
+            return Ok(Statement::Copy { table, columns, source, delimiter: delimiter.unwrap_or(if csv { ',' } else { '\t' }), quote, header, null: null.unwrap_or_else(|| if csv { String::new() } else { "\\N".into() }) });
         }
         if self.eat_keyword("truncate") {
             self.eat_keyword("table");

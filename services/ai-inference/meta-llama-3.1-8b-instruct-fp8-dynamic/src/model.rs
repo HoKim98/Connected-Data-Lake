@@ -64,15 +64,15 @@
 //! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
 //! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은 이
 //! crate의 runner plan(prompt 8, token 4, benchmarks/serving-notes-plans-*)
-//! 이다: FP8 Linear(fp8::Linear::forward, callee 566)는 활성화 FP32→E4M3,
-//! E4M3→FP32와 가중치 E4M3→FP32 Convert row(step 9-11)에 plan이 'no unit
-//! program takes Convert'를 적어 CPU 본체를 지키고, 그 call을 담는
-//! LlamaModel::forward(callee 678)도 CPU 본체를 지킨다. 층의 모든 행은
-//! 호스트 CPU에서 돌고, compute_logits(callee 700)의 BF16 lm_head는
-//! trace되어 RNGD stage 후보로 선다(BF16 Llama plan의 stage-00022와 같은
-//! call, cluster마다 V/2). plan은 CPU 본체의 느린 FP8 행 때문에 7200 s
-//! warm-up 기한에 observing 단계에서 끝난다. 공식 task는 이 행들을 장치에서
-//! 돌린다.
+//! 이다: FP8 Linear(fp8::Linear::forward, callee 567)는 FP8 bucket마다
+//! 활성화 FP32→E4M3, E4M3→FP32와 가중치 E4M3→FP32 Convert row(step
+//! 9-11)에 plan이 'no unit program takes Convert'를 적어 CPU 본체를 지키고,
+//! 그 call을 담는 LlamaModel::forward(callee 679)와 LlamaForCausalLM::
+//! forward(callee 1550)도 CPU 본체를 지켜 층의 모든 행이 호스트 CPU에서
+//! 돈다. device stage는 BF16 lm_head의 fp8::Linear::forward bucket 하나다:
+//! stage-00000, cluster마다 V/2의 dpe gemm route 11 K group 누산(EXEC
+//! 0x2000002f 63회, 962·956 명령)이고 BF16 Llama plan의 compute_logits
+//! stage-00022와 Main 필드가 같다. 공식 task는 이 행들을 장치에서 돌린다.
 
 //! Furiosa `llama.LlamaForCausalLM`: dynamic FP8 projections, NeoX rotary
 //! matrices, full causal attention, SiLU-gated MLP and the reference
@@ -670,7 +670,7 @@ impl LlamaForCausalLM {
     /// holds `vocab_size` rows) times `logit_scale`.
     fn compute_logits(&self, hidden_states: View) -> Option<Tensor> {
         // LOGITS:105 logits = self.lm_head(hidden_states) · HF:500
-        // RNGD compute_logits stage: dpe gemm 4096→128256, V/2씩. 공식 lm_head
+        // RNGD stage-00000: dpe gemm route 11(0x2f), V/2씩. 공식 0x3f route 15
         let logits = self.lm_head.forward(hidden_states)?;
         // LOGITS:89 if self.scale != 1.0:
         if self.config.logit_scale == LOGIT_SCALE {
@@ -790,7 +790,7 @@ impl Model for LlamaForCausalLM {
             // CPU: Bool8 mask의 Arange·비교 row.
             layer::attention_mask(cache_position.view(), end, None)?;
         // LLAMA:601 model_output = self.model(input_ids, …) · HF:486
-        // CPU: LlamaModel::forward(callee 678)의 CPU 본체.
+        // CPU: LlamaModel::forward(callee 679)의 CPU 본체.
         let model_output = self.model.forward(
             // LLAMA:602 input_ids · HF:487
             // CPU: id의 View.

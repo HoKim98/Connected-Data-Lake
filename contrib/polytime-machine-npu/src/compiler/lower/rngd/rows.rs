@@ -2208,10 +2208,10 @@ impl Compiled {
         }
         let mut table = Vec::<u8>::new();
         let mut table_fields = Vec::<(u64, Address, u64, usize)>::new();
-        // The skips and landings at one position part its records: those of
-        // the steps before a skip resolve ahead of it, those of a landing
-        // and the steps after it past it. A gate's key: its position and
-        // its part.
+        // The barriers, skips and landings at one position part its
+        // records: those of the steps before a barrier or a skip resolve
+        // ahead of it, those of a landing and the steps after it past it. A
+        // gate's key: its position and its part.
         let mut separators =
             std::collections::BTreeMap::<usize, Vec<usize>>::new();
         for step in self
@@ -2221,6 +2221,11 @@ impl Compiled {
             .chain(landing.iter().copied())
         {
             separators.entry(gate_at(step)).or_default().push(step);
+        }
+        for (step, &first) in firsts.iter().enumerate() {
+            if self.steps[step].0 == "barrier" {
+                separators.entry(first).or_default().push(step);
+            }
         }
         for held in separators.values_mut() {
             held.sort_unstable();
@@ -2290,8 +2295,8 @@ impl Compiled {
                 *barriers.entry(first).or_default() += 1;
             }
         }
-        // The headers at one position: its barriers, then per part its gate
-        // and the skip or landing that closes the part.
+        // The headers at one position in step order: per part its gate and
+        // the barrier, skip or landing that closes the part.
         let landed = |step: usize| {
             self.lands
                 .iter()
@@ -2304,9 +2309,6 @@ impl Compiled {
              skip_headers: &mut Vec<(usize, u64)>,
              land_targets: &mut std::collections::BTreeMap<u32, u64>,
              at: usize| {
-                for _ in 0..barriers.get(&at).copied().unwrap_or(0) {
-                    table.extend_from_slice(&BARRIER.to_le_bytes());
-                }
                 let parted = separators.get(&at).map_or(&[][..], Vec::as_slice);
                 for part in 0..=parted.len() {
                     if gate_keys.contains(&(at, part)) {
@@ -2316,6 +2318,10 @@ impl Compiled {
                     let Some(&separator) = parted.get(part) else {
                         continue;
                     };
+                    if self.steps[separator].0 == "barrier" {
+                        table.extend_from_slice(&BARRIER.to_le_bytes());
+                        continue;
+                    }
                     match landed(separator) {
                         Some(id) => {
                             land_targets.insert(id, table.len() as u64);
@@ -3375,9 +3381,9 @@ impl Compiled {
 
     /// Resolve the indexed fields at X21 into the bytes at X29: each record
     /// (at, kind word, addend, the integer's kind word, its offset, its
-    /// bytes, the scale) writes base + addend + scale · the integer and
-    /// cleans its line; a zero kind word ends the list, X21 on it. Uses
-    /// X9..X14.
+    /// bytes, the scale) writes base + addend + scale · the integer into its
+    /// line fresh from memory and cleans the line; a zero kind word ends the
+    /// list, X21 on it. Uses X9..X14.
     fn resolve_fields(
         &self,
         a: &mut crate::compiler::isa::RngdAssembler,
@@ -3418,6 +3424,10 @@ impl Compiled {
         a.mul_reg64(12, 12, 14)?;
         a.add_reg64(10, 10, 12)?;
         a.add_reg64(11, 11, 29)?;
+        // A segment load replaces the window's bytes beneath the PE caches:
+        // the field's line leaves them before the store merges the field
+        // into the loaded bytes.
+        a.dc_civac(11)?;
         a.store(Width::Dword, 10, 11, 0)?;
         a.dc_cvac(11)?;
         a.add_imm64(21, 21, 56)?;

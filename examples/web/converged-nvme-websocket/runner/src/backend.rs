@@ -208,18 +208,40 @@ impl Backend {
     }
 
     /// Sends the virtual namespace and direct descriptor geometry once.
-    pub fn send_geometry(&self, socket: &mut UnixStream) -> io::Result<()> {
-        let mut geometry = [0; 24];
+    pub fn send_geometry(
+        &self,
+        socket: &mut UnixStream,
+        request_depth: u32,
+        incremental_mask: bool,
+        ready_replies: bool,
+        reuse_write_packet: bool,
+        receive_span_bytes: u32,
+        read_stream_bytes: u32,
+        read_stream_ranges: u32,
+        write_stream_bytes: u32,
+        write_stream_ranges: u32,
+        stripe_bytes: u64,
+    ) -> io::Result<()> {
+        let mut geometry = [0; 44];
         geometry[0..8].copy_from_slice(&self.capacity.to_le_bytes());
         geometry[8..12].copy_from_slice(&self.block_size.to_le_bytes());
         geometry[12..16].copy_from_slice(&self.nsid.to_le_bytes());
         geometry[16] = u8::from(self.readonly);
         geometry[17] = u8::from(self.direct());
         geometry[18] = self.devices.len() as u8;
+        geometry[19] = u8::from(incremental_mask)
+            | (u8::from(ready_replies) << 1)
+            | (u8::from(reuse_write_packet) << 2);
+        geometry[20..24].copy_from_slice(&request_depth.to_le_bytes());
+        geometry[24..28].copy_from_slice(&receive_span_bytes.to_le_bytes());
+        geometry[28..32].copy_from_slice(&read_stream_bytes.to_le_bytes());
+        geometry[32..36].copy_from_slice(&read_stream_ranges.to_le_bytes());
+        geometry[36..40].copy_from_slice(&write_stream_bytes.to_le_bytes());
+        geometry[40..44].copy_from_slice(&write_stream_ranges.to_le_bytes());
         socket.write_all(&geometry)?;
         if self.direct() {
             let mut direct = [0; DIRECT_GEOMETRY];
-            direct[..8].copy_from_slice(&STRIPE_BYTES.to_le_bytes());
+            direct[..8].copy_from_slice(&stripe_bytes.to_le_bytes());
             for (index, (file, bytes)) in self.devices.iter().enumerate() {
                 let start = 8 + 16 * index;
                 direct[start..start + 4]
@@ -334,7 +356,19 @@ impl Backend {
     /// Sends the geometry over `socket`, then answers its requests until it
     /// closes.
     pub fn bridge(&self, mut socket: UnixStream, conn: u32) -> io::Result<()> {
-        self.send_geometry(&mut socket)?;
+        self.send_geometry(
+            &mut socket,
+            1,
+            false,
+            false,
+            false,
+            1048608,
+            0,
+            2,
+            0,
+            2,
+            STRIPE_BYTES,
+        )?;
         let mut last_id = 0;
         loop {
             let mut size = [0; 4];

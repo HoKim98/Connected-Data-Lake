@@ -1,11 +1,16 @@
 //! Serves CNV1 over WebSocket with one Wasm guest instance per connection.
 
 use std::{
+    cell::Cell,
     fs,
+    future::poll_fn,
+    io::Write,
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    rc::Rc,
+    sync::{Arc, mpsc},
+    task::Poll,
     time::Duration,
 };
 
@@ -18,6 +23,7 @@ use wasm_direct_core::{
     },
     error::bail,
     result::Result,
+    runtime::{WorkId, spawn_local},
 };
 use wasm_direct_example_web::workspace::Workspace;
 
@@ -76,6 +82,71 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     parallel_connections: u32,
+    /// Runtime threads that share the admitted connections; zero uses one per
+    /// connection.
+    #[arg(long, default_value_t = 0)]
+    worker_threads: u32,
+    /// Linux CPUs assigned cyclically to workers; omission inherits affinity.
+    #[arg(
+        long,
+        env = "EXAMPLE_CNV1_WORKER_CPUS",
+        value_delimiter = ',',
+        value_parser = clap::value_parser!(u16).range(0..1024)
+    )]
+    worker_cpus: Vec<u16>,
+    /// Assigns a connection to an available worker on its receive CPU first.
+    #[arg(long, requires = "worker_cpus")]
+    receive_local_workers: bool,
+    /// Maximum packets per direct connection, including receive, I/O and send.
+    #[arg(
+        long,
+        env = "EXAMPLE_CNV1_REQUEST_DEPTH",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=32)
+    )]
+    request_depth: u32,
+    /// Socket send and receive buffer request in bytes; zero uses system
+    /// sizing.
+    #[arg(long, default_value_t = 0)]
+    socket_bytes: u32,
+    /// Separate receive buffer request; zero keeps socket-bytes sizing.
+    #[arg(long, default_value_t = 0)]
+    receive_socket_bytes: u32,
+    /// Maximum socket pacing rate in bytes per second; zero keeps TCP sizing.
+    #[arg(long, default_value_t = 0)]
+    socket_pacing_bytes: u64,
+    /// Prepares the guest packet pool in a resident huge-page arena.
+    #[arg(long)]
+    guest_huge_pages: bool,
+    /// Unmasks each completed receive directly in its guest packet region.
+    #[arg(long)]
+    incremental_mask: bool,
+    /// Maximum bytes in one receive before incremental unmasking.
+    #[arg(long, default_value_t = 1048608, value_parser = clap::value_parser!(u32).range(4096..=1048608))]
+    receive_span_bytes: u32,
+    /// Sends completed binary responses by request ID ahead of pending reads.
+    #[arg(long)]
+    ready_replies: bool,
+    /// Reuses each WRITE packet after its completion before receiving again.
+    #[arg(long)]
+    reuse_write_packet: bool,
+    /// Streams READ replies through aligned guest ranges; zero fills each
+    /// complete request before sending it.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1048576))]
+    read_stream_bytes: u32,
+    /// Number of aligned ranges retained by a streaming READ response.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(2..=16))]
+    read_stream_ranges: u32,
+    /// Receives WRITE payloads through aligned guest ranges; zero receives
+    /// the complete payload before device submission.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1048576))]
+    write_stream_bytes: u32,
+    /// Number of guest ranges retained through streaming WRITE completions.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(2..=16))]
+    write_stream_ranges: u32,
+    /// Bytes per device stripe in the direct namespace.
+    #[arg(long, default_value_t = 1048576)]
+    stripe_bytes: u64,
     /// Cargo executable that builds the example guest.
     #[arg(long, env = "CARGO", default_value = "cargo")]
     cargo: PathBuf,
@@ -136,6 +207,10 @@ fn main() -> Result<()> {
 /// Starts the backend, reports its listening record and serves the
 /// connections.
 fn serve(args: Args) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    if !args.worker_cpus.is_empty() {
+        bail!(InvalidInput, "worker CPU affinity requires Linux");
+    }
     if !args.listen.ip().is_loopback() && args.peer.is_none() {
         bail!(InvalidInput, "a remote listening address requires --peer");
     }
@@ -155,6 +230,31 @@ fn serve(args: Args) -> Result<()> {
             )?,
         }
     });
+    if args.request_depth > 1 && !backend.direct() {
+        bail!(
+            InvalidInput,
+            "request depth above one requires direct devices"
+        );
+    }
+    if !matches!(args.stripe_bytes, 65536 | 1048576) {
+        bail!(InvalidInput, "direct stripes use 64 KiB or 1 MiB");
+    }
+    if args.read_stream_bytes > 0
+        && (!backend.direct() || args.read_stream_bytes % 4096 != 0)
+    {
+        bail!(
+            InvalidInput,
+            "READ streaming requires aligned direct-device spans"
+        );
+    }
+    if args.write_stream_bytes > 0
+        && (!backend.direct() || args.write_stream_bytes % 4096 != 0)
+    {
+        bail!(
+            InvalidInput,
+            "WRITE streaming requires aligned direct-device spans"
+        );
+    }
     let module = match args.module {
         Some(path) => path,
         None => workspace.wasm(
@@ -164,29 +264,110 @@ fn serve(args: Args) -> Result<()> {
     };
     let bytes = Arc::new(std::fs::read(module)?);
     let listener = TcpListener::bind(args.listen)?;
-    let (sender, incoming) = mpsc::channel();
-    let incoming = Arc::new(Mutex::new(incoming));
+    // TCP negotiates its receive-window scale during the handshake. Set the
+    // inherited receive capacity before publishing the listening endpoint.
+    let receive_bytes = if args.receive_socket_bytes > 0 {
+        args.receive_socket_bytes
+    } else {
+        args.socket_bytes
+    };
+    if receive_bytes > 0 {
+        let receive_bytes =
+            i32::try_from(receive_bytes).map_err(std::io::Error::other)?;
+        if unsafe {
+            libc::setsockopt(
+                listener.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&raw const receive_bytes).cast(),
+                std::mem::size_of_val(&receive_bytes) as libc::socklen_t,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
     let (ready, started) = mpsc::channel();
-    let worker_count = args.parallel_connections.min(args.connections);
+    let capacity = args.parallel_connections.min(args.connections);
+    let worker_count = if args.worker_threads == 0 {
+        capacity
+    } else {
+        args.worker_threads.min(capacity)
+    };
     let mut workers = Vec::new();
+    let mut senders = Vec::new();
+    let mut worker_cpus = Vec::with_capacity(worker_count as usize);
     for index in 0..worker_count {
+        let cpu = if args.worker_cpus.is_empty() {
+            None
+        } else {
+            Some(args.worker_cpus[index as usize % args.worker_cpus.len()])
+        };
+        worker_cpus.push(cpu);
         let runtime = args.runtime.clone();
         let bytes = bytes.clone();
         let backend = backend.clone();
-        let incoming = incoming.clone();
+        let (sender, incoming) = mpsc::channel();
+        let (signal, notified) = UnixStream::pair()?;
+        senders.push((sender, signal));
+        let slots = capacity / worker_count
+            + u32::from(index < capacity % worker_count);
         let ready = ready.clone();
+        let request_depth = args.request_depth;
+        let socket_bytes = args.socket_bytes;
+        let receive_socket_bytes = args.receive_socket_bytes;
+        let guest_huge_pages = args.guest_huge_pages;
+        let incremental_mask = args.incremental_mask;
+        let receive_span_bytes = args.receive_span_bytes;
+        let ready_replies = args.ready_replies;
+        let reuse_write_packet = args.reuse_write_packet;
+        let read_stream_bytes = args.read_stream_bytes;
+        let read_stream_ranges = args.read_stream_ranges;
+        let write_stream_bytes = args.write_stream_bytes;
+        let write_stream_ranges = args.write_stream_ranges;
+        let stripe_bytes = args.stripe_bytes;
         workers.push(
             std::thread::Builder::new()
                 .name(format!("cnv1-guest-{index}"))
                 .spawn(move || {
-                    connection_worker(runtime, bytes, backend, incoming, ready)
+                    #[cfg(target_os = "linux")]
+                    if let Some(cpu) = cpu {
+                        wasm_direct_core::cpu::CpuSet::one(usize::from(cpu))
+                            .apply()?;
+                    }
+                    connection_worker(
+                        runtime,
+                        bytes,
+                        backend,
+                        incoming,
+                        notified,
+                        slots,
+                        ready,
+                        index,
+                        request_depth,
+                        socket_bytes,
+                        receive_socket_bytes,
+                        guest_huge_pages,
+                        incremental_mask,
+                        receive_span_bytes,
+                        ready_replies,
+                        reuse_write_packet,
+                        read_stream_bytes,
+                        read_stream_ranges,
+                        write_stream_bytes,
+                        write_stream_ranges,
+                        stripe_bytes,
+                    )
                 })?,
         );
     }
     drop(ready);
-    for _ in 0..worker_count {
-        started.recv().map_err(std::io::Error::other)?;
+    let mut available = vec![0u32; worker_count as usize];
+    let total_slots = u64::from(capacity);
+    for _ in 0..total_slots {
+        available[started.recv().map_err(std::io::Error::other)? as usize] += 1;
     }
+    let worker_limits = available.clone();
     let record = ::wasm_direct_example_web::json::json!({
         "address": listener.local_addr()?.to_string(),
         "backend": backend.kind(),
@@ -196,13 +377,34 @@ fn serve(args: Args) -> Result<()> {
         "event": "listening",
         "pid": std::process::id(),
         "nsid": backend.nsid,
-        "parallel_connections": worker_count,
+        "parallel_connections": capacity,
+        "worker_threads": worker_count,
+        "receive_local_workers": args.receive_local_workers,
+        "connection_placement": "receive CPU within one connection of the least occupied worker, then occupancy",
+        "connection_polling": "one local runtime work per connection",
+        "maximum_worker_connections": capacity.div_ceil(worker_count),
+        "request_depth": args.request_depth,
+        "socket_bytes": args.socket_bytes,
+        "receive_socket_bytes": args.receive_socket_bytes,
+        "listener_receive_bytes": receive_bytes,
+        "socket_pacing_bytes": args.socket_pacing_bytes,
+        "guest_huge_pages": args.guest_huge_pages,
+        "incremental_mask": args.incremental_mask,
+        "receive_span_bytes": args.receive_span_bytes,
+        "ready_replies": args.ready_replies,
+        "reuse_write_packet": args.reuse_write_packet,
+        "read_stream_bytes": args.read_stream_bytes,
+        "read_stream_ranges": args.read_stream_ranges,
+        "write_stream_bytes": args.write_stream_bytes,
+        "write_stream_ranges": args.write_stream_ranges,
+        "packet_bytes": (1024 * 1024 + 4096) * u64::from(args.request_depth),
+        "worker_cpus": worker_cpus,
         "readonly": backend.readonly,
         "peer": args.peer.map(|ip| ip.to_string()),
         "directIo": backend.direct(),
         "devices": args.nvme_devices,
         "deviceCapacities": backend.device_capacities(),
-        "stripeBytes": if backend.direct() { 1024 * 1024 } else { 0 },
+        "stripeBytes": if backend.direct() { args.stripe_bytes } else { 0 },
     });
     if let Some(path) = args.announce {
         // The rename publishes the whole record at once.
@@ -218,10 +420,89 @@ fn serve(args: Args) -> Result<()> {
             let _ = stream.shutdown(Shutdown::Both);
             continue;
         }
+        if args.socket_pacing_bytes > 0 {
+            let rate = args.socket_pacing_bytes;
+            let result = unsafe {
+                libc::setsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_MAX_PACING_RATE,
+                    (&raw const rate).cast(),
+                    std::mem::size_of_val(&rate) as libc::socklen_t,
+                )
+            };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        for worker in started.try_iter() {
+            available[worker as usize] += 1;
+        }
+        if available.iter().map(|slots| u64::from(*slots)).sum::<u64>()
+            <= total_slots - u64::from(capacity)
+        {
+            available
+                [started.recv().map_err(std::io::Error::other)? as usize] += 1;
+            for worker in started.try_iter() {
+                available[worker as usize] += 1;
+            }
+        }
+        let mut receive_cpu = -1i32;
+        if args.receive_local_workers {
+            let mut size =
+                std::mem::size_of_val(&receive_cpu) as libc::socklen_t;
+            let result = unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_INCOMING_CPU,
+                    (&raw mut receive_cpu).cast(),
+                    &raw mut size,
+                )
+            };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        let least_occupied = (0..available.len())
+            .filter(|index| available[*index] > 0)
+            .map(|index| worker_limits[index] - available[index])
+            .min()
+            .unwrap();
+        let worker = (0..available.len())
+            .filter(|index| available[*index] > 0)
+            .max_by_key(|index| {
+                (
+                    worker_cpus[*index].map(i32::from) == Some(receive_cpu)
+                        && worker_limits[*index] - available[*index]
+                            <= least_occupied + 1,
+                    std::cmp::Reverse(
+                        worker_limits[*index] - available[*index],
+                    ),
+                    available[*index],
+                    std::cmp::Reverse(*index),
+                )
+            })
+            .unwrap();
+        available[worker] -= 1;
+        if args.receive_local_workers {
+            println!(
+                "{}",
+                ::wasm_direct_example_web::json::json!({
+                    "event": "connection-placement",
+                    "connection": conn,
+                    "worker": worker,
+                    "cpu": worker_cpus[worker],
+                    "receive_cpu": receive_cpu,
+                })
+            );
+        }
+        let (sender, signal) = &mut senders[worker];
         sender.send((stream, conn)).map_err(std::io::Error::other)?;
+        signal.write_all(&[1])?;
         conn += 1;
     }
-    drop(sender);
+    drop(senders);
     for worker in workers {
         worker
             .join()
@@ -230,41 +511,117 @@ fn serve(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Runs one connection at a time with a thread-local runtime and module.
+/// Polls admitted connections on one thread-local runtime and module.
 fn connection_worker(
     runtime: RuntimeBuilder,
     bytes: Arc<Vec<u8>>,
     backend: Arc<backend::Backend>,
-    incoming: Arc<Mutex<mpsc::Receiver<(TcpStream, u32)>>>,
-    ready: mpsc::Sender<()>,
+    incoming: mpsc::Receiver<(TcpStream, u32)>,
+    notified: UnixStream,
+    slots: u32,
+    ready: mpsc::Sender<u32>,
+    worker_index: u32,
+    request_depth: u32,
+    socket_bytes: u32,
+    receive_socket_bytes: u32,
+    guest_huge_pages: bool,
+    incremental_mask: bool,
+    receive_span_bytes: u32,
+    ready_replies: bool,
+    reuse_write_packet: bool,
+    read_stream_bytes: u32,
+    read_stream_ranges: u32,
+    write_stream_bytes: u32,
+    write_stream_ranges: u32,
+    stripe_bytes: u64,
 ) -> Result<()> {
     runtime.try_block_on(async move {
         let engine = WasmtimeEngineBuilder::default().build()?;
         let module = engine.load_bytes::<u32>(&bytes)?;
         let template = module.get("converged".into(), "serve".into())?;
-        ready.send(()).map_err(std::io::Error::other)?;
-        drop(ready);
-        loop {
-            let connection = {
-                let incoming = incoming.lock().map_err(|_| {
-                    std::io::Error::other("connection queue ended")
-                })?;
-                incoming.recv()
-            };
-            let Ok((stream, conn)) = connection else {
-                break;
-            };
+        let arena_template =
+            module.get("converged".into(), "serve-arena".into())?;
+        for _ in 0..slots {
+            ready.send(worker_index).map_err(std::io::Error::other)?;
+        }
+        async fn notification(stream: &UnixStream) -> Result<u64> {
+            let mut byte = [0u8; 1];
+            unsafe {
+                wasm_direct_core::builtins::socket::recv_raw(
+                    stream.as_raw_fd(), byte.as_mut_ptr().cast(), 1, false,
+                ).await
+            }
+        }
+        let active = Rc::new(Cell::new(0usize));
+        let parent = WorkId::current();
+        let mut wake = Some(Box::pin(notification(&notified)));
+        let mut closing = false;
+        poll_fn(|cx| {
+            if let Some(alert) = wake.as_mut()
+                && let Poll::Ready(count) = alert.as_mut().poll(cx)
+            {
+                wake = None;
+                if count? == 0 {
+                    closing = true;
+                } else {
+                    let (stream, conn) = incoming.try_recv().map_err(std::io::Error::other)?;
+                    let backend = backend.clone();
+                    let template = template.clone();
+                    let arena_template = arena_template.clone();
+                    active.set(active.get() + 1);
+                    let active_connection = active.clone();
+                    let ready_connection = ready.clone();
+                    spawn_local(async move {
+                        let result: Result<()> = async move {
             // A client and the backend idle between requests as long as the
             // client keeps its connection; the guest waits 15 seconds for each
             // completion.
             stream.set_nodelay(true)?;
+            #[cfg(target_os = "linux")]
+            for (option, requested) in [
+                (libc::SO_SNDBUF, socket_bytes),
+                (libc::SO_RCVBUF, if receive_socket_bytes > 0 {
+                    receive_socket_bytes
+                } else {
+                    socket_bytes
+                }),
+            ] {
+                if requested > 0 {
+                    let bytes = i32::try_from(requested)
+                        .map_err(std::io::Error::other)?;
+                    if unsafe {
+                        libc::setsockopt(
+                            stream.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            option,
+                            (&bytes as *const i32).cast(),
+                            4,
+                        )
+                    } != 0
+                    {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                }
+            }
             stream.set_write_timeout(Some(Duration::from_secs(30)))?;
             let (guest_side, mut host_side) = UnixStream::pair()?;
             guest_side.set_read_timeout(Some(Duration::from_secs(15)))?;
             guest_side.set_write_timeout(Some(Duration::from_secs(15)))?;
             host_side.set_write_timeout(Some(Duration::from_secs(15)))?;
             let worker = if backend.direct() {
-                backend.send_geometry(&mut host_side)?;
+                backend.send_geometry(
+                    &mut host_side,
+                    request_depth,
+                    incremental_mask,
+                    ready_replies,
+                    reuse_write_packet,
+                    receive_span_bytes,
+                    read_stream_bytes,
+                    read_stream_ranges,
+                    write_stream_bytes,
+                    write_stream_ranges,
+                    stripe_bytes,
+                )?;
                 None
             } else {
                 let owned = backend.clone();
@@ -274,9 +631,60 @@ fn connection_worker(
             // completes. Shutdown releases a backend blocked on
             // receive even after a trap.
             let outcome = async {
+                if guest_huge_pages {
+                    #[cfg(target_os = "linux")]
+                    {
+                        const HUGE: u32 = 2 * 1024 * 1024;
+                        let bytes = request_depth * (1024 * 1024 + 4096);
+                        let length = bytes.div_ceil(HUGE) * HUGE;
+                        let mut guest: TypedGuestWork<
+                            (i32, i32, u32, u32, u32),
+                            u32,
+                            _,
+                        > = arena_template.instantiate()?.typed()?;
+                        let (base, pointer) =
+                            guest.alloc_raw(length + HUGE, 4096)?;
+                        let aligned = (pointer as usize)
+                            .div_ceil(HUGE as usize)
+                            * HUGE as usize;
+                        let displacement = (aligned - pointer as usize) as u32;
+                        // Prepare physical backing before the guest submits
+                        // socket or device I/O. Its virtual address stays fixed
+                        // throughout the connection.
+                        for advice in [
+                            libc::MADV_HUGEPAGE,
+                            libc::MADV_POPULATE_WRITE,
+                            libc::MADV_COLLAPSE,
+                        ] {
+                            if unsafe {
+                                libc::madvise(
+                                    aligned as *mut libc::c_void,
+                                    length as usize,
+                                    advice,
+                                )
+                            } != 0
+                            {
+                                return Err(std::io::Error::last_os_error().into());
+                            }
+                        }
+                        return guest(
+                            stream.as_raw_fd(),
+                            guest_side.as_raw_fd(),
+                            conn,
+                            base + displacement,
+                            length,
+                        )
+                        .await;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    bail!(Unsupported, "guest huge-page advice requires Linux");
+                }
                 let mut guest: TypedGuestWork<(i32, i32, u32), u32, _> =
                     template.instantiate()?.typed()?;
-                guest(stream.as_raw_fd(), guest_side.as_raw_fd(), conn).await
+                let result =
+                    guest(stream.as_raw_fd(), guest_side.as_raw_fd(), conn)
+                        .await;
+                result
             }
             .await;
             let _ = guest_side.shutdown(Shutdown::Both);
@@ -289,8 +697,20 @@ fn connection_worker(
                 backend = ?backend_outcome,
                 "connection closed"
             );
-            // A malformed client leaves the next connection to the next guest.
-        }
-        Ok(())
+                            Ok(())
+                        }.await;
+                        if let Err(error) = result {
+                            ::wasm_direct_core::tracing::warn!(%error, "connection ended");
+                        }
+                        active_connection.set(active_connection.get() - 1);
+                        let _ = ready_connection.send(worker_index);
+                        parent.wake();
+                    });
+                    wake = Some(Box::pin(notification(&notified)));
+                    cx.waker().wake_by_ref();
+                }
+            }
+            if closing && active.get() == 0 { Poll::Ready(Ok(())) } else { Poll::Pending }
+        }).await
     })
 }

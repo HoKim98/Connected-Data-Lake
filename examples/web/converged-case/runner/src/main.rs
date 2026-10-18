@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{Shutdown, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
@@ -20,14 +20,15 @@ use wasm_direct_core::{
     primitive::U64Primitive,
 };
 use wasm_direct_example_web::{
-    Request,
+    Client, Request,
     demo::NvmeDemo,
     json::{Value, json},
     respond,
     workspace::Workspace,
 };
 use wasm_direct_example_web_converged_nvme_websocket::{
-    Namespace, protocol::*,
+    Namespace,
+    protocol::{self, *},
 };
 
 /// Command-line arguments of the log search demo.
@@ -87,6 +88,13 @@ struct Dataset {
     lba: u64,
     /// Blocks the log spans.
     blocks: u32,
+}
+
+/// Owns the descriptor lent to the filter's single CNV1 reader.
+struct InputConnection {
+    client: Client,
+    nsid: u32,
+    next_id: u32,
 }
 
 /// Generates the payments operating log.
@@ -159,16 +167,32 @@ fn prepare(
     Ok(datasets)
 }
 
-/// Reads one log back through CNV1.
-fn read(ns: &mut Namespace, d: &Dataset) -> io::Result<Vec<u8>> {
+/// Reads the original download through the connection between guest calls.
+fn read(source: &mut InputConnection, d: &Dataset) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for block in (0..d.blocks).step_by(16) {
-        bytes.extend(ns.exchange(
-            READ,
-            d.lba + u64::from(block),
-            (d.blocks - block).min(16),
-            &[],
-        )?);
+        let next_id = source.next_id.checked_add(1).ok_or_else(|| {
+            io::Error::other("CNV1 request ID range exhausted")
+        })?;
+        let request = protocol::Request {
+            op: READ,
+            id: source.next_id,
+            nsid: source.nsid,
+            lba: d.lba + u64::from(block),
+            blocks: (d.blocks - block).min(16),
+            len: 0,
+        };
+        let mut expected = request.response(OK, &[]);
+        let reply = source.client.exchange(&expected)?;
+        let payload_bytes = request.blocks * 4096;
+        expected[28..32].copy_from_slice(&payload_bytes.to_le_bytes());
+        if reply.len() != HEADER + payload_bytes as usize
+            || reply[..HEADER] != expected
+        {
+            return Err(io::Error::other("CNV1 input differs from its range"));
+        }
+        bytes.extend_from_slice(&reply[HEADER..]);
+        source.next_id = next_id;
     }
     bytes.truncate(d.bytes);
     Ok(bytes)
@@ -181,8 +205,8 @@ fn send_json(s: &mut TcpStream, status: u16, value: Value) -> io::Result<()> {
 
 /// The state every browser request reads and the results it adds to.
 struct Service<'a> {
-    /// Namespace holding the logs.
-    ns: &'a mut Namespace,
+    /// Connection lent exclusively to each query guest or original download.
+    source: &'a mut InputConnection,
     /// Logs the namespace holds.
     datasets: &'a [Dataset],
     /// Directory receiving the results.
@@ -201,11 +225,11 @@ struct Service<'a> {
     filter_chunk_bytes: u32,
 }
 
-/// Runs the shared filter inside a Wasmtime guest, exchanging bytes through
-/// a socket pair held open for the complete guest call.
+/// Lends the CNV1 descriptor and source range, then collects selected records.
 fn filter_wasm(
     module_bytes: &[u8],
-    input: &[u8],
+    source: &mut InputConnection,
+    dataset: &Dataset,
     runtime: RuntimeBuilder,
     engine_builder: &WasmtimeEngineBuilder,
     chunk: u32,
@@ -223,38 +247,78 @@ fn filter_wasm(
     let runtime = runtime.build_local().map_err(io::Error::other)?;
     let runtime_ns = runtime_start.elapsed().as_nanos();
     let (guest_side, mut host_side) = UnixStream::pair()?;
-    let input_bytes = u32::try_from(input.len()).map_err(io::Error::other)?;
+    let input_bytes = u32::try_from(dataset.bytes).map_err(io::Error::other)?;
+    if input_bytes.div_ceil(4096) != dataset.blocks {
+        return Err(io::Error::other(
+            "log source requires its complete block range",
+        ));
+    }
+    let requests = dataset.blocks.div_ceil(16);
+    let next_id = source
+        .next_id
+        .checked_add(requests)
+        .ok_or_else(|| io::Error::other("CNV1 request ID range exhausted"))?;
+    let last_id = if requests == 0 { 0 } else { next_id - 1 };
+    let metadata = [
+        dataset.lba,
+        u64::from(dataset.blocks),
+        u64::from(input_bytes),
+        u64::from(source.nsid),
+        u64::from(source.next_id),
+        u64::from(chunk),
+    ];
     std::thread::scope(|scope| {
-        let transfer = scope.spawn(move || -> io::Result<Vec<u8>> {
-            host_side.write_all(input)?;
-            host_side.shutdown(Shutdown::Write)?;
+        let transfer = scope.spawn(move || -> io::Result<_> {
+            let mut ready = [0; 20];
+            host_side.read_exact(&mut ready)?;
+            let input_ready = Instant::now();
             let mut output = Vec::new();
             host_side.read_to_end(&mut output)?;
-            Ok(output)
+            Ok((output, ready, input_ready))
         });
-        let outcome: wasm_direct_core::result::Result<(u32, u128, u128)> =
-            runtime.block_on(async {
-                let instance_start = Instant::now();
-                let mut guest: TypedGuestWork<(i32, u32, u32), u32, _> =
-                    template.instantiate()?.typed()?;
-                let instance_ns = instance_start.elapsed().as_nanos();
-                let guest_start = Instant::now();
-                let copied =
-                    guest(guest_side.as_raw_fd(), input_bytes, chunk).await?;
-                Ok((copied, instance_ns, guest_start.elapsed().as_nanos()))
-            });
+        let outcome: wasm_direct_core::result::Result<(
+            u32,
+            u128,
+            Instant,
+            u128,
+        )> = runtime.block_on(async {
+            let instance_start = Instant::now();
+            let mut guest: TypedGuestWork<(i32, i32, u32), u32, _> =
+                template.instantiate()?.typed()?;
+            let (metadata, _) = guest.alloc(metadata)?;
+            let instance_ns = instance_start.elapsed().as_nanos();
+            let guest_start = Instant::now();
+            let copied = guest(
+                source.client.as_raw_fd(),
+                guest_side.as_raw_fd(),
+                metadata,
+            )
+            .await?;
+            Ok((
+                copied,
+                instance_ns,
+                guest_start,
+                guest_start.elapsed().as_nanos(),
+            ))
+        });
         let _ = guest_side.shutdown(Shutdown::Both);
-        let (copied, instance_ns, guest_ns) =
+        let transferred = transfer.join();
+        let (copied, instance_ns, guest_start, guest_ns) =
             outcome.map_err(io::Error::other)?;
         let copied = u64::from(copied);
-        let output = transfer
-            .join()
+        let (output, ready, input_ready) = transferred
             .map_err(|_| io::Error::other("filter transfer thread ended"))??;
-        if output.len().to_u64() != copied {
+        if output.len().to_u64() != copied
+            || ready[..4] != *b"CINP"
+            || ready[4..8] != input_bytes.to_le_bytes()
+            || ready[8..16] != (u64::from(dataset.blocks) * 4096).to_le_bytes()
+            || ready[16..20] != last_id.to_le_bytes()
+        {
             return Err(io::Error::other(
-                "filter result length differs from its completion",
+                "filter input range or result length differs from its completion",
             ));
         }
+        source.next_id = next_id;
         Ok((
             output,
             copied,
@@ -262,7 +326,10 @@ fn filter_wasm(
                 "modulePreparationNs": preparation_ns,
                 "runtimeSetupNs": runtime_ns,
                 "guestInstantiationNs": instance_ns,
+                "guestInputReadyNs": input_ready.saturating_duration_since(guest_start).as_nanos(),
                 "filterGuestExecutionNs": guest_ns,
+                "firstRequestId": if requests == 0 { 0 } else { metadata[4] },
+                "lastRequestId": last_id,
             }),
         ))
     })
@@ -347,21 +414,21 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
             json!({"error":"the query takes operation literal-ERROR-records"}),
         );
     }
-    let query_start = Instant::now();
-    let block_start = Instant::now();
-    let bytes = match read(service.ns, d) {
-        Ok(v) => v,
-        Err(e) => {
-            return send_json(&mut stream, 500, json!({"error":e.to_string()}));
-        }
-    };
-    let block_read_ns = block_start.elapsed().as_nanos();
     if route == "/api/input" {
-        return respond(&mut stream, 200, "application/octet-stream", &bytes);
+        return match read(service.source, d) {
+            Ok(bytes) => {
+                respond(&mut stream, 200, "application/octet-stream", &bytes)
+            }
+            Err(error) => {
+                send_json(&mut stream, 500, json!({"error":error.to_string()}))
+            }
+        };
     }
+    let query_start = Instant::now();
     let (output, copied, mut timing) = filter_wasm(
         service.filter_module,
-        &bytes,
+        service.source,
+        d,
         service.runtime.clone(),
         &service.filter_engine,
         service.filter_chunk_bytes,
@@ -374,10 +441,33 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
     let persist_ns = persist_start.elapsed().as_nanos();
     let records = output.iter().filter(|b| **b == b'\n').count()
         + usize::from(!output.is_empty() && !output.ends_with(b"\n"));
-    timing["blockReadNs"] = json!(block_read_ns);
     timing["resultPersistenceNs"] = json!(persist_ns);
     timing["queryProcessingNs"] = json!(query_start.elapsed().as_nanos());
-    let ledger = json!({"success":true,"logicalInputBytes":bytes.len(),"cnv1ReadPayloadBytes":u64::from(d.blocks)*4096,"cnv1ReadRequests":d.blocks.div_ceil(16),"resultBytes":copied,"filterRuntime":"Wasmtime","filterTarget":"wasm32-unknown-unknown","filterExport":"converged-case/filter","filterEdma":service.runtime.edma.edma_kind.to_string(),"filterChunkBytes":service.filter_chunk_bytes,"storageBackend":"dedicated-file-via-CNV1-WebAssembly","timing":timing});
+    let ledger = json!({
+        "success":true,"logicalInputBytes":d.bytes,
+        "cnv1ReadPayloadBytes":u64::from(d.blocks)*4096,
+        "cnv1ReadRequests":d.blocks.div_ceil(16),"resultBytes":copied,
+        "filterRuntime":"Wasmtime","filterTarget":"wasm32-unknown-unknown",
+        "filterExport":"converged-case/filter",
+        "filterEdma":service.runtime.edma.edma_kind.to_string(),
+        "filterChunkBytes":service.filter_chunk_bytes,
+        "storageBackend":"dedicated-file-via-CNV1-WebAssembly",
+        "inputDelivery":"CNV1 READ payload received directly into the filter's fixed guest allocation; line selection consumes the complete logical input",
+        "inputOwnership":"Host owns the socket and source-range metadata; the query guest is the sole CNV1 response reader through completion",
+        "hostInputStagingBytes":0,
+        "hostInputStagingBasis":"Code-path buffer policy for query READ input; namespace population and original-file download have separate routes",
+        "timingScopes":{
+            "modulePreparationNs":"Engine and module preparation before guest instantiation",
+            "runtimeSetupNs":"Creation of the asynchronous guest runtime",
+            "guestInstantiationNs":"Guest instantiation and source-range metadata allocation",
+            "guestInputReadyNs":"Guest entry through host observation of the input-ready marker, including guest allocation, CNV1 requests, frame parsing, padded payload reception, marker delivery and host scheduling",
+            "filterGuestExecutionNs":"Guest entry through CNV1 requests and reception, record filtering, and result-socket transmission",
+            "resultPersistenceNs":"Writing the selected result file",
+            "queryProcessingNs":"Query processing through module and runtime preparation, guest work, result collection and persistence; HTTP response and later result download follow this interval",
+            "relation":"Input-ready observation and guest execution overlap and are reported independently; query processing includes the named inner stages",
+        },
+        "timing":timing,
+    });
     fs::write(
         service.directory.join(format!("operation-{id}.json")),
         ledger.to_string(),
@@ -432,7 +522,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &runner,
         &module,
         &directory.join("namespace.bin"),
-        1,
+        2,
         Some(file_bytes),
     )?;
     let mut ns =
@@ -442,6 +532,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let datasets =
         prepare(&mut ns, &directory, args.operations_log.as_deref())?;
+    drop(ns);
+    let mut source = InputConnection {
+        client: Client::connect(
+            &backend.address,
+            "/nvme",
+            Some("converged-nvme-v1"),
+        )?,
+        nsid: backend.nsid,
+        next_id: 1,
+    };
     let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("example directory")?;
@@ -455,7 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "the page serves"
     );
     let mut service = Service {
-        ns: &mut ns,
+        source: &mut source,
         datasets: &datasets,
         directory: &directory,
         assets,

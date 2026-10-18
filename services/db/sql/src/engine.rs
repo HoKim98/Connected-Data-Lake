@@ -78,6 +78,14 @@ impl Engine {
     }
 
     pub fn execute(&mut self, sql: &str, params: &[Value]) -> SqlResult<Vec<StatementResult>> {
+        self.execute_in(sql, params, None)
+    }
+
+    pub fn execute_with_rings(&mut self, sql: &str, params: &[Value], rings: &query::RingContext<'_>) -> SqlResult<Vec<StatementResult>> {
+        self.execute_in(sql, params, Some(rings))
+    }
+
+    fn execute_in(&mut self, sql: &str, params: &[Value], rings: Option<&query::RingContext<'_>>) -> SqlResult<Vec<StatementResult>> {
         let statements = match syntax::parse(sql) {
             Ok(statements) => statements,
             Err(error) => {
@@ -86,7 +94,7 @@ impl Engine {
             }
         };
         let mut results = Vec::with_capacity(statements.len());
-        for statement in &statements { results.push(self.execute_statement(statement, params)?); }
+        for statement in &statements { results.push(self.execute_statement_in(statement, params, rings)?); }
         Ok(results)
     }
 
@@ -126,16 +134,34 @@ impl Engine {
     }
 
     pub fn execute_statement(&mut self, statement: &Statement, params: &[Value]) -> SqlResult<StatementResult> {
+        self.execute_statement_in(statement, params, None)
+    }
+
+    fn execute_statement_in(&mut self, statement: &Statement, params: &[Value], rings: Option<&query::RingContext<'_>>) -> SqlResult<StatementResult> {
         if self.transaction_failed() && !matches!(statement, Statement::Rollback | Statement::RollbackTo(_)) {
             return Err(SqlError::new("25P02", "restore the transaction with ROLLBACK or ROLLBACK TO SAVEPOINT"));
         }
         if let Statement::Query(query) = statement {
-            let result = query::run(&self.catalog, query, params);
+            let result = match rings {
+                Some(rings) => query::run_with_rings(&self.catalog, query, params, rings),
+                None => query::run(&self.catalog, query, params),
+            };
             if result.is_err() { self.abort_statement(); }
             return result.map(|data| self.command("SELECT", data.rows.len(), Some(data), false));
         }
         if let Statement::Execute { name, arguments } = statement {
-            let result = self.execute_prepared(name, arguments, params);
+            let result = self.execute_prepared(name, arguments, params, rings);
+            if result.is_err() { self.abort_statement(); }
+            return result;
+        }
+        if let Statement::Copy { table, columns, source: Some(source), delimiter, quote, header, null } = statement {
+            let result = (|| {
+                let devices = rings.and_then(|rings| rings.comparison)
+                    .ok_or_else(|| SqlError::new("55000", "COPY file source requires its device ring"))?;
+                let mut decoder = crate::copy::Decoder::new(*delimiter, *quote, *header, null);
+                devices.read_source(source, |bytes| decoder.push(bytes))?;
+                self.copy_rows(table, columns, decoder.finish()?, params)
+            })();
             if result.is_err() { self.abort_statement(); }
             return result;
         }
@@ -316,7 +342,7 @@ impl Engine {
                 Ok(self.command("PREPARE", 0, None, false))
             }
             Statement::Execute { name, arguments } => {
-                self.execute_prepared(name, arguments, params)
+                self.execute_prepared(name, arguments, params, None)
             }
             Statement::Deallocate(name) => {
                 if let Some(name) = name {
@@ -337,7 +363,7 @@ impl Engine {
         }
     }
 
-    fn execute_prepared(&mut self, name: &str, arguments: &[Expr], params: &[Value]) -> SqlResult<StatementResult> {
+    fn execute_prepared(&mut self, name: &str, arguments: &[Expr], params: &[Value], rings: Option<&query::RingContext<'_>>) -> SqlResult<StatementResult> {
         let prepared = self.prepared.get(name).cloned().ok_or_else(|| SqlError::new("26000", format!("prepared statement {name} requires PREPARE")))?;
         let expected = prepared.parameters.max(prepared.types.len());
         if arguments.len() != expected { return Err(SqlError::new("42601", format!("prepared statement requires {expected} arguments"))); }
@@ -345,7 +371,7 @@ impl Engine {
             let value = query::evaluate(&self.catalog, argument, &[], &[], params)?;
             match prepared.types.get(index) { Some(kind) => query::coerce(&value, kind), None => Ok(value) }
         }).collect::<SqlResult<Vec<_>>>()?;
-        self.execute_statement(&prepared.statement, &values)
+        self.execute_statement_in(&prepared.statement, &values, rings)
     }
 
     fn insert(&mut self, name: &str, columns: &[String], source: &InsertSource, conflict: Option<&syntax::Conflict>, returning: &[SelectItem], params: &[Value]) -> SqlResult<StatementResult> {

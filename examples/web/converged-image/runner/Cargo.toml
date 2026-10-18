@@ -28,6 +28,7 @@ tracing = [
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
 wasm-direct-core = { workspace = true, features = [
+    "builtins-clock",
     "builtins-socket",
     "clap",
     "dylib-wasm-wasmtime",

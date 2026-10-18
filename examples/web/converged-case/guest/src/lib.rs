@@ -11,6 +11,7 @@ use wasm_direct_core::primitive::U64Primitive;
 
 use self::consts::MAX_LINE_BYTES;
 
+mod cnv1;
 mod consts;
 
 /// Result of a filter step, failing with a message.
@@ -114,61 +115,54 @@ pub fn filter(
     Ok(copied)
 }
 
-/// Receives one complete input into guest memory, applies the shared line
-/// filter and sends every selected byte through the same socket.
+/// Reads the allowed CNV1 blocks into guest memory and returns selected lines.
+/// Source metadata is [lba, blocks, logical bytes, nsid, first ID, chunk].
 #[wasm_direct_core::export(namespace = "converged-case", name = "filter")]
 pub async fn filter_socket(
-    fd: i32,
-    input_bytes: u32,
-    chunk: u32,
+    namespace_fd: i32,
+    result_fd: i32,
+    source: u32,
 ) -> wasm_direct_core::result::Result<u32> {
-    use wasm_direct_core::{
-        builtins::socket,
-        error::{ErrorKind, bail},
-    };
+    use wasm_direct_core::error::{ErrorKind, bail};
 
-    let length =
-        usize::try_from(input_bytes).map_err(|_| ErrorKind::InvalidInput)?;
-    let mut input = vec![0; length];
-    let mut filled = 0;
-    while filled < input.len() {
-        let received = unsafe {
-            socket::recv_raw(
-                fd,
-                input[filled..].as_mut_ptr().cast(),
-                (input.len() - filled).to_u64(),
-                false,
-            )
-            .await?
-        };
-        let received =
-            usize::try_from(received).map_err(|_| ErrorKind::InvalidData)?;
-        if received == 0 || received > input.len() - filled {
-            bail!(
-                UnexpectedEof,
-                "filter input ended before its declared length"
-            );
-        }
-        filled += received;
+    // SAFETY: The runner allocates this metadata in the guest and retains the
+    // instance and both descriptors through all socket completions.
+    let [lba, blocks, input_bytes, nsid, first_id, chunk] =
+        unsafe { *(source as *const [u64; 6]) };
+    let convert =
+        |value| u32::try_from(value).map_err(|_| ErrorKind::InvalidInput);
+    let (blocks, input_bytes, nsid, first_id, chunk) = (
+        convert(blocks)?,
+        convert(input_bytes)?,
+        convert(nsid)?,
+        convert(first_id)?,
+        convert(chunk)?,
+    );
+    let length = blocks.checked_mul(4096).ok_or(ErrorKind::InvalidInput)?;
+    let requests = blocks.div_ceil(16);
+    if !(1..=1048576).contains(&chunk)
+        || input_bytes > length
+        || input_bytes.div_ceil(4096) != blocks
+        || nsid == 0
+        || first_id == 0
+        || lba.checked_add(u64::from(blocks)).is_none()
+        || first_id.checked_add(requests).is_none()
+    {
+        bail!(InvalidInput, "log source range exceeds supported bounds");
     }
+    let mut input = vec![0; length as usize];
+    let last_id =
+        cnv1::read(namespace_fd, nsid, lba, first_id, &mut input).await?;
+    let mut ready = [0; 20];
+    ready[..4].copy_from_slice(b"CINP");
+    ready[4..8].copy_from_slice(&input_bytes.to_le_bytes());
+    ready[8..16].copy_from_slice(&u64::from(length).to_le_bytes());
+    ready[16..20].copy_from_slice(&last_id.to_le_bytes());
+    cnv1::send(result_fd, &ready).await?;
     let mut output = Vec::new();
-    let copied = filter(&input, &mut output, chunk as usize)
-        .map_err(|_| ErrorKind::InvalidData)?;
-    let mut sent = 0;
-    while sent < output.len() {
-        let completed = socket::send(
-            &output[sent..],
-            fd,
-            (output.len() - sent).to_u64(),
-            false,
-        )
-        .await?;
-        let completed =
-            usize::try_from(completed).map_err(|_| ErrorKind::InvalidData)?;
-        if completed == 0 || completed > output.len() - sent {
-            bail!(WriteZero, "filter output made incomplete progress");
-        }
-        sent += completed;
-    }
+    let copied =
+        filter(&input[..input_bytes as usize], &mut output, chunk as usize)
+            .map_err(|_| ErrorKind::InvalidData)?;
+    cnv1::send(result_fd, &output).await?;
     u32::try_from(copied).map_err(|_| ErrorKind::InvalidData.into())
 }

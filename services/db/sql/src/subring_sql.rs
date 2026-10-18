@@ -1,0 +1,285 @@
+use alloc::{borrow::Cow, format, rc::Rc, vec::Vec};
+use core::any::Any;
+use portable_atomic::{AtomicU64, Ordering};
+use serde::{Deserialize, Serialize};
+use crate::{Engine, SqlError, StatementResult, Value, query::RingContext};
+
+pub(crate) const PREFIX: usize = 4096;
+pub(crate) const MAGIC: u64 = 0x314b_4e4c_4244_4c43;
+pub(crate) const STATE: usize = 1;
+pub(crate) const BELL: usize = 8;
+pub(crate) const READY: u64 = 1;
+pub(crate) const ATTACHED: u64 = 2;
+pub(crate) const CLOSED: u64 = 3;
+pub(crate) const SQL: u64 = 1;
+pub(crate) const STOP: u64 = 2;
+pub(crate) const SPACE_COUNT: usize = 29;
+pub(crate) const SPACE_TABLE: usize = 32;
+pub(crate) const SPACE_WORDS: usize = 16;
+pub(crate) const MAX_SPACES: usize = 16;
+pub(crate) const ENDPOINT_COUNT: usize = 30;
+pub(crate) const ENDPOINT_TABLE: usize = SPACE_TABLE + MAX_SPACES * SPACE_WORDS;
+pub(crate) const ENDPOINT_WORDS: usize = 8;
+pub(crate) const MAX_ENDPOINTS: usize = 16;
+pub(crate) const ENDPOINT_ORDER: usize = ENDPOINT_TABLE + MAX_ENDPOINTS * ENDPOINT_WORDS;
+pub(crate) const FILE_COUNT: usize = 31;
+pub(crate) const FILE_TABLE: usize = ENDPOINT_ORDER + MAX_ENDPOINTS;
+pub(crate) const FILE_WORDS: usize = 10;
+pub(crate) const MAX_FILES: usize = 8;
+
+pub(crate) unsafe fn control_word<'a>(base: *mut u8, index: usize) -> &'a AtomicU64 {
+    let address = unsafe { base.add(index * core::mem::size_of::<AtomicU64>()) };
+    #[cfg(target_abi = "polyasm")]
+    let address = unsafe { core::polyasm::little_endian_pointer_mut::<u8, AtomicU64>(address) };
+    #[cfg(not(target_abi = "polyasm"))]
+    let address = address.cast::<AtomicU64>();
+    unsafe { &*address }
+}
+
+/// The caller retains the published mapping throughout every arena use.
+pub(crate) unsafe fn attach_spaces(base: *mut u8, length: usize, capacity: usize,
+    owner: Rc<dyn Any>) -> Result<Vec<(crate::subring::Arena, usize)>, crate::subring::RingError>
+{
+    use crate::subring::{Arena, RingError};
+    let field = |index| unsafe { control_word(base, index) }.load(Ordering::Relaxed);
+    if capacity > u32::MAX as usize { return Err(RingError::Geometry); }
+    let count = usize::try_from(field(SPACE_COUNT)).map_err(|_| RingError::Geometry)?;
+    if count == 0 {
+        if field(3) != PREFIX as u64 || field(4) != (length - PREFIX) as u64 { return Err(RingError::Geometry); }
+        let arena = unsafe { Arena::attach_region(field(2), base.add(PREFIX).cast(), length - PREFIX,
+            capacity, field(6) as usize, owner) }?;
+        return Ok(alloc::vec![(arena, capacity)]);
+    }
+    if count > MAX_SPACES || count > capacity { return Err(RingError::Geometry); }
+    let mut spaces = Vec::with_capacity(count);
+    let mut end = PREFIX;
+    let mut slots_total = 0usize;
+    for index in 0..count {
+        let row = SPACE_TABLE + index * SPACE_WORDS;
+        let id = field(row);
+        let offset = usize::try_from(field(row + 1)).map_err(|_| RingError::Geometry)?;
+        let extent = usize::try_from(field(row + 2)).map_err(|_| RingError::Geometry)?;
+        let reservations = usize::try_from(field(row + 3)).map_err(|_| RingError::Geometry)?;
+        let slots = usize::try_from(field(row + 4)).map_err(|_| RingError::Geometry)?;
+        if id != index as u64 + 1 || offset < end || offset % PREFIX != 0
+            || extent % PREFIX != 0 || extent < PREFIX || slots == 0
+            || !reservations.is_power_of_two() { return Err(RingError::Geometry); }
+        end = offset.checked_add(extent).filter(|end| *end <= length).ok_or(RingError::Geometry)?;
+        slots_total = slots_total.checked_add(slots).ok_or(RingError::Geometry)?;
+        if index == 0 && (field(2) != id || field(3) != offset as u64 || field(4) != extent as u64) {
+            return Err(RingError::Geometry);
+        }
+        let arena = unsafe { Arena::attach_region(id, base.add(offset).cast(), extent,
+            capacity, reservations, owner.clone()) }?;
+        spaces.push((arena, slots));
+    }
+    if slots_total != capacity { return Err(RingError::Geometry); }
+    Ok(spaces)
+}
+
+pub(crate) unsafe fn attach_endpoints(base: *mut u8, spaces: usize)
+    -> Result<Vec<crate::subring_device::Endpoint>, crate::subring::RingError>
+{
+    use crate::{subring::RingError, subring_device::{DEVICE, Endpoint}};
+    let field = |index| unsafe { control_word(base, index) }.load(Ordering::Relaxed);
+    let count = usize::try_from(field(ENDPOINT_COUNT)).map_err(|_| RingError::Geometry)?;
+    if count == 0 || count > MAX_ENDPOINTS || spaces == 0 || spaces > MAX_SPACES { return Err(RingError::Geometry); }
+    let mask = (1u64 << spaces) - 1;
+    let mut endpoints = Vec::with_capacity(count);
+    for index in 0..count {
+        let row = ENDPOINT_TABLE + index * ENDPOINT_WORDS;
+        let device = field(row);
+        let arenas = field(row + 1);
+        let preferred = usize::try_from(field(row + 2)).map_err(|_| RingError::Geometry)?;
+        if device != DEVICE + index as u64 || arenas == 0 || arenas & !mask != 0
+            || preferred >= spaces || arenas & (1u64 << preferred) == 0 { return Err(RingError::Geometry); }
+        let packed = field(ENDPOINT_ORDER + index);
+        let mut order = Vec::with_capacity(arenas.count_ones() as usize);
+        let mut visited = 0u64;
+        for rank in 0..arenas.count_ones() as usize {
+            let arena = ((packed >> (rank * 4)) & 15) as usize;
+            if arena >= spaces || arenas & (1u64 << arena) == 0 || visited & (1u64 << arena) != 0 {
+                return Err(RingError::Geometry);
+            }
+            visited |= 1u64 << arena;
+            order.push(arena);
+        }
+        if visited != arenas || order[0] != preferred { return Err(RingError::Geometry); }
+        endpoints.push(Endpoint { device, order });
+    }
+    Ok(endpoints)
+}
+
+pub(crate) unsafe fn publish_pools(base: *mut u8, comparison: &crate::subring_device::ComparisonDevice) {
+    for (index, value) in comparison.stats().into_iter().enumerate() {
+        unsafe { control_word(base, crate::subring_device::POOL_STATS + index) }.store(value, Ordering::Release);
+    }
+    for (space, stats) in comparison.space_stats().into_iter().enumerate() {
+        for (index, value) in stats.into_iter().enumerate() {
+            unsafe { control_word(base, SPACE_TABLE + space * SPACE_WORDS + 9 + index) }.store(value, Ordering::Release);
+        }
+    }
+}
+
+pub(crate) unsafe fn attach_files(base: *mut u8, spaces: usize)
+    -> Result<Vec<crate::subring_device::FileEndpoint>, crate::subring::RingError>
+{
+    use crate::{subring::RingError, subring_device::{FILE_DEVICE, FileEndpoint}};
+    let field = |index| unsafe { control_word(base, index) }.load(Ordering::Relaxed);
+    let count = usize::try_from(field(FILE_COUNT)).map_err(|_| RingError::Geometry)?;
+    if count > MAX_FILES || spaces == 0 || spaces > MAX_SPACES { return Err(RingError::Geometry); }
+    let mut files = Vec::with_capacity(count);
+    for index in 0..count {
+        let row = FILE_TABLE + index * FILE_WORDS;
+        let device = field(row);
+        let mask = field(row + 1);
+        let packed = field(row + 2);
+        if device != FILE_DEVICE + index as u64 || mask == 0 || mask >> spaces != 0 { return Err(RingError::Geometry); }
+        let mut order = Vec::with_capacity(mask.count_ones() as usize);
+        let mut visited = 0u64;
+        for rank in 0..mask.count_ones() as usize {
+            let arena = ((packed >> (rank * 4)) & 15) as usize;
+            if arena >= spaces || mask & (1u64 << arena) == 0 || visited & (1u64 << arena) != 0 { return Err(RingError::Geometry); }
+            visited |= 1u64 << arena;
+            order.push(arena);
+        }
+        if visited != mask { return Err(RingError::Geometry); }
+        let mut name = Vec::with_capacity(32);
+        for part in 0..4 { name.extend_from_slice(&field(row + 4 + part).to_le_bytes()); }
+        let end = name.iter().position(|byte| *byte == 0).ok_or(RingError::Format)?;
+        if end == 0 { return Err(RingError::Format); }
+        name.truncate(end);
+        files.push(FileEndpoint { device, name: alloc::string::String::from_utf8(name).map_err(|_| RingError::Format)?,
+            length: field(row + 3), order });
+    }
+    Ok(files)
+}
+
+#[derive(Deserialize)]
+struct Request<'a> {
+    #[serde(borrow)]
+    sql: Cow<'a, str>,
+    #[serde(default)]
+    parameters: Vec<Value>,
+    #[serde(default)]
+    profile: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Response {
+    results: Vec<StatementResult>, error: Option<SqlError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_execution: Option<crate::subring_device::Execution>,
+}
+
+pub(crate) fn execute(engine: &mut Engine, rings: &RingContext<'_>, bytes: &[u8]) -> Response {
+    let mut device_execution = None;
+    let result = match serde_json::from_slice::<Request<'_>>(bytes) {
+        Ok(request) => {
+            if let Some(device) = rings.comparison { device.begin_execution(request.profile); }
+            let result = engine.execute_with_rings(&request.sql, &request.parameters, rings);
+            if let Some(device) = rings.comparison { device_execution = device.end_execution(); }
+            result
+        }
+        Err(error) => Err(SqlError::new("22023", format!("SQL request: {error}"))),
+    };
+    match result {
+        Ok(results) => Response { results, error: None, device_execution },
+        Err(error) => Response { results: Vec::new(), error: Some(error), device_execution },
+    }
+}
+
+#[cfg(feature = "guest")]
+mod guest {
+    use super::*;
+    use core::ptr;
+    use portable_atomic::{AtomicU64, Ordering};
+    use wasm_direct_core::{error::{bail, error}, export,
+        future::yield_now, result::Result};
+    use crate::subring::{Entry, SubRing, Transfer};
+    use crate::subring_device::{self as accelerator, ComparisonDevice};
+
+    unsafe fn word<'a>(base: *mut u8, index: usize) -> &'a AtomicU64 {
+        let address = unsafe { base.add(index * core::mem::size_of::<AtomicU64>()) };
+        #[cfg(target_abi = "polyasm")]
+        let address = unsafe { core::polyasm::little_endian_pointer_mut::<u8, AtomicU64>(address) };
+        #[cfg(not(target_abi = "polyasm"))]
+        let address = address.cast::<AtomicU64>();
+        unsafe { &*address }
+    }
+
+    /// Executes SQL directly from a host-mapped arena in this guest's memory.
+    /// The caller retains this exclusively allocated window through completion.
+    #[export(namespace = "db", name = "subring")]
+    pub async fn subring(region: u64, length: u64) -> Result<()> {
+        let address = usize::try_from(region).map_err(|_| error!(InvalidInput, "SQL arena address"))?;
+        let length = usize::try_from(length).map_err(|_| error!(InvalidInput, "SQL arena extent"))?;
+        if address == 0 || address % PREFIX != 0 || length < PREFIX || length % PREFIX != 0
+            || address.checked_add(length).is_none() {
+            bail!(InvalidInput, "SQL arena requires an aligned guest extent");
+        }
+        // The host allocated and mapped this range in this work's memory.
+        let base = ptr::with_exposed_provenance_mut::<u8>(address);
+        let field = |index| unsafe { word(base, index) };
+        while field(STATE).load(Ordering::Acquire) != READY { yield_now().await; }
+        if field(0).load(Ordering::Relaxed) != MAGIC || field(3).load(Ordering::Relaxed) != PREFIX as u64 {
+            bail!(InvalidData, "SQL arena requires matching geometry");
+        }
+        let capacity = usize::try_from(field(5).load(Ordering::Relaxed)).map_err(|_| error!(InvalidData, "SQL ring capacity"))?;
+        let spaces = unsafe { attach_spaces(base, length, capacity, Rc::new(())) }
+            .map_err(|_| error!(InvalidData, "SQL memory space attachment"))?;
+        let arena = spaces[0].0.clone();
+        let ring = unsafe { SubRing::attach(&arena, Transfer {
+            arena: arena.id(), ring: field(7).load(Ordering::Relaxed), index: field(9).load(Ordering::Relaxed),
+            offset: field(10).load(Ordering::Relaxed), length: field(11).load(Ordering::Relaxed),
+        }) }.map_err(|_| error!(InvalidData, "SQL ring attachment"))?;
+        let comparison = if field(accelerator::KIND).load(Ordering::Relaxed) == 1 {
+            let device = unsafe { SubRing::attach(&arena, Transfer { arena: arena.id(),
+                ring: field(accelerator::RING).load(Ordering::Relaxed),
+                index: field(accelerator::INDEX).load(Ordering::Relaxed),
+                offset: field(accelerator::OFFSET).load(Ordering::Relaxed),
+                length: field(accelerator::LENGTH).load(Ordering::Relaxed),
+            }) }.map_err(|_| error!(InvalidData, "Native device ring attachment"))?;
+            let endpoints = unsafe { attach_endpoints(base, spaces.len()) }
+                .map_err(|_| error!(InvalidData, "Native device endpoint attachment"))?;
+            let files = unsafe { attach_files(base, spaces.len()) }
+                .map_err(|_| error!(InvalidData, "Storage endpoint attachment"))?;
+            Some(ComparisonDevice::new(spaces.clone(), endpoints, files, device))
+        } else { None };
+        field(STATE).store(ATTACHED, Ordering::Release);
+        let mut engine = Engine::default();
+        loop {
+            let Some(entry) = ring.take_submission() else { yield_now().await; continue; };
+            if entry.device != 1 { bail!(InvalidData, "SQL endpoint requires device identity 1"); }
+            if entry.command == STOP { break; }
+            if entry.command != SQL { bail!(InvalidData, "SQL endpoint requires a registered command"); }
+            let input = unsafe { arena.attach_payload(entry.arguments[0], entry.arguments[1]) }
+                .map_err(|_| error!(InvalidData, "SQL request payload"))?;
+            let response = execute(&mut engine, &RingContext { arena: &spaces[spaces.len() - 1].0, ring: entry.request, capacity,
+                comparison: comparison.as_ref() }, input.bytes());
+            if let Some(comparison) = &comparison {
+                comparison.release_idle();
+                unsafe { publish_pools(base, comparison); }
+            }
+            let encoded = serde_json::to_vec(&response)?;
+            let mut output = arena.allocate().map_err(|_| error!(OutOfMemory, "SQL response reservation"))?;
+            let mut completion = Entry { arguments: [0; 4], ..entry };
+            if output.append(&encoded).is_ok() {
+                let output = output.freeze();
+                let (index, length) = unsafe { output.handoff() }.map_err(|_| error!(OutOfMemory, "SQL response handoff"))?;
+                completion.arguments[0] = index;
+                completion.arguments[1] = length;
+            } else { completion.arguments[2] = 1; }
+            drop(input);
+            ring.complete(completion).map_err(|_| error!(OutOfMemory, "SQL completion credit"))?;
+            field(12).fetch_add(1, Ordering::Release);
+            yield_now().await;
+        }
+        drop(comparison);
+        drop(ring);
+        drop(arena);
+        drop(spaces);
+        field(STATE).store(CLOSED, Ordering::Release);
+        Ok(())
+    }
+}

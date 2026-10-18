@@ -2594,7 +2594,9 @@ fn read_at(value: u128, bits: u32, signed: bool) -> i128 {
         (32, true) => i128::from(raw as u32 as i32),
         (32, false) => i128::from(raw as u32),
         (16, true) => i128::from(raw as u16 as i16),
-        _ => i128::from(raw as u16),
+        (16, false) => i128::from(raw as u16),
+        (8, true) => i128::from(raw as u8 as i8),
+        _ => i128::from(raw as u8),
     }
 }
 
@@ -4120,7 +4122,7 @@ impl<'t> Walker<'t> {
         let derived = self.shadow.derived(at, span);
         let integral =
             matches!(mem.element, ir::Element::Signed | ir::Element::Unsigned)
-                && matches!(mem.bytes, 4 | 8);
+                && matches!(mem.bytes, 1 | 2 | 4 | 8);
         if derived == 0 {
             // Host bytes of an argument buffer: the integer the host wrote
             // there for this call.
@@ -6275,7 +6277,7 @@ impl<'t> Walker<'t> {
                     let integral = matches!(
                         mem.element,
                         ir::Element::Signed | ir::Element::Unsigned
-                    ) && matches!(mem.bytes, 4 | 8);
+                    ) && matches!(mem.bytes, 1 | 2 | 4 | 8);
                     // A field of a word whose fields read integers alone;
                     // on a field-deriving walk the integer takes a form as
                     // host bytes do.

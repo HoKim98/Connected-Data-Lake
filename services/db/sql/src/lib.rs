@@ -11,6 +11,19 @@ pub mod catalog;
 pub mod model;
 pub mod query;
 pub mod syntax;
+mod copy;
+pub mod subring;
+pub mod subring_device;
+mod subring_carrier;
+mod subring_sql;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+mod rdma;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+mod subring_storage;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub mod subring_topology;
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub mod transport;
 #[cfg(all(feature = "guest", feature = "distributed"))]
 pub mod execution;
 #[cfg(feature = "guest")]

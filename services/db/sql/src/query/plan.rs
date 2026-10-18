@@ -7,7 +7,7 @@ pub(super) fn terms<'a>(expression: &'a Expr, output: &mut Vec<&'a Expr>) {
     } else { output.push(expression); }
 }
 
-fn available(expression: &Expr, fields: &[Field]) -> SqlResult<bool> {
+pub(super) fn available(expression: &Expr, fields: &[Field]) -> SqlResult<bool> {
     let mut expression = expression.clone();
     let mut local = true;
     let mut failure = None;

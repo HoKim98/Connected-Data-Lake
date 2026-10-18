@@ -60,17 +60,12 @@ pub fn parameter(tensors: &Tensors, name: &str) -> Option<View> {
     tensors.get(name).copied()
 }
 
-/// A BF16 tensor of zeros (`torch.zeros`): one `Fill` row writes every
-/// element of fresh storage.
+/// A BF16 tensor of zeros (`torch.zeros`): fresh storage of zero bits, the
+/// BF16 zero of every element.
 pub fn zeros(extents: &[usize]) -> Option<Tensor> {
     // BACKEND:312 key_cache, value_cache = kv_cache  (zeroed storage)
-    // CPU: allocation of the cache storage.
-    let mut tensor = Tensor::empty(code::BF16, extents);
-    // BACKEND:312 key_cache, value_cache = kv_cache  (zeroed storage)
-    // CPU: one Fill row on the host at session start.
-    op::full(tensor.out(), 0.0).ok()?;
-    // BACKEND:312 the zeroed cache tensor
-    Some(tensor)
+    // CPU: one zeroed allocation of the cache storage at session start.
+    Some(Tensor::new(code::BF16, extents))
 }
 
 /// `nn.Linear`: `x @ weightᵀ + bias`.
