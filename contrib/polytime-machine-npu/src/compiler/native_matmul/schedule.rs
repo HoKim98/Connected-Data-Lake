@@ -3594,12 +3594,15 @@ pub(crate) fn dequantize_mxfp4(
 /// slice's BF16 rows to slice SRAM from `ROW_SRAM`, row pitch 2K, and leave
 /// them there. The grouped GEMV Main then runs in both Main contexts: for
 /// each input row the TRF takes the row from every slice's `G_INPUT_SRAM`,
-/// each EXEC multiplies two weight rows (fetch base and commit base set per
-/// EXEC), Commit writes each sum as an eight-byte cell from
+/// each EXEC multiplies two of the slice's R weight rows (fetch base and
+/// commit base set per EXEC), Commit writes each sum as an eight-byte cell from
 /// `G_COMMIT_SRAM`, and one DMA a PE moves the slices' cells out. The sums
 /// add sixteen-product roots in K order as one FP32 chain. Code rows
 /// `pitch` channel rows apart (the code and exponent strides name it) read
-/// as consecutive channels.
+/// as consecutive channels. With `table` the first pass loads the pair
+/// table into the vector table registers (its DMA into every slice and the
+/// TAB); without it the registers hold the table from an earlier product,
+/// as the supplied mid task's one TAB serves its dequantization Mains.
 #[allow(
     clippy::too_many_arguments,
     reason = "each argument is one independent input of this step, and a \
@@ -3615,6 +3618,7 @@ pub(crate) fn mxfp4_gemv(
     columns: u64,
     cells: Address,
     pes: usize,
+    table: bool,
 ) -> Result<(), String> {
     use crate::compiler::native_mxfp4 as fp4;
     use crate::consts::compiler::native_mxfp4::{
@@ -3777,15 +3781,17 @@ pub(crate) fn mxfp4_gemv(
                 Some(schedule.descriptor(&exponents, pe, &mut shared)?);
         }
         schedule.preamble(page)?;
-        schedule.dma(table_slots, 0)?;
-        schedule.wait_dma(0);
-        schedule.push(
-            TucCommand::registers(11, [0, 1, 0, 0], false)?,
-            vec![
-                Cell::immediate(fp4::TABLE_OPERANDS[0]),
-                Cell::immediate(fp4::TABLE_OPERANDS[1]),
-            ],
-        );
+        if table && first_row == 0 {
+            schedule.dma(table_slots, 0)?;
+            schedule.wait_dma(0);
+            schedule.push(
+                TucCommand::registers(11, [0, 1, 0, 0], false)?,
+                vec![
+                    Cell::immediate(fp4::TABLE_OPERANDS[0]),
+                    Cell::immediate(fp4::TABLE_OPERANDS[1]),
+                ],
+            );
+        }
         schedule.dma(code_slots, 0)?;
         schedule.wait_dma(0);
         schedule.dma(scale_slots, 0)?;
@@ -3855,6 +3861,10 @@ pub(crate) fn mxfp4_gemv(
             for group in 0..G_PAIRS {
                 let context = group % 2;
                 let pair = block_row + 2 * group;
+                // The pairs end with the slice's rows.
+                if pair >= slice_rows {
+                    break;
+                }
                 schedule.set_sfr(
                     0xff_1018 + (context << 11),
                     4,

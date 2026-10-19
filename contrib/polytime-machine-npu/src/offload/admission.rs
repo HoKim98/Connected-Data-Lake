@@ -328,6 +328,8 @@ struct Verdicts {
     passed: usize,
     real: usize,
     failed: Vec<String>,
+    /// The covering callee whose served calls hold this bucket's captures.
+    covered: Option<u32>,
     /// The fastest device call of a passing replay.
     device: Option<f64>,
 }
@@ -407,7 +409,7 @@ pub(super) fn admit(
                      off the card: {reason}",
                     observation.key
                 );
-                verdicts.entry(key).or_default().failed.push(reason);
+                verdicts.entry(key).or_default().covered = Some(*outer);
                 served = false;
                 continue;
             }
@@ -469,8 +471,20 @@ pub(super) fn admit(
     let mut table = deployed.plans.write().map_err(|_| "plan lock")?;
     let keys = table.keys().cloned().collect::<Vec<_>>();
     let (mut admitted, mut kept) = (0usize, 0usize);
+    let mut standby = BTreeMap::<u32, BTreeSet<u32>>::new();
+    let mut waiting = BTreeSet::new();
     for key in keys {
         let record = verdicts.remove(&key).unwrap_or_default();
+        // A bucket its covering callee's served calls hold waits out of
+        // `served` with its plan.
+        if let Some(outer) = record.covered
+            && record.failed.is_empty()
+            && record.real == 0
+        {
+            standby.entry(outer).or_default().insert(key.0);
+            waiting.insert(key.clone());
+            continue;
+        }
         let class = table.get(&key).and_then(|(_, plan)| {
             plan.runtime
                 .as_ref()
@@ -513,8 +527,15 @@ pub(super) fn admit(
         }
     }
     if let Ok(mut served) = deployed.served.write() {
-        *served = table.keys().map(|(callee, _)| *callee).collect();
+        *served = table
+            .keys()
+            .filter(|key| !waiting.contains(*key))
+            .map(|(callee, _)| *callee)
+            .collect();
         execution.hold(&served);
+    }
+    if let Ok(mut held) = deployed.standby.write() {
+        *held = standby;
     }
     ::wasm_direct_core::tracing::warn!(
         "Polytime admission: {admitted} stages admitted, {kept} keep their CPU \

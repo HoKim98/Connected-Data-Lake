@@ -2,7 +2,9 @@
 //!
 //! [`split`] deals the steps of one stage to `clusters` fused PE clusters:
 //! a row whose form parts along one axis runs as one part per cluster, every
-//! guard runs on every cluster, every store runs on cluster 0, any other row
+//! guard runs on every cluster, every store runs on cluster 0, a row that
+//! reads no bytes runs on the one cluster that wrote the other bytes the
+//! first later step touching its bytes reads, any other row
 //! runs whole on the cluster with the least work since the last barrier among
 //! the clusters it meets no other cluster's bytes on (cluster 0 where it
 //! meets them on every cluster), and a [`Step::Barrier`] stands wherever a
@@ -10,6 +12,11 @@
 //! or overwrite bytes another cluster wrote, or overwrite bytes another
 //! cluster read, since the last barrier (a guard and a late index read their
 //! integer).
+//! Ahead of the dealing, every whole row that a later step's late index
+//! reads, itself or through whole rows since the last guard, moves ahead of
+//! the parted rows just before it that stand apart from it
+//! ([`early_indices`]): the integer stands before the barrier those rows'
+//! readers meet, and the index reader past them reads it in their epoch.
 //! Each cluster's steps then compile to their own command schedule
 //! ([`super::rows::compile`]) whose barriers meet the others at shared words
 //! ([`super::rows::Sync`]).
@@ -23,12 +30,13 @@
 //! | `MapUnary`, `MapBinary`, `MapTernary`, `Gated`, `Select`, `Convert` of 64 Ki elements or more | the outermost output axis every operand walks or broadcasts |
 //! | `Softmax`, `Normalize` (RMS, layer) of 64 Ki elements or more | the outermost axis before the last one every operand walks or broadcasts |
 //! | `Attend` whose KV heads divide among the clusters | whole KV heads with their query heads' groups and sinks |
-//! | an elementwise row below 64 Ki elements that reads a parted row's whole output | that row's parts: the same axis, the same bounds |
+//! | an elementwise row below 64 Ki elements that reads a parted row's whole output, or every `q`-th element of its parted axis | that row's parts: the same axis, the same bounds (divided by `q`) |
 //!
 //! An elementwise row that follows a parted row's parts keeps each cluster on
 //! its own bytes: the gate projection's channel parts reach its `SiLU` row
 //! and the `SiLU × up` row on the same cluster, each cluster over its own
-//! channels.
+//! channels, and the gate and up halves of one interleaved projection reach
+//! their gated row the same way.
 
 use polyasm_format::{
     executable::Opcode,
@@ -67,7 +75,8 @@ pub(crate) fn split(
     let mut load = vec![0_u64; clusters];
     // The written operands of the parted rows, latest last.
     let mut parted = Vec::<Parted>::new();
-    for step in steps {
+    let (steps, cuts) = early_indices(steps, clusters, pes);
+    for (index, (step, cut)) in steps.iter().zip(cuts).enumerate() {
         // Every cluster ends a loop pass at one barrier: a later pass reads
         // what any cluster wrote in an earlier one.
         if matches!(step, Step::Again { .. }) {
@@ -91,8 +100,7 @@ pub(crate) fn split(
                         })
                     })
             };
-        let parts =
-            parts(step, clusters, pes).or_else(|| follow(step, &parted, pes));
+        let parts = cut.or_else(|| follow(step, &parted, pes));
         if let (Some(parts), Step::Row(form)) = (&parts, step) {
             record(&mut parted, form, parts);
         }
@@ -109,13 +117,25 @@ pub(crate) fn split(
                 | Step::Again { .. },
             ) => (0..clusters).map(|_| Some(step.clone())).collect(),
             // A whole row goes to the least loaded cluster it runs on
-            // without a barrier.
+            // without a barrier; a row that reads no bytes goes to the one
+            // cluster that wrote the other bytes the first later step
+            // touching its bytes reads.
             (None, Step::Row(_)) => {
                 let touched = spans(step);
-                let taker = (0..clusters)
-                    .filter(|&cluster| !meets(cluster, &touched))
-                    .min_by_key(|&cluster| (load[cluster], cluster))
-                    .unwrap_or(0);
+                let beside = touched
+                    .0
+                    .is_empty()
+                    .then(|| {
+                        companion(&steps[index + 1..], &touched.1, &written)
+                    })
+                    .flatten()
+                    .filter(|&cluster| !meets(cluster, &touched));
+                let taker = beside.unwrap_or_else(|| {
+                    (0..clusters)
+                        .filter(|&cluster| !meets(cluster, &touched))
+                        .min_by_key(|&cluster| (load[cluster], cluster))
+                        .unwrap_or(0)
+                });
                 (0..clusters)
                     .map(|cluster| (cluster == taker).then(|| step.clone()))
                     .collect()
@@ -154,6 +174,117 @@ pub(crate) fn split(
     lists
 }
 
+/// The steps, each with its parts where its form parts it ([`parts`]), and
+/// every whole row that a later step's late index reads, itself or through
+/// whole rows since the last guard, store, skip, landing or loop end, moved
+/// ahead of the parted rows just before it that stand apart from it
+/// ([`apart`]).
+fn early_indices(
+    steps: &[Step],
+    clusters: usize,
+    pes: u8,
+) -> (Vec<Step>, Vec<Option<Vec<Step>>>) {
+    let cuts = steps
+        .iter()
+        .map(|step| parts(step, clusters, pes))
+        .collect::<Vec<_>>();
+    // Per step: whether a later late index reads through it, and the bytes
+    // the late indices and their rows read, from the last bound on.
+    let mut feeds = vec![false; steps.len()];
+    let mut wanted = Vec::<Span>::new();
+    for (index, step) in steps.iter().enumerate().rev() {
+        if !matches!(step, Step::Row(_)) {
+            wanted.clear();
+            continue;
+        }
+        let (reads, writes) = spans(step);
+        if cuts[index].is_none()
+            && writes
+                .iter()
+                .any(|span| wanted.iter().any(|held| held.meets(span)))
+        {
+            feeds[index] = true;
+            wanted.extend(reads);
+        }
+        wanted.extend(late(step));
+    }
+    let mut order = (0..steps.len()).collect::<Vec<_>>();
+    for index in (0..steps.len()).filter(|&index| feeds[index]) {
+        let Some(mut at) = order.iter().position(|&held| held == index) else {
+            continue;
+        };
+        while at > 0
+            && cuts[order[at - 1]].is_some()
+            && apart(&steps[order[at - 1]], &steps[index])
+        {
+            order.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+    let mut held = cuts.into_iter().map(Some).collect::<Vec<_>>();
+    (
+        order.iter().map(|&index| steps[index].clone()).collect(),
+        order
+            .iter()
+            .map(|&index| held[index].take().flatten())
+            .collect(),
+    )
+}
+
+/// The one cluster that wrote, since the last barrier, the bytes the first
+/// of `later` that reads or writes `outputs` reads beside them; `None`
+/// where the later steps leave them untouched or those other bytes have
+/// zero or several writers.
+fn companion(
+    later: &[Step],
+    outputs: &[Span],
+    written: &[Vec<Span>],
+) -> Option<usize> {
+    let (reads, _) = later.iter().map(spans).find(|(reads, writes)| {
+        reads
+            .iter()
+            .chain(writes)
+            .any(|span| outputs.iter().any(|held| held.meets(span)))
+    })?;
+    let others = reads
+        .iter()
+        .filter(|span| !outputs.iter().any(|held| held.meets(span)))
+        .collect::<Vec<_>>();
+    let mut writers = (0..written.len()).filter(|&cluster| {
+        others
+            .iter()
+            .any(|span| written[cluster].iter().any(|held| held.meets(span)))
+    });
+    let first = writers.next()?;
+    writers.next().is_none().then_some(first)
+}
+
+/// The integers the late indices of `step` read at run time.
+fn late(step: &Step) -> Vec<Span> {
+    match step {
+        Step::Row(form) => form
+            .operands
+            .iter()
+            .flatten()
+            .filter_map(|view| counted(&view.at))
+            .collect(),
+        Step::Store { at, .. } => counted(at).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The integer a late index of `at` reads at run time.
+fn counted(at: &super::rows::Address) -> Option<Span> {
+    at.index.filter(|index| index.late).and_then(|index| {
+        span_at(
+            index.word.map_or(Base::Linear, Base::Word),
+            index.offset,
+            u64::from(index.bytes),
+            false,
+        )
+    })
+}
+
 /// The work of one step: the bytes its operands span and one step's
 /// weight.
 fn weight(step: &Step) -> u64 {
@@ -170,8 +301,9 @@ fn weight(step: &Step) -> u64 {
     bytes.saturating_add(STEP_WEIGHT)
 }
 
-/// The bytes one operand names, by base: an index read at run time, or an
-/// unknown span, covers its whole base.
+/// The bytes one operand names, by base: an index read at run time spans
+/// the allocation its index moves in where the address names it, else, as
+/// an unknown span, its whole base.
 #[derive(Copy, Clone, Debug)]
 struct Span {
     base: Base,
@@ -191,17 +323,6 @@ impl Span {
 /// constants and schedule blocks stay unwritten, so they take no span.
 fn spans(step: &Step) -> (Vec<Span>, Vec<Span>) {
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
-    // The integer a late index reads at run time.
-    let counted = |at: &super::rows::Address| {
-        at.index.filter(|index| index.late).and_then(|index| {
-            span_at(
-                index.word.map_or(Base::Linear, Base::Word),
-                index.offset,
-                u64::from(index.bytes),
-                false,
-            )
-        })
-    };
     match step {
         Step::Barrier | Step::Land(_) => {}
         Step::Guard(guard)
@@ -230,14 +351,21 @@ fn spans(step: &Step) -> (Vec<Span>, Vec<Span>) {
         Step::Row(form) => {
             for view in form.operands.iter().flatten() {
                 reads.extend(counted(&view.at));
-                let span = match view.span() {
-                    Some((offset, bytes)) => span_at(
+                let bounds = view.at.index.and_then(|index| index.bounds);
+                let span = match (view.span(), bounds) {
+                    (Some(_), Some((start, end))) => span_at(
+                        view.at.base,
+                        start,
+                        end.saturating_sub(start) as u64,
+                        false,
+                    ),
+                    (Some((offset, bytes)), None) => span_at(
                         view.at.base,
                         view.at.addend + offset,
                         bytes,
                         view.at.index.is_some(),
                     ),
-                    None => span_at(view.at.base, 0, 0, true),
+                    (None, _) => span_at(view.at.base, 0, 0, true),
                 };
                 let Some(span) = span else { continue };
                 if matches!(view.role, Role::Read | Role::ReadWrite) {
@@ -345,8 +473,9 @@ fn record(parted: &mut Vec<Parted>, form: &Form, parts: &[Step]) {
 }
 
 /// An elementwise row that reads the whole written operand of a parted row,
-/// as one part per cluster over that row's axis and bounds; every part must
-/// compile as the whole row would.
+/// or every `q`-th element of its parted axis, as one part per cluster over
+/// that row's axis and bounds (divided by `q`); every part must compile as
+/// the whole row would.
 fn follow(step: &Step, parted: &[Parted], pes: u8) -> Option<Vec<Step>> {
     let Step::Row(form) = step else { return None };
     if !matches!(
@@ -366,26 +495,21 @@ fn follow(step: &Step, parted: &[Parted], pes: u8) -> Option<Vec<Step>> {
         .enumerate()
         .filter_map(|(slot, view)| view.map(|view| (slot, view)))
         .collect::<Vec<_>>();
-    let same = |view: &View, whole: &View| {
-        view.at == whole.at
-            && view.at.index.is_none()
-            && view.encoding == whole.encoding
-            && view.rank == whole.rank
-            && view.extents[..view.rank] == whole.extents[..whole.rank]
-            && view.strides[..view.rank] == whole.strides[..whole.rank]
-    };
-    let (whole, narrowed) = parted.iter().rev().find(|(whole, _)| {
-        present
-            .iter()
-            .any(|(_, view)| view.role == Role::Read && same(view, whole))
-    })?;
-    let axis = (0..whole.rank).find(|&axis| {
-        narrowed
-            .iter()
-            .any(|view| view.extents[axis] != whole.extents[axis])
-    })?;
+    let (whole, narrowed, axis, every) =
+        parted.iter().rev().find_map(|(whole, narrowed)| {
+            let axis = (0..whole.rank).find(|&axis| {
+                narrowed
+                    .iter()
+                    .any(|view| view.extents[axis] != whole.extents[axis])
+            })?;
+            present
+                .iter()
+                .filter(|(_, view)| view.role == Role::Read)
+                .find_map(|(_, view)| within(view, whole, axis))
+                .map(|every| (whole, narrowed, axis, every))
+        })?;
     let (bytes, stride) = (whole.element_bytes()? as i64, whole.strides[axis]);
-    let cuts = walked(&present, axis, whole.extents[axis])?;
+    let cuts = walked(&present, axis, whole.extents[axis] / every)?;
     if stride <= 0
         || !cuts.iter().any(|cut| {
             form.operand(cut.slot)
@@ -404,10 +528,20 @@ fn follow(step: &Step, parted: &[Parted], pes: u8) -> Option<Vec<Step>> {
             return None;
         }
         let start = u64::try_from(moved / (bytes * stride)).ok()?;
+        if !start.is_multiple_of(every)
+            || !view.extents[axis].is_multiple_of(every)
+        {
+            return None;
+        }
         let mut part = form.clone();
         for cut in &cuts {
             let held = part.operands[cut.slot].as_mut()?;
-            *held = narrow(held, cut.axis, start, view.extents[axis])?;
+            *held = narrow(
+                held,
+                cut.axis,
+                start / every,
+                view.extents[axis] / every,
+            )?;
         }
         parts.push(Step::Row(part));
     }
@@ -415,6 +549,38 @@ fn follow(step: &Step, parted: &[Parted], pes: u8) -> Option<Vec<Step>> {
         super::rows::compile(std::slice::from_ref(part), pes).ok()?;
     }
     Some(parts)
+}
+
+/// Every how many elements of `whole`'s `axis` the read view `view` takes:
+/// 1 where `view` is `whole` itself, `q` where it takes every `q`-th
+/// element of that axis from one of its first `q`, every other axis as
+/// `whole` walks it.
+fn within(view: &View, whole: &View, axis: usize) -> Option<u64> {
+    if view.at.base != whole.at.base
+        || view.at.index.is_some()
+        || whole.at.index.is_some()
+        || view.encoding != whole.encoding
+        || view.rank != whole.rank
+        || (0..view.rank).any(|held| {
+            held != axis
+                && (view.extents[held] != whole.extents[held]
+                    || view.strides[held] != whole.strides[held])
+        })
+    {
+        return None;
+    }
+    let (bytes, stride) = (whole.element_bytes()? as i64, whole.strides[axis]);
+    if stride <= 0 || view.strides[axis] % stride != 0 {
+        return None;
+    }
+    let every = u64::try_from(view.strides[axis] / stride).ok()?;
+    let moved = view.at.addend - whole.at.addend;
+    if every == 0 || moved % (bytes * stride) != 0 {
+        return None;
+    }
+    let phase = u64::try_from(moved / (bytes * stride)).ok()?;
+    (phase < every && view.extents[axis] * every == whole.extents[axis])
+        .then_some(every)
 }
 
 /// An `Attend` row (Q `[B, Q, H, D]`, K and V `[B, A, KV, D]`, Y `[B, Q, H,

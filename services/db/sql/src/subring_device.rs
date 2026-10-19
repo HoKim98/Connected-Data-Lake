@@ -18,6 +18,7 @@ pub(crate) const WIDE_COMPARE: u64 = 3;
 pub(crate) const DEVICE: u64 = 2;
 pub(crate) const FILE_DEVICE: u64 = 1 << 32;
 pub(crate) const FILE_READ: u64 = 4;
+pub(crate) const PUBLISH: u64 = 5;
 pub(crate) const FILE_ALIGN: usize = 4096;
 
 fn allocation(error: impl core::fmt::Display) -> SqlError { SqlError::new("53200", alloc::format!("{error}")) }
@@ -35,7 +36,20 @@ struct Use { device: u64, command: u64, request: u64 }
 struct Handoff { arena: u64, root: u64, reserved_bytes: u64, from: Option<Use>, to: Use }
 
 #[derive(Serialize)]
-pub(crate) struct Execution { handoffs: Vec<Handoff>, peak_working_reserved_bytes: u64 }
+pub(crate) struct Execution {
+    handoffs: Vec<Handoff>, peak_working_reserved_bytes: u64,
+    fused_consumers: u64, elided_operator_rings: u64,
+    elided_operator_peak_bytes: u64, operator_reserved_bytes_peak: u64,
+    pending_record_bytes: usize,
+    submission_intervals: u64, submission_interval_entries: u64,
+    submission_padding_entries: u64, submission_control_bytes: usize,
+    indexed_predicate_nodes: u64, indexed_candidate_pairs: u64,
+    identity_join_edges: u64, identity_join_rows: u64, identity_join_max_sources: u64,
+    retained_join_indexes: u64,
+    native_filter_regions: u64, native_filter_rows: u64, index_pruned_source_rows: u64,
+    native_filter_reused_rows: u64,
+    fused_identity_edges: u64, fused_identity_rows: u64, identity_workspace_peak_bytes: u64,
+}
 
 struct Parked { buffer: DeviceBuffer, previous: Use, used_by_carrier: bool }
 
@@ -123,6 +137,15 @@ pub struct ComparisonDevice {
     waiting: RefCell<BTreeMap<u64, Waiting>>, peak: Cell<[u64; 3]>,
     files: Vec<FileEndpoint>, reads: RefCell<BTreeMap<u64, ReadWaiting>>,
     profiling: Cell<bool>, events: RefCell<Vec<Handoff>>, working_peak: Cell<u64>,
+    unpublished: Cell<bool>,
+    consumer_fusion: Cell<bool>, consumer_counts: Cell<[u64; 4]>,
+    submission_limit: Cell<usize>, submission: RefCell<Option<crate::subring::SubmissionInterval>>,
+    submission_counts: Cell<[u64; 3]>,
+    index_specialization: Cell<bool>, index_counts: Cell<[u64; 2]>,
+    native_predicates: Cell<bool>,
+    identity_counts: Cell<[u64; 4]>,
+    selection_counts: Cell<[u64; 4]>,
+    chain_counts: Cell<[u64; 3]>,
 }
 
 impl ComparisonDevice {
@@ -132,18 +155,101 @@ impl ComparisonDevice {
             parked: RefCell::new(None), last_native: Cell::new(None) }).collect();
         Self { spaces, endpoints, next_endpoint: Cell::new(0), ring, sequence: Cell::new(0),
             waiting: RefCell::new(BTreeMap::new()), peak: Cell::new([0; 3]), files, reads: RefCell::new(BTreeMap::new()),
-            profiling: Cell::new(false), events: RefCell::new(Vec::new()), working_peak: Cell::new(0) }
+            profiling: Cell::new(false), events: RefCell::new(Vec::new()), working_peak: Cell::new(0),
+            unpublished: Cell::new(false), consumer_fusion: Cell::new(false),
+            consumer_counts: Cell::new([0; 4]), submission_limit: Cell::new(0),
+            submission: RefCell::new(None), submission_counts: Cell::new([0; 3]),
+            index_specialization: Cell::new(true), index_counts: Cell::new([0; 2]),
+            native_predicates: Cell::new(true), identity_counts: Cell::new([0; 4]), selection_counts: Cell::new([0; 4]),
+            chain_counts: Cell::new([0; 3]) }
     }
 
-    pub(crate) fn begin_execution(&self, profile: bool) {
+    pub(crate) fn begin_execution(&self, profile: bool, fusion: bool, submission_span: usize, index_specialization: bool, native_predicates: bool) {
+        self.close_interval();
         self.profiling.set(profile);
         self.events.borrow_mut().clear();
         self.working_peak.set(0);
+        self.consumer_fusion.set(fusion);
+        self.consumer_counts.set([0; 4]);
+        self.submission_limit.set(submission_span.min(self.ring.capacity()));
+        self.submission_counts.set([0; 3]);
+        self.index_specialization.set(index_specialization);
+        self.index_counts.set([0; 2]);
+        self.native_predicates.set(native_predicates);
+        self.identity_counts.set([0; 4]);
+        self.selection_counts.set([0; 4]);
+        self.chain_counts.set([0; 3]);
     }
 
     pub(crate) fn end_execution(&self) -> Option<Execution> {
+        self.close_interval();
         self.profiling.replace(false).then(|| Execution { handoffs: core::mem::take(&mut *self.events.borrow_mut()),
-            peak_working_reserved_bytes: self.working_peak.get() })
+            peak_working_reserved_bytes: self.working_peak.get(), fused_consumers: self.consumer_counts.get()[0],
+            elided_operator_rings: self.consumer_counts.get()[1],
+            elided_operator_peak_bytes: self.consumer_counts.get()[2],
+            operator_reserved_bytes_peak: self.consumer_counts.get()[3],
+            pending_record_bytes: core::mem::size_of::<PendingComparison<'_>>(),
+            submission_intervals: self.submission_counts.get()[0],
+            submission_interval_entries: self.submission_counts.get()[1] - self.submission_counts.get()[2],
+            submission_padding_entries: self.submission_counts.get()[2],
+            submission_control_bytes: core::mem::size_of::<Option<crate::subring::SubmissionInterval>>(),
+            indexed_predicate_nodes: self.index_counts.get()[0], indexed_candidate_pairs: self.index_counts.get()[1],
+            identity_join_edges: self.identity_counts.get()[0], identity_join_rows: self.identity_counts.get()[1],
+            identity_join_max_sources: self.identity_counts.get()[2], retained_join_indexes: self.identity_counts.get()[3],
+            native_filter_regions: self.selection_counts.get()[0], native_filter_rows: self.selection_counts.get()[1],
+            index_pruned_source_rows: self.selection_counts.get()[2],
+            native_filter_reused_rows: self.selection_counts.get()[3],
+            fused_identity_edges: self.chain_counts.get()[0], fused_identity_rows: self.chain_counts.get()[1],
+            identity_workspace_peak_bytes: self.chain_counts.get()[2] })
+    }
+
+    pub(crate) fn index_specialization(&self) -> bool { self.index_specialization.get() }
+    pub(crate) fn native_predicates(&self) -> bool { self.native_predicates.get() }
+
+    pub(crate) fn indexed_predicates(&self, nodes: usize, pairs: u64) {
+        let mut counts = self.index_counts.get();
+        counts[0] = counts[0].saturating_add(nodes as u64);
+        counts[1] = counts[1].saturating_add(pairs);
+        self.index_counts.set(counts);
+    }
+
+    pub(crate) fn consumer_fusion(&self) -> bool { self.consumer_fusion.get() }
+    pub(crate) fn native_filter(&self, rows: usize) {
+        let mut counts = self.selection_counts.get(); counts[0] += 1; counts[1] += rows as u64; self.selection_counts.set(counts);
+    }
+    pub(crate) fn index_pruned_source(&self, rows: usize) {
+        let mut counts = self.selection_counts.get(); counts[2] += rows as u64; self.selection_counts.set(counts);
+    }
+    pub(crate) fn native_filter_reuse(&self, rows: usize) {
+        let mut counts = self.selection_counts.get(); counts[3] += rows as u64; self.selection_counts.set(counts);
+    }
+    pub(crate) fn retained_join_index(&self) {
+        let mut counts = self.identity_counts.get(); counts[3] += 1; self.identity_counts.set(counts);
+    }
+    pub(crate) fn identity_join(&self, rows: u64, sources: usize) {
+        let mut counts = self.identity_counts.get();
+        counts[0] += 1;
+        counts[1] = counts[1].saturating_add(rows);
+        counts[2] = counts[2].max(sources as u64);
+        self.identity_counts.set(counts);
+    }
+    pub(crate) fn fused_consumer(&self) {
+        self.fused_consumers(1);
+    }
+    pub(crate) fn fused_consumers(&self, rows: u64) {
+        let mut counts = self.consumer_counts.get(); counts[0] = counts[0].saturating_add(rows); self.consumer_counts.set(counts);
+    }
+    pub(crate) fn identity_chain(&self, edges: usize, rows: u64, bytes: usize) {
+        let mut counts = self.chain_counts.get();
+        counts[0] += edges as u64; counts[1] = counts[1].saturating_add(rows); counts[2] = counts[2].max(bytes as u64);
+        self.chain_counts.set(counts);
+    }
+
+    pub(crate) fn operator_storage(&self, elided: bool, bytes: usize) {
+        let mut counts = self.consumer_counts.get();
+        if elided { counts[1] += 1; counts[2] = counts[2].max(bytes as u64); }
+        else { counts[3] = counts[3].max(bytes as u64); }
+        self.consumer_counts.set(counts);
     }
 
     fn record(&self, event: Option<Handoff>, active_storage: u64) {
@@ -227,6 +333,10 @@ impl ComparisonDevice {
     }
 
     pub fn submit(&self, left: u64, right: u64) -> SqlResult<PendingComparison<'_>> {
+        self.submit_with_interval(left, right, self.submission_limit.get())
+    }
+
+    fn submit_with_interval(&self, left: u64, right: u64, interval_limit: usize) -> SqlResult<PendingComparison<'_>> {
         let wide = left >= 1 << 56 || right >= 1 << 56;
         let command = if wide { WIDE_COMPARE } else { LEASED_COMPARE };
         self.reap()?;
@@ -248,17 +358,67 @@ impl ComparisonDevice {
         let entry = Entry { request, device: self.endpoints[endpoint].device, command,
             arguments: [transfer[0], transfer[1], (space as u64) << 32 | transfer[2], right] };
         self.waiting.borrow_mut().insert(request, Waiting { carrier, device: entry.device, arena: space, command, completion: None });
-        if self.ring.submit(entry).is_err() {
+        let outcome = if interval_limit > 1 { self.submit_interval(entry, interval_limit) }
+            else { self.ring.submit(entry).map_err(|_| SqlError::new("53200", "Native submission requires queue credit")) };
+        if let Err(error) = outcome {
             self.waiting.borrow_mut().remove(&request);
             drop(unsafe { Remote::attach(&self.spaces[space].arena, transfer, request) }.map_err(allocation)?);
-            return Err(SqlError::new("53200", "Native submission requires queue credit"));
+            return Err(error);
         }
+        self.unpublished.set(true);
         Ok(PendingComparison { device: self, request, active: true })
     }
 
-    pub fn equal(&self, left: u64, right: u64) -> SqlResult<bool> { self.submit(left, right)?.finish()?.value() }
+    fn publish(&self) -> SqlResult<()> {
+        self.close_interval();
+        if self.unpublished.get() {
+            let entry = Entry { request: self.sequence.get(), device: 0, command: PUBLISH, arguments: [0; 4] };
+            while self.ring.submit(entry).is_err() {
+                self.reap()?;
+                core::hint::spin_loop();
+            }
+            self.unpublished.set(false);
+        }
+        Ok(())
+    }
+
+    fn submit_interval(&self, entry: Entry, limit: usize) -> SqlResult<()> {
+        let mut current = self.submission.borrow_mut();
+        if current.as_ref().is_none_or(|interval| interval.remaining() == 0) {
+            *current = None;
+            let interval = loop {
+                match self.ring.reserve_submissions(limit) {
+                    Ok(interval) => break interval,
+                    Err(crate::subring::RingError::Exhausted) => { self.reap()?; core::hint::spin_loop(); }
+                    Err(error) => return Err(allocation(error)),
+                }
+            };
+            let mut counts = self.submission_counts.get();
+            counts[0] += 1;
+            counts[1] += interval.remaining() as u64;
+            self.submission_counts.set(counts);
+            *current = Some(interval);
+        }
+        current.as_mut().expect("owned submission interval").push(entry)
+            .map_err(|_| SqlError::new("53200", "Native submission requires its reserved position"))
+    }
+
+    fn close_interval(&self) {
+        if let Some(interval) = self.submission.borrow_mut().take() {
+            let mut counts = self.submission_counts.get();
+            counts[2] += interval.remaining() as u64;
+            self.submission_counts.set(counts);
+            drop(interval);
+        }
+    }
+
+    pub fn equal(&self, left: u64, right: u64) -> SqlResult<bool> {
+        self.close_interval();
+        self.submit_with_interval(left, right, 0)?.finish()?.value()
+    }
 
     pub(crate) fn read_source(&self, name: &str, mut consume: impl FnMut(&[u8]) -> SqlResult<()>) -> SqlResult<()> {
+        self.publish()?;
         let file = self.files.iter().find(|file| file.name == name)
             .ok_or_else(|| SqlError::new("58P01", alloc::format!("Storage source {name} requires a published file endpoint")))?;
         let mut position = 0u64;
@@ -326,8 +486,8 @@ pub struct PendingComparison<'a> { device: &'a ComparisonDevice, request: u64, a
 
 impl PendingComparison<'_> {
     pub fn finish(mut self) -> SqlResult<ComparisonResult> {
+        self.device.publish()?;
         loop {
-            self.device.reap()?;
             let ready = self.device.waiting.borrow().get(&self.request).and_then(|waiting| waiting.completion).is_some();
             if ready {
                 let waiting = self.device.waiting.borrow_mut().remove(&self.request).expect("pending comparison");
@@ -338,6 +498,7 @@ impl PendingComparison<'_> {
                 }
                 return Ok(ComparisonResult { carrier: waiting.carrier, wide: waiting.command == WIDE_COMPARE });
             }
+            self.device.reap()?;
             core::hint::spin_loop();
         }
     }
@@ -345,7 +506,10 @@ impl PendingComparison<'_> {
 
 impl Drop for PendingComparison<'_> {
     fn drop(&mut self) {
-        if self.active { self.device.waiting.borrow_mut().remove(&self.request); }
+        if self.active {
+            let _ = self.device.publish();
+            self.device.waiting.borrow_mut().remove(&self.request);
+        }
     }
 }
 
@@ -354,15 +518,19 @@ pub struct ComparisonResult { carrier: Carrier, wide: bool }
 
 impl ComparisonResult {
     pub fn value(&self) -> SqlResult<bool> {
-        match u64::from_le_bytes(self.carrier.read(32)) {
+        match self.carrier.result_byte() {
             0 => Ok(false), 1 => Ok(true),
             _ => Err(SqlError::new("XX000", "Native response requires the equality byte encoding")),
         }
     }
 
-    pub fn atomic_return(&self) -> [u8; 8] { self.carrier.read(16) }
+    pub fn atomic_return(&self) -> [u8; 8] {
+        self.carrier.read(16)
+    }
 
-    pub fn second_atomic_return(&self) -> Option<[u8; 8]> { self.wide.then(|| self.carrier.read(24)) }
+    pub fn second_atomic_return(&self) -> Option<[u8; 8]> {
+        self.wide.then(|| self.carrier.read(24))
+    }
 
     pub fn duplicate(&self) -> SqlResult<Self> { Ok(Self { carrier: self.carrier.duplicate().map_err(allocation)?, wide: self.wide }) }
 }

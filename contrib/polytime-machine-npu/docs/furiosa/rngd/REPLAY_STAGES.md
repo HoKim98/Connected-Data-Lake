@@ -9,6 +9,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 - 제어(문장 predicate, loop 계속·exit, Select 조건)가 형식을 읽으면 traced 쪽이 `x`의 구간이 된다: 정수마다 `ReplayEvent::Guard {source, low, high, except}` 하나에 모인다. allocation 크기, copy·fill byte 수, 비주소 descriptor word, stage가 보는 곳에 저장된 값, nest의 trip·index map은 traced 값 하나로 고정된다(`pin`).
 - argument buffer의 host byte에서 call 자신의 code가 읽는 정수(1·2·4·8 byte, argument structure field 밖; 층의 `bool` flag 같은 1 byte 정수 포함)도 deriving walk에서 형식 `x`를 갖는다(source는 그 argument word): 제어는 guard가 되고, 같은 폭 그대로 저장된 정수는 읽은 곳에서의 byte `Convert` row가 되며 저장된 byte는 row-written이 된다(`unchanged`). 이 저장 규칙은 row-written 정수에도 같다. stepping walk가 그런 읽기를 만나면 deriving walk가 이어 돈다(`host_read`).
 - 선택·나눗셈(`chosen`): row-written 정수와 아는 값의 Min·Max는 traced 쪽 형식이고 그 쪽을 고르는 비교가 `x`를 좁힌다. 나누는 수가 scale(몫은 addend도)을 나누는 Div·Rem은 일차식·상수이고 unsigned 연산·나머지는 피제수 ≥ 0이 `x`를 좁힌다. 아는 값과의 unsigned 곱 상위 word(`MulHiU64`, overflow 검사)는 `x`가 곱이 64 bit에 드는 구간 밖에 놓일 때 참인 `Truth`다.
+- 고정 operand: 두 정수의 Add·Sub·Mul·비교에서 host 정수는 row-written 정수 옆에서 traced 값에 고정되고, 고정 정수만 읽는 operand는 traced 상수가 되어 다른 쪽이 일차식·구간을 지킨다; 상수 0과의 And는 0이다.
 - 형식 밖 연산의 결과가 형식 있는 operand 모두 한 정수 `x`만 읽으면 `Derived::Bound {source}`다: 제어·고정은 `x`를 traced 값에 고정(pin)한다.
 - 형식 있는 operand가 여러 정수(8개까지)를 읽으면 `Derived::Bounds`다(두 extent의 곱, 그 signed overflow 검사 `MulHiS64`): 제어·고정은 정수마다 traced 값에 고정한다.
 - 구간 판정끼리의 bit 결합은 진리값 `Derived::Ranges {parts}`(판정 `(x, low, high)` `RANGE_PARTS` 8개까지, 정수가 서로 달라도 된다)이다: Or는 모든 값에서, And·Xor는 양쪽 traced 값이 0·1일 때 성립하고, Eq·Ne 0과 Xor 1은 같은 판정을 읽는다. 진리값은 판정마다 traced 참·거짓이 서면 traced 값을 가지므로 제어·고정은 판정마다 traced 쪽 구간을 guard로 남긴다(분기 하나로 합친 `x ≠ 0 && y ≥ 0`, 그런 And 둘의 Or).
@@ -17,6 +18,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 - 제어가 형식 밖 값을 읽으면 정지 사유가 node와 형식 밖 operand를 `EXPLAIN_DEPTH` 단계까지, statement record·pc를 담는다(`explain`).
 - reallocation은 새 allocation, 두 buffer가 나누는 byte의 copy(copy 문장과 같은 row·store), 옛 buffer의 fresh 주소 이동이다.
 - operand 주소 word가 `Linear` 형식이면 relocation은 `add`의 place, `ReplayIndex {source, scale}`가 run time 정수를 더한다. 형식 밖의 연산, 접근 주소가 된 형식, 포인터 저장은 재생에서 빠지고 reference walk가 CPU body를 남긴다.
+- port 범위(`trace.rs` `extent`): address word의 port는 traced call이 그 word로 닿은 byte(`BufferTrace`의 `lo..hi`)다. 재생 row가 `ReplayIndex`로 닿는 file-backed word는 그 byte를 담은 file tensor 전체를 port로 갖는다: word 값은 call마다 같고 index가 접근을 tensor 안에서 옮기므로, traced 값과 다른 정수의 call도 port 안의 byte를 읽는다. index 없는 subview word(expert 하나의 slice)는 traced byte를 지킨다. GPT-OSS-20B DecoderLayer stage에서 expert 번호를 late index로 받는 가중치 port는 traced 18 expert의 byte에서 32 expert의 file tensor가 되고, 다른 expert로 routing된 serving call의 TRAPPED(33.8 s의 device 실행, NaN hidden state)가 사라진다.
 
 ## Plan 단계
 
@@ -25,29 +27,28 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
   - 원소마다 index인 `Gather`·`Scatter`의 index가 row 축에만 걸치면 take가 된다(`single_lists`).
   - broadcast 상수 source의 `Scatter`는 표의 encoding 상수를 읽는다(`scatter_constants`).
   - index 하나의 더하는 `Scatter` take는 `Gather` take, `MapBinary` Add, 대입 `Scatter` take가 된다(`single_adds`).
-  - `Fill`·상수 대입 `Scatter`만 쓰는 정수의 `Reduce` 합이 2^24 미만이면 FP32 `Convert`, FP32 `Reduce`, 하위 word `Convert`와 부호 word `Fill`이 된다(`integer_sums`).
-  - 좌표·위치 `Compact`(원소 8192 이하)는 `MapBinary` Ne, Bool8→FP32 `Convert`, `Scan` 합, `count − 1`과 용량 상한, `Select`(나머지는 예비 행), I32 `Convert`, 상수 좌표 `Scatter` take(용량+1 행 표), 표 앞 행 `Convert`, 마지막 count가 된다(`compactions`).
-  - 행마다 index 하나인 마지막 축의 원소별 `Gather`(float 표)·대입 `Scatter`(상수)는 축 위치와 index 하위 word의 `MapBinary` Eq 표시다: gather는 표시 원소·나머지 0의 `Select`와 행 `Reduce` Sum(항 하나), scatter는 표의 32 bit word 위 제자리 `Select`(표시에 상수)다(`elementwise_takes`).
+  - 정수 합, `Compact`, 원소별 take의 rewrite(`integer_sums`, `compactions`, `elementwise_takes`): [REPLAY_SELECTIONS.md](REPLAY_SELECTIONS.md).
   - X가 하나로 걷는 뒤쪽 축 여럿의 `Reduce`는 그 곱인 가장 안쪽 축 하나의 `Reduce`다(`merged_reductions`).
   - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`).
   - 원소를 건너뛰는 index 목록(index 묶음 표의 한 열)의 take는 목록 encoding `Convert`의 dense 사본을 읽는다(`dense_lists`). index로 움직이는 주소는 그 arena allocation 구간(`rows::Index::bounds`) 안에 있고 DMA 겹침 판정이 그 구간을 쓴다.
 - `Event::Guard`는 `rows::Step::Guard`, index는 late `rows::Index`가 된다.
   - segmented text의 window에 late field를 쓰는 store 앞에 `DC CIVAC`가 그 line을 PE cache에서 내보낸다(`rows::Compiled::resolve_fields`): segment load가 window byte를 cache 밑에서 바꾸므로 store는 적재된 byte에 field를 합치고 `DC CVAC`가 그 line을 memory에 쓴다. GPT-OSS model stage(callee 727, 층마다 late expert operand)는 이 규칙으로 한 cluster에서 돈다.
   - 한 command 위치의 barrier는 skip·landing처럼 그 위치의 gate record를 나눈다(`rows::Compiled::lower_in`의 `separators`): 그 위치의 header는 step 순서로 gate, barrier가 번갈아 서고, barrier 뒤 step의 guard와 late field는 만남 뒤에 읽는다. command 없는 step(barrier, guard)이 이어진 cluster에서 앞 epoch의 guard가 다른 cluster의 다음 epoch 쓰기 전에 읽으므로, GPT-OSS DecoderLayer stage(callee 696)가 두 cluster(PE 0-7)에서 돈다.
+  - 여러 cluster stage에서 late field의 구간은 소비 step 앞 마지막 barrier 다음에서 시작한다(`late_span`): 다른 cluster가 그 정수를 쓰면 split이 소비 step 앞에 barrier를 두므로 gate는 그 만남 뒤에 읽는다. 이 규칙으로 GPT-OSS model stage(callee 727)가 두 cluster에서 네 bucket 모두 장치에서 돈다(그 barrier 앞에서 읽는 gate는 앞 층 expert slot을 읽고, 그 expert의 가중치·scale로 hidden state가 16번째 층 무렵 NaN이 된다).
 
 - 주소: row descriptor의 address word는 port, arena, rewrite 상수에서 센다
 - CPU: unit program이 모든 row를 받는 stage가 장치에서 돌고, 나머지는 CPU body로 돈다(`replay::schedulable`)
-- 상수: arena와 rewrite 상수(BF16 단위 행렬)는 stage 이미지 뒤 linear memory에 놓인다
+- 상수: arena와 rewrite 상수(BF16 단위 행렬)는 stage 이미지 뒤 linear memory에 놓인다. arena allocation은 저마다 제 byte를 받아, 한 cluster가 읽는 temporary의 byte는 뒤 temporary의 byte와 따로 선다
 
 `plan`(layout `replay_folds`)의 rewrite는 descriptor만 읽는다.
 
 - 정확한 Convert(복사·확장)는 matrix factor·Convert reader로 접힌다.
-- arena temporary 전체를 같은 encoding으로 옮기는 Convert는 그 원소를 모두 쓰는 elementwise writer가 목적지에 바로 쓰고 빠진다(`destinations`). 원소 순서를 지키는 사본은 `Attend` row가 목적지에 바로 쓴다.
+- arena temporary 전체를 같은 encoding으로(writer가 모두 BF16 Convert인 BF16은 FP32로) 옮기는 Convert는 그 원소를 모두 쓰는 elementwise writer가 목적지에 바로 쓰고 빠진다(`destinations`). 원소 순서를 지키는 사본은 `Attend` row가 목적지에 바로 쓴다.
 - arena temporary의 store는 row·guard·주소·포인터가 그 temporary를 읽을 때에만 남는다(`dead_stores`).
 - 상수 곱 MapBinary는 matrix row의 FP32 후처리 scale이 된다.
 - masked safe-softmax 사슬은 Bool8 mask·scale을 받는 Softmax 하나가 된다.
 - 출력을 읽는 row가 없는 row는 빠진다.
-- 깊이 2인 BF16 matrix row는 모든 plan에서 FP32 `Convert` 둘, 곱 둘과 그 합의 vector row다(`small_depth_products`).
+- 깊이 2인 BF16 matrix row는 모든 plan에서 FP32 `Convert` 둘, 곱 둘과 그 합의 vector row다(`small_depth_products`). B가 N을 단위 stride로 걷는 깊이 3..=`SMALL_DEPTH`(8)의 BF16 matrix row도 FP32 `Convert` 둘, 깊이마다 곱 하나, 양의 0에서 깊이 순서로 더하는 합의 vector row다. 합의 순서는 참조 `Gemm` 본문의 FP32 누적 순서와 같다. GPT-OSS-20B-v2026.3 MoE 결합(깊이 4, N 1472)에서 identity 곱 23개의 Bᵀ 경로는 192.5 µs이고, 이 vector row를 쓰는 DecoderLayer 장치 호출은 cluster 0에서 1.16-1.31 ms다.
 
 attention rewrite(`planned`의 `attention`, `Planned::attention`)는 fold 뒤 attention 사슬을 `Attend` row 하나로 만든다.
 
@@ -73,6 +74,8 @@ matrix-body rewrite(`plan_rows`의 `matrix`)는 B를 K 방향 unit stride로 읽
 - `Softmax`의 FP32 temporary를 `Gemm` 하나만 factor A로 읽으면 `Softmax`가 BF16을 쓰고 `Gemm`이 BF16 A를 읽는다(`narrow_probabilities`): matrix row는 FP32 factor를 nearest-even BF16 row로 바꾼 뒤 곱하므로 곱하는 bit가 같고, 두 row는 같은 temporary 위에서 원소 stride를 지킨다.
 - RMS 사슬 `bf16(γ · bf16(f32(x) · rsqrt(mean(f32(x)²) + ε)))`과 γ를 FP32로 곱하는 `bf16(γ · (f32(x) · rsqrt(…)))`은 `Normalize` row 하나가 된다.
 - SiLU gating 사슬 `bf16(bf16(f32(g) · sigmoid(f32(g))) · u)`는 `Gated` row 하나가 된다.
+- clamp gating 사슬 `(clamp(u, lo, hi) + c) · (g′ · sigmoid(α · g′))`, `g′ = min(g, L)`도 `Gated` row 하나가 된다(`clamped_chain`, attribute `α L lo hi c`).
+- `Gated`의 gate·up이 matrix row BF16 출력의 짝수·홀수 원소이면 matrix row가 FP32를 쓰고 `Convert`가 up을 BF16으로 반올림한다(`wide_gates`, 공식 gate FP32 commit 1103).
 - 출력 행이 하나(M = 1)이고 bias·alpha·beta가 없는 matrix row의 temporary를 합 `y = gemm + r` 하나만 읽으면 matrix row가 `r`을 bias로 받아 `y`를 쓴다(FP32 합 + `r`의 반올림 한 번).
 - matrix row의 dense FP32 temporary를 같은 원소 순서의 BF16 Convert 하나만 읽으면 matrix row가 BF16을 바로 쓴다(FP32 합의 nearest-even 반올림 한 번, Convert와 bit 동일).
 - zeroed allocation을 읽기 전에 row들이 전부 쓰면 영 채움이 빠진다.

@@ -12,10 +12,13 @@
 //!   between HBM and the slices' SRAM (a stride of zero replicates a broadcast
 //!   operand, strided operands take their own axes), and one moves the result
 //!   back; narrow four-byte fragments load even and odd elements into words of
-//!   their own and one OR pass merges them; an operand constant over a block
-//!   (one flit of copies the Main fetch repeats), other narrow fragments and
-//!   sources off whole words gather into the row's HBM scratch first, a slice's
-//!   chunk at a time;
+//!   their own and one OR pass merges them; a BF16 operand whose elements lie
+//!   two apart in linear memory loads the 32-bit words that hold them whole
+//!   into FP32 lanes, and one Logic pass keeps each element's half (a left
+//!   shift by 16, or the mask `0xffff0000`) as its exact FP32 value; an operand
+//!   constant over a block (one flit of copies the Main fetch repeats), other
+//!   narrow fragments and sources off whole words gather into the row's HBM
+//!   scratch first, a slice's chunk at a time;
 //! - Main images (LOADSFR from the stage text's blocks) run the operation on
 //!   the vector arithmetic unit by TUC EXEC: one Main per pass over the slices'
 //!   runs, fusing the chain of unit operations the route carries, with a second
@@ -35,7 +38,9 @@ use polyasm_format::{
     operator::{self, Encoding, Role},
 };
 
-use super::rows::{Address, BlockId, Cell, Dma, Form, Unit as Schedule, View};
+use super::rows::{
+    Address, Base, BlockId, Cell, Dma, Form, Unit as Schedule, View,
+};
 use crate::compiler::{
     device::sram_page_table,
     isa::{DirectDmaDescriptor, TucCommand},
@@ -46,10 +51,11 @@ use crate::compiler::{
 };
 pub(crate) use crate::consts::compiler::lower::rngd::vector::PROGRAMS;
 use crate::consts::compiler::lower::rngd::vector::{
-    BLOCK_MAX, BRANCH_SFR, CHUNK, EMPTY_SLOT, EXEC_VECTOR, FLIT, FRAGMENT_MAX,
-    LOAD_MAIN, LOAD_PAGES, MAX_PES, NONE, OPERAND_FIRST, PIECES_MAX,
-    ROUNDING_MAGIC, SLICE_BYTES, SLICE_STRIDE, SLICE_WINDOW, SLICES,
-    SPLIT_TRIES, STREAM_FIRST, TAN_PI_8, VELTKAMP_HIGH, WHOLE, WORD_PAIR,
+    BLOCK_MAX, BOTH_HALVES, BRANCH_SFR, CHUNK, EMPTY_SLOT, EXEC_VECTOR, FLIT,
+    FRAGMENT_MAX, JOINED_ELEMENTS, LOAD_MAIN, LOAD_PAGES, MAX_PES, NONE,
+    OPERAND_FIRST, PIECES_MAX, ROUNDING_MAGIC, SLICE_BYTES, SLICE_STRIDE,
+    SLICE_WINDOW, SLICES, SPLIT_TRIES, STREAM_FIRST, TAN_PI_8, VELTKAMP_HIGH,
+    WHOLE, WORD_PAIR,
 };
 
 /// Lane of an operand encoding.
@@ -79,6 +85,9 @@ struct Port {
     slot: usize,
     encoding: Encoding,
     output: bool,
+    /// The byte place of the port's address in its 32-bit word, where linear
+    /// memory holds the port at a fixed offset ([`place`]).
+    place: Option<u8>,
 }
 
 /// The ports walked in the output's element order: merged axes outermost
@@ -114,6 +123,17 @@ struct Spec {
     /// The encoding word names its code alone: no scale, zero point or
     /// rounding toward zero.
     plain: bool,
+    /// The byte place of the operand's address in its 32-bit word
+    /// ([`place`]).
+    place: Option<u8>,
+}
+
+/// The byte place of `view`'s address in its 32-bit word: the addend's
+/// where linear memory holds the view at a fixed offset (its base sits on
+/// a word boundary), else `None`.
+fn place(view: &View) -> Option<u8> {
+    (view.at.base == Base::Linear && view.at.index.is_none())
+        .then(|| view.at.addend.rem_euclid(4) as u8)
 }
 
 /// A row as the planner reads it: from descriptor words or a stage form.
@@ -137,6 +157,7 @@ impl Shape {
                     strides: view.strides,
                     role: view.role,
                     plain: true,
+                    place: place(&view),
                 })
             })
             .collect();
@@ -388,13 +409,22 @@ fn transfer(
     let at = run.at;
     let port = walk.ports[index];
     // An I64 operand moves as two runs of 32-bit halves: element strides of
-    // eight bytes, four bytes each, the high half four bytes on.
+    // eight bytes, four bytes each, the high half four bytes on; a joined
+    // run ([`Kernel::join`]) moves its elements whole.
+    // A BF16 operand of word pairs ([`pairs`]) moves the 32-bit word that
+    // holds each element: element strides of two bytes, four bytes each,
+    // from the word's first byte.
     let (step, bytes) = match half {
+        Some(BOTH_HALVES) => (8_i64, 8_u64),
         Some(_) => (8_i64, 4_u64),
         None => {
             let bytes = u64::from(lane(port.encoding)?.bytes());
-            (bytes as i64, bytes)
+            (bytes as i64, bytes.max(u64::from(run.lane.bytes())))
         }
+    };
+    let before = match pairs(walk, index) {
+        Some(true) if bytes > step as u64 => 2,
+        _ => 0,
     };
     let strides = &walk.strides[index];
     // (count, source-side stride, destination-side stride) innermost first:
@@ -521,8 +551,11 @@ fn transfer(
     let hbm = End::Port {
         slot: port.slot,
         offset: offset_elements * step
-            + 4 * i64::from(half.unwrap_or(0))
-            + hbm_extra,
+            + 4 * i64::from(
+                half.filter(|&held| held != BOTH_HALVES).unwrap_or(0),
+            )
+            + hbm_extra
+            - before,
     };
     let (source, destination, source_strides, destination_strides) =
         match staging {
@@ -594,7 +627,17 @@ fn route(
     } else {
         split.block * bytes
     };
-    let words = start % 4 == 0
+    // A load of word pairs starts on its word: the port's place counts.
+    let port = walk.ports[index];
+    let place = match (half, pairs(walk, index), port.place) {
+        (None, Some(_), Some(place))
+            if run.lane.bytes() > lane(port.encoding)?.bytes() =>
+        {
+            i64::from(place)
+        }
+        _ => 0,
+    };
+    let words = (start + place) % 4 == 0
         && fragment % 4 == 0
         && (1..8).all(|axis| {
             d.source_limits[axis] == 1 || d.source_strides[axis] % 4 == 0
@@ -611,6 +654,29 @@ fn route(
     } else {
         Route::Scratch
     })
+}
+
+/// The half of its 32-bit word that every element of BF16 input `index`
+/// sits in (`true`: the high half), where the input walks its elements two
+/// apart along the walk's inner axis, every stride even, from a known
+/// place: its words hold each element beside a neighbour, and one load of
+/// the words whole takes the place of a scratch gather of two-byte
+/// fragments.
+fn pairs(walk: &Walk, index: usize) -> Option<bool> {
+    let port = walk.ports[index];
+    let strides = walk.strides.get(index)?;
+    if port.output
+        || port.encoding != Encoding::Bf16
+        || strides.last() != Some(&2)
+        || strides.iter().any(|stride| stride % 2 != 0)
+    {
+        return None;
+    }
+    match (i64::from(port.place?) + 2 * walk.origins[index]).rem_euclid(4) {
+        0 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
 }
 
 /// One load of an input run: the run, its 32-bit half and word parity.
@@ -630,6 +696,31 @@ fn load(
     half: Option<u32>,
     repeat: bool,
 ) -> Option<(Run, Loads)> {
+    // A BF16 input of word pairs loads its words whole into FP32 lanes, and
+    // one Logic pass keeps each element's half as its FP32 value (the low
+    // half shifted up, the high half under its mask), which the BF16 run
+    // takes exactly.
+    let words = Run {
+        at: 0,
+        lane: Lane::F32,
+        repeat: false,
+    };
+    if half.is_none()
+        && !repeat
+        && lane == Lane::Bf16
+        && let Some(high) = pairs(walk, index)
+        && route(walk, split, index, words, None)? == Route::Direct
+    {
+        let words = k.run(Lane::F32)?;
+        let logic = scalar_mode(code::LOGIC, STREAM_FIRST);
+        let keep = if high {
+            op(Unit::And, logic, Scalar::Bits(0xffff_0000))
+        } else {
+            op(Unit::Lshift, logic, Scalar::Bits(16))
+        };
+        let run = k.map(words, &[keep], Lane::Bf16)?;
+        return Some((run, vec![(words, None, None)]));
+    }
     let mut run = k.run(lane)?;
     run.repeat = repeat;
     if route(walk, split, index, run, half)? != Route::Parity {
@@ -686,6 +777,49 @@ fn scalar_transfer(
             offset: field + high,
         },
         pe: 0,
+    })
+}
+
+/// The descriptor of move `held` for PE `pe`: in each of the PE's slices
+/// the block's 32-bit words of the run at `held.from`, four-byte fragments
+/// into eight-byte words from `held.to`.
+fn word_move(
+    walk: &Walk,
+    split: &Split,
+    pe: usize,
+    held: Move,
+) -> Option<Transfer> {
+    let slice_axes = split.slice_axes(walk);
+    let first = pe as u64 * split.share;
+    let outer = slice_axes[0];
+    if first >= outer {
+        return None;
+    }
+    let rest: u64 = slice_axes[1..].iter().product();
+    let slices = split.share.min(outer - first) * rest;
+    let mut limits = [1_u16; 8];
+    let mut source = [0_i32; 8];
+    let mut destination = [0_i32; 8];
+    source[0] = 4;
+    destination[0] = 4;
+    limits[1] = u16::try_from(split.block).ok()?;
+    source[1] = 4;
+    destination[1] = 8;
+    limits[2] = u16::try_from(slices).ok()?;
+    source[2] = i32::try_from(SLICE_STRIDE).ok()?;
+    destination[2] = source[2];
+    Some(Transfer {
+        descriptor: DirectDmaDescriptor {
+            source_base: 0,
+            destination_base: 0,
+            source_limits: limits,
+            source_strides: source,
+            destination_limits: limits,
+            destination_strides: destination,
+        },
+        source: End::Sram(SLICE_WINDOW + u64::from(held.from)),
+        destination: End::Sram(SLICE_WINDOW + u64::from(held.to)),
+        pe,
     })
 }
 
@@ -750,11 +884,22 @@ struct Step {
     runtime: Vec<(usize, Option<u32>, u32)>,
 }
 
+/// One move of a run's 32-bit words into a run of eight-byte words ahead of
+/// Main `step`: word `i` of the run at `from` into the word at `to + 8·i`,
+/// the rest of each eight-byte word cleared.
+#[derive(Copy, Clone, Debug)]
+struct Move {
+    step: usize,
+    from: u32,
+    to: u32,
+}
+
 struct Kernel {
     flits: u32,
     chunk: u32,
     next: u32,
     steps: Vec<Step>,
+    moves: Vec<Move>,
 }
 
 use crate::consts::compiler::lower::rngd::vector::code;
@@ -777,6 +922,7 @@ impl Kernel {
             chunk,
             next: 0,
             steps: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -1011,6 +1157,42 @@ impl Kernel {
             ],
             out,
         )
+    }
+
+    /// The 64-bit elements of two runs of 32-bit halves as one run of
+    /// eight-byte elements: each half moves into eight-byte words of its
+    /// own (the other half of each word cleared) and one OR pass over twice
+    /// the flits joins them.
+    fn join(&mut self, low: Run, high: Run) -> Option<Run> {
+        let (low, high) = (self.spread(low)?, self.spread(high)?);
+        let flits = self.flits;
+        self.flits = 2 * flits;
+        let joined = self.joined(low, high);
+        self.flits = flits;
+        joined
+    }
+
+    fn joined(&mut self, low: Run, high: Run) -> Option<Run> {
+        let (lows, highs) = (self.run(Lane::I32)?, self.run(Lane::I32)?);
+        let run = self.runs(
+            lows,
+            highs,
+            Unit::Or,
+            &[paired(Unit::Or, code::LOGIC, STREAM_FIRST)],
+            Lane::I32,
+        )?;
+        let step = self.steps.len() - 1;
+        self.moves.push(Move {
+            step,
+            from: low.at,
+            to: lows.at,
+        });
+        self.moves.push(Move {
+            step,
+            from: high.at,
+            to: highs.at + 4,
+        });
+        Some(run)
     }
 }
 
@@ -2479,14 +2661,15 @@ fn scalar_binary(
     })
 }
 
-/// The gate's activation as a floating run: SiLU (β, the gate clamped
-/// above at `g_max`), the GELUs, the sigmoid, ReLU, the identity.
+/// The gate's activation as a floating run of lane `out`: SiLU (β, the gate
+/// clamped above at `g_max`), the GELUs, the sigmoid, ReLU, the identity.
 fn activation(
     k: &mut Kernel,
     gate: Run,
     act: u64,
     beta: f32,
     g_max: f64,
+    out: Lane,
 ) -> Option<Run> {
     use Unit::{ClipMax, ClipMin, Fpu, Mul0, Mul1};
     use operator::Activation;
@@ -2507,7 +2690,7 @@ fn activation(
                 alone(Fpu, code::FPU_SIGMOID),
                 ringed(Mul0, code::MUL, OPERAND_FIRST),
             ],
-            Lane::F32,
+            out,
         )?,
         Activation::Silu => k.ring(
             gate,
@@ -2517,7 +2700,7 @@ fn activation(
                 alone(Fpu, code::FPU_SIGMOID),
                 ringed(Mul1, code::MUL, OPERAND_FIRST),
             ],
-            Lane::F32,
+            out,
         )?,
         Activation::GeluErf => unary_chain(
             k,
@@ -2525,7 +2708,7 @@ fn activation(
             operator::Unary::GeluErf.word(),
             0.0,
             0.0,
-            Lane::F32,
+            out,
         )?,
         Activation::GeluTanh => unary_chain(
             k,
@@ -2533,17 +2716,18 @@ fn activation(
             operator::Unary::GeluTanh.word(),
             0.0,
             0.0,
-            Lane::F32,
+            out,
         )?,
         Activation::Sigmoid => {
-            k.map(gate, &[alone(Fpu, code::FPU_SIGMOID)], Lane::F32)?
+            k.map(gate, &[alone(Fpu, code::FPU_SIGMOID)], out)?
         }
         Activation::Relu => k.map(
             gate,
             &[with(ClipMax, code::CLIP_MAX, STREAM_FIRST, 0.0)],
-            Lane::F32,
+            out,
         )?,
-        Activation::Identity => k.widen(gate)?,
+        Activation::Identity if out == Lane::F32 => k.widen(gate)?,
+        Activation::Identity => k.map(gate, &[], out)?,
     })
 }
 
@@ -2957,6 +3141,37 @@ fn wide_compare(
         (Value::Wide(low, _), _) | (_, Value::Wide(low, _)) => low,
         _ => return None,
     };
+    // Equality with a constant: both words of `x ^ c` zero, their OR
+    // compared with zero.
+    if let (
+        Binary::Eq | Binary::Ne,
+        Value::Wide(low, high),
+        Value::WideScalar(Scalar::Bits(c_low), Scalar::Bits(c_high)),
+    )
+    | (
+        Binary::Eq | Binary::Ne,
+        Value::WideScalar(Scalar::Bits(c_low), Scalar::Bits(c_high)),
+        Value::Wide(low, high),
+    ) = (binary, a, b)
+    {
+        let logic = scalar_mode(code::LOGIC, STREAM_FIRST);
+        let mut word = |run: Run, bits: u32| {
+            if bits == 0 {
+                Some(run)
+            } else {
+                k.map(run, &[op(Xor, logic, Scalar::Bits(bits))], Lane::I32)
+            }
+        };
+        let (low, high) = (word(low, c_low)?, word(high, c_high)?);
+        let either = k.runs(
+            low,
+            high,
+            Or,
+            &[paired(Or, code::LOGIC, STREAM_FIRST)],
+            Lane::I32,
+        )?;
+        return compare_scalar(k, binary, either, Scalar::Bits(0), out);
+    }
     let mut halves = |v: Value| -> Option<(Run, Run)> {
         match v {
             Value::Wide(low, high) => Some((low, high)),
@@ -3201,7 +3416,7 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
     let ports = (0..count).collect::<Vec<_>>();
     let mut inputs = vec![Vec::new(); count - 1];
     let mut given = vec![None; count];
-    let outputs = compute_row(
+    let mut outputs = compute_row(
         &mut kernel,
         shape,
         walk,
@@ -3210,6 +3425,17 @@ fn build(shape: &Shape, walk: &Walk, split: &Split) -> Option<Built> {
         &mut inputs,
         &mut given,
     )?;
+    // An I64 output of `JOINED_ELEMENTS` elements a PE or more joins its
+    // halves in slice SRAM and leaves as whole elements: each half alone
+    // writes four-byte fragments into HBM.
+    let rest: u64 = split.slice_axes(walk)[1..].iter().product();
+    if let [(low, Some(0)), (high, Some(1))] = *outputs.as_slice()
+        && !kernel.steps.is_empty()
+        && split.share * rest * split.block >= JOINED_ELEMENTS
+        && let Some(joined) = kernel.join(low, high)
+    {
+        outputs = vec![(joined, Some(BOTH_HALVES))];
+    }
     Some(Built {
         kernel,
         inputs,
@@ -3331,6 +3557,29 @@ fn compute_row(
                 return None;
             }
             narrow64(&mut k, low, high)?
+        }
+        // A 64-bit integer of a 32-bit run: the low word the integer (an
+        // FP32 rounded to nearest even), the high word its sign.
+        Opcode::Convert if wide_out => {
+            let Value::Run(x) = values[0] else {
+                return None;
+            };
+            let low = if x.lane.integral() {
+                k.widen(x)?
+            } else {
+                k.integers(x, Lane::I32)?
+            };
+            let high = k.map(
+                low,
+                &[op(
+                    Unit::Rshift,
+                    scalar_mode(2, STREAM_FIRST),
+                    Scalar::Bits(31),
+                )],
+                Lane::I32,
+            )?;
+            *kernel = k;
+            return Some(vec![(low, Some(0)), (high, Some(1))]);
         }
         Opcode::Convert => {
             let Value::Run(x) = values[0] else {
@@ -3656,8 +3905,16 @@ fn compute_row(
                 real(1) as f32
             };
             let (u_min, u_max, offset) = (real(3), real(4), real(5));
-            let activated =
-                activation(&mut k, gate, attribute(0), beta, real(2))?;
+            // The activation commits in the output's lane ahead of the
+            // product, as the gated Mains of the official tasks commit it.
+            let activated = activation(
+                &mut k,
+                gate,
+                attribute(0),
+                beta,
+                real(2),
+                out_lane,
+            )?;
             // The up operand: clamped and offset where the row names it.
             let mut ops = Vec::new();
             if !u_min.is_nan() {
@@ -3800,6 +4057,7 @@ fn plan_shape(shape: &Shape, pes: u8) -> Option<Plan> {
                 slot,
                 encoding: operand.encoding,
                 output: index == last,
+                place: operand.place,
             })
         })
         .collect::<Option<_>>()?;
@@ -3887,7 +4145,25 @@ fn plan_built(
         }
     }
     let steps = built.kernel.steps;
+    let moves = built.kernel.moves;
     for (position, step) in steps.iter().enumerate() {
+        // Word moves into the Main's runs of eight-byte words.
+        let mut move_tags = Vec::new();
+        for &held in moves.iter().filter(|held| held.step == position) {
+            let mut group = Vec::new();
+            for pe in 0..split.pes {
+                group.push(transfers.len());
+                transfers.push(word_move(walk, &split, pe, held)?);
+            }
+            let t = next_tag();
+            commands.push(Command::Dma {
+                group: groups.len(),
+                tag: t,
+            });
+            groups.push(group);
+            move_tags.push(t);
+        }
+        commands.extend(move_tags.into_iter().map(Command::Wait));
         // Uniform ports' elements into the Main's scalar words.
         for &(port, half, field) in &step.runtime {
             let t = next_tag();
@@ -4128,6 +4404,7 @@ fn plan_chain(
         strides: view.strides,
         role: view.role,
         plain: true,
+        place: place(view),
     };
     let joint = Shape {
         row: forms.first()?.row,
@@ -4141,6 +4418,7 @@ fn plan_chain(
             slot,
             encoding: view.encoding,
             output: slot >= outside,
+            place: place(view),
         })
         .collect::<Vec<_>>();
     let walk = walk(&joint, &ports)?;
@@ -4302,6 +4580,10 @@ fn pieces(shape: &Shape, pes: u8) -> Option<(Plan, usize, Vec<i64>)> {
             let elements = operand.strides[own] * part as i64;
             whole &= elements % per as i64 == 0;
             shifts[slot] = elements / per as i64 * bytes as i64;
+            // A piece shifted by part of a word takes `None` as its place.
+            if shifts[slot] % 4 != 0 {
+                operand.place = None;
+            }
         }
         if !whole {
             continue;

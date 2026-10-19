@@ -62,8 +62,9 @@ use crate::consts::compiler::lower::rngd::replay::{
     DESTINATION_ELEMENTS, EXACT_INTEGERS, F16, F32, F64, FILL_CONSTANT,
     FOLD_MAX, FOLD_SUM, I32, I64, INDEXING_ELEMENTWISE, INDEXING_TAKE,
     LIVE_BLOCK, LIVE_FUSED_BLOCKS, NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT,
-    POSITION_SPAN, ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
-    SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN,
+    POSITION_SPAN, RANKED_COUNT, ROLE_READ, ROLE_WRITE, RUNNING_SUM,
+    SELECTING_COORDINATES, SELECTING_POSITIONS, SELECTION_FLIT,
+    SELECTION_ROW_ALIGN, SMALL_DEPTH,
 };
 use crate::consts::compiler::lower::rngd::rows::CHAIN_LOOKAHEAD;
 
@@ -514,6 +515,10 @@ fn split(words: &mut [u64], axis: usize, extents: &[u64]) -> bool {
 
 /// One planned row: its opcode, descriptor words and relocations.
 type RowParts<'a> = (&'a Opcode, &'a Vec<u64>, &'a Vec<(u32, At)>);
+
+/// One gating chain a `Gated` row takes: the gate and up operands with
+/// their addresses, the row's attributes and the rows it replaces.
+type Gating = ((Operand, At), (Operand, At), [u64; 6], Vec<usize>);
 
 impl Planned {
     fn row(&self, index: usize) -> Option<RowParts<'_>> {
@@ -1098,7 +1103,9 @@ impl Planned {
     /// then writes its elements where the copy would have moved them in
     /// `F`, and the copy leaves. Every other row, store, zeroing and loop
     /// boundary stays off `F` and `T` from the first writer through the
-    /// copy.
+    /// copy. A BF16 `T` whose writers are all `Convert` rows of BF16
+    /// operands (exact copies) moves into an FP32 `F` alike: each copy
+    /// widens its elements into `F` as the copy at `copy` widens them.
     fn destination(&mut self, copy: usize) -> bool {
         let Some((Opcode::Convert, words, _)) = self.row(copy) else {
             return false;
@@ -1111,7 +1118,8 @@ impl Planned {
         else {
             return false;
         };
-        if x.encoding & 0xff != y.encoding & 0xff
+        let widened = x.encoding & 0xff == BF16 && y.encoding & 0xff == F32;
+        if (x.encoding & 0xff != y.encoding & 0xff && !widened)
             || x.rank != y.rank
             || x.extents[..x.rank] != y.extents[..y.rank]
             || x_at.offset != 0
@@ -1126,7 +1134,9 @@ impl Planned {
         let Place::Fresh(fresh) = x_at.place else {
             return false;
         };
-        let Some(bytes) = element(x.encoding) else {
+        let (Some(bytes), Some(y_bytes)) =
+            (element(x.encoding), element(y.encoding))
+        else {
             return false;
         };
         let elements = count(&x);
@@ -1155,6 +1165,10 @@ impl Planned {
                         | Opcode::Attend
                 )
                 || operand(held, *slot).is_none_or(|out| out.role != ROLE_WRITE)
+                || (widened
+                    && (!matches!(row, Opcode::Convert)
+                        || operand(held, 0)
+                            .is_none_or(|input| input.encoding & 0xff != BF16)))
             {
                 return false;
             }
@@ -1299,7 +1313,7 @@ impl Planned {
             let word = (1 + slot * OPERAND_WORDS) as u32;
             let address = At {
                 place: y_at.place,
-                offset: y_at.offset + moved * bytes,
+                offset: y_at.offset + moved * y_bytes,
                 index: None,
             };
             match relocations.iter_mut().find(|(held, _)| *held == word) {
@@ -1564,11 +1578,25 @@ impl Planned {
     /// Whether a row writes `place`, a store names it, or a loop boundary
     /// stands strictly between events `from` and `to`.
     fn written_between(&self, place: Place, from: usize, to: usize) -> bool {
-        (from + 1..to).any(|index| match &self.events[index] {
-            Event::Row { .. } => self
-                .touching(place, usize::MAX)
-                .iter()
-                .any(|&(held, _, writes)| held == index && writes),
+        (from + 1..to).any(|index| self.writes(place, index))
+    }
+
+    /// Whether event `index` writes `place` (a row with a write slot at it,
+    /// a store into it) or is a skip, a landing, a repeat or a liveness
+    /// mark (past which the place's bytes stand unknown).
+    fn writes(&self, place: Place, index: usize) -> bool {
+        match &self.events[index] {
+            Event::Row { .. } => {
+                self.row(index).is_some_and(|(_, words, _)| {
+                    let (operands, _) = head(words);
+                    (0..operands).any(|slot| {
+                        self.address(index, slot)
+                            .is_some_and(|held| held.place == place)
+                            && operand(words, slot)
+                                .is_some_and(|held| held.role != ROLE_READ)
+                    })
+                })
+            }
             Event::Store { at, .. } => at.place == place,
             Event::Skip { .. }
             | Event::Land { .. }
@@ -1578,7 +1606,7 @@ impl Planned {
             Event::Allocate { .. } | Event::Guard { .. } | Event::Removed => {
                 false
             }
-        })
+        }
     }
 
     /// An elementwise row's input that repeats over a broadcast axis (a zero
@@ -5076,7 +5104,10 @@ impl Planned {
     /// SiLU gating spelled as rows becomes one `Gated` row:
     /// `y = bf16(bf16(f32(g) · sigmoid(f32(g))) · u)` over BF16 `g` and `u`
     /// of `y`'s extents, the chain's temporaries read within the chain
-    /// alone. Answers the chains folded.
+    /// alone; the clamped gating `y = (clamp(u, lo, hi) + c) · (g′ ·
+    /// sigmoid(α · g′))`, `g′ = min(g, L)`, takes its bounds, `α` and `c`
+    /// as the row's attributes ([`Self::clamped_chain`]). Answers the chains
+    /// folded.
     fn gated_chains(&mut self) -> usize {
         let mut folded = 0;
         for index in 0..self.events.len() {
@@ -5091,24 +5122,37 @@ impl Planned {
                 continue;
             }
             let words = words.clone();
-            let Some((widen, up_slot, removed)) =
-                (0..2).find_map(|side| self.silu_chain(index, &words, side))
-            else {
+            let found = (0..2)
+                .find_map(|side| self.silu_chain(index, &words, side))
+                .and_then(|(widen, up_slot, removed)| {
+                    let (_, widen_words, _) = self.row(widen)?;
+                    Some((
+                        (operand(widen_words, 0)?, self.address(widen, 0)?),
+                        (
+                            operand(&words, up_slot)?,
+                            self.address(index, up_slot)?,
+                        ),
+                        // SiLU, beta one, no clamps, no offset.
+                        [
+                            0,
+                            0,
+                            f64::NAN.to_bits(),
+                            f64::NAN.to_bits(),
+                            f64::NAN.to_bits(),
+                            0,
+                        ],
+                        removed,
+                    ))
+                })
+                .or_else(|| {
+                    (0..2).find_map(|side| {
+                        self.clamped_chain(index, &words, side)
+                    })
+                });
+            let Some(((g, g_at), (up, up_at), gating, removed)) = found else {
                 continue;
             };
-            let Some((_, widen_words, _)) = self.row(widen) else {
-                continue;
-            };
-            let (Some(g), Some(up)) =
-                (operand(widen_words, 0), operand(&words, up_slot))
-            else {
-                continue;
-            };
-            let (Some(g_at), Some(up_at), Some(y_at)) = (
-                self.address(widen, 0),
-                self.address(index, up_slot),
-                self.address(index, 2),
-            ) else {
+            let Some(y_at) = self.address(index, 2) else {
                 continue;
             };
             let (operands, attributes) =
@@ -5151,15 +5195,7 @@ impl Planned {
                 },
             );
             let tail = 1 + usize::from(operands) * OPERAND_WORDS;
-            // SiLU, beta one, no clamps, no offset.
-            held[tail..tail + 6].copy_from_slice(&[
-                0,
-                0,
-                f64::NAN.to_bits(),
-                f64::NAN.to_bits(),
-                f64::NAN.to_bits(),
-                0,
-            ]);
+            held[tail..tail + 6].copy_from_slice(&gating);
             let relocations = vec![
                 (1, g_at),
                 ((1 + OPERAND_WORDS) as u32, up_at),
@@ -5246,6 +5282,260 @@ impl Planned {
             return None;
         }
         Some((widen, up_slot, vec![widen, sigmoid, product, narrow]))
+    }
+
+    /// The clamped gating behind the product at `index` whose input `side`
+    /// is the offset up temporary `clamp(u, lo, hi) + c`, its other input
+    /// `g′ · sigmoid(α · g′)` over `g′ = min(g, L)`: the gate and up operands
+    /// with their addresses, the `Gated` attributes (SiLU, `α`, `L`, `lo`,
+    /// `hi`, `c`) and the rows the fold removes.
+    fn clamped_chain(
+        &self,
+        index: usize,
+        words: &[u64],
+        side: usize,
+    ) -> Option<Gating> {
+        let only = |place: Place, reader: usize| -> Option<usize> {
+            let (writer, readers) = self.chain(place)?;
+            (readers == [reader]).then_some(writer)
+        };
+        let y = operand(words, 2)?;
+        let alike =
+            |view: Operand| view.extents[..view.rank] == y.extents[..y.rank];
+        // A `MapUnary` of `op` over an operand of y's extents.
+        let unary = |row: usize, op: u64| -> Option<&Vec<u64>> {
+            let (Opcode::MapUnary, held, _) = self.row(row)? else {
+                return None;
+            };
+            (attribute(held, 0) == op && alike(operand(held, 0)?))
+                .then_some(held)
+        };
+        // A `MapBinary` of `op` by a scalar, alpha one: the scalar.
+        let scalar = |row: usize, op: u64| -> Option<f64> {
+            let (Opcode::MapBinary, held, _) = self.row(row)? else {
+                return None;
+            };
+            (attribute(held, 0) == op
+                && operand(held, 1).is_none()
+                && attribute(held, 2) == 0
+                && alike(operand(held, 0)?))
+            .then(|| f64::from_bits(attribute(held, 1)))
+        };
+        let clamp = operator::Unary::Clamp.word();
+        // clamp(u, lo, hi) + c.
+        let shift = only(self.temporary_at(index, side)?, index)?;
+        let offset = scalar(shift, BINARY_ADD)?;
+        let up_bound = only(self.temporary_at(shift, 0)?, shift)?;
+        let up_words = unary(up_bound, clamp)?;
+        let up = (operand(up_words, 0)?, self.address(up_bound, 0)?);
+        // g′ · sigmoid(α · g′).
+        let product = only(self.temporary_at(index, 1 - side)?, index)?;
+        let (Opcode::MapBinary, product_words, _) = self.row(product)? else {
+            return None;
+        };
+        if attribute(product_words, 0) != BINARY_MUL
+            || operand(product_words, 1).is_none()
+        {
+            return None;
+        }
+        let sigmoid_slot = (0..2).find(|&slot| {
+            self.temporary_at(product, slot)
+                .and_then(|place| self.writer(place))
+                .is_some_and(|writer| {
+                    unary(writer, operator::Unary::Sigmoid.word()).is_some()
+                })
+        })?;
+        let sigmoid = only(self.temporary_at(product, sigmoid_slot)?, product)?;
+        let scaled = only(self.temporary_at(sigmoid, 0)?, sigmoid)?;
+        let alpha = scalar(scaled, BINARY_MUL)?;
+        let bounded = self.temporary_at(scaled, 0)?;
+        if self.temporary_at(product, 1 - sigmoid_slot) != Some(bounded) {
+            return None;
+        }
+        let (gate_bound, mut readers) = self.chain(bounded)?;
+        readers.sort_unstable();
+        let mut expected = vec![scaled, product];
+        expected.sort_unstable();
+        if readers != expected {
+            return None;
+        }
+        // g′ = min(g, L): a clamp bounded above alone.
+        let gate_words = unary(gate_bound, clamp)?;
+        if !f64::from_bits(attribute(gate_words, 1)).is_nan() {
+            return None;
+        }
+        let gate = (operand(gate_words, 0)?, self.address(gate_bound, 0)?);
+        Some((
+            gate,
+            up,
+            [
+                operator::Activation::Silu.word(),
+                if alpha == 1.0 { 0 } else { alpha.to_bits() },
+                attribute(gate_words, 2),
+                attribute(up_words, 1),
+                attribute(up_words, 2),
+                offset.to_bits(),
+            ],
+            vec![gate_bound, scaled, sigmoid, product, up_bound, shift],
+        ))
+    }
+
+    /// A `Gated` row whose gate and up operands are the alternate elements
+    /// of one matrix row's BF16 output (the gate at the even places, the up
+    /// at the odd ones), a temporary the `Gated` row alone reads, takes its
+    /// gate in FP32: the matrix row writes its FP32 sums into a temporary
+    /// of its own, one `Convert` rounds the up elements to BF16 ahead of the
+    /// `Gated` row, and the gate keeps the sums with their bias as the
+    /// official gated tasks keep them. Answers the rows widened.
+    fn wide_gates(&mut self) -> usize {
+        let mut replacements = Vec::new();
+        for index in 0..self.events.len() {
+            let Some((Opcode::Gated, words, _)) = self.row(index) else {
+                continue;
+            };
+            let mut words = words.clone();
+            let (Some(g), Some(u)) = (operand(&words, 0), operand(&words, 1))
+            else {
+                continue;
+            };
+            let (Some(g_at), Some(u_at)) =
+                (self.address(index, 0), self.address(index, 1))
+            else {
+                continue;
+            };
+            let rank = g.rank;
+            if rank == 0
+                || g.encoding & 0xff != BF16
+                || u.encoding & 0xff != BF16
+                || u.rank != rank
+                || g.extents != u.extents
+                || g.strides != u.strides
+                || g.strides[rank - 1] != 2
+                || g_at.index.is_some()
+                || u_at.index.is_some()
+                || g_at.offset != 0
+                || u_at != (At { offset: 2, ..g_at })
+                || !self.temporary(g_at.place)
+            {
+                continue;
+            }
+            let Some(gemm) = self.writer(g_at.place) else {
+                continue;
+            };
+            if self.readers(g_at.place).iter().any(|(at, _)| *at != index) {
+                continue;
+            }
+            let Some((Opcode::Gemm, gemm_words, _)) = self.row(gemm) else {
+                continue;
+            };
+            let Some(y) = operand(gemm_words, 2) else {
+                continue;
+            };
+            // The output dense in row-major order, twice the gate's
+            // innermost extent, the gate's other axes at its strides.
+            let dense = dense_strides(&y.extents[..y.rank]);
+            if y.encoding & 0xff != BF16
+                || y.rank != rank
+                || y.strides[..rank] != dense[..]
+                || y.extents[rank - 1] != 2 * g.extents[rank - 1]
+                || (0..rank - 1).any(|axis| {
+                    y.extents[axis] != g.extents[axis]
+                        || (g.extents[axis] > 1
+                            && y.strides[axis] != g.strides[axis])
+                })
+                || self
+                    .address(gemm, 2)
+                    .is_none_or(|at| at != (At { offset: 0, ..g_at }))
+            {
+                continue;
+            }
+            let wide = self.arena(4 * count(&y));
+            let rounded = self.arena(2 * count(&u));
+            if let Event::Row {
+                words: held,
+                relocations,
+                ..
+            } = &mut self.events[gemm]
+            {
+                put(
+                    held,
+                    2,
+                    &Operand {
+                        encoding: (y.encoding & !0xff) | F32,
+                        ..y
+                    },
+                );
+                for (word, address) in relocations.iter_mut() {
+                    if *word == (1 + 2 * OPERAND_WORDS) as u32 {
+                        *address = wide;
+                    }
+                }
+            }
+            let gate = Operand {
+                encoding: (g.encoding & !0xff) | F32,
+                ..g
+            };
+            let up = record(
+                (u.encoding & !0xff) | BF16,
+                &u.extents[..rank],
+                &dense_strides(&u.extents[..rank]),
+                ROLE_WRITE,
+            );
+            let convert = row_event(
+                Opcode::Convert,
+                &[
+                    (
+                        0,
+                        Operand {
+                            encoding: (u.encoding & !0xff) | F32,
+                            ..u
+                        },
+                        At { offset: 4, ..wide },
+                    ),
+                    (1, up, rounded),
+                ],
+                &[0, 0],
+            );
+            put(&mut words, 0, &gate);
+            put(
+                &mut words,
+                1,
+                &Operand {
+                    role: ROLE_READ,
+                    ..up
+                },
+            );
+            let Some(Event::Row { relocations, .. }) =
+                self.events.get(index).cloned()
+            else {
+                continue;
+            };
+            let relocations = relocations
+                .into_iter()
+                .map(|(word, address)| match word {
+                    1 => (word, wide),
+                    word if word == (1 + OPERAND_WORDS) as u32 => {
+                        (word, rounded)
+                    }
+                    _ => (word, address),
+                })
+                .collect();
+            replacements.push((
+                index,
+                vec![
+                    convert,
+                    Event::Row {
+                        row: Opcode::Gated,
+                        words,
+                        relocations,
+                        scale: 1.0,
+                    },
+                ],
+            ));
+        }
+        let widened = replacements.len();
+        self.splice(replacements);
+        widened
     }
 
     /// A sum `y = gemm + r` whose matrix row writes one output row per batch
@@ -5375,9 +5665,11 @@ impl Planned {
         folded
     }
 
-    /// A BF16 matrix row of depth two forms two FP32 products and rounds
-    /// their FP32 sum to BF16. Keeping the products in FP32 preserves the
-    /// matrix row's accumulation across both depth entries.
+    /// A BF16 matrix row of depth two, or of depth up to [`SMALL_DEPTH`]
+    /// whose B walks N at unit stride, forms its FP32 products and rounds
+    /// their FP32 sum in depth order from positive zero to BF16. Keeping the
+    /// products in FP32 preserves the matrix row's accumulation across every
+    /// depth entry.
     fn small_depth_products(&mut self) -> usize {
         let mut replacements = Vec::new();
         for index in 0..self.events.len() {
@@ -5407,8 +5699,11 @@ impl Planned {
                 || [a.encoding, b.encoding, y.encoding]
                     .iter()
                     .any(|&code| code != BF16)
-                || a.extents[rank - 1] != 2
-                || b.extents[rank - 2] != 2
+                || !(a.extents[rank - 1] == 2
+                    || ((3..=SMALL_DEPTH).contains(&a.extents[rank - 1])
+                        && b.strides[rank - 1] == 1
+                        && b.extents[rank - 1] > 1))
+                || b.extents[rank - 2] != a.extents[rank - 1]
                 || a.extents[rank - 2] != y.extents[rank - 2]
                 || b.extents[rank - 1] != y.extents[rank - 1]
                 || (0..rank - 2).any(|axis| {
@@ -5437,6 +5732,7 @@ impl Planned {
             else {
                 continue;
             };
+            let depth = a.extents[rank - 1] as i64;
             a.role = ROLE_READ;
             b.role = ROLE_READ;
             // The batch axes innermost in every FP32 temporary, the depth
@@ -5499,22 +5795,19 @@ impl Planned {
                 &batches_inside(&y.extents[..rank], &[rank - 2, rank - 1]),
                 ROLE_WRITE,
             );
-            let first = self.arena(bytes);
-            let second = self.arena(bytes);
-            events.extend([
-                row_event(
-                    Opcode::MapBinary,
-                    &[(0, a, a_at), (1, b, b_at), (2, product, first)],
-                    &[BINARY_MUL, 0, 0],
-                ),
-                row_event(
+            let places =
+                (0..depth).map(|_| self.arena(bytes)).collect::<Vec<_>>();
+            let first = places[0];
+            for (entry, &place) in places.iter().enumerate() {
+                let entry = entry as i64;
+                events.push(row_event(
                     Opcode::MapBinary,
                     &[
                         (
                             0,
                             a,
                             At {
-                                offset: a_offset,
+                                offset: a_offset * entry,
                                 ..a_at
                             },
                         ),
@@ -5522,15 +5815,15 @@ impl Planned {
                             1,
                             b,
                             At {
-                                offset: b_offset,
+                                offset: b_offset * entry,
                                 ..b_at
                             },
                         ),
-                        (2, product, second),
+                        (2, product, place),
                     ],
                     &[BINARY_MUL, 0, 0],
-                ),
-            ]);
+                ));
+            }
             let zero = self.constant_at(vec![0_u8; 4]);
             let scalar = record(F32, &[1], &[1], ROLE_READ);
             let input = Operand {
@@ -5544,12 +5837,26 @@ impl Planned {
                 &[(0, input, first), (1, scalar, zero), (2, product, first)],
                 &[BINARY_ADD, 0, 0],
             ));
+            // Each depth entry past the first adds to the sum in depth
+            // order; the last writes the BF16 output.
+            let sum = product;
             product.role = ROLE_READ;
-            events.push(row_event(
-                Opcode::MapBinary,
-                &[(0, product, first), (1, product, second), (2, y, y_at)],
-                &[BINARY_ADD, 0, 0],
-            ));
+            for (entry, &place) in places.iter().enumerate().skip(1) {
+                let (target, at) = if entry + 1 == places.len() {
+                    (y, y_at)
+                } else {
+                    (sum, first)
+                };
+                events.push(row_event(
+                    Opcode::MapBinary,
+                    &[
+                        (0, product, first),
+                        (1, product, place),
+                        (2, target, at),
+                    ],
+                    &[BINARY_ADD, 0, 0],
+                ));
+            }
             replacements.push((index, events));
         }
         let rewritten = replacements.len();
@@ -6870,7 +7177,8 @@ impl Planned {
     /// marked element and zero elsewhere and sums the row (one term past
     /// zeros, its own value); a scatter of a constant selects the constant
     /// at the mark and the table elsewhere, in place, over the table's
-    /// 32-bit words. Answers the rows rewritten.
+    /// 32-bit words, each word a whole-table `Fill` ahead already holds
+    /// left as it lies. Answers the rows rewritten.
     fn elementwise_takes(&mut self) -> usize {
         let mut replacements = Vec::new();
         for index in 0..self.events.len() {
@@ -6920,7 +7228,7 @@ impl Planned {
                 _ => continue,
             };
             let width = table.extents[axis];
-            let mut shape = table.extents[..rank].to_vec();
+            let shape = table.extents[..rank].to_vec();
             let lead = shape[..axis].to_vec();
             let points = lead.iter().product::<u64>();
             let dense = dense_strides(&shape);
@@ -7000,47 +7308,164 @@ impl Planned {
                 else {
                     continue;
                 };
-                // The table's elements as 32-bit words: one more axis of
-                // the words of one element.
+                // The table's elements as 32-bit words: one `Select` a word
+                // of the element, each over the marks as they lie, so the
+                // marks load dense and the table's words whole.
                 let parts = constant.len() / 4;
                 if parts == 0 || constant.len() % 4 != 0 {
                     continue;
                 }
+                // The words a `Fill` of the whole table view wrote with no
+                // write between stay: a word of the constant equal to the
+                // filled word takes no `Select`.
+                let filled = self
+                    .touching(table_at.place, index)
+                    .into_iter()
+                    .filter(|&(at, _, writes)| writes && at < index)
+                    .map(|(at, _, _)| at)
+                    .max()
+                    .filter(|&fill| {
+                        self.same(fill, 0, index, 0)
+                            && !self.written_between(
+                                table_at.place,
+                                fill,
+                                index,
+                            )
+                    })
+                    .and_then(|fill| {
+                        let (row, held, _) = self.row(fill)?;
+                        (*row == Opcode::Fill && attribute(held, 0) == 0)
+                            .then(|| f64::from_bits(attribute(held, 1)))
+                    })
+                    .and_then(|value| encoded(value, table.encoding));
+                // Ones assigned over a table of zeros: the table is its
+                // marks, one `Convert` that writes every element whole.
+                if matches!(table.encoding & 0xff, I32 | I64)
+                    && filled
+                        .as_ref()
+                        .is_some_and(|filled| filled.iter().all(|&b| b == 0))
+                    && encoded(1.0, table.encoding).as_ref() == Some(&constant)
+                {
+                    let mut whole = table;
+                    whole.role = ROLE_WRITE;
+                    built.push(row_event(
+                        Opcode::Convert,
+                        &[
+                            (0, record(BOOL8, &shape, &dense, ROLE_READ), hits),
+                            (1, whole, table_at),
+                        ],
+                        &[0],
+                    ));
+                    // A float `Convert` of the dense table reads the marks.
+                    if table.strides[..rank] == dense[..] {
+                        self.mark_readers(
+                            index,
+                            table_at,
+                            table.encoding,
+                            hits,
+                        );
+                    }
+                    replacements.push((index, built));
+                    continue;
+                }
+                let kept = (0..parts)
+                    .filter(|&part| {
+                        filled.as_ref().is_none_or(|filled| {
+                            filled[4 * part..4 * part + 4]
+                                != constant[4 * part..4 * part + 4]
+                        })
+                    })
+                    .collect::<Vec<_>>();
                 let constant_at = self.constant_at(constant);
-                shape.push(parts as u64);
-                let mut table_words = table.strides[..rank]
+                let table_words = table.strides[..rank]
                     .iter()
                     .map(|&stride| stride * parts as i64)
                     .collect::<Vec<_>>();
-                table_words.push(1);
-                let mut marks = dense.clone();
-                marks.push(0);
-                let mut word = vec![0_i64; rank];
-                word.push(1);
-                built.push(row_event(
-                    Opcode::Select,
-                    &[
-                        (0, record(BOOL8, &shape, &marks, ROLE_READ), hits),
-                        (1, record(I32, &shape, &word, ROLE_READ), constant_at),
-                        (
-                            2,
-                            record(I32, &shape, &table_words, ROLE_READ),
-                            table_at,
-                        ),
-                        (
-                            3,
-                            record(I32, &shape, &table_words, ROLE_WRITE),
-                            table_at,
-                        ),
-                    ],
-                    &[],
-                ));
+                for part in kept {
+                    let part = part as i64;
+                    let word = |at: At| At {
+                        offset: at.offset + 4 * part,
+                        ..at
+                    };
+                    built.push(row_event(
+                        Opcode::Select,
+                        &[
+                            (0, record(BOOL8, &shape, &dense, ROLE_READ), hits),
+                            (
+                                1,
+                                record(I32, &shape, &vec![0; rank], ROLE_READ),
+                                word(constant_at),
+                            ),
+                            (
+                                2,
+                                record(I32, &shape, &table_words, ROLE_READ),
+                                word(table_at),
+                            ),
+                            (
+                                3,
+                                record(I32, &shape, &table_words, ROLE_WRITE),
+                                word(table_at),
+                            ),
+                        ],
+                        &[],
+                    ));
+                }
             }
             replacements.push((index, built));
         }
         let rewritten = replacements.len();
         self.splice(replacements);
         rewritten
+    }
+
+    /// Each `Convert` past event `index` that reads the dense integer table
+    /// at `table_at` (encoding `code`) whole from its start into a float
+    /// encoding, no write of the table between, reads the Bool8 marks at
+    /// `marks` in its place: the table holds the marks as 0 and 1.
+    fn mark_readers(
+        &mut self,
+        index: usize,
+        table_at: At,
+        code: u64,
+        marks: At,
+    ) {
+        for reader in index + 1..self.events.len() {
+            // The walk stops past the first write of the table.
+            if reader > index + 1 && self.writes(table_at.place, reader - 1) {
+                break;
+            }
+            let Some((Opcode::Convert, words, _)) = self.row(reader) else {
+                continue;
+            };
+            let (Some(mut x), Some(y)) = (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let Some(x_at) = self.address(reader, 0) else {
+                continue;
+            };
+            if x.encoding != code
+                || !floating(y.encoding)
+                || x_at.place != table_at.place
+                || x_at.offset != table_at.offset
+                || x_at.index.is_some()
+            {
+                continue;
+            }
+            x.encoding = BOOL8;
+            let Event::Row {
+                words, relocations, ..
+            } = &mut self.events[reader]
+            else {
+                continue;
+            };
+            put(words, 0, &x);
+            for (word, at) in relocations.iter_mut() {
+                if *word == 1 {
+                    *at = marks;
+                }
+            }
+        }
     }
 
     /// A take whose index list steps past its elements (one column of a
@@ -7300,8 +7725,8 @@ impl Planned {
     /// A `Reduce` sum of integers that `Fill` and `Scatter` rows of
     /// constants alone write, every sum below the integers FP32 holds
     /// exactly, runs on FP32 lanes: the integers in FP32, the FP32 sum, and
-    /// the sum's low word with its sign word into the integer output.
-    /// Answers the sums rewritten.
+    /// one `Convert` of the sum into the integer output (an I64 element
+    /// whole: its low word and its sign word). Answers the sums rewritten.
     fn integer_sums(&mut self) -> usize {
         let mut replacements = Vec::new();
         for index in 0..self.events.len() {
@@ -7339,13 +7764,6 @@ impl Planned {
             if summed as f64 * low.abs().max(high.abs()) >= EXACT_INTEGERS {
                 continue;
             }
-            // The sign word every sum takes: zero for sums of non-negative
-            // integers, all ones for sums of negative ones.
-            let sign = match (low >= 0.0, high <= 0.0) {
-                (true, _) => 0_f64,
-                (false, true) => -1_f64,
-                _ => continue,
-            };
             let x_extents = x.extents[..x.rank].to_vec();
             let y_extents = y.extents[..y.rank].to_vec();
             let widened = self.arena(count(&x) * 4);
@@ -7397,57 +7815,16 @@ impl Planned {
             ];
             let read_sums =
                 record(F32, &y_extents, &dense_strides(&y_extents), ROLE_READ);
-            if y.encoding & 0xff == I32 {
-                rows.push(row_event(
-                    Opcode::Convert,
-                    &[(0, read_sums, sums), (1, y, y_at)],
-                    &[0],
-                ));
-            } else {
-                rows.extend(Self::wide_integers(
-                    read_sums, sums, y, y_at, sign,
-                ));
-            }
+            rows.push(row_event(
+                Opcode::Convert,
+                &[(0, read_sums, sums), (1, y, y_at)],
+                &[0],
+            ));
             replacements.push((index, rows));
         }
         let rewritten = replacements.len();
         self.splice(replacements);
         rewritten
-    }
-
-    /// The rows writing the FP32 integers `values` at `values_at` into the
-    /// I64 view `y` at `y_at`: each value's low word, then its sign word
-    /// `sign` (0 or -1).
-    fn wide_integers(
-        values: Operand,
-        values_at: At,
-        y: Operand,
-        y_at: At,
-        sign: f64,
-    ) -> Vec<Event> {
-        let mut words = y;
-        words.encoding = I32;
-        for axis in 0..y.rank {
-            words.strides[axis] = 2 * y.strides[axis];
-        }
-        let mut upper = words;
-        upper.role = ROLE_WRITE;
-        let upper_at = At {
-            offset: y_at.offset + 4,
-            ..y_at
-        };
-        vec![
-            row_event(
-                Opcode::Convert,
-                &[(0, values, values_at), (1, words, y_at)],
-                &[0],
-            ),
-            row_event(
-                Opcode::Fill,
-                &[(0, upper, upper_at)],
-                &[FILL_CONSTANT, sign.to_bits(), 0],
-            ),
-        ]
     }
 
     /// `Compact` rows of coordinates or positions rank their selected
@@ -7556,6 +7933,380 @@ impl Planned {
             truth_written.role = ROLE_WRITE;
             truth_written.strides[..mask.rank]
                 .copy_from_slice(&dense_strides(&extents));
+            // A count a guard past the row holds at one: the one selected
+            // element's coordinates are the sums of the coordinates over the
+            // truths. One product of the truths with a table whose row 0 is
+            // ones and row 1 + w every element's coordinate w, one sum a
+            // row, the sums into the output's first row and into the count.
+            if let (Some(mut total), Some(total_at)) = (total, total_at)
+                && self.pinned_at_one(index, total_at, &total)
+            {
+                let lanes = width + 1;
+                let mut table = Vec::with_capacity((lanes * n * 4) as usize);
+                for lane in 0..lanes {
+                    for position in 0..n {
+                        let value = if lane == 0 {
+                            1.0_f32
+                        } else if selecting == SELECTING_COORDINATES {
+                            let mut rest = position;
+                            let mut point = vec![0_u64; mask.rank];
+                            for axis in (0..mask.rank).rev() {
+                                point[axis] = rest % extents[axis];
+                                rest /= extents[axis];
+                            }
+                            point[(lane - 1) as usize] as f32
+                        } else {
+                            position as f32
+                        };
+                        table.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                let table_at = self.constant_at(table);
+                let picked = self.arena(lanes * n * 4);
+                let sums = self.arena(lanes * 4);
+                let grid = [lanes, n];
+                let along = if out.rank == 2 { out.strides[1] } else { 1 };
+                let first =
+                    record(out.encoding, &[width, 1], &[along, 1], ROLE_WRITE);
+                total.role = ROLE_WRITE;
+                let rows = vec![
+                    row_event(
+                        Opcode::MapBinary,
+                        &[(0, mask, mask_at), (2, truth_written, truth)],
+                        &[BINARY_NE, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (0, flat(BOOL8, ROLE_READ), truth),
+                            (1, flat(F32, ROLE_WRITE), ones),
+                        ],
+                        &[0],
+                    ),
+                    row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (0, record(F32, &grid, &[0, 1], ROLE_READ), ones),
+                            (
+                                1,
+                                record(
+                                    F32,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_READ,
+                                ),
+                                table_at,
+                            ),
+                            (
+                                2,
+                                record(
+                                    F32,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_WRITE,
+                                ),
+                                picked,
+                            ),
+                        ],
+                        &[BINARY_MUL, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Reduce,
+                        &[
+                            (
+                                0,
+                                record(
+                                    F32,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_READ,
+                                ),
+                                picked,
+                            ),
+                            (
+                                1,
+                                record(F32, &[lanes, 1], &[1, 1], ROLE_WRITE),
+                                sums,
+                            ),
+                        ],
+                        &[FOLD_SUM, 1 << 1],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (
+                                0,
+                                record(F32, &[width, 1], &[1, 1], ROLE_READ),
+                                At {
+                                    offset: sums.offset + 4,
+                                    ..sums
+                                },
+                            ),
+                            (1, first, out_at),
+                        ],
+                        &[0],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (0, record(F32, &[], &[], ROLE_READ), sums),
+                            (1, total, total_at),
+                        ],
+                        &[0],
+                    ),
+                ];
+                replacements.push((index, rows));
+                continue;
+            }
+            // A count a guard past the row holds at c (2..=RANKED_COUNT):
+            // rank r of the output is the sum of the selected coordinates
+            // whose running count is r + 1.
+            let ranked = match (total, total_at) {
+                (Some(total), Some(total_at)) => self
+                    .pinned_count(index, total_at, &total)
+                    .filter(|&c| {
+                        (2..=RANKED_COUNT as i64).contains(&c)
+                            && c as u64 <= capacity
+                    })
+                    .map(|c| c as u64),
+                _ => None,
+            };
+            if let Some(c) = ranked {
+                let mut coordinates =
+                    Vec::with_capacity((width * n * 4) as usize);
+                for lane in 0..width {
+                    for position in 0..n {
+                        let value = if selecting == SELECTING_COORDINATES {
+                            let mut rest = position;
+                            let mut point = vec![0_u64; mask.rank];
+                            for axis in (0..mask.rank).rev() {
+                                point[axis] = rest % extents[axis];
+                                rest /= extents[axis];
+                            }
+                            point[lane as usize] as f32
+                        } else {
+                            position as f32
+                        };
+                        coordinates.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                let ranks = (1..=c)
+                    .flat_map(|rank| (rank as f32).to_le_bytes())
+                    .collect::<Vec<_>>();
+                let (coordinates_at, ranks_at) =
+                    (self.constant_at(coordinates), self.constant_at(ranks));
+                let selected = self.arena(width * n * 4);
+                let hit = self.arena(c * n);
+                let hits = self.arena(c * n * 4);
+                let picked = self.arena(c * width * n * 4);
+                let sums = self.arena(c * width * 4);
+                let lanes = [width, n];
+                let grid = [c, n];
+                let cube = [c, width, n];
+                let along = if out.rank == 2 { out.strides[1] } else { 1 };
+                let first = record(
+                    out.encoding,
+                    &[c, width, 1],
+                    &[out.strides[0], along, 1],
+                    ROLE_WRITE,
+                );
+                let mut rows = vec![
+                    row_event(
+                        Opcode::MapBinary,
+                        &[(0, mask, mask_at), (2, truth_written, truth)],
+                        &[BINARY_NE, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (0, flat(BOOL8, ROLE_READ), truth),
+                            (1, flat(F32, ROLE_WRITE), ones),
+                        ],
+                        &[0],
+                    ),
+                    row_event(
+                        Opcode::Scan,
+                        &[
+                            (0, flat(F32, ROLE_READ), ones),
+                            (5, flat(F32, ROLE_WRITE), running),
+                        ],
+                        &[RUNNING_SUM, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (0, record(F32, &lanes, &[0, 1], ROLE_READ), ones),
+                            (
+                                1,
+                                record(
+                                    F32,
+                                    &lanes,
+                                    &dense_strides(&lanes),
+                                    ROLE_READ,
+                                ),
+                                coordinates_at,
+                            ),
+                            (
+                                2,
+                                record(
+                                    F32,
+                                    &lanes,
+                                    &dense_strides(&lanes),
+                                    ROLE_WRITE,
+                                ),
+                                selected,
+                            ),
+                        ],
+                        &[BINARY_MUL, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (
+                                0,
+                                record(F32, &grid, &[0, 1], ROLE_READ),
+                                running,
+                            ),
+                            (
+                                1,
+                                record(F32, &grid, &[1, 0], ROLE_READ),
+                                ranks_at,
+                            ),
+                            (
+                                2,
+                                record(
+                                    BOOL8,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_WRITE,
+                                ),
+                                hit,
+                            ),
+                        ],
+                        &[BINARY_EQ, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (
+                                0,
+                                record(
+                                    BOOL8,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_READ,
+                                ),
+                                hit,
+                            ),
+                            (
+                                1,
+                                record(
+                                    F32,
+                                    &grid,
+                                    &dense_strides(&grid),
+                                    ROLE_WRITE,
+                                ),
+                                hits,
+                            ),
+                        ],
+                        &[0],
+                    ),
+                    row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (
+                                0,
+                                record(
+                                    F32,
+                                    &cube,
+                                    &[n as i64, 0, 1],
+                                    ROLE_READ,
+                                ),
+                                hits,
+                            ),
+                            (
+                                1,
+                                record(
+                                    F32,
+                                    &cube,
+                                    &[0, n as i64, 1],
+                                    ROLE_READ,
+                                ),
+                                selected,
+                            ),
+                            (
+                                2,
+                                record(
+                                    F32,
+                                    &cube,
+                                    &dense_strides(&cube),
+                                    ROLE_WRITE,
+                                ),
+                                picked,
+                            ),
+                        ],
+                        &[BINARY_MUL, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Reduce,
+                        &[
+                            (
+                                0,
+                                record(
+                                    F32,
+                                    &cube,
+                                    &dense_strides(&cube),
+                                    ROLE_READ,
+                                ),
+                                picked,
+                            ),
+                            (
+                                1,
+                                record(
+                                    F32,
+                                    &[c, width, 1],
+                                    &[width as i64, 1, 1],
+                                    ROLE_WRITE,
+                                ),
+                                sums,
+                            ),
+                        ],
+                        &[FOLD_SUM, 1 << 2],
+                    ),
+                    row_event(
+                        Opcode::Convert,
+                        &[
+                            (
+                                0,
+                                record(
+                                    F32,
+                                    &[c, width, 1],
+                                    &[width as i64, 1, 1],
+                                    ROLE_READ,
+                                ),
+                                sums,
+                            ),
+                            (1, first, out_at),
+                        ],
+                        &[0],
+                    ),
+                ];
+                if let (Some(mut total), Some(total_at)) = (total, total_at) {
+                    total.role = ROLE_WRITE;
+                    let last = record(F32, &[], &[], ROLE_READ);
+                    let last_at = At {
+                        offset: running.offset + 4 * (n as i64 - 1),
+                        ..running
+                    };
+                    rows.push(row_event(
+                        Opcode::Convert,
+                        &[(0, last, last_at), (1, total, total_at)],
+                        &[0],
+                    ));
+                }
+                replacements.push((index, rows));
+                continue;
+            }
             let mut rows = vec![
                 row_event(
                     Opcode::MapBinary,
@@ -7653,23 +8404,53 @@ impl Planned {
                     offset: running.offset + 4 * (n as i64 - 1),
                     ..running
                 };
-                if total.encoding & 0xff == I32 {
-                    rows.push(row_event(
-                        Opcode::Convert,
-                        &[(0, last, last_at), (1, total, total_at)],
-                        &[0],
-                    ));
-                } else {
-                    rows.extend(Self::wide_integers(
-                        last, last_at, total, total_at, 0.0,
-                    ));
-                }
+                rows.push(row_event(
+                    Opcode::Convert,
+                    &[(0, last, last_at), (1, total, total_at)],
+                    &[0],
+                ));
             }
             replacements.push((index, rows));
         }
         let rewritten = replacements.len();
         self.splice(replacements);
         rewritten
+    }
+
+    /// Whether a guard past event `index` holds the integer `count` at `at`
+    /// at one, with no write of its place between.
+    fn pinned_at_one(&self, index: usize, at: At, count: &Operand) -> bool {
+        self.pinned_count(index, at, count) == Some(1)
+    }
+
+    /// The value a guard past event `index` holds the integer `count` at
+    /// `at` at, with no write of its place between.
+    fn pinned_count(
+        &self,
+        index: usize,
+        at: At,
+        count: &Operand,
+    ) -> Option<i64> {
+        let bytes = element(count.encoding)?;
+        (index + 1..self.events.len()).find_map(|guard| {
+            match &self.events[guard] {
+                Event::Guard {
+                    at: held,
+                    low,
+                    high,
+                    except,
+                } if low == high
+                    && except.is_empty()
+                    && held.place == at.place
+                    && held.offset == at.offset
+                    && i64::from(held.bytes) == bytes
+                    && !self.written_between(at.place, index, guard) =>
+                {
+                    Some(*low)
+                }
+                _ => None,
+            }
+        })
     }
 
     /// `Softmax` rows (no mask, no sinks) and `Reduce` maxima, minima and
@@ -7851,6 +8632,7 @@ impl Planned {
         self.normalize_chains();
         self.gated_chains();
         self.residual_bias();
+        self.wide_gates();
         self.narrow_products();
         self.narrow_probabilities();
         let indexed_rows = self.entry_indices();
@@ -7892,9 +8674,8 @@ impl Planned {
         while self.dead_rows() > 0 {}
         self.whole_writes();
         self.chained_rows();
-        // Arena places by use: an allocation takes bytes that no allocation
-        // whose events overlap its own holds, and one no event names takes
-        // none.
+        // Arena places by use: an allocation takes bytes no other
+        // allocation holds, and one no event names takes none.
         let start = offset.next_multiple_of(ALIGNMENT);
         let uses = self.uses();
         let mut places = self
@@ -7919,8 +8700,7 @@ impl Planned {
         order.sort_unstable();
         let mut held = Vec::<(usize, u64, u64)>::new();
         let mut cursor = start;
-        for (first, last, fresh, bytes) in order {
-            held.retain(|&(until, _, _)| until >= first);
+        for (_, last, fresh, bytes) in order {
             held.sort_unstable_by_key(|&(_, from, _)| from);
             let size = bytes.max(1).next_multiple_of(ALIGNMENT);
             let mut at = start;

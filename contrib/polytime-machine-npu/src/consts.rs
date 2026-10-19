@@ -888,6 +888,15 @@ pub(crate) mod compiler {
                 /// SRAM bytes of one slice the schedules place regions in.
                 pub(crate) const SRAM_BYTES: u64 = 0x7_0000;
 
+                /// Rows of at most this many columns take `LANE_ROWS` rows a
+                /// slice.
+                pub(crate) const NARROW_WIDTH: u64 = 64;
+
+                /// Rows a slice whose FP32 statistics fill one flit: the
+                /// slice's statistics leave as one 32-byte run (fragments
+                /// below 32 bytes into HBM cost 50-310 ns each).
+                pub(crate) const LANE_ROWS: u64 = 8;
+
                 /// The widest fragment one descriptor axis moves.
                 pub(crate) const MAX_FRAGMENT: u64 = 8192;
 
@@ -1064,6 +1073,12 @@ pub(crate) mod compiler {
                 /// `stationary::MAX_K`).
                 pub(crate) const DEPTH_PART: u64 = 1024;
 
+                /// Deepest BF16 matrix row whose B walks N at unit stride
+                /// that takes its FP32 products on the vector units
+                /// (`Planned::small_depth_products`): the matrix body reads
+                /// such a B as Bᵀ, one identity product per 64 columns.
+                pub(crate) const SMALL_DEPTH: u64 = 8;
+
                 /// Most outputs per row of a matrix row whose K splits: wider
                 /// rows take the matrix body's K-group form
                 /// whole.
@@ -1124,6 +1139,10 @@ pub(crate) mod compiler {
                 pub(crate) const SELECTING_COORDINATES: u64 = 1;
 
                 pub(crate) const SELECTING_POSITIONS: u64 = 2;
+
+                /// The most guarded counts a `Compact` takes by ranks: the
+                /// output's rows past them as sums over every element.
+                pub(crate) const RANKED_COUNT: u64 = 16;
 
                 /// Values of the runtime word one class stage spans at most:
                 /// the class pass follows the call at each.
@@ -1370,6 +1389,15 @@ pub(crate) mod compiler {
                 /// Fragments narrower than this into slice SRAM clear the rest
                 /// of their word.
                 pub(crate) const WORD_PAIR: i64 = 8;
+
+                /// The half naming both 32-bit halves of a 64-bit element: a
+                /// joined run moves its elements whole.
+                pub(crate) const BOTH_HALVES: u32 = 2;
+
+                /// Elements of an I64 output a PE writes from which its halves
+                /// join in slice SRAM: each half alone writes four-byte
+                /// fragments into HBM at 50-310 ns each.
+                pub(crate) const JOINED_ELEMENTS: u64 = 16;
 
                 /// Operand order of an operation word: stream ∘ operand,
                 /// operand ∘ stream.

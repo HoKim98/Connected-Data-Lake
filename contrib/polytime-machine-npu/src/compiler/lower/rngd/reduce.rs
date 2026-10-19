@@ -53,11 +53,11 @@ use crate::consts::compiler::lower::rngd::reduce::{
     ADD, AND, AT_AND, AT_DIV, AT_EXP, AT_FMA, AT_FPU, AT_FXP_ADD, AT_FXP_MUL,
     AT_MUL0, AT_MUL1, AT_OR, BRANCH_COUNT16, BRANCH_GREATER, BROADCAST, CHUNK,
     CONTIGUOUS, DIV, EXP, EXP_OP, FILE_ROWS, FLOAT_ADD, FLOAT_MAX, FLOAT_MIN,
-    FLOOR, FMA, FPU, FXP_ADD_WRAP, FXP_MUL_OP, INT_MAX, INT_MIN, LIMIT, LN,
-    MAIN, MAX_FRAGMENT, MUL, MUL0, MUL1, NEG_INFINITY, OR, PAGE_TABLE,
-    PAIR_CHUNKS, PAIR_ROWS, POS_INFINITY, READ_FMA, READ_FPU, READ_MUL0,
-    READ_MUL1, READ_OR, SIGMOID, SLICE_STRIDE, SLICE_WINDOW, SQRT, SUB, SUB_OP,
-    VECTOR, VECTOR_FILE,
+    FLOOR, FMA, FPU, FXP_ADD_WRAP, FXP_MUL_OP, INT_MAX, INT_MIN, LANE_ROWS,
+    LIMIT, LN, MAIN, MAX_FRAGMENT, MUL, MUL0, MUL1, NARROW_WIDTH, NEG_INFINITY,
+    OR, PAGE_TABLE, PAIR_CHUNKS, PAIR_ROWS, POS_INFINITY, READ_FMA, READ_FPU,
+    READ_MUL0, READ_MUL1, READ_OR, SIGMOID, SLICE_STRIDE, SLICE_WINDOW, SQRT,
+    SUB, SUB_OP, VECTOR, VECTOR_FILE,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::reduce::{
     PROGRAMS, SLICES, SRAM_BYTES,
@@ -1217,7 +1217,15 @@ impl Rows {
         if capacity == 0 || (group > 1 && outer.len() > 1) {
             return None;
         }
+        // Rows of at most `NARROW_WIDTH` columns take `LANE_ROWS` rows a
+        // slice where the rows hold them: each slice's statistics then leave
+        // as one 32-byte run in place of a narrow fragment a row.
         let least = count.div_ceil(capacity);
+        let least = if width <= NARROW_WIDTH {
+            least.max(count.min(LANE_ROWS))
+        } else {
+            least
+        };
         let (per, slices) = if outer.len() <= 1 {
             (least, count.div_ceil(least) * group)
         } else {

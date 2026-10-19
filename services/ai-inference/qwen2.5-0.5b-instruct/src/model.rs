@@ -35,7 +35,7 @@
 //! apart); at decode the gate and up passes take the quads walk (EXEC
 //! 0x2000002f route 11 group 2: the GATE · SiLU fields of MID 0x10078, the UP
 //! fields of MID 0xf4e8); at prefill the gate commits FP32 (route 9) and the
-//! SiLU runs as its own vector Main (0x2b); `dpe attend` =
+//! SiLU runs as its own vector Main (0x2b) into slice SRAM; `dpe attend` =
 //! the DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier (route
 //! 11, VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main 0x9f00), the
 //! additive mask run and the softmax Mains (EXEC 0x2000020b row max and
@@ -63,9 +63,9 @@
 //! 0x2b×4·0x1002b×6, 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2,
 //! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images
 //! in the same strict Main0/Main1 alternation (decode stage-00018, cluster
-//! 0: EXEC 0x27×24·0x10027×48, 0x2b×239·0x1002b×212, 0x2f×96·0x1002f×97,
-//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×24·
-//! 0x10027×48, 0x2b×52·0x1002b×75, 0x2f×120·0x1002f×72, 0x20b×24·
+//! 0: EXEC 0x27×36·0x10027×36, 0x2b×170·0x1002b×168, 0x2f×96·0x1002f×97,
+//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×36·
+//! 0x10027×36, 0x2b×120·0x1002b×120, 0x2f×96·0x1002f×96, 0x20b×24·
 //! 0x1020b×24, TRF 0x141×264·0x241×96) and take the masks 0x141, 0x241,
 //! 0x27, 0x2f, 0x2b and 0x20b at the request's own extents on PE 0-7. The
 //! RMS statistic, inverse and product Mains hold the unit fields of the MID RMS
@@ -73,13 +73,13 @@
 //! the prefill ATT_EDF (the decode ATT_EDF reduces max and exp-sum through VRU
 //! 0x1543), the SiLU × up pair Main that of MID and LAST, the prefill down pass
 //! that of MID 0xbc70, the decode quads passes those of MID 0x10078 and 0xf4e8.
-//! The stages: Qwen2Model::forward whole (prefill stage-00017: 849 and 722
-//! steps, 15925 and 14683 commands on the two clusters at 128 rows; decode
-//! stage-00018..32: 746 and 465 steps, 12912 and 9171 commands), compute_logits
-//! (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
-//! (stage-00015..16), the Linear, rotary, repeat_kv and apply_rotary_emb calls
-//! of their own buckets (stage-00000..14, -00034..49, -00050..53; repeat_kv
-//! rides the Attend row inside a stage), benchmarks/serving-notes-plans-*.
+//! The stages: Qwen2Model::forward whole (prefill stage-00017: 752 and 627
+//! steps, 15603 and 14525 commands on the two clusters at 128 rows; decode
+//! stage-00018..32: 607 and 552 steps, 11721 and 10062 commands),
+//! compute_logits (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
+//! (stage-00015..16), the Linear, rotary and apply_rotary_emb calls of their
+//! own buckets (stage-00000..14, -00034..37; repeat_kv rides the Attend row
+//! inside the whole-model stages), benchmarks/serving-notes-plans-*.
 //! "Function identical" marks a call whose official command composition (units,
 //! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the
@@ -150,7 +150,7 @@ impl Qwen2Mlp {
         // CPU: allocation; arena place inside a stage.
         let mut act = Tensor::empty(code::BF16, gate.sizes());
         // Q2:101 self.act_fn(self.gate_proj(x)) · HF:46 act_fn
-        // RNGD decode: in the gate quads pass, VRU 0x3145; prefill: own 0x2b.
+        // RNGD decode: in the gate quads pass, VRU 0x3145; prefill: 0x2b chain.
         op::silu(act.out(), gate.view()).ok()?;
         // Q2:101 ... * self.up_proj(x) · HF:46
         // RNGD decode: quads 0x2f, MID 0xf4e8 fields; prefill: route 9 (0x27).
@@ -336,10 +336,10 @@ impl Qwen2Attention {
             // RNGD dma Scatter (prefill), Convert at the index (decode).
             cache.update(key_states, value_states, cache_position, end)?;
         // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:170
-        // RNGD dpe attend: broadcast axis, 0 commands; own bucket: dma Convert.
+        // RNGD dpe attend: broadcast axis of the Attend row, 0 commands.
         let key_states = repeat_kv(keys, self.num_key_value_groups)?;
         // UTILS:48 value.repeat_interleave(q_heads // v_heads, -3) · HF:171
-        // RNGD dpe attend: broadcast axis, 0 commands; own bucket: dma Convert.
+        // RNGD dpe attend: broadcast axis of the Attend row, 0 commands.
         let value_states = repeat_kv(values, self.num_key_value_groups)?;
         let scores_shape = [1, heads, positions, end];
         // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:173

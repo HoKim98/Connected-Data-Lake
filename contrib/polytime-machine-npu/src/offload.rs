@@ -1376,6 +1376,10 @@ struct Deployed {
     /// Callees with a served stage: every other bound call runs its CPU
     /// body at once.
     served: RwLock<BTreeSet<u32>>,
+    /// By covering callee: the callees whose captures ran inside its calls
+    /// while its own captures all ran on the device. Their plans stay out
+    /// of `served` until the covering callee runs its CPU body for good.
+    standby: RwLock<BTreeMap<u32, BTreeSet<u32>>>,
     /// Stage ordinals whose replay guards a row-written integer: their
     /// calls complete before the guest reads on, so a guard outside its
     /// range hands the call to its CPU body.
@@ -4824,6 +4828,7 @@ fn npu_deployment(execution: &Arc<Execution>) -> Result<(), String> {
         runtime,
         resident: Mutex::new(resident),
         served: RwLock::new(served),
+        standby: RwLock::new(BTreeMap::new()),
         guarded,
     };
     execution.hold_devices();
@@ -4986,7 +4991,8 @@ fn hand_back(
 
 /// One more call of `callee` in a row answered with the CPU body: at
 /// [`ANSWERED_CALLS`], the callee's calls run their CPU bodies at once and
-/// the calls inside them take their own stages.
+/// the calls inside them take their own stages, the standby ones among
+/// them.
 fn answered(execution: &Execution, callee: u32) {
     let Ok(mut answered) = execution.answered.lock() else {
         return;
@@ -5001,6 +5007,12 @@ fn answered(execution: &Execution, callee: u32) {
         && let Ok(mut served) = deployed.served.write()
         && served.remove(&callee)
     {
+        // The calls inside it take their standby stages.
+        if let Ok(mut standby) = deployed.standby.write()
+            && let Some(inner) = standby.remove(&callee)
+        {
+            served.extend(inner);
+        }
         execution.hold(&served);
         ::wasm_direct_core::tracing::warn!(
             "Polytime callee {callee} runs its CPU body from here: its stage \

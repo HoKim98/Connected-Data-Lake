@@ -30,7 +30,7 @@ distributed = ["guest", "dep:polylogy-graph", "dep:polylogy-control", "dep:wasm-
 unwind = ["wasm-direct-core/unwind"]
 std = ["serde/std", "serde-json/std", "polylogy-graph?/std", "polylogy-control?/std", "wasm-direct-core/std", "wasm-direct-fs?/std", "wasm-direct-tls?/std"]
 subring-native = ["std", "dep:libc", "dep:io-uring"]
-subring-rdma = ["subring-native", "dep:cc", "dep:polylogy-probe", "polylogy-probe/std", "dep:polylogy-graph", "wasm-direct-core/edma-blocking"]
+subring-rdma = ["subring-native", "dep:cc", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:polylogy-probe", "polylogy-probe/std", "dep:polylogy-graph", "wasm-direct-core/edma-blocking"]
 subring-polytime = ["subring-native", "dep:wasm-direct-dylib-polytime", "wasm-direct-core/edma-blocking", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-epipe"]
 
 [build-dependencies]
@@ -48,6 +48,8 @@ wasm-direct-core = { workspace = true, features = ["alloc", "macros", "builtins-
 portable-atomic = { workspace = true }
 libc = { workspace = true, optional = true }
 io-uring = { workspace = true, optional = true }
+cranelift-codegen = { workspace = true, optional = true, features = ["std", "host-arch"] }
+cranelift-frontend = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-dylib-polytime = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-http = { workspace = true, optional = true, features = ["macros", "serde-json"] }
 wasm-direct-fs = { workspace = true, optional = true }

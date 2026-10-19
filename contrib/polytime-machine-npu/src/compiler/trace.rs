@@ -3217,6 +3217,43 @@ impl<'t> Walker<'t> {
             }
             Node::Bin(op, a, b) => {
                 let (fa, fb) = (form(a), form(b));
+                // Beside a value of an unpinned integer, a value of pinned
+                // integers alone reads as its traced constant: the stage
+                // serves those integers at their traced values.
+                let pinned = |held: Option<Derived>| match held {
+                    Some(
+                        Derived::Linear { source, .. }
+                        | Derived::Truth { source, .. }
+                        | Derived::Bound { source },
+                    ) => self.pinned.contains(&source),
+                    Some(Derived::Bounds { sources }) => sources
+                        .iter()
+                        .flatten()
+                        .all(|source| self.pinned.contains(source)),
+                    Some(Derived::Ranges { parts }) => parts
+                        .iter()
+                        .flatten()
+                        .all(|(source, ..)| self.pinned.contains(source)),
+                    _ => false,
+                };
+                let unpinned = |held: Option<Derived>| {
+                    held.is_some_and(|form| form != Derived::Other)
+                        && !pinned(held)
+                };
+                let (fa, fb) = if unpinned(fa) && pinned(fb) {
+                    (fa, None)
+                } else if unpinned(fb) && pinned(fa) {
+                    (None, fb)
+                } else {
+                    (fa, fb)
+                };
+                // A conjunction with a constant zero is zero on every call.
+                if matches!(op, Bin::And32 | Bin::And64)
+                    && ((fb.is_none() && constant(b) == 0)
+                        || (fa.is_none() && constant(a) == 0))
+                {
+                    return None;
+                }
                 if fa.is_none() && fb.is_none() {
                     return None;
                 }
@@ -6188,6 +6225,40 @@ impl<'t> Walker<'t> {
                         self.decide(form, holds);
                     }
                     let computed = frame.values[value as usize];
+                    // An integer of host bytes beside a row-written integer
+                    // holds its traced value: its pin lets the row-written
+                    // one keep a linear form through the node or a range
+                    // through the comparison.
+                    if let Node::Bin(op, a, b) = node
+                        && (matches!(
+                            op,
+                            Bin::Add32
+                                | Bin::Add64
+                                | Bin::Sub32
+                                | Bin::Sub64
+                                | Bin::Mul32
+                                | Bin::Mul64
+                        ) || Relation::of(op).is_some())
+                        && let (
+                            Some(Derived::Linear { source, .. }),
+                            Some(Derived::Linear { source: other, .. }),
+                        ) = (frame.form(a), frame.form(b))
+                        && source != other
+                    {
+                        let host = |source: ReplaySource| {
+                            matches!(source.at.base, ReplayBase::Word(_))
+                        };
+                        for (held, beside) in [(source, other), (other, source)]
+                        {
+                            if host(held) && !host(beside) {
+                                self.pin(Derived::Linear {
+                                    source: held,
+                                    scale: 1,
+                                    add: 0,
+                                });
+                            }
+                        }
+                    }
                     let form = match self.chosen(node, frame, computed) {
                         Some(chosen) => chosen,
                         None => self.derive_node(node, frame, computed),
@@ -10488,7 +10559,7 @@ impl StagePlan {
         let mut capacity = BTreeMap::<u32, (i64, i64)>::new();
         for bucket in buckets {
             for (&word, buffer) in &bucket.trace.buffers {
-                let (lo, hi) = extent(buffer);
+                let (lo, hi) = extent(bucket, word, buffer);
                 let held = capacity.entry(word).or_insert((lo, hi));
                 *held = (held.0.min(lo), held.1.max(hi));
             }
@@ -10975,7 +11046,7 @@ impl StagePlan {
             .buffers
             .iter()
             .map(|(&word, buffer)| {
-                let (lo, hi) = extent(buffer);
+                let (lo, hi) = extent(bucket, word, buffer);
                 let address = bucket.words[word as usize] as i64;
                 (address + lo, address + hi, word)
             })
@@ -11003,7 +11074,8 @@ impl StagePlan {
                     words
                         .iter()
                         .map(|&word| {
-                            let (lo, hi) = extent(&trace.buffers[&word]);
+                            let (lo, hi) =
+                                extent(bucket, word, &trace.buffers[&word]);
                             (word, bucket.words[word as usize], lo, hi)
                         })
                         .collect::<Vec<_>>()
@@ -11356,9 +11428,39 @@ fn stage_json(
 /// Bytes a call reads or writes relative to its address word. Keep a
 /// file-backed subview at that address: widening it to its containing
 /// tensor pins the observed subview offset, so another expert shifts a
-/// full tensor-sized port and consumes a new resident allocation.
-fn extent(buffer: &BufferTrace) -> (i64, i64) {
-    (buffer.lo, buffer.hi)
+/// full tensor-sized port and consumes a new resident allocation. A word
+/// whose bytes a replayed row reaches through a run-time index keeps its
+/// value on every call and the index moves the access: its port spans the
+/// whole file tensor under the traced bytes.
+fn extent(
+    bucket: &ObservedBucket,
+    word: u32,
+    buffer: &BufferTrace,
+) -> (i64, i64) {
+    let indexed = bucket.trace.replay.as_ref().is_ok_and(|events| {
+        events.iter().any(|event| match event {
+            ReplayEvent::Row {
+                relocations,
+                indices,
+                ..
+            } => indices.iter().any(|(slot, _)| {
+                relocations.iter().any(|(held, address)| {
+                    held == slot && address.base == ReplayBase::Word(word)
+                })
+            }),
+            _ => false,
+        })
+    });
+    match bucket.files.get(&word).filter(|_| indexed) {
+        Some(file) => {
+            let address = bucket.words[word as usize] as i64;
+            (
+                buffer.lo.min(file.guest.0 as i64 - address),
+                buffer.hi.max(file.guest.1 as i64 - address),
+            )
+        }
+        None => (buffer.lo, buffer.hi),
+    }
 }
 
 /// Where the gateway's stages run: `pes` PEs per stage (the lease's PE

@@ -64,7 +64,7 @@ pub(super) fn compile<'a>(expression: &'a Expr, fields: &[Field], executor: &Exe
 pub(super) fn compare(left: &Value, right: &Value, operation: BinaryOp, executor: &Executor<'_>) -> SqlResult<Option<bool>> {
     if matches!(operation, BinaryOp::Eq | BinaryOp::NotEq) {
         if let (Value::Int(left), Value::Int(right), Some(device)) =
-            (left, right, executor.rings.and_then(|rings| rings.comparison)) {
+            (left, right, executor.rings.and_then(|rings| rings.comparison).filter(|device| device.native_predicates())) {
             return device.equal(*left as u64, *right as u64)
                 .map(|equal| Some(equal == matches!(operation, BinaryOp::Eq)));
         }
@@ -78,6 +78,140 @@ pub(super) fn compare(left: &Value, right: &Value, operation: BinaryOp, executor
 }
 
 impl Program<'_> {
+    fn integer_operand(&self, integer: &impl Fn(usize) -> bool) -> bool {
+        match self {
+            Self::Column(column) => integer(*column),
+            Self::Constant(Value::Int(_) | Value::Null) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn total_predicate(&self, integer: &impl Fn(usize) -> bool) -> bool {
+        match self {
+            Self::Constant(Value::Bool(_) | Value::Null) => true,
+            Self::Unary(UnaryOp::Not, expression) => expression.total_predicate(integer),
+            Self::Binary(left, BinaryOp::And | BinaryOp::Or, right) => left.total_predicate(integer) && right.total_predicate(integer),
+            Self::Binary(left, operation, right) if matches!(operation,
+                BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq) =>
+                    left.integer_operand(integer) && right.integer_operand(integer),
+            Self::Between(value, low, high, _) => value.integer_operand(integer) && low.integer_operand(integer) && high.integer_operand(integer),
+            Self::Null(value, _) => value.integer_operand(integer),
+            _ => false,
+        }
+    }
+
+    pub(super) fn native_boolean(&self, integer: &impl Fn(usize) -> bool) -> Option<usize> {
+        match self {
+            Self::Constant(Value::Bool(_) | Value::Null) => Some(0),
+            Self::Unary(UnaryOp::Not, expression) => expression.native_boolean(integer),
+            Self::Binary(left, BinaryOp::And | BinaryOp::Or, right) => Some(left.native_boolean(integer)? + right.native_boolean(integer)?),
+            Self::Binary(left, BinaryOp::Eq | BinaryOp::NotEq, right)
+                if left.integer_operand(integer) && right.integer_operand(integer) => Some(1),
+            _ => None,
+        }
+    }
+
+    pub(super) fn native_values(&self, rows: &[Vec<Value>], positions: &[usize], device: &crate::subring_device::ComparisonDevice)
+        -> Vec<SqlResult<Option<bool>>>
+    {
+        let mut values = vec![Ok(None); positions.len()];
+        let active = (0..positions.len()).collect::<Vec<_>>();
+        self.native_region(rows, positions, device, &active, &mut values);
+        values
+    }
+
+    fn native_region(&self, rows: &[Vec<Value>], positions: &[usize], device: &crate::subring_device::ComparisonDevice,
+        active: &[usize], values: &mut [SqlResult<Option<bool>>])
+    {
+        match self {
+            Self::Constant(value) => {
+                let value = match value { Value::Bool(value) => Some(*value), _ => None };
+                for &position in active { values[position] = Ok(value); }
+            }
+            Self::Unary(UnaryOp::Not, expression) => {
+                expression.native_region(rows, positions, device, active, values);
+                for &position in active {
+                    if let Ok(value) = &mut values[position] { *value = value.map(|value| !value); }
+                }
+            }
+            Self::Binary(left, operation @ (BinaryOp::And | BinaryOp::Or), right) => {
+                left.native_region(rows, positions, device, active, values);
+                let stop = matches!(operation, BinaryOp::Or);
+                let selected = active.iter().filter_map(|&position| match values[position] {
+                    Ok(value) if value != Some(stop) => Some((position, value)), _ => None,
+                }).collect::<Vec<_>>();
+                let right_active = selected.iter().map(|&(position, _)| position).collect::<Vec<_>>();
+                right.native_region(rows, positions, device, &right_active, values);
+                for (position, left) in selected {
+                    if let Ok(right) = &mut values[position] {
+                        *right = if *right == Some(stop) { Some(stop) }
+                            else if left == Some(!stop) && *right == Some(!stop) { Some(!stop) }
+                            else { None };
+                    }
+                }
+            }
+            Self::Binary(left, operation @ (BinaryOp::Eq | BinaryOp::NotEq), right) => {
+                let mut pending = Vec::<(usize, usize, u64, u64, crate::subring_device::PendingComparison<'_>)>::with_capacity(active.len());
+                let mut reused = 0;
+                for (ordinal, &position) in active.iter().enumerate() {
+                    let operand = |program: &Self| match program {
+                        Self::Column(column) => rows[positions[position]].get(*column),
+                        Self::Constant(value) => Some(value), _ => None,
+                    }.and_then(|value| match value { Value::Int(value) => Some(*value as u64), _ => None });
+                    match (operand(left), operand(right)) {
+                        (Some(left), Some(right)) => {
+                            if device.consumer_fusion() {
+                                if let Some((_, end, stored_left, stored_right, _)) = pending.last_mut() {
+                                    if *end == ordinal && *stored_left == left && *stored_right == right {
+                                        *end += 1;
+                                        reused += 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                            match device.submit(left, right) {
+                                Ok(request) => pending.push((ordinal, ordinal + 1, left, right, request)),
+                                Err(error) => values[position] = Err(error),
+                            }
+                        }
+                        _ => values[position] = Ok(None),
+                    }
+                }
+                for (start, end, _, _, request) in pending {
+                    let value = request.finish().and_then(|result| result.value())
+                        .map(|equal| Some(equal == matches!(operation, BinaryOp::Eq)));
+                    for &position in &active[start..end] { values[position] = value.clone(); }
+                }
+                device.native_filter_reuse(reused);
+            }
+            _ => unreachable!("admitted native Boolean region"),
+        }
+    }
+
+    pub(super) fn indexed(self, equal: &[(usize, usize)]) -> (Self, usize) {
+        match self {
+            Self::Binary(left, BinaryOp::Eq, right) => {
+                let admitted = match (left.as_ref(), right.as_ref()) {
+                    (Self::Column(a), Self::Column(b)) => equal.iter().any(|&(x, y)| (x == *a && y == *b) || (x == *b && y == *a)),
+                    _ => false,
+                };
+                if admitted { (Self::Constant(Value::Bool(true)), 1) }
+                else { (Self::Binary(left, BinaryOp::Eq, right), 0) }
+            }
+            Self::Binary(left, BinaryOp::And, right) => {
+                let (left, a) = (*left).indexed(equal);
+                let (right, b) = (*right).indexed(equal);
+                let expression = match (left, right) {
+                    (Self::Constant(Value::Bool(true)), right) => right,
+                    (left, Self::Constant(Value::Bool(true))) => left,
+                    (left, right) => Self::Binary(Box::new(left), BinaryOp::And, Box::new(right)),
+                };
+                (expression, a + b)
+            }
+            expression => (expression, 0),
+        }
+    }
+
     pub(super) fn native_equality(&self, scope: &impl Input) -> Option<(u64, u64)> {
         let Self::Binary(left, BinaryOp::Eq, right) = self else { return None; };
         let operand = |program: &Self| match program {

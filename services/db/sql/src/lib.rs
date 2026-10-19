@@ -19,6 +19,8 @@ mod subring_sql;
 #[cfg(all(feature = "subring-rdma", target_os = "linux"))]
 mod rdma;
 #[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+mod subring_jit;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
 mod subring_storage;
 #[cfg(all(feature = "subring-rdma", target_os = "linux"))]
 pub mod subring_topology;

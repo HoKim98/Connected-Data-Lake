@@ -299,7 +299,8 @@ impl Engine {
                 if name_parts(name)?[0] != name_parts(table)?[0] {
                     return Err(SqlError::new("42P15", "index and table require the same schema"));
                 }
-                self.catalog.indexes.insert(name.clone(), Index { table: table.clone(), columns: columns.clone(), unique: *unique, rows: Arc::new(Vec::new()) });
+                self.catalog.indexes.insert(name.clone(), Index { table: table.clone(), columns: columns.clone(), unique: *unique,
+                    rows: Arc::new(Vec::new()), integer_columns: Arc::new(Vec::new()), integer_ranges: Arc::new(Vec::new()) });
                 Ok(self.command("CREATE INDEX", 0, None, true))
             }
             Statement::DropIndex { names, if_exists } => {
@@ -728,12 +729,28 @@ impl Engine {
 
     fn refresh_indexes(&mut self, before: &Catalog) -> SqlResult<()> {
         self.catalog.indexes.retain(|_, index| self.catalog.tables.contains_key(&index.table));
+        let mut domains = BTreeMap::new();
         for (name, index) in &mut self.catalog.indexes {
             let table = self.catalog.tables.get(&index.table).expect("stored index table");
             if before.tables.get(&index.table).is_some_and(|old| Arc::ptr_eq(old, table))
                 && before.indexes.get(name).is_some_and(|old| old.columns == index.columns && old.unique == index.unique) { continue; }
             let columns = column_indices(table, &index.columns)?;
             let rows = index_rows(table, &columns)?;
+            let integer_columns = domains.entry(index.table.clone()).or_insert_with(|| {
+                if before.tables.get(&index.table).is_some_and(|old| Arc::ptr_eq(old, table)) {
+                    if let Some(stored) = before.indexes.values().find(|stored| stored.table == index.table
+                        && stored.integer_columns.len() == table.columns.len()) {
+                        return stored.integer_columns.clone();
+                    }
+                }
+                let mut columns = vec![true; table.columns.len()];
+                for row in &table.rows {
+                    for (column, integer) in columns.iter_mut().enumerate() {
+                        *integer &= matches!(row.get(column), Some(Value::Int(_) | Value::Null));
+                    }
+                }
+                Arc::new(columns)
+            });
             if index.unique {
                 for pair in rows.windows(2) {
                     let left = &table.rows[pair[0]];
@@ -743,7 +760,20 @@ impl Engine {
                     }
                 }
             }
+            let mut ranges = Vec::<(i64, usize, usize)>::new();
+            if columns.first().is_some_and(|column| integer_columns.get(*column).copied().unwrap_or(false)) {
+                let column = columns[0];
+                for (position, &row) in rows.iter().enumerate() {
+                    let Value::Int(value) = table.rows[row][column] else { break; };
+                    match ranges.last_mut() {
+                        Some((stored, _, end)) if *stored == value => *end = position + 1,
+                        _ => ranges.push((value, position, position + 1)),
+                    }
+                }
+            }
             index.rows = Arc::new(rows);
+            index.integer_columns = integer_columns.clone();
+            index.integer_ranges = Arc::new(ranges);
         }
         Ok(())
     }

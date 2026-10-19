@@ -1050,7 +1050,7 @@ pub fn repeat_kv(hidden_states: View, groups: usize) -> Option<Tensor> {
     // CPU: allocation; arena place inside a stage.
     let mut out = Tensor::empty(code::BF16, &grouped);
     // UTILS:47 key = key.repeat_interleave(groups, -3)
-    // RNGD: a broadcast axis of the reading row; own bucket: one dma Convert.
+    // RNGD: a broadcast axis of the Attend row (0 commands) or a dma Convert.
     op::copy(out.out(), hidden_states.unsqueeze(2).expand(&grouped)).ok()?;
     // UTILS:49 return key, value  ([B, H * groups, S, D])
     // CPU: view metadata.

@@ -16,6 +16,7 @@ mod plan;
 mod scalar;
 mod count;
 mod stream;
+mod graph;
 
 fn err(code: &str, message: impl Into<String>) -> SqlError {
     SqlError::new(code, message)
@@ -77,6 +78,7 @@ fn canonical_decimal(mut coefficient: i128, mut scale: u32) -> SqlResult<(i128, 
 fn decimal_cmp(a: i128, sa: u32, b: i128, sb: u32) -> SqlResult<Ordering> {
     power10(sa)?;
     power10(sb)?;
+    if sa == sb { return Ok(a.cmp(&b)); }
     if a == 0 {
         return Ok(0.cmp(&b));
     }
@@ -98,6 +100,9 @@ fn decimal_cmp(a: i128, sa: u32, b: i128, sb: u32) -> SqlResult<Ordering> {
 pub fn compare_values(left: &Value, right: &Value) -> SqlResult<Option<Ordering>> {
     if left.is_null() || right.is_null() {
         return Ok(None);
+    }
+    if let (Value::Int(a), Value::Int(b)) = (left, right) {
+        return Ok(Some(a.cmp(b)));
     }
     if numeric(left) && numeric(right) {
         if matches!(left, Value::Real(_)) || matches!(right, Value::Real(_)) {
@@ -357,8 +362,8 @@ enum CellKey {
     Bytes(Vec<u8>),
 }
 
-fn row_key(row: &[Value]) -> SqlResult<Vec<CellKey>> {
-    row.iter().map(|value| match value {
+fn cell_key(value: &Value) -> SqlResult<CellKey> {
+    match value {
         Value::Null => Ok(CellKey::Null),
         Value::Bool(value) => Ok(CellKey::Bool(*value)),
         Value::Text(value) => Ok(CellKey::Text(value.clone())),
@@ -367,7 +372,11 @@ fn row_key(row: &[Value]) -> SqlResult<Vec<CellKey>> {
             let number = real(value)?;
             Ok(CellKey::Number(if number == 0.0 { 0 } else { number.to_bits() }))
         }
-    }).collect()
+    }
+}
+
+fn row_key(row: &[Value]) -> SqlResult<Vec<CellKey>> {
+    row.iter().map(cell_key).collect()
 }
 
 fn unique_rows(rows: Vec<Vec<Value>>) -> SqlResult<Vec<Vec<Value>>> {
@@ -398,8 +407,8 @@ pub fn coerce(value: &Value, data_type: &DataType) -> SqlResult<Value> {
     match data_type {
         DataType::Boolean => match value {
             Value::Bool(_) => Ok(value.clone()),
-            Value::Text(value) if value.eq_ignore_ascii_case("true") => Ok(Value::Bool(true)),
-            Value::Text(value) if value.eq_ignore_ascii_case("false") => Ok(Value::Bool(false)),
+            Value::Text(value) if value.eq_ignore_ascii_case("true") || value == "1" => Ok(Value::Bool(true)),
+            Value::Text(value) if value.eq_ignore_ascii_case("false") || value == "0" => Ok(Value::Bool(false)),
             _ => Err(err("42804", "Boolean conversion requires TRUE or FALSE")),
         },
         DataType::Integer => {
@@ -1142,9 +1151,13 @@ fn equality_keys(expr: &Expr, fields: &[Field], left_width: usize, keys: &mut Ve
 }
 
 fn join_key(row: &[Value], keys: &[(usize, usize)], left_side: bool, approximate: &[bool]) -> SqlResult<Option<Vec<CellKey>>> {
+    join_key_with(keys, left_side, approximate, |column| &row[column])
+}
+
+fn join_key_with<'a>(keys: &[(usize, usize)], left_side: bool, approximate: &[bool], mut cell: impl FnMut(usize) -> &'a Value) -> SqlResult<Option<Vec<CellKey>>> {
     let mut output = Vec::with_capacity(keys.len());
     for (position, (left, right)) in keys.iter().enumerate() {
-        let value = &row[if left_side { *left } else { *right }];
+        let value = cell(if left_side { *left } else { *right });
         let key = match value {
             Value::Null => return Ok(None),
             Value::Bool(value) => CellKey::Bool(*value),
@@ -1556,6 +1569,88 @@ enum AggregateProjection<'a> { Key(usize), Aggregate { name: String, argument: O
 
 struct AggregateGroup { values: Vec<Value>, states: Vec<window::Running> }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum AggregateKey { Single(CellKey), Multiple(Vec<CellKey>) }
+
+fn write_group_key(key: &mut CellKey, value: &Value) -> SqlResult<()> {
+    match (key, value) {
+        (CellKey::Text(target), Value::Text(value)) => target.clone_from(value),
+        (CellKey::Bytes(target), Value::Bytes(value)) => target.clone_from(value),
+        (target, value) => *target = cell_key(value)?,
+    }
+    Ok(())
+}
+
+struct AggregateState {
+    groups: Vec<AggregateGroup>,
+    buckets: BTreeMap<AggregateKey, Vec<usize>>,
+    probe: Option<AggregateKey>,
+    aggregates: usize,
+    unit: Value,
+}
+
+impl AggregateState {
+    fn new(aggregates: usize, grouped: bool) -> Self {
+        let groups = if grouped { Vec::new() } else {
+            vec![AggregateGroup { values: Vec::new(), states: (0..aggregates).map(|_| window::Running::default()).collect() }]
+        };
+        Self { groups, buckets: BTreeMap::new(), probe: None, aggregates, unit: Value::Int(1) }
+    }
+
+    #[inline(never)]
+    fn select_group(&mut self, scope: &impl scalar::Input, columns: &[usize]) -> SqlResult<usize> {
+        let value_at = |column| scope.cell(column).unwrap_or(&Value::Null);
+        let key = self.probe.get_or_insert_with(|| match columns {
+            [_] => AggregateKey::Single(CellKey::Null),
+            columns => AggregateKey::Multiple(vec![CellKey::Null; columns.len()]),
+        });
+        match (key as &mut AggregateKey, columns) {
+            (AggregateKey::Single(key), [column]) => write_group_key(key, value_at(*column))?,
+            (AggregateKey::Multiple(keys), columns) => {
+                for (key, column) in keys.iter_mut().zip(columns) { write_group_key(key, value_at(*column))?; }
+            }
+            _ => unreachable!(),
+        }
+        if let Some(candidates) = self.buckets.get(key) {
+            'candidate: for &index in candidates {
+                for (stored, column) in self.groups[index].values.iter().zip(columns) {
+                    if !same(stored, value_at(*column))? { continue 'candidate; }
+                }
+                return Ok(index);
+            }
+        }
+        let values = columns.iter().map(|column| value_at(*column).clone()).collect();
+        let index = self.groups.len();
+        if let Some(candidates) = self.buckets.get_mut(key) { candidates.push(index); }
+        else {
+            let key = self.probe.take().expect("populated group probe");
+            self.buckets.insert(key, vec![index]);
+        }
+        self.groups.push(AggregateGroup { values, states: (0..self.aggregates).map(|_| window::Running::default()).collect() });
+        Ok(index)
+    }
+
+    fn consume(&mut self, scope: &impl scalar::Input, executor: &Executor<'_>, predicate: &Option<scalar::Program<'_>>,
+        grouped_columns: &[usize], projection: &[AggregateProjection<'_>]) -> SqlResult<()> {
+        if let Some(predicate) = predicate {
+            if truth(&predicate.value(executor, scope)?)? != Some(true) { return Ok(()); }
+        }
+        let index = if grouped_columns.is_empty() { 0 } else { self.select_group(scope, grouped_columns)? };
+        let mut state = 0;
+        for item in projection {
+            if let AggregateProjection::Aggregate { name, argument } = item {
+                let value = match argument {
+                    Some(argument) => argument.borrowed(executor, scope)?,
+                    None => alloc::borrow::Cow::Borrowed(&self.unit),
+                };
+                self.groups[index].states[state].push(&value, name)?;
+                state += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>) -> SqlResult<Option<Relation>> {
     match aggregate_select_inner(select, order, executor, true) {
         Err(error) if error.code.starts_with("22") || error.code.starts_with("42") => aggregate_select_inner(select, order, executor, false),
@@ -1564,7 +1659,6 @@ fn aggregate_select(select: &Select, order: &[OrderBy], executor: &Executor<'_>)
 }
 
 fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executor<'_>, streaming: bool) -> SqlResult<Option<Relation>> {
-    use scalar::Input as _;
     if select.having.is_some() || select.distinct { return Ok(None); }
     if select.group_by.is_empty() && !select.projection.iter().any(|item| contains_aggregate(&item.expr)) { return Ok(None); }
     if select.projection.iter().any(|item| !matches!(&item.expr, Expr::Identifier(_)) && !matches!(&item.expr, Expr::Function { name, distinct: false, filter: None, .. } if matches!(name.to_ascii_uppercase().as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"))) { return Ok(None); }
@@ -1578,6 +1672,7 @@ fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executo
         } else { None }
     } else { None };
     let streamed = if streaming && stored.is_none() { stream::Input::prepare(select, executor)? } else { None };
+    let graphed = if streaming && stored.is_none() && streamed.is_none() { graph::Input::prepare(select, executor)? } else { None };
     let materialized;
     let (input, rows, key) = if let Some((key, alias, table)) = stored {
         let qualifier = alias.as_ref().map(|alias| encode_name(&[alias.name.clone()])).unwrap_or_else(|| key.clone());
@@ -1586,6 +1681,8 @@ fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executo
         (input, table.rows.as_slice(), Some(key))
     } else if let Some(streamed) = &streamed {
         (Relation { fields: streamed.fields.clone(), rows: Vec::new() }, &[] as &[Vec<Value>], None)
+    } else if let Some(graphed) = &graphed {
+        (Relation { fields: graphed.fields.clone(), rows: Vec::new() }, &[] as &[Vec<Value>], None)
     } else {
         materialized = plan::input(select, executor)?;
         (Relation { fields: materialized.fields.clone(), rows: Vec::new() }, materialized.rows.as_slice(), None)
@@ -1626,7 +1723,7 @@ fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executo
         }
     }
     if aggregates == 0 && grouped_columns.is_empty() { return Ok(None); }
-    if streamed.is_none() && grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
+    if streamed.is_none() && graphed.is_none() && grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
         let count = i64::try_from(rows.len()).map_err(|_| overflow())?;
         return Ok(Some(Relation { fields, rows: vec![vec![Value::Int(count); projection.len()]] }));
     }
@@ -1635,45 +1732,25 @@ fn aggregate_select_inner(select: &Select, order: &[OrderBy], executor: &Executo
     let sorted_by = sort_expressions(order, &fields, &expressions, &input.fields, false, executor)?;
     if sorted_by.iter().any(|item| matches!(item, SortExpression::Input(_))) { return Ok(None); }
     let selected = match (&select.selection, &key) { (Some(expr), Some(key)) => index_candidates(expr, key, &input.fields, executor)?, _ => None };
-    let predicate = select.selection.as_ref().map(|expr| scalar::compile(expr, &input.fields, executor)).transpose()?;
+    let predicate = if streamed.as_ref().is_some_and(|source| source.selection_applied) || graphed.as_ref().is_some_and(|source| source.selection_applied) { None }
+        else { select.selection.as_ref().map(|expr| scalar::compile(expr, &input.fields, executor)).transpose()? };
     let candidates: Box<dyn Iterator<Item = usize> + '_> = match &selected {
         Some(selected) => Box::new(selected.rows[selected.start..selected.end].iter().copied()),
         None => Box::new(0..rows.len()),
     };
-    let states = || (0..aggregates).map(|_| window::Running::default()).collect::<Vec<_>>();
-    let mut groups = if grouped_columns.is_empty() { vec![AggregateGroup { values: Vec::new(), states: states() }] } else { Vec::new() };
-    let mut buckets: BTreeMap<Vec<CellKey>, Vec<usize>> = BTreeMap::new();
-    let unit = Value::Int(1);
-    let mut consume = |left: &[Value], right: &[Value]| -> SqlResult<()> {
-        let scope = scalar::PairScope { fields: &input.fields, left, right };
-        if let Some(predicate) = &predicate {
-            if truth(&predicate.value(executor, &scope)?)? != Some(true) { return Ok(()); }
-        }
-        let index = if grouped_columns.is_empty() { 0 } else {
-            let values = grouped_columns.iter().map(|column| scope.cell(*column).cloned().unwrap_or(Value::Null)).collect::<Vec<_>>();
-            let candidates = buckets.entry(row_key(&values)?).or_default();
-            let mut found = None;
-            for index in candidates.iter() { if same_row(&groups[*index].values, &values)? { found = Some(*index); break; } }
-            if let Some(index) = found { index }
-            else { let index = groups.len(); candidates.push(index); groups.push(AggregateGroup { values, states: states() }); index }
+    let mut state = AggregateState::new(aggregates, !grouped_columns.is_empty());
+    if let Some(graphed) = &graphed {
+        graphed.for_each(executor, |scope| state.consume(scope, executor, &predicate, &grouped_columns, &projection))?;
+    } else {
+        let mut consume = |left: &[Value], right: &[Value]| {
+            let scope = scalar::PairScope { fields: &input.fields, left, right };
+            state.consume(&scope, executor, &predicate, &grouped_columns, &projection)
         };
-        let mut state = 0;
-        for item in &projection {
-            if let AggregateProjection::Aggregate { name, argument } = item {
-                let value = match argument {
-                    Some(argument) => argument.borrowed(executor, &scope)?,
-                    None => alloc::borrow::Cow::Borrowed(&unit),
-                };
-                groups[index].states[state].push(&value, name)?;
-                state += 1;
-            }
-        }
-        Ok(())
-    };
-    if let Some(streamed) = &streamed { streamed.for_each(executor, &mut consume)?; }
-    else { for position in candidates { consume(&rows[position], &[])?; } }
+        if let Some(streamed) = &streamed { streamed.for_each(executor, &mut consume)?; }
+        else { for position in candidates { consume(&rows[position], &[])?; } }
+    }
     let mut records = Vec::new();
-    for group in groups {
+    for group in state.groups {
         let mut state = 0;
         let mut row = Vec::with_capacity(projection.len());
         for item in &projection {

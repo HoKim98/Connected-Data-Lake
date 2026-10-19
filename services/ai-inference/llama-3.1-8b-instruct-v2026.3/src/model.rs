@@ -21,8 +21,8 @@
 //! TUC opcode(isa.rs): LOADSFR 4, EXEC 16, WAIT 17, DMA_W 22. EXEC 단어는
 //! 16<<25 | context<<24 | Main<<16 | unit mask다(EXEC_FIELDS.md). 프로그램의
 //! 명령열: stage는 두 fused cluster의 8 PE에 걸치고, decode에서 cluster마다
-//! projection의 N과 KV head를 나누어 맡으며 Normalize 행은 cluster 0이,
-//! 나머지 vector 행은 두 cluster가 N을 나누어 돌고, 의존하는 행 사이를
+//! projection의 N과 KV head를, cluster 0이 Normalize·q rope 행을, cluster
+//! 1이 k rope·K·V 기록을 맡고 나머지 vector 행은 N을 나누며, 의존하는 행 사이를
 //! Barrier step이 잇는다. dpe gemm = X·W panel DMA_W → Main·TRF image
 //! LOADSFR → EXEC TRF 0x21000141 → EXEC DPE 0x20000027(route 9 stationary,
 //! K ≤ 1024) 또는 0x2000002f(route 11 K group 누산, VRU 0x0143) → WAIT이고,
@@ -60,10 +60,10 @@
 //! 12 TRF 적재가 그 앞뒤를 잇는다.
 //! 우리 stage는 Main image를 공식과 같은 엄격한 Main0·Main1 교대로 cluster마다
 //! 싣고 mask 0x141·0x241·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다(decode
-//! stage-00019 cluster 0: EXEC 0x27×192·0x10027×193, 0x2b×335·0x1002b×332,
-//! 0x2f×512·0x1002f×512, 0x20b×64·0x1020b×65, TRF 0x141×1409·0x241×385;
-//! cluster 1: 0x27×192·0x10027×192, 0x2b×116·0x1002b×115, 0x2f×512·
-//! 0x1002f×512, 0x20b×32·0x1020b×32, TRF 0x141×1408·0x241×320). 공식
+//! stage-00019: cluster 0·1의 807·800 step, 1220·1091 batch, 29431·27372
+//! 명령, cluster마다 Barrier step 256개와 entry index scatter 64개;
+//! benchmarks/serving-notes-stages-*의 node batch plan-llama.txt, token 4
+//! 요청 4개). 공식
 //! decode MID와
 //! unit 필드가 같은 Main: SiLU Main(184), RMS 역수 Main(101·403), RMS γ
 //! FMA Main(115·417)과 같은 SiLU × up pair Main(공식 SiLU × up 263과는
@@ -80,16 +80,16 @@
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
 //! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
 //! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은 같은
-//! model.rs와 같은 형상의 llama-3.1-8b-instruct crate runner plan(prompt 8,
-//! token 4, benchmarks/serving-notes-plans-*)의 LlamaModel::forward 전체
-//! stage(prefill stage-00018 8행, cluster 0·1의 1633·1096 step, 42089·35600
-//! 명령; decode stage-00019..21 994·617 step, 38373·33363 명령),
+//! model.rs와 같은 형상의 llama-3.1-8b-instruct crate node batch(prompt 8,
+//! token 4, benchmarks/serving-notes-stages-*)의 LlamaModel::forward 전체
+//! stage(prefill stage-00018 8행, cluster 0·1의 1671·1312 step, 39753·34288
+//! 명령; decode stage-00019..21 807·800 step, 29431·27372 명령),
 //! compute_logits stage-00022(cluster마다 V/2, 962·956 명령)와
 //! fp8::Linear·Linear::forward 호출 bucket의 stage(stage-00000..17)다. K
 //! 4096·14336의 dpe gemm은 K group walk(DPE 0x2000002f)이고 decode 잔차는
 //! 그 pass의 commit이 더한다. prefill
 //! attention은 dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax →
-//! dpe gemm P·V 행 사슬이고 K·V·P 배치는 dma Fill·Convert다. 노드 실행
+//! vector 곱·합의 P·V 행 사슬이고 K 배치는 dma Fill·Convert다. 노드 실행
 //! (benchmarks/serving-notes-tokens-*/llama-v2026-3-alone.json,
 //! prompt 8, token 16)에서 gateway는 35 device stage로 공식 token id를 4/4
 //! 요청에서 그대로 답한다(e2e 중앙값 489.1 ms, 공식 239.3 ms).
@@ -418,7 +418,7 @@ impl LlamaAttention {
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
         // ATT:118 return attn_weight @ value · HF:218 torch.matmul(…)
-        // RNGD decode Attend Vᵀ·P·V; prefill Fill·Convert·gemm. 공식 0x2f(192)
+        // RNGD decode Attend Vᵀ·P·V; prefill vector 곱·합. 공식 0x2f(192)
         op::matmul(attended.out(), attn_weights.view(), value_states.view())
             // ATT:118 attn_weight @ value · HF:218
             // CPU: Answer를 Option으로 전달.

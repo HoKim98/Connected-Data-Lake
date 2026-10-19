@@ -11,6 +11,7 @@ use wasm_direct_core::{
 
 const FORMAT: u64 = 0x3151_4244_5242_5553;
 const ALIGN: usize = 64;
+pub(crate) const PADDING: u64 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingError { Geometry, Exhausted, Format }
@@ -183,6 +184,8 @@ impl Arena {
 
     pub fn id(&self) -> u64 { self.id }
 
+    pub(crate) fn reservation_bytes(&self) -> usize { self.pool.chunk_size() }
+
     pub fn reserve(&self, ring: u64, capacity: usize) -> Result<SubRing, RingError> {
         let size = bytes(capacity)?;
         let mut buffer = self.pool.clone().try_alloc().map_err(|_| RingError::Exhausted)?;
@@ -313,6 +316,31 @@ struct Reservation {
 #[derive(Clone)]
 pub struct SubRing(Rc<Reservation>);
 
+pub(crate) struct SubmissionInterval { ring: SubRing, position: u64, remaining: usize }
+
+impl SubmissionInterval {
+    pub(crate) fn remaining(&self) -> usize { self.remaining }
+
+    pub(crate) fn push(&mut self, entry: Entry) -> Result<(), Entry> {
+        if self.remaining == 0 { return Err(entry); }
+        let (_, _, slots) = self.ring.queue(false);
+        let slot = unsafe { &*slots.add((self.position & (self.ring.capacity() as u64 - 1)) as usize) };
+        for (word, value) in slot.words.iter().zip(entry.words()) { word.store(value, Ordering::Relaxed); }
+        slot.sequence.store(self.position.wrapping_add(1), Ordering::Release);
+        self.position = self.position.wrapping_add(1);
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
+impl Drop for SubmissionInterval {
+    fn drop(&mut self) {
+        while self.remaining > 0 {
+            let _ = self.push(Entry { request: 0, device: 0, command: PADDING, arguments: [0; 4] });
+        }
+    }
+}
+
 impl SubRing {
     pub fn capacity(&self) -> usize { self.0.capacity }
     pub fn reserved_bytes(&self) -> usize { self.0.reserved }
@@ -374,6 +402,35 @@ impl SubRing {
     }
 
     pub fn submit(&self, entry: Entry) -> Result<(), Entry> { self.push(false, entry) }
+
+    pub(crate) fn reserve_submissions(&self, limit: usize) -> Result<SubmissionInterval, RingError> {
+        if limit == 0 || limit > self.0.capacity { return Err(RingError::Geometry); }
+        let (write, _, slots) = self.queue(false);
+        let mask = self.0.capacity as u64 - 1;
+        let mut position = write.load(Ordering::Relaxed);
+        'reserve: loop {
+            let mut count = 0;
+            for index in 0..limit {
+                let ticket = position.wrapping_add(index as u64);
+                let slot = unsafe { &*slots.add((ticket & mask) as usize) };
+                let distance = slot.sequence.load(Ordering::Acquire).wrapping_sub(ticket) as i64;
+                if distance < 0 { break; }
+                if distance > 0 {
+                    position = write.load(Ordering::Relaxed);
+                    core::hint::spin_loop();
+                    continue 'reserve;
+                }
+                count += 1;
+            }
+            if count == 0 { return Err(RingError::Exhausted); }
+            match write.compare_exchange_weak(position, position.wrapping_add(count as u64),
+                Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Ok(SubmissionInterval { ring: self.clone(), position, remaining: count }),
+                Err(current) => position = current,
+            }
+            core::hint::spin_loop();
+        }
+    }
     pub fn take_submission(&self) -> Option<Entry> { self.pop(false) }
     pub fn complete(&self, entry: Entry) -> Result<(), Entry> { self.push(true, entry) }
     pub fn take_completion(&self) -> Option<Entry> { self.pop(true) }

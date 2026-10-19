@@ -336,6 +336,7 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
     let Some(probe_form) = epilogue(probe) else {
         return Ok(false);
     };
+    let table = !unit.tabled();
     if schedule::mxfp4_gemv(
         &mut schedule::Schedule::default(),
         &input,
@@ -346,6 +347,7 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
         k,
         probe,
         pes,
+        table,
     )
     .is_err()
         || !super::vector::admits(&probe_form, unit.pes())
@@ -364,8 +366,10 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
         k,
         cells,
         pes,
+        table,
     )?;
     product.write_into(unit)?;
+    unit.table();
     let Some(row) = epilogue(cells) else {
         return Err(String::from("fused MXFP4 vector row"));
     };
@@ -1761,7 +1765,9 @@ fn indexed(
 /// zeros elsewhere; one identity product writes `Vᵀ` of every KV head and
 /// one product takes `Y = P·V` of every head. Several queries over V's KV
 /// heads at one row stride take the one identity product of every KV head's
-/// `Vᵀ` alike, each KV head's `P·V` from its own columns.
+/// `Vᵀ` alike, each KV head's `P·V` from its own columns. One query whose
+/// keys lie inside the tail flit stacks the staged tail flits of its KV
+/// heads alike, `TAIL_KEYS` columns apart.
 ///
 /// Tail flit: keys off whole flits of [`TAIL_KEYS`], or sinks, add one
 /// flit of score columns past the keys' whole flits. Its keys and values
@@ -1931,18 +1937,30 @@ pub(crate) fn attend(
     // product over the stacked columns.
     // Stacked values (any queries): `Vᵀ` of every KV head of an image is one
     // identity product, KV head g's columns from column g·cap.
-    let value_cap = (!tail
+    // Stacked tail flits (one query, keys inside the tail flit): the staged
+    // keys and values of KV head g lie `TAIL_KEYS` rows on from KV head
+    // g − 1, so the KV heads stack with cap `TAIL_KEYS`.
+    let tail_cap = (tail
+        && full == 0
         && kv > 1
-        && v.strides[1] > 0
-        && v.strides[2] > 0
-        && v.strides[2] % v.strides[1] == 0)
-        .then(|| (v.strides[2] / v.strides[1]) as u64)
-        .filter(|&cap| {
-            cap >= width
-                && cap.is_multiple_of(TAIL_KEYS)
-                && (kv - 1) * cap + width <= MAX_KEYS
-                && (cap - width) * (kv - 1) <= width
-        });
+        && batch * queries == 1
+        && group <= crate::compiler::native_softmax::VECTOR_HEADS
+        && kv * TAIL_KEYS <= MAX_KEYS)
+        .then_some(TAIL_KEYS);
+    let value_cap = tail_cap.or_else(|| {
+        (!tail
+            && kv > 1
+            && v.strides[1] > 0
+            && v.strides[2] > 0
+            && v.strides[2] % v.strides[1] == 0)
+            .then(|| (v.strides[2] / v.strides[1]) as u64)
+            .filter(|&cap| {
+                cap >= width
+                    && cap.is_multiple_of(TAIL_KEYS)
+                    && (kv - 1) * cap + width <= MAX_KEYS
+                    && (cap - width) * (kv - 1) <= width
+            })
+    });
     let stacked = value_cap.filter(|_| {
         batch * queries == 1
             && group <= crate::compiler::native_softmax::VECTOR_HEADS
@@ -2205,7 +2223,36 @@ pub(crate) fn attend(
             base.offset(space.tail_keys as i64),
             space.runs - space.tail_keys,
         )?;
+        // KV heads at a positive stride move as the planes of one copy.
+        let planes = k.strides[2] > 0 && v.strides[2] > 0;
         for b in 0..batch {
+            if planes {
+                schedule::copy_planes(
+                    &mut plan.schedule,
+                    k_at(b, 0).offset(2 * full as i64 * k.strides[1]),
+                    (2 * k.strides[1]) as u64,
+                    (2 * k.strides[2]) as u64,
+                    tail_keys_at(b, 0),
+                    2 * depth,
+                    TAIL_KEYS * 2 * depth,
+                    real,
+                    kv,
+                    2 * depth,
+                )?;
+                schedule::copy_planes(
+                    &mut plan.schedule,
+                    v_at(b, 0).offset(2 * full as i64 * v.strides[1]),
+                    (2 * v.strides[1]) as u64,
+                    (2 * v.strides[2]) as u64,
+                    tail_values_at(b, 0),
+                    2 * value_depth,
+                    TAIL_KEYS * 2 * value_depth,
+                    real,
+                    kv,
+                    2 * value_depth,
+                )?;
+                continue;
+            }
             for g in 0..kv {
                 schedule::copy_runs(
                     &mut plan.schedule,
@@ -2574,7 +2621,13 @@ pub(crate) fn attend(
     };
     if stacked.is_some() {
         // Vᵀ of every KV head: DV rows of the stacked columns, 64-column
-        // blocks; then every head's row of `Y = P·V` over them.
+        // blocks; then every head's row of `Y = P·V` over them. Stacked
+        // tail flits read the staged values.
+        let (values, value_stride) = if tail_cap.is_some() {
+            (tail_values_at(0, 0), 2 * value_depth)
+        } else {
+            (v_at(0, 0), (2 * v.strides[1]) as u64)
+        };
         let mut column = 0;
         while column < value_depth {
             let block = (value_depth - column).min(IDENTITY);
@@ -2584,8 +2637,8 @@ pub(crate) fn attend(
                 columns: block,
                 input: unit,
                 weights: Matrix::of(
-                    v_at(0, 0).offset((2 * column) as i64),
-                    (2 * v.strides[1]) as u64,
+                    values.offset((2 * column) as i64),
+                    value_stride,
                 ),
                 output: Matrix::of(
                     transposed.offset((column * pitch) as i64),

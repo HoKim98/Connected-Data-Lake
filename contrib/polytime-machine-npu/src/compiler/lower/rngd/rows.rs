@@ -510,12 +510,25 @@ pub(crate) struct Unit {
     /// The stage's constant bytes, this row's appended past `pool_mark`.
     pool: Vec<u8>,
     scratch: u64,
+    /// The pair table of the MXFP4 dequantization stands in the vector
+    /// table registers (a TAB of it ran in the cluster's steps so far).
+    tabled: bool,
 }
 
 impl Unit {
     /// Fused PEs of the stage, 1..=4.
     pub(crate) fn pes(&self) -> u8 {
         self.pes
+    }
+
+    /// Whether the pair table stands in the vector table registers.
+    pub(crate) fn tabled(&self) -> bool {
+        self.tabled
+    }
+
+    /// The row's commands load the pair table into the table registers.
+    pub(crate) fn table(&mut self) {
+        self.tabled = true;
     }
 
     fn push_block(&mut self, block: Block) -> BlockId {
@@ -704,6 +717,9 @@ pub(crate) struct Compiled {
     lands: Vec<(usize, u32)>,
     /// Per step: the bytes it writes, by base (`low..high`).
     written: Vec<Vec<(Base, i64, i64)>>,
+    /// The pair table stands in the vector table registers past the
+    /// steps so far ([`Unit::tabled`]).
+    tabled: bool,
 }
 
 /// Whether two lists of spans share a byte.
@@ -784,6 +800,15 @@ impl Others {
     fn read_spans(&self) -> Vec<(Base, i64, i64)> {
         self.steps
             .iter()
+            .flat_map(|(_, _, reads, _)| reads.iter().copied())
+            .collect()
+    }
+
+    /// The bytes the other clusters read in epoch `epoch` and later.
+    fn read_spans_from(&self, epoch: usize) -> Vec<(Base, i64, i64)> {
+        self.steps
+            .iter()
+            .filter(|&&(_, at, ..)| at >= epoch)
             .flat_map(|(_, _, reads, _)| reads.iter().copied())
             .collect()
     }
@@ -1396,6 +1421,7 @@ pub(crate) fn compile_kept(
     let reads = steps.iter().map(read).collect::<Vec<_>>();
     let kept = others.read_spans();
     let kept = kept.as_slice();
+    let looped = steps.iter().any(|step| matches!(step, Step::Again { .. }));
     let programs = programs();
     let mut compiled = Compiled {
         pes,
@@ -1409,6 +1435,7 @@ pub(crate) fn compile_kept(
         skips: Vec::new(),
         lands: Vec::new(),
         written: Vec::new(),
+        tabled: false,
     };
     // Every step compiles, so a stage some program leaves names each form it
     // leaves once, at its first step.
@@ -1426,6 +1453,7 @@ pub(crate) fn compile_kept(
             commands: Vec::new(),
             pool: std::mem::take(&mut compiled.constants),
             scratch: 0,
+            tabled: compiled.tabled,
         };
         let first = compiled.commands.len();
         let mut taken = None;
@@ -1457,13 +1485,32 @@ pub(crate) fn compile_kept(
             while length >= 2 && taken.is_none() {
                 // A chain row's output stays in slice SRAM where its bytes
                 // lie in the stage's arena and no step outside the chain,
-                // nor a step of another cluster, reads them.
+                // nor a step of another cluster, reads them. In a stage of
+                // no loop pass the steps ahead of the chain ran before it,
+                // and the other clusters' steps of earlier epochs met it
+                // across a barrier: their arena bytes hold other
+                // temporaries.
+                let later = if looped {
+                    kept.to_vec()
+                } else {
+                    let epoch = steps[..index]
+                        .iter()
+                        .filter(|held| matches!(held, Step::Barrier))
+                        .count();
+                    others.read_spans_from(epoch)
+                };
                 let outside = reads
                     .iter()
                     .enumerate()
-                    .filter(|(at, _)| !(index..index + length).contains(at))
+                    .filter(|(at, _)| {
+                        if looped {
+                            !(index..index + length).contains(at)
+                        } else {
+                            *at >= index + length
+                        }
+                    })
                     .flat_map(|(_, spans)| spans)
-                    .chain(kept)
+                    .chain(later.iter())
                     .collect::<Vec<_>>();
                 let live = forms[..length]
                     .iter()
@@ -1539,6 +1586,8 @@ pub(crate) fn compile_kept(
                     step
                 {
                     let back = matches!(step, Step::Again { .. });
+                    // Steps past a skip or a repeat run in either order.
+                    compiled.tabled = false;
                     compiled.skips.push((
                         compiled.steps.len(),
                         guard.clone(),
@@ -1555,6 +1604,7 @@ pub(crate) fn compile_kept(
                 }
             }
             Step::Land(id) => {
+                compiled.tabled = false;
                 compiled.lands.push((compiled.steps.len(), *id));
                 taken = Some(("land", fresh(&mut compiled)));
             }
@@ -1619,6 +1669,7 @@ pub(crate) fn compile_kept(
         compiled.commands.extend(unit.commands);
         compiled.constants = unit.pool;
         compiled.scratch_bytes = compiled.scratch_bytes.max(unit.scratch);
+        compiled.tabled = unit.tabled;
         let label = match step {
             Step::Row(form) => form.label(),
             Step::Store { bytes, .. } => format!("Store {} bytes", bytes.len()),
@@ -2055,6 +2106,16 @@ impl Compiled {
                 .next_back()
                 .copied()
                 .unwrap_or(first);
+            // Another cluster's write of the integer meets this cluster at a
+            // barrier ahead of the consumer: the gate reads past the last
+            // one.
+            let first = match sync {
+                Some(_) => (first..consumer)
+                    .rev()
+                    .find(|&step| self.steps[step].0 == "barrier")
+                    .map_or(first, |barrier| barrier + 1),
+                None => first,
+            };
             (first, consumer)
         };
         // The gates of the late fields: the guards' gates, then the fewest
@@ -3383,7 +3444,9 @@ impl Compiled {
     /// (at, kind word, addend, the integer's kind word, its offset, its
     /// bytes, the scale) writes base + addend + scale · the integer into its
     /// line fresh from memory and cleans the line; a zero kind word ends the
-    /// list, X21 on it. Uses X9..X14.
+    /// list, X21 on it. A record whose integer has the address and the bytes
+    /// of the record before it takes that record's integer (X15, X16, X17:
+    /// address, bytes, value). Uses X9..X17.
     fn resolve_fields(
         &self,
         a: &mut crate::compiler::isa::RngdAssembler,
@@ -3397,6 +3460,9 @@ impl Compiled {
             a.label(),
             a.label(),
         );
+        let (fresh, held) = (a.label(), a.label());
+        a.mov_imm64(15, u64::MAX)?;
+        a.mov_imm64(16, 0)?;
         a.bind(field)?;
         a.load(Width::Dword, 9, 21, 8)?;
         a.cmp_imm64(9, 0)?;
@@ -3413,6 +3479,15 @@ impl Compiled {
         a.load(Width::Dword, 14, 21, 32)?;
         a.add_reg64(12, 12, 14)?;
         a.load(Width::Dword, 13, 21, 40)?;
+        a.cmp_reg64(12, 15)?;
+        a.b_cond(Condition::Ne, fresh)?;
+        a.cmp_reg64(13, 16)?;
+        a.b_cond(Condition::Ne, fresh)?;
+        a.mov_reg64(12, 17)?;
+        a.b(held)?;
+        a.bind(fresh)?;
+        a.mov_reg64(15, 12)?;
+        a.mov_reg64(16, 13)?;
         a.cmp_imm64(13, 8)?;
         a.b_cond(Condition::Eq, wide)?;
         a.emit_word(0xb980_018c); // ldrsw x12, [x12]
@@ -3420,6 +3495,8 @@ impl Compiled {
         a.bind(wide)?;
         a.load(Width::Dword, 12, 12, 0)?;
         a.bind(read)?;
+        a.mov_reg64(17, 12)?;
+        a.bind(held)?;
         a.load(Width::Dword, 14, 21, 48)?;
         a.mul_reg64(12, 12, 14)?;
         a.add_reg64(10, 10, 12)?;

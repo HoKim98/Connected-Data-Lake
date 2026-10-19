@@ -13,6 +13,8 @@ pub(crate) const ATTACHED: u64 = 2;
 pub(crate) const CLOSED: u64 = 3;
 pub(crate) const SQL: u64 = 1;
 pub(crate) const STOP: u64 = 2;
+pub(crate) const RESPONSE_ACK: u64 = 3;
+pub(crate) const RESPONSE_MORE: u64 = 2;
 pub(crate) const SPACE_COUNT: usize = 29;
 pub(crate) const SPACE_TABLE: usize = 32;
 pub(crate) const SPACE_WORDS: usize = 16;
@@ -25,7 +27,11 @@ pub(crate) const ENDPOINT_ORDER: usize = ENDPOINT_TABLE + MAX_ENDPOINTS * ENDPOI
 pub(crate) const FILE_COUNT: usize = 31;
 pub(crate) const FILE_TABLE: usize = ENDPOINT_ORDER + MAX_ENDPOINTS;
 pub(crate) const FILE_WORDS: usize = 10;
-pub(crate) const MAX_FILES: usize = 8;
+pub(crate) fn control_extent(files: usize) -> Option<usize> {
+    FILE_TABLE.checked_add(files.checked_mul(FILE_WORDS)?)?
+        .checked_mul(core::mem::size_of::<AtomicU64>())?
+        .checked_add(PREFIX - 1).map(|bytes| bytes / PREFIX * PREFIX)
+}
 
 pub(crate) unsafe fn control_word<'a>(base: *mut u8, index: usize) -> &'a AtomicU64 {
     let address = unsafe { base.add(index * core::mem::size_of::<AtomicU64>()) };
@@ -43,16 +49,19 @@ pub(crate) unsafe fn attach_spaces(base: *mut u8, length: usize, capacity: usize
     use crate::subring::{Arena, RingError};
     let field = |index| unsafe { control_word(base, index) }.load(Ordering::Relaxed);
     if capacity > u32::MAX as usize { return Err(RingError::Geometry); }
+    let files = usize::try_from(field(FILE_COUNT)).map_err(|_| RingError::Geometry)?;
+    let control = control_extent(files).filter(|control| *control < length).ok_or(RingError::Geometry)?;
+    if field(3) != control as u64 { return Err(RingError::Geometry); }
     let count = usize::try_from(field(SPACE_COUNT)).map_err(|_| RingError::Geometry)?;
     if count == 0 {
-        if field(3) != PREFIX as u64 || field(4) != (length - PREFIX) as u64 { return Err(RingError::Geometry); }
-        let arena = unsafe { Arena::attach_region(field(2), base.add(PREFIX).cast(), length - PREFIX,
+        if field(4) != (length - control) as u64 { return Err(RingError::Geometry); }
+        let arena = unsafe { Arena::attach_region(field(2), base.add(control).cast(), length - control,
             capacity, field(6) as usize, owner) }?;
         return Ok(alloc::vec![(arena, capacity)]);
     }
     if count > MAX_SPACES || count > capacity { return Err(RingError::Geometry); }
     let mut spaces = Vec::with_capacity(count);
-    let mut end = PREFIX;
+    let mut end = control;
     let mut slots_total = 0usize;
     for index in 0..count {
         let row = SPACE_TABLE + index * SPACE_WORDS;
@@ -121,13 +130,14 @@ pub(crate) unsafe fn publish_pools(base: *mut u8, comparison: &crate::subring_de
     }
 }
 
-pub(crate) unsafe fn attach_files(base: *mut u8, spaces: usize)
+pub(crate) unsafe fn attach_files(base: *mut u8, length: usize, spaces: usize)
     -> Result<Vec<crate::subring_device::FileEndpoint>, crate::subring::RingError>
 {
     use crate::{subring::RingError, subring_device::{FILE_DEVICE, FileEndpoint}};
     let field = |index| unsafe { control_word(base, index) }.load(Ordering::Relaxed);
     let count = usize::try_from(field(FILE_COUNT)).map_err(|_| RingError::Geometry)?;
-    if count > MAX_FILES || spaces == 0 || spaces > MAX_SPACES { return Err(RingError::Geometry); }
+    let control = control_extent(count).filter(|control| *control < length).ok_or(RingError::Geometry)?;
+    if field(3) != control as u64 || spaces == 0 || spaces > MAX_SPACES { return Err(RingError::Geometry); }
     let mut files = Vec::with_capacity(count);
     for index in 0..count {
         let row = FILE_TABLE + index * FILE_WORDS;
@@ -163,6 +173,14 @@ struct Request<'a> {
     parameters: Vec<Value>,
     #[serde(default)]
     profile: bool,
+    #[serde(default)]
+    native_consumer_fusion: bool,
+    #[serde(default)]
+    native_submission_span: usize,
+    #[serde(default)]
+    native_index_specialization: Option<bool>,
+    #[serde(default)]
+    native_predicates: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -172,11 +190,26 @@ pub(crate) struct Response {
     device_execution: Option<crate::subring_device::Execution>,
 }
 
+pub(crate) fn response_fragment(arena: &crate::subring::Arena, bytes: &[u8],
+    request: crate::subring::Entry, ordinal: u64) -> core::result::Result<(crate::subring::Entry, usize), crate::subring::RingError>
+{
+    let mut output = arena.allocate()?;
+    let count = bytes.len().min(output.capacity());
+    output.append(&bytes[..count])?;
+    let output = output.freeze();
+    let (index, length) = unsafe { output.handoff() }?;
+    let more = if count < bytes.len() { RESPONSE_MORE } else { 0 };
+    Ok((crate::subring::Entry { arguments: [index, length, more, ordinal], ..request }, count))
+}
+
 pub(crate) fn execute(engine: &mut Engine, rings: &RingContext<'_>, bytes: &[u8]) -> Response {
     let mut device_execution = None;
     let result = match serde_json::from_slice::<Request<'_>>(bytes) {
         Ok(request) => {
-            if let Some(device) = rings.comparison { device.begin_execution(request.profile); }
+            if let Some(device) = rings.comparison {
+                device.begin_execution(request.profile, request.native_consumer_fusion, request.native_submission_span,
+                    request.native_index_specialization.unwrap_or(true), request.native_predicates.unwrap_or(true));
+            }
             let result = engine.execute_with_rings(&request.sql, &request.parameters, rings);
             if let Some(device) = rings.comparison { device_execution = device.end_execution(); }
             result
@@ -222,7 +255,7 @@ mod guest {
         let base = ptr::with_exposed_provenance_mut::<u8>(address);
         let field = |index| unsafe { word(base, index) };
         while field(STATE).load(Ordering::Acquire) != READY { yield_now().await; }
-        if field(0).load(Ordering::Relaxed) != MAGIC || field(3).load(Ordering::Relaxed) != PREFIX as u64 {
+        if field(0).load(Ordering::Relaxed) != MAGIC {
             bail!(InvalidData, "SQL arena requires matching geometry");
         }
         let capacity = usize::try_from(field(5).load(Ordering::Relaxed)).map_err(|_| error!(InvalidData, "SQL ring capacity"))?;
@@ -242,7 +275,7 @@ mod guest {
             }) }.map_err(|_| error!(InvalidData, "Native device ring attachment"))?;
             let endpoints = unsafe { attach_endpoints(base, spaces.len()) }
                 .map_err(|_| error!(InvalidData, "Native device endpoint attachment"))?;
-            let files = unsafe { attach_files(base, spaces.len()) }
+            let files = unsafe { attach_files(base, length, spaces.len()) }
                 .map_err(|_| error!(InvalidData, "Storage endpoint attachment"))?;
             Some(ComparisonDevice::new(spaces.clone(), endpoints, files, device))
         } else { None };
@@ -262,16 +295,25 @@ mod guest {
                 unsafe { publish_pools(base, comparison); }
             }
             let encoded = serde_json::to_vec(&response)?;
-            let mut output = arena.allocate().map_err(|_| error!(OutOfMemory, "SQL response reservation"))?;
-            let mut completion = Entry { arguments: [0; 4], ..entry };
-            if output.append(&encoded).is_ok() {
-                let output = output.freeze();
-                let (index, length) = unsafe { output.handoff() }.map_err(|_| error!(OutOfMemory, "SQL response handoff"))?;
-                completion.arguments[0] = index;
-                completion.arguments[1] = length;
-            } else { completion.arguments[2] = 1; }
             drop(input);
-            ring.complete(completion).map_err(|_| error!(OutOfMemory, "SQL completion credit"))?;
+            let mut offset = 0;
+            let mut ordinal = 0;
+            loop {
+                let (completion, count) = response_fragment(&arena, &encoded[offset..], entry, ordinal)
+                    .map_err(|_| error!(OutOfMemory, "SQL response reservation"))?;
+                ring.complete(completion).map_err(|_| error!(OutOfMemory, "SQL completion credit"))?;
+                offset += count;
+                if completion.arguments[2] == 0 { break; }
+                let acknowledgement = loop {
+                    if let Some(acknowledgement) = ring.take_submission() { break acknowledgement; }
+                    yield_now().await;
+                };
+                if acknowledgement.request != entry.request || acknowledgement.device != entry.device
+                    || acknowledgement.command != RESPONSE_ACK || acknowledgement.arguments[0] != ordinal {
+                    bail!(InvalidData, "SQL response acknowledgement requires its request and fragment identities");
+                }
+                ordinal += 1;
+            }
             field(12).fetch_add(1, Ordering::Release);
             yield_now().await;
         }

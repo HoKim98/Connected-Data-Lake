@@ -19,6 +19,14 @@ const NOTIFY: u32 = 2;
 
 fn fault(error: impl core::fmt::Display) -> io::Error { io::Error::other(format!("{error}")) }
 
+pub enum Reply { Shared(Payload), Assembled(Vec<u8>) }
+
+impl Reply {
+    pub fn bytes(&self) -> &[u8] {
+        match self { Self::Shared(payload) => payload.bytes(), Self::Assembled(bytes) => bytes }
+    }
+}
+
 struct Mapping { address: NonNull<u8>, length: usize, file: File }
 
 impl Mapping {
@@ -62,7 +70,7 @@ impl Mapping {
     }
 
     fn word(&self, index: usize) -> &AtomicU64 {
-        assert!(index < PREFIX / core::mem::size_of::<AtomicU64>());
+        assert!(index < self.length / core::mem::size_of::<AtomicU64>());
         unsafe { &*self.address.as_ptr().cast::<AtomicU64>().add(index) }
     }
 
@@ -113,19 +121,21 @@ struct Link {
 }
 
 impl Link {
-    fn create(path: &Path, length: usize, capacity: usize, native_device: bool, nodes: &[u16]) -> io::Result<Self> {
+    fn create(path: &Path, length: usize, capacity: usize, native_device: bool, nodes: &[u16], files: usize) -> io::Result<Self> {
         if capacity > u32::MAX as usize { return Err(fault("Queue slots require bounded carrier identities")); }
+        let control = control_extent(files).filter(|control| *control < length)
+            .ok_or_else(|| fault("Endpoint directory requires an aligned control extent and arena storage"))?;
         let mapping = Mapping::open(path, length, true)?;
-        for index in 0..PREFIX / core::mem::size_of::<AtomicU64>() {
+        for index in 0..control / core::mem::size_of::<AtomicU64>() {
             unsafe { mapping.address.as_ptr().cast::<AtomicU64>().add(index).write(AtomicU64::new(0)); }
         }
         let count = nodes.len().max(1);
         if count > MAX_SPACES || count > capacity { return Err(fault("Memory spaces require bounded nonzero queue credits")); }
-        let stride = (length - PREFIX) / count / PREFIX * PREFIX;
+        let stride = (length - control) / count / PREFIX * PREFIX;
         if stride == 0 { return Err(fault("Memory spaces require a complete arena extent")); }
         let mut spaces = Vec::with_capacity(count);
         for index in 0..count {
-            let offset = PREFIX + index * stride;
+            let offset = control + index * stride;
             let extent = if index + 1 == count { length - offset } else { stride };
             let slots = capacity / count + usize::from(index < capacity % count);
             if let Some(&node) = nodes.get(index) { mapping.bind(offset, extent, node)?; }
@@ -142,7 +152,7 @@ impl Link {
         let arena = spaces[0].0.clone();
         let ring = arena.reserve(1, capacity).map_err(fault)?;
         let transfer = unsafe { ring.handoff() }.map_err(fault)?;
-        for (index, value) in [(0, MAGIC), (2, 1), (3, PREFIX as u64), (4, mapping.word(SPACE_TABLE + 2).load(Ordering::Relaxed)),
+        for (index, value) in [(0, MAGIC), (2, 1), (3, control as u64), (4, mapping.word(SPACE_TABLE + 2).load(Ordering::Relaxed)),
             (5, capacity as u64), (6, 4), (7, transfer.ring), (9, transfer.index), (10, transfer.offset), (11, transfer.length)] {
             mapping.word(index).store(value, Ordering::Relaxed);
         }
@@ -165,7 +175,7 @@ impl Link {
         if let Some(commands) = &mut commands { commands.issue(&file, BIND, 0, length as u64)?; }
         let mapping = Mapping::map(file, length)?;
         while mapping.word(STATE).load(Ordering::Acquire) != READY { thread::yield_now(); }
-        if mapping.word(0).load(Ordering::Relaxed) != MAGIC || mapping.word(3).load(Ordering::Relaxed) != PREFIX as u64 {
+        if mapping.word(0).load(Ordering::Relaxed) != MAGIC {
             return Err(fault("Mapped SQL link requires matching geometry"));
         }
         let capacity = usize::try_from(mapping.word(5).load(Ordering::Relaxed)).map_err(fault)?;
@@ -214,7 +224,7 @@ impl Client {
     /// Every peer follows the ePipe reference and immutable payload rules
     /// through closure. The caller retains the backing file throughout use.
     pub unsafe fn create(path: &Path, length: usize, capacity: usize) -> io::Result<Self> {
-        let link = Link::create(path, length, capacity, false, &[])?;
+        let link = Link::create(path, length, capacity, false, &[], 0)?;
         link.mapping.word(STATE).store(READY, Ordering::Release);
         Ok(Self { link, request: 0, #[cfg(feature = "subring-rdma")] native: Vec::new(),
             #[cfg(feature = "subring-rdma")] admitted_arenas: Vec::new(),
@@ -297,10 +307,10 @@ impl Client {
         configurations: &[RdmaConfiguration<'_>], nodes: &[u16], orders: &[Vec<usize>],
         files: &[FileConfiguration<'_>], graph: Option<&polylogy_graph::graph::Graph>) -> io::Result<Self>
     {
-        if configurations.is_empty() || configurations.len() > MAX_ENDPOINTS || orders.len() != configurations.len() || files.len() > MAX_FILES {
+        if configurations.is_empty() || configurations.len() > MAX_ENDPOINTS || orders.len() != configurations.len() {
             return Err(fault("Native endpoints require a bounded nonempty device list"));
         }
-        let link = Link::create(path, length, capacity, true, nodes)?;
+        let link = Link::create(path, length, capacity, true, nodes, files.len())?;
         let mut native = Vec::with_capacity(configurations.len());
         let mut admitted_arenas = Vec::with_capacity(configurations.len());
         for (index, &configuration) in configurations.iter().enumerate() {
@@ -357,6 +367,15 @@ impl Client {
         let mut progressed = false;
         loop {
             let Some(entry) = self.deferred.take().or_else(|| device.take_submission()) else { break; };
+            if entry.device == 0 && entry.command == crate::subring::PADDING {
+                progressed = true;
+                continue;
+            }
+            if entry.device == 0 && entry.command == accelerator::PUBLISH {
+                for native in &mut self.native { native.publish(); }
+                progressed = true;
+                continue;
+            }
             if entry.device >= accelerator::FILE_DEVICE {
                 let storage = self.storage.as_mut().ok_or_else(|| fault("Storage request requires its opened source"))?;
                 if !storage.credit() { self.deferred = Some(entry); break; }
@@ -375,7 +394,7 @@ impl Client {
                 .filter(|index| *index < self.native.len())
                 .ok_or_else(|| fault("Native request requires a published endpoint identity"))?;
             let native = &mut self.native[endpoint];
-            if !native.credit() { self.deferred = Some(entry); break; }
+            if !native.credit() { native.drain_credit(); self.deferred = Some(entry); break; }
             progressed = true;
             let source = (|| {
                 let arena_index = usize::try_from(entry.arguments[2] >> 32).map_err(fault)?;
@@ -435,7 +454,28 @@ impl Client {
             || self.storage.as_ref().is_some_and(crate::subring_storage::Storage::busy))
     }
 
-    pub fn call(&mut self, json: &[u8]) -> io::Result<Payload> {
+    #[cfg(feature = "subring-rdma")]
+    pub fn specialization(&mut self, enabled: bool) {
+        for native in &mut self.native { native.specialization(enabled); }
+    }
+
+    #[cfg(feature = "subring-rdma")]
+    pub fn graph_specialization(&mut self, enabled: bool) {
+        for native in &mut self.native { native.graph_specialization(enabled); }
+    }
+
+    #[cfg(feature = "subring-rdma")]
+    pub fn cohort(&mut self, limit: usize) -> io::Result<()> {
+        for native in &mut self.native { native.cohort(limit)?; }
+        Ok(())
+    }
+
+    #[cfg(feature = "subring-rdma")]
+    pub fn native_execution(&self) -> serde_json::Value {
+        serde_json::json!(self.native.iter().map(crate::rdma::Native::execution).collect::<Vec<_>>())
+    }
+
+    pub fn call(&mut self, json: &[u8]) -> io::Result<Reply> {
         while self.link.mapping.word(STATE).load(Ordering::Acquire) != ATTACHED { self.link.idle(); }
         let mut input = self.link.arena.allocate().map_err(fault)?;
         input.append(json).map_err(fault)?;
@@ -445,19 +485,33 @@ impl Client {
         let entry = Entry { request: self.request, device: 1, command: SQL, arguments: [index, length, 0, 0] };
         self.link.ring.submit(entry).map_err(|_| fault("SQL request queue requires credit"))?;
         self.link.notify()?;
-        let completion = loop {
-            if let Some(completion) = self.link.ring.take_completion() { break completion; }
-            #[cfg(feature = "subring-rdma")]
-            if self.drive_native()? { continue; }
-            self.link.idle();
-        };
-        if completion.request != self.request || completion.device != 1 || completion.command != SQL {
-            return Err(fault("SQL completion requires its request, device, and command identities"));
+        let mut bytes = Vec::new();
+        let mut ordinal = 0;
+        loop {
+            let completion = loop {
+                if let Some(completion) = self.link.ring.take_completion() { break completion; }
+                #[cfg(feature = "subring-rdma")]
+                if self.drive_native()? { continue; }
+                self.link.idle();
+            };
+            if completion.request != self.request || completion.device != 1 || completion.command != SQL
+                || completion.arguments[3] != ordinal {
+                return Err(fault("SQL completion requires its request, device, command, and fragment identities"));
+            }
+            let more = match completion.arguments[2] {
+                0 => false, RESPONSE_MORE => true,
+                _ => return Err(fault("SQL device response requires a published payload")),
+            };
+            let payload = unsafe { self.link.arena.attach_payload(completion.arguments[0], completion.arguments[1]) }.map_err(fault)?;
+            if ordinal == 0 && !more { return Ok(Reply::Shared(payload)); }
+            bytes.extend_from_slice(payload.bytes());
+            drop(payload);
+            if !more { return Ok(Reply::Assembled(bytes)); }
+            self.link.ring.submit(Entry { request: self.request, device: 1, command: RESPONSE_ACK,
+                arguments: [ordinal, 0, 0, 0] }).map_err(|_| fault("SQL response acknowledgement requires credit"))?;
+            self.link.notify()?;
+            ordinal += 1;
         }
-        if completion.arguments[2] != 0 { return Err(fault("SQL device response exceeds its payload allowance")); }
-        // CQ publication retires the worker's input reads. This client still
-        // owns `input`; the returned response receives its own ePipe reference.
-        unsafe { self.link.arena.attach_payload(completion.arguments[0], completion.arguments[1]) }.map_err(fault)
     }
 
     pub fn close(self) -> io::Result<()> {
@@ -479,7 +533,7 @@ pub unsafe fn serve(path: &Path, length: usize, device: bool) -> io::Result<()> 
     let mut link = unsafe { Link::attach(path, length, device) }?;
     let comparison = link.device.as_ref().map(|ring| {
         let endpoints = unsafe { attach_endpoints(link.mapping.address.as_ptr(), link.spaces.len()) }.map_err(fault)?;
-        let files = unsafe { attach_files(link.mapping.address.as_ptr(), link.spaces.len()) }.map_err(fault)?;
+        let files = unsafe { attach_files(link.mapping.address.as_ptr(), length, link.spaces.len()) }.map_err(fault)?;
         Ok::<_, io::Error>(ComparisonDevice::new(link.spaces.clone(), endpoints, files, ring.clone()))
     }).transpose()?;
     let mut engine = Engine::default();
@@ -497,19 +551,38 @@ pub unsafe fn serve(path: &Path, length: usize, device: bool) -> io::Result<()> 
             unsafe { publish_pools(link.mapping.address.as_ptr(), comparison); }
         }
         let mut output = link.arena.allocate().map_err(fault)?;
-        let mut completion = Entry { arguments: [0; 4], ..entry };
+        drop(input);
         match serde_json::to_writer(&mut output, &response) {
             Ok(()) => {
                 let output = output.freeze();
                 let (index, length) = unsafe { output.handoff() }.map_err(fault)?;
-                completion.arguments[0] = index;
-                completion.arguments[1] = length;
+                let completion = Entry { arguments: [index, length, 0, 0], ..entry };
+                link.ring.complete(completion).map_err(|_| fault("SQL completion queue requires credit"))?;
+                link.notify()?;
             }
-            Err(_) => completion.arguments[2] = 1,
+            Err(_) => {
+                drop(output);
+                let encoded = serde_json::to_vec(&response).map_err(fault)?;
+                let mut offset = 0;
+                let mut ordinal = 0;
+                loop {
+                    let (completion, count) = response_fragment(&link.arena, &encoded[offset..], entry, ordinal).map_err(fault)?;
+                    link.ring.complete(completion).map_err(|_| fault("SQL completion queue requires credit"))?;
+                    link.notify()?;
+                    offset += count;
+                    if completion.arguments[2] == 0 { break; }
+                    let acknowledgement = loop {
+                        if let Some(acknowledgement) = link.ring.take_submission() { break acknowledgement; }
+                        link.idle();
+                    };
+                    if acknowledgement.request != entry.request || acknowledgement.device != entry.device
+                        || acknowledgement.command != RESPONSE_ACK || acknowledgement.arguments[0] != ordinal {
+                        return Err(fault("SQL response acknowledgement requires its request and fragment identities"));
+                    }
+                    ordinal += 1;
+                }
+            }
         }
-        drop(input);
-        link.ring.complete(completion).map_err(|_| fault("SQL completion queue requires credit"))?;
-        link.notify()?;
         link.mapping.word(12).fetch_add(1, Ordering::Relaxed);
     }
     let mapping = link.mapping.clone();

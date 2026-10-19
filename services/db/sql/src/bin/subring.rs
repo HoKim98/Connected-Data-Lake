@@ -56,8 +56,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for line in io::stdin().lock().lines() {
                 let line = line?;
                 if line.trim().is_empty() { continue; }
+                #[cfg(feature = "subring-rdma")]
+                let profile = {
+                    let controls = serde_json::from_str::<serde_json::Value>(&line).ok();
+                    if let Some(enabled) = controls.as_ref().and_then(|value| value.get("native_specialization")).and_then(serde_json::Value::as_bool) {
+                        client.specialization(enabled);
+                    }
+                    if let Some(limit) = controls.as_ref().and_then(|value| value.get("native_cohort")).and_then(serde_json::Value::as_u64) {
+                        client.cohort(usize::try_from(limit)?)?;
+                    }
+                    if let Some(enabled) = controls.as_ref().and_then(|value| value.get("native_graph_specialization")).and_then(serde_json::Value::as_bool) {
+                        client.graph_specialization(enabled);
+                    }
+                    controls.as_ref().and_then(|value| value.get("profile")).and_then(serde_json::Value::as_bool).unwrap_or(false)
+                };
                 let response = client.call(line.as_bytes())?;
                 let mut output = io::stdout().lock();
+                #[cfg(feature = "subring-rdma")]
+                if profile {
+                    let mut value = serde_json::from_slice::<serde_json::Value>(response.bytes())?;
+                    value["native_execution"] = client.native_execution();
+                    serde_json::to_writer(&mut output, &value)?;
+                } else { output.write_all(response.bytes())?; }
+                #[cfg(not(feature = "subring-rdma"))]
                 output.write_all(response.bytes())?;
                 output.write_all(b"\n")?;
                 output.flush()?;

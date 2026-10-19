@@ -65,6 +65,10 @@ pub struct Index {
     pub columns: Vec<String>,
     pub unique: bool,
     pub rows: Arc<Vec<usize>>,
+    #[serde(default)]
+    pub integer_columns: Arc<Vec<bool>>,
+    #[serde(default)]
+    pub integer_ranges: Arc<Vec<(i64, usize, usize)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
