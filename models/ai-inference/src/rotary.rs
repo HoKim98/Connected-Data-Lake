@@ -260,7 +260,7 @@ impl RotaryEmbeddingLayer {
         // CPU: allocation; arena place inside a stage.
         let mut rotary_matrix = Tensor::empty(table.encoding, &gathered);
         // ROPE:578 rotary_matrix = cos_sin_cache[positions]
-        // RNGD dma Gather at the positions; the stage's layers share it.
+        // RNGD dma Gather, DMA_W mode 1 at the positions; the layers share it.
         op::index_select(rotary_matrix.out(), table, 0, positions).ok()?;
         if self.rotary_dim != table.extents[1] * 2 {
             return None;

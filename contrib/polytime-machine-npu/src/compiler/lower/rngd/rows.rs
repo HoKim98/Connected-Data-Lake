@@ -455,9 +455,73 @@ impl Dma {
     }
 }
 
+/// The base fields of a direct descriptor moving `source` to `destination`.
+/// A side whose address counts a run-time integer takes the supplied
+/// expert gather's indirect form (mid_tokenwise_moe DMA_W 575, the KV
+/// scatter DMA_W 1768): source indirect (mode 1), else destination indirect
+/// (mode 2), on the axis past the loop axes (limit 1) with one access. The
+/// answer holds the two base fields' addresses past the integer and the
+/// field of the tail's first byte delta, the integer's scaled bytes.
+pub(crate) fn indirect(
+    descriptor: &mut [u8; 256],
+    source: Address,
+    destination: Address,
+) -> (Address, Address, Option<Address>) {
+    let half =
+        |at: usize| u16::from_le_bytes([descriptor[at], descriptor[at + 1]]);
+    let word = |at: usize| {
+        u32::from_le_bytes([
+            descriptor[at],
+            descriptor[at + 1],
+            descriptor[at + 2],
+            descriptor[at + 3],
+        ])
+    };
+    let axis = (1..8)
+        .rev()
+        .find(|&axis| {
+            half(0x20 + 2 * axis) > 1
+                || half(0x50 + 2 * axis) > 1
+                || word(0x30 + 4 * axis) != 0
+                || word(0x60 + 4 * axis) != 0
+        })
+        .map_or(1, |axis| axis + 1);
+    let direct = descriptor[0..8] == [0; 8];
+    let (mode, indexed) = match (source.index, destination.index) {
+        _ if !direct || axis >= 8 => return (source, destination, None),
+        (Some(index), _) => (1_u64, index),
+        (None, Some(index)) => (2, index),
+        (None, None) => return (source, destination, None),
+    };
+    let past = |at: Address, side: u64| {
+        if side == mode {
+            Address { index: None, ..at }
+        } else {
+            at
+        }
+    };
+    descriptor[0..8].copy_from_slice(&mode.to_le_bytes());
+    descriptor[8..10].copy_from_slice(&(axis as u16).to_le_bytes());
+    descriptor[12..16].copy_from_slice(&1_u32.to_le_bytes());
+    (
+        past(source, 1),
+        past(destination, 2),
+        Some(Address {
+            base: Base::Zero,
+            addend: 0,
+            index: Some(indexed),
+        }),
+    )
+}
+
 /// A unit program: `Ok(true)` when it compiled the row into the unit,
 /// `Ok(false)` when the form lies outside its rules.
 pub(crate) type Program = fn(&Form, &mut Unit) -> Result<bool, String>;
+
+/// A unit program of a row and the later rows it takes into its pass:
+/// `Ok(true)` when it compiled them all into the unit, `Ok(false)` when the
+/// rows lie outside its rules.
+type Pair = fn(&Form, &[Form], &mut Unit) -> Result<bool, String>;
 
 /// Every program the engine asks, in order.
 pub(crate) fn programs() -> Vec<(&'static str, Program)> {
@@ -574,14 +638,14 @@ impl Unit {
         })
     }
 
-    /// A 256-byte aligned tensor DMA descriptor.
+    /// A 256-byte aligned tensor DMA descriptor ([`indirect`]).
     pub(crate) fn dma(&mut self, descriptor: &Dma) -> BlockId {
-        let bytes = descriptor.bytes();
-        self.patched(
-            &bytes,
-            256,
-            &[(0x10, descriptor.source), (0x18, descriptor.destination)],
-        )
+        let mut bytes = descriptor.bytes();
+        let (source, destination, delta) =
+            indirect(&mut bytes, descriptor.source, descriptor.destination);
+        let mut fields = vec![(0x10, source), (0x18, destination)];
+        fields.extend(delta.map(|delta| (0x80, delta)));
+        self.patched(&bytes, 256, &fields)
     }
 
     /// `bytes` of linear memory, 256-byte aligned, the row's own.
@@ -730,14 +794,15 @@ fn overlaps(held: &[(Base, i64, i64)], spans: &[(Base, i64, i64)]) -> bool {
     })
 }
 
-/// The `MapUnary` row that alone reads the bytes step `index` writes: the
-/// first later step touching those bytes, with every row between them apart
-/// from both its input and its output, so its work moves into step `index`.
+/// The `row` row that alone reads the bytes step `index` writes: the first
+/// later step touching those bytes, with every row between them apart from
+/// both its input and its output, so its work moves into step `index`.
 fn activation(
     steps: &[Step],
     reads: &[Vec<(Base, i64, i64)>],
     others: &Others,
     index: usize,
+    row: Opcode,
 ) -> Option<usize> {
     let held = written(&steps[index]);
     let at = (index + 1..steps.len()).find(|&at| {
@@ -756,10 +821,8 @@ fn activation(
     );
     // The two steps share a barrier epoch, so no other cluster touches the
     // output's bytes between them.
-    (unary.row == Opcode::MapUnary
-        && apart
-        && !read_later(steps, reads, others, index, at))
-    .then_some(at)
+    (unary.row == row && apart && !read_later(steps, reads, others, index, at))
+        .then_some(at)
 }
 
 /// The steps of the other clusters of a stage, in order, by barrier epoch
@@ -1443,8 +1506,8 @@ pub(crate) fn compile_kept(
     // Rows the vector chain of a step ahead of them took: each compiles to
     // an empty unit of its own.
     let mut chained = 0_usize;
-    // Rows a `Gemm` ahead of them took into its DPE pass.
-    let mut absorbed = Vec::<usize>::new();
+    // Rows a `Gemm` ahead of them took into its pass, by the program name.
+    let mut absorbed = Vec::<(usize, &str)>::new();
     for (index, step) in steps.iter().enumerate() {
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
@@ -1463,15 +1526,18 @@ pub(crate) fn compile_kept(
         if chained > 0 {
             chained -= 1;
             taken = Some(("vector chain", fresh(&mut compiled)));
-        } else if absorbed.contains(&index) {
-            taken = Some(("dpe gemm activated", fresh(&mut compiled)));
+        } else if let Some(&(_, name)) =
+            absorbed.iter().find(|&&(at, _)| at == index)
+        {
+            taken = Some((name, fresh(&mut compiled)));
         } else if let Step::Row(_) = step {
             // A chain ends ahead of a row a `Gemm` took.
             let bound = absorbed
                 .iter()
-                .filter(|&&at| at > index)
+                .map(|&(at, _)| at)
+                .filter(|&at| at > index)
                 .min()
-                .map_or(CHAIN_ROWS, |&at| CHAIN_ROWS.min(at - index));
+                .map_or(CHAIN_ROWS, |at| CHAIN_ROWS.min(at - index));
             let forms = steps[index..]
                 .iter()
                 .map_while(|held| match held {
@@ -1546,25 +1612,63 @@ pub(crate) fn compile_kept(
                 }
             }
         }
-        // A `Gemm` whose FP32 Y one later `MapUnary` row alone reads before a
-        // later step rewrites those bytes, the rows between them apart from
-        // both, takes that row into its DPE pass (`dpe::activated_program`).
-        if taken.is_none()
-            && let Step::Row(form) = step
-            && form.row == Opcode::Gemm
-            && let Some(at) = activation(steps, &reads, others, index)
-            && let Step::Row(next) = &steps[at]
-        {
-            let mut unit = fresh(&mut compiled);
-            let mark = unit.pool.len();
-            if let Ok(true) =
-                super::dpe::activated_program(form, next, &mut unit)
+        // A `Gemm` whose Y one later `MapUnary` or `MapBinary` row alone
+        // reads before a later step rewrites those bytes, the rows between
+        // them apart from both, takes that row into its pass: the SiLU of an
+        // FP32 Y into its DPE pass (`dpe::activated_program`), the
+        // elementwise row into the vector row of its sums
+        // (`dpe::summed_program`), with each `Convert` that alone reads the
+        // row before it as the step past it.
+        let pairs: [(Opcode, Option<Opcode>, &str, Pair); 2] = [
+            (
+                Opcode::MapUnary,
+                None,
+                "dpe gemm activated",
+                super::dpe::activated_program,
+            ),
+            (
+                Opcode::MapBinary,
+                Some(Opcode::Convert),
+                "dpe gemm summed",
+                super::dpe::summed_program,
+            ),
+        ];
+        for (row, then, name, program) in pairs {
+            if taken.is_none()
+                && let Step::Row(form) = step
+                && form.row == Opcode::Gemm
+                && let Some(at) = activation(steps, &reads, others, index, row)
             {
-                taken = Some(("dpe gemm activated", unit));
-                absorbed.push(at);
-            } else {
-                unit.pool.truncate(mark);
-                compiled.constants = unit.pool;
+                let mut ats = vec![at];
+                while let Some(then) = then
+                    && let Some(&last) = ats.last()
+                    && ats.len() + 1 < CHAIN_ROWS
+                    && let Some(next) =
+                        activation(steps, &reads, others, last, then)
+                    && next == last + 1
+                {
+                    ats.push(next);
+                }
+                let rows = ats
+                    .iter()
+                    .map_while(|&at| match &steps[at] {
+                        Step::Row(form) => Some(form.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                // The most rows the program takes.
+                for count in (1..=rows.len()).rev() {
+                    let mut unit = fresh(&mut compiled);
+                    let mark = unit.pool.len();
+                    if let Ok(true) = program(form, &rows[..count], &mut unit) {
+                        taken = Some((name, unit));
+                        absorbed
+                            .extend(ats[..count].iter().map(|&at| (at, name)));
+                        break;
+                    }
+                    unit.pool.truncate(mark);
+                    compiled.constants = unit.pool;
+                }
             }
         }
         match step {
@@ -2631,6 +2735,13 @@ impl Compiled {
         }
         // The place of an integer as the group kind word `base_value`
         // reads: linear memory, or an invocation word's guest address.
+        // A byte delta of an indirect descriptor's tail ([`indirect`]): a
+        // field of the Zero base.
+        let deltas = indexed
+            .iter()
+            .flatten()
+            .chain(late.values().flat_map(|sides| sides.iter().flatten()))
+            .any(|&(_, key, ..)| key == (GROUP_ZERO, 0));
         let integer = |word: Option<u32>| match word {
             Some(word) => GROUP_WORD | u64::from(word) << 8,
             None => GROUP_LINEAR,
@@ -2893,7 +3004,7 @@ impl Compiled {
         area.resize(area_bytes as usize, 0);
 
         let mut a = RngdAssembler::new();
-        let (stalled, done) = (a.label(), a.label());
+        let (stalled, done, trapped) = (a.label(), a.label(), a.label());
         a.reserve_stack(ENTRY_FRAME)?;
         for register in 19..=30_u8 {
             a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -3000,7 +3111,7 @@ impl Compiled {
             a.mov_reg64(29, if side == 0 { 26 } else { 28 })?;
             a.mov_imm64(9, indexed_at[side])?;
             a.add_reg64(21, 26, 9)?;
-            self.resolve_fields(&mut a)?;
+            self.resolve_fields(&mut a, deltas.then_some(trapped))?;
         }
         a.dsb_sy();
         // X24: the meeting words; X23: the barriers this cluster passed.
@@ -3041,7 +3152,7 @@ impl Compiled {
             a.label(),
         );
         let barrier = a.label();
-        let (gate, trapped) = (a.label(), a.label());
+        let gate = a.label();
         a.bind(next)?;
         a.emit_word(0xf840_854d); // ldr x13, [x10], #8
         a.cmp_imm64(13, 0)?;
@@ -3262,11 +3373,11 @@ impl Compiled {
             a.add_imm64(21, 21, 8)?;
             // Late fields of the text, then of the area.
             a.mov_reg64(29, 26)?;
-            self.resolve_fields(&mut a)?;
+            self.resolve_fields(&mut a, deltas.then_some(trapped))?;
             a.add_imm64(21, 21, 16)?;
             if in_area {
                 a.mov_reg64(29, 28)?;
-                self.resolve_fields(&mut a)?;
+                self.resolve_fields(&mut a, deltas.then_some(trapped))?;
             }
             a.dsb_sy();
             for (keep, register) in [(1, 9), (2, 10), (3, 11)] {
@@ -3274,11 +3385,6 @@ impl Compiled {
             }
             a.mov_imm64(12, 0)?;
             a.b(next)?;
-            // A guard outside its range: the call runs its CPU body.
-            a.bind(trapped)?;
-            a.dsb_sy();
-            a.mov_imm64(0, TRAPPED)?;
-            a.b(done)?;
         }
         // A skip or a pass end: drain, then read its integer. A skip moves
         // the table cursor to its landing where the integer lies outside
@@ -3387,6 +3493,14 @@ impl Compiled {
         a.dsb_sy();
         a.mov_imm64(0, 0)?;
         a.b(done)?;
+        // A guard outside its range, or a tail delta past an i32: the call
+        // runs its CPU body.
+        if !gate_headers.is_empty() || deltas {
+            a.bind(trapped)?;
+            a.dsb_sy();
+            a.mov_imm64(0, TRAPPED)?;
+            a.b(done)?;
+        }
         // A stalled queue records the command head and tail and answers
         // STALLED: the call then runs its CPU body.
         a.bind(stalled)?;
@@ -3446,10 +3560,13 @@ impl Compiled {
     /// line fresh from memory and cleans the line; a zero kind word ends the
     /// list, X21 on it. A record whose integer has the address and the bytes
     /// of the record before it takes that record's integer (X15, X16, X17:
-    /// address, bytes, value). Uses X9..X17.
+    /// address, bytes, value). A byte delta of an indirect descriptor's
+    /// tail (a record of the Zero base, [`indirect`]) holds an i32: a wider
+    /// one branches to `trapped`. Uses X9..X17.
     fn resolve_fields(
         &self,
         a: &mut crate::compiler::isa::RngdAssembler,
+        trapped: Option<crate::compiler::isa::Label>,
     ) -> Result<(), String> {
         use crate::compiler::isa::{Condition, Width};
         let (field, base_ready, integer_ready, wide, read, fields_done) = (
@@ -3500,6 +3617,15 @@ impl Compiled {
         a.load(Width::Dword, 14, 21, 48)?;
         a.mul_reg64(12, 12, 14)?;
         a.add_reg64(10, 10, 12)?;
+        if let Some(trapped) = trapped {
+            let fits = a.label();
+            a.cmp_imm64(9, GROUP_ZERO as u16)?;
+            a.b_cond(Condition::Ne, fits)?;
+            a.emit_word(0x9340_7d4e); // sxtw x14, w10
+            a.cmp_reg64(14, 10)?;
+            a.b_cond(Condition::Ne, trapped)?;
+            a.bind(fits)?;
+        }
         a.add_reg64(11, 11, 29)?;
         // A segment load replaces the window's bytes beneath the PE caches:
         // the field's line leaves them before the store merges the field

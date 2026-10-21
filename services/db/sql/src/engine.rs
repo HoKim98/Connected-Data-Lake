@@ -39,6 +39,8 @@ pub struct Engine {
     prepared: BTreeMap<String, Prepared>,
     #[serde(default)]
     session_revision: u64,
+    #[serde(skip)]
+    commands: Option<Arc<VecDeque<(String, Arc<Vec<Statement>>)>>>,
 }
 
 impl Default for Engine {
@@ -47,7 +49,7 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new(catalog: Catalog) -> Self {
-        Self { committed: catalog.clone(), catalog, transaction: None, dirty: false, prepared: BTreeMap::new(), session_revision: 0 }
+        Self { committed: catalog.clone(), catalog, transaction: None, dirty: false, prepared: BTreeMap::new(), session_revision: 0, commands: None }
     }
 
     pub fn catalog(&self) -> &Catalog { &self.catalog }
@@ -86,15 +88,28 @@ impl Engine {
     }
 
     fn execute_in(&mut self, sql: &str, params: &[Value], rings: Option<&query::RingContext<'_>>) -> SqlResult<Vec<StatementResult>> {
-        let statements = match syntax::parse(sql) {
-            Ok(statements) => statements,
-            Err(error) => {
-                if let Some(transaction) = &mut self.transaction { transaction.failed = true; }
-                return Err(error);
-            }
+        let retained = self.commands.as_ref().and_then(|commands| commands.iter()
+            .find(|(source, _)| source == sql).map(|(_, statements)| Arc::clone(statements)));
+        let mut parsed = Vec::new();
+        let statements = if let Some(statements) = &retained {
+            statements.as_slice()
+        } else {
+            parsed = match syntax::parse(sql) {
+                Ok(statements) => statements,
+                Err(error) => {
+                    if let Some(transaction) = &mut self.transaction { transaction.failed = true; }
+                    return Err(error);
+                }
+            };
+            parsed.as_slice()
         };
         let mut results = Vec::with_capacity(statements.len());
-        for statement in &statements { results.push(self.execute_statement_in(statement, params, rings)?); }
+        for statement in statements { results.push(self.execute_statement_in(statement, params, rings)?); }
+        if retained.is_none() && sql.len() <= 4096 {
+            let commands = Arc::make_mut(self.commands.get_or_insert_with(|| Arc::new(VecDeque::new())));
+            if commands.len() == 32 { commands.pop_front(); }
+            commands.push_back((sql.to_string(), Arc::new(parsed)));
+        }
         Ok(results)
     }
 

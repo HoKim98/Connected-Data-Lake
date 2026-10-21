@@ -25,6 +25,8 @@ struct GraphShape {
 unsafe extern "C" {
     fn cdl_rdma_shape(session: *mut c_void, wide: c_int, shape: *mut Shape) -> c_int;
     fn cdl_rdma_post_program(session: *mut c_void, packet: *mut u8) -> c_int;
+    fn cdl_rdma_post_graph(session: *mut c_void, packet: *mut u8,
+        inputs: *const crate::rdma::Submission, count: usize, terminal: *mut u8) -> c_int;
     fn cdl_rdma_code_ready(base: *mut c_void, length: usize);
     fn cdl_rdma_graph_shape(session: *mut c_void, wide: c_int, shape: *mut GraphShape) -> c_int;
 }
@@ -296,13 +298,17 @@ impl Program {
             let more = body.ins().icmp(IntCC::UnsignedLessThan, next, count);
             body.ins().brif(more, fill, &[next.into()], post, &[]);
             body.switch_to_block(post);
+            let last = body.ins().iadd_imm(count, -1);
+            let offset = body.ins().imul_imm(last, packet_bytes as i64);
+            let packet = body.ins().iadd(packets, offset);
+            let terminal = body.ins().iadd_imm(packet, graph.requests[usize::from(wide)] as i64);
             let mut signature = Signature::new(isa.default_call_conv());
-            signature.params.extend([AbiParam::new(types::I64); 2]);
+            signature.params.extend([AbiParam::new(types::I64); 5]);
             signature.returns.push(AbiParam::new(types::I32));
             let signature = body.import_signature(signature);
-            let submit = body.ins().iconst(types::I64, cdl_rdma_post_program as *const () as usize as i64);
+            let submit = body.ins().iconst(types::I64, cdl_rdma_post_graph as *const () as usize as i64);
             let endpoint = body.ins().iconst(types::I64, session as usize as i64);
-            let call = body.ins().call_indirect(signature, submit, &[endpoint, packets]);
+            let call = body.ins().call_indirect(signature, submit, &[endpoint, packets, inputs, count, terminal]);
             let status = body.inst_results(call)[0];
             body.ins().return_(&[status]);
             body.seal_all_blocks();
@@ -332,32 +338,35 @@ impl Program {
                             .write_unaligned(packet.add(patch.add as usize) as usize);
                     }
                 }
-                for stage in [0usize, 1, 2] {
+                for stage in [0usize, 1] {
                     if stage == 1 && !wide { continue; }
                     packet.add(graph.next[stage] as usize).cast::<usize>()
                         .write_unaligned(packet.wrapping_add(self.packet_bytes + graph.requests[stage] as usize) as usize);
-                    let flags = if index == 0 && stage != 0 { graph.fence } else { 0 }
-                        | if stage == 2 { graph.signaled } else { 0 };
+                    let flags = if index == 0 && stage == 1 { graph.fence } else { 0 };
                     packet.add(graph.flags[stage] as usize).cast::<u32>().write_unaligned(flags);
                 }
             }
             if installed.tail != count {
                 if installed.tail > 0 {
                     let packet = packets.add((installed.tail - 1) * self.packet_bytes);
-                    for stage in [0usize, 1, 2] {
+                    for stage in [0usize, 1] {
                         if stage == 1 && !wide { continue; }
                         packet.add(graph.next[stage] as usize).cast::<usize>()
                             .write_unaligned(packet.wrapping_add(self.packet_bytes + graph.requests[stage] as usize) as usize);
                     }
+                    let flags = if installed.tail == 1 && wide { graph.fence } else { 0 };
+                    packet.add(graph.flags[usize::from(wide)] as usize).cast::<u32>().write_unaligned(flags);
                 }
                 let packet = packets.add((count - 1) * self.packet_bytes);
-                for stage in [0usize, 1, 2] {
+                for stage in [0usize, 1] {
                     if stage == 1 && !wide { continue; }
-                    let successor = if stage == 2 { 0 } else {
-                        packets.add(graph.requests[if stage == 0 && wide { 1 } else { 2 }] as usize) as usize
+                    let successor = if stage == usize::from(wide) { 0 } else {
+                        packets.add(graph.requests[1] as usize) as usize
                     };
                     packet.add(graph.next[stage] as usize).cast::<usize>().write_unaligned(successor);
                 }
+                packet.add(graph.flags[usize::from(wide)] as usize).cast::<u32>()
+                    .write_unaligned(graph.fence | graph.signaled);
             }
         }
         installed.slots = installed.slots.max(count);

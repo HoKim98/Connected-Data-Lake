@@ -295,3 +295,92 @@ impl Program<'_> {
         })
     }
 }
+
+
+pub(super) enum Predicate<'a> {
+    Columns(usize, BinaryOp, usize),
+    ColumnLiteral(usize, BinaryOp, Value),
+    LiteralColumn(Value, BinaryOp, usize),
+    ColumnBetween(usize, Box<[Value; 2]>, bool),
+    ColumnInList(usize, Vec<Value>, bool),
+    Not(Box<Self>),
+    Boolean(Box<Self>, BinaryOp, Box<Self>),
+    Original(Program<'a>),
+}
+
+impl<'a> Program<'a> {
+    pub(super) fn capture(self) -> Predicate<'a> {
+        match self {
+            Self::Unary(UnaryOp::Not, value) => Predicate::Not(Box::new((*value).capture())),
+            Self::Binary(left, operation @ (BinaryOp::And | BinaryOp::Or), right) =>
+                Predicate::Boolean(Box::new((*left).capture()), operation, Box::new((*right).capture())),
+            Self::Binary(left, operation, right) if matches!(operation,
+                BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq) => {
+                match (*left, *right) {
+                    (Self::Column(a), Self::Column(b)) => Predicate::Columns(a, operation, b),
+                    (Self::Column(a), Self::Constant(b)) => Predicate::ColumnLiteral(a, operation, b),
+                    (Self::Constant(a), Self::Column(b)) => Predicate::LiteralColumn(a, operation, b),
+                    (a, b) => Predicate::Original(Self::Binary(Box::new(a), operation, Box::new(b))),
+                }
+            }
+            Self::Between(value, low, high, negated) => match (*value, *low, *high) {
+                (Self::Column(column), Self::Constant(low), Self::Constant(high)) =>
+                    Predicate::ColumnBetween(column, Box::new([low, high]), negated),
+                (value, low, high) => Predicate::Original(Self::Between(Box::new(value), Box::new(low), Box::new(high), negated)),
+            },
+            Self::InList(value, candidates, negated) => match *value {
+                Self::Column(column) if candidates.iter().all(|value| matches!(value, Self::Constant(_))) =>
+                    Predicate::ColumnInList(column, candidates.into_iter().map(|value| match value {
+                        Self::Constant(value) => value,
+                        _ => unreachable!("captured literal input"),
+                    }).collect(), negated),
+                value => Predicate::Original(Self::InList(Box::new(value), candidates, negated)),
+            },
+            value => Predicate::Original(value),
+        }
+    }
+}
+
+impl Predicate<'_> {
+    pub(super) fn truth(&self, executor: &Executor<'_>, scope: &impl Input) -> SqlResult<Option<bool>> {
+        match self {
+            Self::Columns(a, operation, b) =>
+                compare(scope.cell(*a).unwrap_or(&Value::Null), scope.cell(*b).unwrap_or(&Value::Null), *operation, executor),
+            Self::ColumnLiteral(column, operation, value) =>
+                compare(scope.cell(*column).unwrap_or(&Value::Null), value, *operation, executor),
+            Self::LiteralColumn(value, operation, column) =>
+                compare(value, scope.cell(*column).unwrap_or(&Value::Null), *operation, executor),
+            Self::ColumnBetween(column, bounds, negated) => {
+                let value = scope.cell(*column).unwrap_or(&Value::Null);
+                let a = compare(value, &bounds[0], BinaryOp::GtEq, executor)?;
+                let b = compare(value, &bounds[1], BinaryOp::LtEq, executor)?;
+                Ok((if a == Some(false) || b == Some(false) { Some(false) }
+                    else if a == Some(true) && b == Some(true) { Some(true) }
+                    else { None }).map(|value| value != *negated))
+            }
+            Self::ColumnInList(column, candidates, negated) => {
+                let value = scope.cell(*column).unwrap_or(&Value::Null);
+                let mut unknown = false;
+                for candidate in candidates {
+                    match compare(value, candidate, BinaryOp::Eq, executor)? {
+                        Some(true) => return Ok(Some(!negated)),
+                        None => unknown = true,
+                        Some(false) => {},
+                    }
+                }
+                Ok(if unknown { None } else { Some(*negated) })
+            }
+            Self::Not(value) => Ok(value.truth(executor, scope)?.map(|value| !value)),
+            Self::Boolean(left, operation, right) => {
+                let a = left.truth(executor, scope)?;
+                let stop = matches!(operation, BinaryOp::Or);
+                if a == Some(stop) { return Ok(Some(stop)); }
+                let b = right.truth(executor, scope)?;
+                Ok(if b == Some(stop) { Some(stop) }
+                    else if a == Some(!stop) && b == Some(!stop) { Some(!stop) }
+                    else { None })
+            }
+            Self::Original(program) => truth(&program.value(executor, scope)?),
+        }
+    }
+}

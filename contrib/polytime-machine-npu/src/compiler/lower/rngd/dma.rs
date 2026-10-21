@@ -35,8 +35,8 @@
 //! [`Delta::Held`] takes deltas a runtime word or another unit already holds
 //! and runs the copy into the tails and the take alone; [`Delta::Entry`]
 //! takes one index the call's memory holds at entry (a KV-cache position),
-//! which the stage entry scales into the table address, and the take is
-//! direct transfers alone.
+//! which the stage entry scales into the tail's byte delta of the take's
+//! transfers ([`rows::indirect`]).
 //!
 //! # Walks and engines
 //!
@@ -156,8 +156,8 @@ pub(crate) enum Delta {
     /// Scaled from the index operand by transfers.
     Indices,
     /// The one index sits in the call's memory at entry, at an invocation
-    /// word: the stage entry reads it and scales it into the take's table
-    /// address ([`rows::Index`]), and the take is direct transfers alone.
+    /// word: the stage entry reads it and scales it into the tail's byte
+    /// delta of the take's transfers ([`rows::Index`], [`rows::indirect`]).
     Entry,
 }
 
@@ -485,22 +485,35 @@ impl Plan {
             }
             .offset(place.offset))
         };
+        // A transfer's descriptor bytes and its fields from byte `at` on
+        // ([`rows::indirect`]).
+        let described = |transfer: &Transfer,
+                         at: u32,
+                         groups: &[BlockId]|
+         -> Result<_, String> {
+            let mut image = transfer.image()?;
+            let (source, destination, delta) = rows::indirect(
+                &mut image,
+                resolve(transfer.source, transfer.engine, groups)?,
+                resolve(transfer.destination, transfer.engine, groups)?,
+            );
+            let mut fields =
+                vec![(at + 0x10, source), (at + 0x18, destination)];
+            fields.extend(delta.map(|delta| (at + 0x80, delta)));
+            Ok((image, fields))
+        };
         for members in &self.groups {
             let mut bytes =
                 Vec::with_capacity(members.len() * DESCRIPTOR_BYTES);
             let mut fields = Vec::new();
             for (k, &index) in members.iter().enumerate() {
-                let transfer = &self.transfers[index];
-                bytes.extend_from_slice(&transfer.image()?);
-                let at = (k * DESCRIPTOR_BYTES) as u32;
-                fields.push((
-                    at + 0x10,
-                    resolve(transfer.source, transfer.engine, &groups)?,
-                ));
-                fields.push((
-                    at + 0x18,
-                    resolve(transfer.destination, transfer.engine, &groups)?,
-                ));
+                let (image, held) = described(
+                    &self.transfers[index],
+                    (k * DESCRIPTOR_BYTES) as u32,
+                    &groups,
+                )?;
+                bytes.extend_from_slice(&image);
+                fields.extend(held);
             }
             groups.push(sink.patched(&bytes, 256, &fields));
         }
@@ -511,31 +524,10 @@ impl Plan {
                 Some((group, k)) => {
                     (groups[group], (k * DESCRIPTOR_BYTES) as i64)
                 }
-                None => (
-                    sink.patched(
-                        &transfer.image()?,
-                        256,
-                        &[
-                            (
-                                0x10,
-                                resolve(
-                                    transfer.source,
-                                    transfer.engine,
-                                    &groups,
-                                )?,
-                            ),
-                            (
-                                0x18,
-                                resolve(
-                                    transfer.destination,
-                                    transfer.engine,
-                                    &groups,
-                                )?,
-                            ),
-                        ],
-                    ),
-                    0,
-                ),
+                None => {
+                    let (image, fields) = described(transfer, 0, &groups)?;
+                    (sink.patched(&image, 256, &fields), 0)
+                }
             });
         }
         for phase in &self.phases {

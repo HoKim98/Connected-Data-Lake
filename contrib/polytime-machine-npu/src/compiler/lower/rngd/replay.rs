@@ -53,18 +53,18 @@ use serde_json::Value;
 use super::rows;
 use crate::compiler::trace::{ExtentLaw, ReplayLaws};
 use crate::consts::compiler::lower::rngd::replay::{
-    ALIGNMENT, BF16, BINARY_ADD, BINARY_DIV, BINARY_EQ, BINARY_MIN, BINARY_MUL,
-    BINARY_NE, BINARY_SUB, BOOL8, CLASS_BINARY_AND, CLASS_BINARY_GT,
-    CLASS_BINARY_LT, CLASS_FOLD_ALL, CLASS_FOLD_ANY, CLASS_FOLD_ARG_MAX,
-    CLASS_FOLD_ARG_MIN, CLASS_FOLD_LOG_SUM_EXP, CLASS_FOLD_MAX, CLASS_FOLD_MIN,
-    CLASS_FOLD_PROD, CLASS_FOLD_SUM, CLASS_FOLD_SUM_SQUARES, CLASS_VALUES,
-    COMBINE_ADD, COMBINE_ASSIGN, COMPACT_ELEMENTS, DEPTH_PART,
-    DESTINATION_ELEMENTS, EXACT_INTEGERS, F16, F32, F64, FILL_CONSTANT,
-    FOLD_MAX, FOLD_SUM, I32, I64, INDEXING_ELEMENTWISE, INDEXING_TAKE,
-    LIVE_BLOCK, LIVE_FUSED_BLOCKS, NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT,
-    POSITION_SPAN, RANKED_COUNT, ROLE_READ, ROLE_WRITE, RUNNING_SUM,
-    SELECTING_COORDINATES, SELECTING_POSITIONS, SELECTION_FLIT,
-    SELECTION_ROW_ALIGN, SMALL_DEPTH,
+    ALIGNMENT, BF16, BINARY_ADD, BINARY_DIV, BINARY_EQ, BINARY_GE, BINARY_MIN,
+    BINARY_MUL, BINARY_NE, BINARY_SUB, BOOL8, CLASS_BINARY_AND,
+    CLASS_BINARY_GT, CLASS_BINARY_LT, CLASS_FOLD_ALL, CLASS_FOLD_ANY,
+    CLASS_FOLD_ARG_MAX, CLASS_FOLD_ARG_MIN, CLASS_FOLD_LOG_SUM_EXP,
+    CLASS_FOLD_MAX, CLASS_FOLD_MIN, CLASS_FOLD_PROD, CLASS_FOLD_SUM,
+    CLASS_FOLD_SUM_SQUARES, CLASS_VALUES, COMBINE_ADD, COMBINE_ASSIGN,
+    COMPACT_ELEMENTS, DEPTH_PART, DESTINATION_ELEMENTS, E2M1, EXACT_INTEGERS,
+    F16, F32, F64, FILL_CONSTANT, FOLD_MAX, FOLD_SUM, I32, I64,
+    INDEXING_ELEMENTWISE, INDEXING_TAKE, LIVE_BLOCK, LIVE_FUSED_BLOCKS,
+    NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT, POSITION_SPAN, RANKED_COUNT,
+    ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
+    SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN, SMALL_DEPTH,
 };
 use crate::consts::compiler::lower::rngd::rows::CHAIN_LOOKAHEAD;
 
@@ -3014,6 +3014,24 @@ fn narrowed(view: &Operand, extent: Option<u64>) -> Operand {
     held
 }
 
+/// `view` without its axes of one element, rank one at least: the same
+/// elements in the same order.
+fn squeezed(view: &Operand) -> Operand {
+    let mut held = *view;
+    let axes = (0..view.rank)
+        .filter(|&axis| view.extents[axis] > 1)
+        .collect::<Vec<_>>();
+    held.rank = axes.len().max(1);
+    held.extents = [1; RANK];
+    held.strides = [0; RANK];
+    held.strides[0] = 1;
+    for (kept, &axis) in axes.iter().enumerate() {
+        held.extents[kept] = view.extents[axis];
+        held.strides[kept] = view.strides[axis];
+    }
+    held
+}
+
 /// Whether attribute bits hold one: the absent word or 1.0.
 fn unit(bits: u64) -> bool {
     bits == 0 || bits == 1.0_f64.to_bits()
@@ -5541,8 +5559,11 @@ impl Planned {
     /// A sum `y = gemm + r` whose matrix row writes one output row per batch
     /// point (M = 1) into a temporary only the sum reads, with no bias,
     /// alpha one and beta zero, becomes the matrix row with `r` as its bias
-    /// writing `y`: one rounding of the FP32 sum plus `r`. Answers the sums
-    /// folded.
+    /// writing `y`: one rounding of the FP32 sum plus `r`. A matrix row of
+    /// E2M1 codes whose N stays at or below its K keeps its rounded output
+    /// and the sum its own row, as the supplied down product rounds its sums
+    /// to BF16 (cast `0x16` Main) and adds the bias in BF16 (alternating-run
+    /// Main). Answers the sums folded.
     fn residual_bias(&mut self) -> usize {
         let mut folded = 0;
         for index in 0..self.events.len() {
@@ -5586,6 +5607,14 @@ impl Planned {
                 // The sum walks the matrix row's output densely, as `r` does
                 // with stride one along N.
                 let n = out.extents[out.rank - 1];
+                if let (Some(a), Some(b)) =
+                    (operand(gemm_words, 0), operand(gemm_words, 1))
+                    && b.encoding & 0xff == E2M1
+                    && a.rank > 0
+                    && n <= a.extents[a.rank - 1]
+                {
+                    continue;
+                }
                 if count(&y) != count(&out)
                     || count(&r) != count(&out)
                     || dense_order(&y).is_none()
@@ -7820,11 +7849,85 @@ impl Planned {
                 &[(0, read_sums, sums), (1, y, y_at)],
                 &[0],
             ));
+            // A comparison of the integers with a constant FP32 holds
+            // exactly reads the FP32 sums in their place: each sum is its
+            // integer.
+            let dense = dense_strides(&y_extents);
+            if (0..y.rank).all(|axis| {
+                y.extents[axis] == 1 || y.strides[axis] == dense[axis]
+            }) && self.writer(y_at.place) == Some(index)
+            {
+                for (reader, slots) in self.readers(y_at.place) {
+                    if reader > index && slots == [0] {
+                        self.compared(reader, y_at, &y, sums);
+                    }
+                }
+            }
             replacements.push((index, rows));
         }
         let rewritten = replacements.len();
         self.splice(replacements);
         rewritten
+    }
+
+    /// The `MapBinary` comparison at `reader` of integers `y` at `y_at`
+    /// (dense in element order) with a constant FP32 holds exactly reads
+    /// their FP32 sums at `sums`, element for element. Answers whether the
+    /// row reads the sums.
+    fn compared(
+        &mut self,
+        reader: usize,
+        y_at: At,
+        y: &Operand,
+        sums: At,
+    ) -> bool {
+        let Some((Opcode::MapBinary, words, _)) = self.row(reader) else {
+            return false;
+        };
+        let (Some(mut x), Some(x_at), Some(bytes)) = (
+            operand(words, 0),
+            self.address(reader, 0),
+            element(y.encoding),
+        ) else {
+            return false;
+        };
+        let constant = f64::from_bits(attribute(words, 1));
+        let shift = x_at.offset - y_at.offset;
+        let last = x.extents[..x.rank]
+            .iter()
+            .zip(&x.strides[..x.rank])
+            .map(|(&extent, &stride)| (extent as i64 - 1) * stride)
+            .sum::<i64>();
+        if !(BINARY_EQ..=BINARY_GE).contains(&attribute(words, 0))
+            || operand(words, 1).is_some()
+            || f64::from(constant as f32) != constant
+            || x.encoding != y.encoding
+            || x_at.index.is_some()
+            || shift < 0
+            || shift % bytes != 0
+            || x.strides[..x.rank].iter().any(|&stride| stride < 0)
+            || shift / bytes + last >= count(y) as i64
+        {
+            return false;
+        }
+        x.encoding = F32;
+        let address = At {
+            place: sums.place,
+            offset: sums.offset + shift / bytes * 4,
+            index: None,
+        };
+        let Event::Row {
+            words, relocations, ..
+        } = &mut self.events[reader]
+        else {
+            return false;
+        };
+        put(words, 0, &x);
+        match relocations.iter_mut().find(|(held, _)| *held == 1) {
+            Some(entry) => entry.1 = address,
+            None => relocations.push((1, address)),
+        }
+        true
     }
 
     /// `Compact` rows of coordinates or positions rank their selected
@@ -7933,6 +8036,9 @@ impl Planned {
             truth_written.role = ROLE_WRITE;
             truth_written.strides[..mask.rank]
                 .copy_from_slice(&dense_strides(&extents));
+            // The truths' row walks the mask without its axes of one
+            // element: it shares the index space of the flat rows past it,
+            // so the two take one vector chain.
             // A count a guard past the row holds at one: the one selected
             // element's coordinates are the sums of the coordinates over the
             // truths. One product of the truths with a table whose row 0 is
@@ -7972,7 +8078,10 @@ impl Planned {
                 let rows = vec![
                     row_event(
                         Opcode::MapBinary,
-                        &[(0, mask, mask_at), (2, truth_written, truth)],
+                        &[
+                            (0, squeezed(&mask), mask_at),
+                            (2, squeezed(&truth_written), truth),
+                        ],
                         &[BINARY_NE, 0, 0],
                     ),
                     row_event(
@@ -8100,20 +8209,43 @@ impl Planned {
                 let hits = self.arena(c * n * 4);
                 let picked = self.arena(c * width * n * 4);
                 let sums = self.arena(c * width * 4);
-                let lanes = [width, n];
+                // One coordinate a selected element (width one) drops the
+                // lane axis: the truths, their coordinates and the ranks'
+                // products walk one index space each, so each run of them
+                // takes one vector chain.
+                let wide = width > 1;
+                let lanes = if wide { vec![width, n] } else { vec![n] };
                 let grid = [c, n];
-                let cube = [c, width, n];
+                let cube = if wide { vec![c, width, n] } else { vec![c, n] };
+                let summed = if wide { vec![c, width, 1] } else { vec![c, 1] };
                 let along = if out.rank == 2 { out.strides[1] } else { 1 };
-                let first = record(
-                    out.encoding,
-                    &[c, width, 1],
-                    &[out.strides[0], along, 1],
-                    ROLE_WRITE,
-                );
+                let first = if wide {
+                    record(
+                        out.encoding,
+                        &[c, width, 1],
+                        &[out.strides[0], along, 1],
+                        ROLE_WRITE,
+                    )
+                } else {
+                    record(
+                        out.encoding,
+                        &[c, 1],
+                        &[out.strides[0], along],
+                        ROLE_WRITE,
+                    )
+                };
+                let (ones_strides, hits_strides, selected_strides) = if wide {
+                    (vec![0, 1], vec![n as i64, 0, 1], vec![0, n as i64, 1])
+                } else {
+                    (vec![1], vec![n as i64, 1], vec![0, 1])
+                };
                 let mut rows = vec![
                     row_event(
                         Opcode::MapBinary,
-                        &[(0, mask, mask_at), (2, truth_written, truth)],
+                        &[
+                            (0, squeezed(&mask), mask_at),
+                            (2, squeezed(&truth_written), truth),
+                        ],
                         &[BINARY_NE, 0, 0],
                     ),
                     row_event(
@@ -8125,17 +8257,13 @@ impl Planned {
                         &[0],
                     ),
                     row_event(
-                        Opcode::Scan,
-                        &[
-                            (0, flat(F32, ROLE_READ), ones),
-                            (5, flat(F32, ROLE_WRITE), running),
-                        ],
-                        &[RUNNING_SUM, 0, 0],
-                    ),
-                    row_event(
                         Opcode::MapBinary,
                         &[
-                            (0, record(F32, &lanes, &[0, 1], ROLE_READ), ones),
+                            (
+                                0,
+                                record(F32, &lanes, &ones_strides, ROLE_READ),
+                                ones,
+                            ),
                             (
                                 1,
                                 record(
@@ -8158,6 +8286,14 @@ impl Planned {
                             ),
                         ],
                         &[BINARY_MUL, 0, 0],
+                    ),
+                    row_event(
+                        Opcode::Scan,
+                        &[
+                            (0, flat(F32, ROLE_READ), ones),
+                            (5, flat(F32, ROLE_WRITE), running),
+                        ],
+                        &[RUNNING_SUM, 0, 0],
                     ),
                     row_event(
                         Opcode::MapBinary,
@@ -8216,12 +8352,7 @@ impl Planned {
                         &[
                             (
                                 0,
-                                record(
-                                    F32,
-                                    &cube,
-                                    &[n as i64, 0, 1],
-                                    ROLE_READ,
-                                ),
+                                record(F32, &cube, &hits_strides, ROLE_READ),
                                 hits,
                             ),
                             (
@@ -8229,7 +8360,7 @@ impl Planned {
                                 record(
                                     F32,
                                     &cube,
-                                    &[0, n as i64, 1],
+                                    &selected_strides,
                                     ROLE_READ,
                                 ),
                                 selected,
@@ -8264,14 +8395,14 @@ impl Planned {
                                 1,
                                 record(
                                     F32,
-                                    &[c, width, 1],
-                                    &[width as i64, 1, 1],
+                                    &summed,
+                                    &dense_strides(&summed),
                                     ROLE_WRITE,
                                 ),
                                 sums,
                             ),
                         ],
-                        &[FOLD_SUM, 1 << 2],
+                        &[FOLD_SUM, 1 << (cube.len() - 1)],
                     ),
                     row_event(
                         Opcode::Convert,
@@ -8280,8 +8411,8 @@ impl Planned {
                                 0,
                                 record(
                                     F32,
-                                    &[c, width, 1],
-                                    &[width as i64, 1, 1],
+                                    &summed,
+                                    &dense_strides(&summed),
                                     ROLE_READ,
                                 ),
                                 sums,
@@ -8310,7 +8441,10 @@ impl Planned {
             let mut rows = vec![
                 row_event(
                     Opcode::MapBinary,
-                    &[(0, mask, mask_at), (2, truth_written, truth)],
+                    &[
+                        (0, squeezed(&mask), mask_at),
+                        (2, squeezed(&truth_written), truth),
+                    ],
                     &[BINARY_NE, 0, 0],
                 ),
                 row_event(
@@ -8461,6 +8595,7 @@ impl Planned {
     /// every answer stays the unpadded row's. Answers the rows padded.
     fn padded_rows(&mut self) -> usize {
         let mut replacements = Vec::new();
+        let mut moved = Vec::new();
         for index in 0..self.events.len() {
             let Some((row, words, _)) = self.row(index) else {
                 continue;
@@ -8548,18 +8683,40 @@ impl Planned {
             let full = record(x.encoding, &extents, &strides, ROLE_WRITE);
             let mut part = full;
             part.extents[last] = columns;
-            let mut rows = vec![
-                row_event(
-                    Opcode::Fill,
-                    &[(0, full, padded)],
-                    &[FILL_CONSTANT, extreme.to_bits(), 0],
-                ),
-                row_event(
-                    Opcode::Convert,
-                    &[(0, x, x_at), (1, part, padded)],
-                    &[0],
-                ),
-            ];
+            let fill = row_event(
+                Opcode::Fill,
+                &[(0, full, padded)],
+                &[FILL_CONSTANT, extreme.to_bits(), 0],
+            );
+            let copy = row_event(
+                Opcode::Convert,
+                &[(0, x, x_at), (1, part, padded)],
+                &[0],
+            );
+            // A row alone writing X ahead of the row, X read by the row
+            // alone: the identity fills the padded rows ahead of that writer,
+            // and where [`Planned::destination`] holds the copy moves into
+            // it: the writer writes X's elements in their padded places.
+            let writer = self.writer(x_at.place).filter(|&writer| {
+                writer < index
+                    && self.temporary(x_at.place)
+                    && self
+                        .readers(x_at.place)
+                        .iter()
+                        .all(|&(reader, _)| reader == index)
+                    && replacements.iter().all(|&(held, _)| held != writer)
+            });
+            let mut rows = match writer {
+                Some(writer) => {
+                    replacements.push((
+                        writer,
+                        vec![fill, self.events[writer].clone()],
+                    ));
+                    moved.push(padded.place);
+                    vec![copy]
+                }
+                None => vec![fill, copy],
+            };
             let mut read = full;
             read.role = ROLE_READ;
             let mut held = words.clone();
@@ -8602,8 +8759,19 @@ impl Planned {
             }
             replacements.push((index, rows));
         }
-        let padded = replacements.len();
+        let padded = replacements.len() - moved.len();
         self.splice(replacements);
+        for place in moved {
+            let copy = (0..self.events.len()).find(|&index| {
+                matches!(self.row(index), Some((Opcode::Convert, _, _)))
+                    && self
+                        .address(index, 1)
+                        .is_some_and(|at| at.place == place)
+            });
+            if let Some(copy) = copy {
+                self.destination(copy);
+            }
+        }
         padded
     }
 

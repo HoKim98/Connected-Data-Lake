@@ -63,8 +63,8 @@
 //! stage-00019: cluster 0·1의 807·800 step, 1220·1091 batch, 29431·27372
 //! 명령, cluster마다 Barrier step 256개와 entry index scatter 64개;
 //! benchmarks/serving-notes-stages-*의 node batch plan-llama.txt, token 4
-//! 요청 4개). 공식
-//! decode MID와
+//! 요청 4개, cluster 0 EXEC 0x27×48·0x10027×48, 0x2b×258·0x1002b×256, 0x2f×512·
+//! 0x1002f×513, 0x20b×64·0x1020b×65, TRF 0x141×1121). 공식 decode MID와
 //! unit 필드가 같은 Main: SiLU Main(161), RMS 역수 Main(68·420), RMS γ FMA
 //! Main(81·434)과 같은 SiLU × up pair Main(공식 SiLU × up 261과는 branch
 //! 필드만 다름). prefill 잔차 교대 run Main은 공식 run(52)의 필드에 fetch
@@ -369,7 +369,7 @@ impl LlamaAttention {
         // CPU: update가 답하는 cache View 쌍.
         let (keys, values) =
             // BACKEND:209-218 write_to_paged_cache(…) · HF:273 update(…)
-            // RNGD dma Scatter(prefill)·index 위치 Convert(decode).
+            // RNGD dma Scatter(prefill)·Convert(decode), DMA_W mode 2.
             cache.update(key_states, value_states, cache_position, end)?;
         // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:208
         // RNGD decode는 Attend broadcast 축; prefill은 dma Fill·Convert.
@@ -654,7 +654,7 @@ impl LlamaModel {
         attention_mask: View,
     ) -> Option<Tensor> {
         // LLAMA:473 hidden_states = self.get_input_embeddings(…) · HF:394
-        // RNGD dma Gather: id마다 표의 행 하나. 공식 FIRST embedding
+        // RNGD dma Gather(mode 1): id마다 표의 행 하나. 공식 FIRST embedding
         let mut hidden_states = self.embed_tokens.forward(input_ids)?;
         // LLAMA:489 for i, layer in enumerate(self.layers): · HF:420
         // RNGD: 모든 층의 row가 forward 전체의 stage 하나에 모인다.

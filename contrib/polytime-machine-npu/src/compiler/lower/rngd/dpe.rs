@@ -75,7 +75,7 @@ pub(crate) fn gemm_program(
     if form.row != Opcode::Gemm {
         return Ok(false);
     }
-    if fused_mxfp4(form, unit)? || outer_program(form, unit)? {
+    if fused_mxfp4(form, &[], unit)? || outer_program(form, unit)? {
         return Ok(true);
     }
     // The last program a `Gemm` meets: its reason names the form's stop.
@@ -130,15 +130,19 @@ fn outer_program(
     super::vector::program(&product, unit)
 }
 
-/// A `Gemm` whose FP32 Y one `MapUnary` SiLU row reads whole, as one
-/// product into the `MapUnary`'s Y: the stationary DPE pass takes the SiLU
-/// on the arithmetic unit, as the supplied MLP Main `0xfb50` does. Answers
-/// `Ok(false)` for any other pair, with nothing written into `unit`.
+/// A `Gemm` whose FP32 Y one `MapUnary` SiLU row (the one row of `rows`)
+/// reads whole, as one product into the `MapUnary`'s Y: the stationary DPE
+/// pass takes the SiLU on the arithmetic unit, as the supplied MLP Main
+/// `0xfb50` does. Answers `Ok(false)` for any other pair, with nothing
+/// written into `unit`.
 pub(crate) fn activated_program(
     form: &RowForm,
-    unary: &RowForm,
+    rows: &[RowForm],
     unit: &mut rows::Unit,
 ) -> Result<bool, String> {
+    let [unary] = rows else {
+        return Ok(false);
+    };
     if form.row != Opcode::Gemm
         || unary.row != Opcode::MapUnary
         || operator::Unary::from_word(unary.attribute(0))
@@ -193,15 +197,47 @@ pub(crate) fn activated_program(
     Ok(true)
 }
 
+/// A fused MXFP4 `Gemm` ([`fused_mxfp4`]) whose Y one `MapBinary` row reads
+/// whole, each later row of `rows` a `Convert` of the row before it, as one
+/// unit: the product, then its vector row and `rows` as one chain in slice
+/// SRAM ([`super::vector::chain_program`]), each output but the last held
+/// there, as the supplied down tail rounds the sums to BF16 (cast Main
+/// 1447), adds the BF16 bias to them (alternating-run Main 1464) and moves
+/// the row out by its task commit. Answers `Ok(false)` for any other rows,
+/// with nothing written into `unit`.
+pub(crate) fn summed_program(
+    form: &RowForm,
+    rows: &[RowForm],
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
+    let Some((binary, converts)) = rows.split_first() else {
+        return Ok(false);
+    };
+    if form.row != Opcode::Gemm
+        || binary.row != Opcode::MapBinary
+        || converts.iter().any(|row| row.row != Opcode::Convert)
+    {
+        return Ok(false);
+    }
+    fused_mxfp4(form, rows, unit)
+}
+
 /// A `Gemm` of at most `GEMV_MAX_ROWS` BF16 rows A against MXFP4 codes B
 /// (unit stride along K, an E8M0 exponent operand) and one batch point as
 /// the fused MXFP4 GEMV ([`schedule::mxfp4_gemv`]): the weight rows
 /// dequantize into slice SRAM and stay there for the grouped GEMV Main, the
 /// FP32 sums land as eight-byte cells in scratch, and one vector row takes
 /// the first word of each cell into Y with the bias (one run of N) or alpha
-/// and the rounding to Y's encoding. Answers `Ok(false)` for any other form,
-/// with nothing written into `unit`.
-fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
+/// and the rounding to Y's encoding; with `then` (rows each of which reads
+/// the output of the row before it whole and stays apart from its other
+/// bytes) the vector row and `then` run as one chain, every output but the
+/// last held in slice SRAM. Answers `Ok(false)` for any other form, with
+/// nothing written into `unit`.
+fn fused_mxfp4(
+    form: &RowForm,
+    then: &[RowForm],
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
     use crate::consts::compiler::native_mxfp4::GEMV_MAX_ROWS;
     let (Some(a), Some(b), Some(y)) =
         (form.operand(0), form.operand(1), form.operand(2))
@@ -286,7 +322,7 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
         ..*view
     };
     let output = narrowed(&y, Role::Write, y.strides[rank - 2]);
-    let epilogue = |at: Address| -> Option<RowForm> {
+    let epilogue = |at: Address, output: View| -> Option<RowForm> {
         Some(match bias {
             Some(bias) => {
                 if alpha != 1.0
@@ -333,8 +369,93 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
         addend: 0,
         index: None,
     };
-    let Some(probe_form) = epilogue(probe) else {
+    if epilogue(probe, output).is_none() {
         return Ok(false);
+    }
+    // Each row of `then` reads the output of the row before it through that
+    // output's own view, its other inputs apart from those bytes.
+    let held = |prior: &View, view: &View| {
+        view.at == prior.at
+            && view.encoding == prior.encoding
+            && view.rank == prior.rank
+            && view.extents[..view.rank] == prior.extents[..prior.rank]
+            && view.strides[..view.rank] == prior.strides[..prior.rank]
+    };
+    let apart = |prior: &View, view: &View| match (prior.span(), view.span()) {
+        (Some((low, bytes)), Some((first, size))) => {
+            prior.at.base != view.at.base
+                || prior.at.index.is_some()
+                || view.at.index.is_some()
+                || prior.at.addend + low + bytes as i64
+                    <= view.at.addend + first
+                || view.at.addend + first + size as i64 <= prior.at.addend + low
+        }
+        _ => false,
+    };
+    let mut prior = output;
+    // A `Convert` of `then` that copies the row before it whole into its own
+    // encoding folds into that row: the row writes the copy's bytes, as the
+    // supplied down tail commits the output of its bias run (Main 1464).
+    let mut folded = (output, Vec::<RowForm>::with_capacity(then.len()));
+    for row in then {
+        let views = row.operands.iter().flatten().collect::<Vec<_>>();
+        let Some((last, inputs)) = views.split_last() else {
+            return Ok(false);
+        };
+        if !inputs.iter().any(|view| held(&prior, view))
+            || !inputs
+                .iter()
+                .all(|view| held(&prior, view) || apart(&prior, view))
+        {
+            return Ok(false);
+        }
+        match (row.row, inputs) {
+            (Opcode::Convert, [source])
+                if held(&prior, source)
+                    && last.encoding == source.encoding
+                    && last.rank == source.rank
+                    && last.extents[..last.rank]
+                        == source.extents[..source.rank] =>
+            {
+                match folded.1.last_mut().and_then(|row| {
+                    row.operands.iter_mut().rev().find(|view| view.is_some())
+                }) {
+                    Some(written) => *written = Some(**last),
+                    None => folded.0 = **last,
+                }
+            }
+            _ => folded.1.push(row.clone()),
+        }
+        prior = **last;
+    }
+    // The chain's outputs: the last row's alone leaves slice SRAM.
+    let live = |then: &[RowForm]| {
+        (0..=then.len())
+            .map(|at| at == then.len())
+            .collect::<Vec<_>>()
+    };
+    let chain = |row: RowForm, then: &[RowForm]| {
+        std::iter::once(row)
+            .chain(then.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    let admits = |output: View, then: &[RowForm]| {
+        epilogue(probe, output).is_some_and(|row| {
+            if then.is_empty() {
+                super::vector::admits(&row, unit.pes())
+            } else {
+                super::vector::chain_admits(
+                    &chain(row, then),
+                    &live(then),
+                    unit.pes(),
+                )
+            }
+        })
+    };
+    let (output, then) = if admits(folded.0, &folded.1) {
+        (folded.0, folded.1.as_slice())
+    } else {
+        (output, then)
     };
     let table = !unit.tabled();
     if schedule::mxfp4_gemv(
@@ -350,7 +471,7 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
         table,
     )
     .is_err()
-        || !super::vector::admits(&probe_form, unit.pes())
+        || !admits(output, then)
     {
         return Ok(false);
     }
@@ -370,10 +491,15 @@ fn fused_mxfp4(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
     )?;
     product.write_into(unit)?;
     unit.table();
-    let Some(row) = epilogue(cells) else {
+    let Some(row) = epilogue(cells, output) else {
         return Err(String::from("fused MXFP4 vector row"));
     };
-    if !super::vector::program(&row, unit)? {
+    let done = if then.is_empty() {
+        super::vector::program(&row, unit)?
+    } else {
+        super::vector::chain_program(&chain(row, then), &live(then), unit)?
+    };
+    if !done {
         return Err(String::from("fused MXFP4 vector row"));
     }
     Ok(true)

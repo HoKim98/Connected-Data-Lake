@@ -47,9 +47,9 @@
 //! 0x200060, FPU √ 0xf0000102, Div 1/x into the register file), the
 //! product Main (EXEC 0x2000002b, Mul0 by the inverse, Mul1 by the gain,
 //! BF16 cast 0x16); `dma` = 256 B tensor DMA_W descriptors (Gather,
-//! Scatter, Convert, Fill) and WAIT. Each EXEC word here names Main0
-//! (0x2000xxxx); a stage turns its Main images between Main0 and Main1
-//! (0x2001xxxx) one EXEC after another.
+//! Scatter, Convert, Fill; an index side takes mode 1 or 2) and WAIT. Each
+//! EXEC word here names Main0 (0x2000xxxx); a stage turns its Main images
+//! between Main0 and Main1 (0x2001xxxx) one EXEC after another.
 //! `CPU` is the host: shapes, views, allocations and the calls of a work
 //! that keeps its CPU body. An allocation inside a device stage is an arena
 //! place in device linear memory and takes zero commands.
@@ -77,9 +77,9 @@
 //! steps, 15603 and 14525 commands on the two clusters at 128 rows; decode
 //! stage-00018..32: 607 and 552 steps, 11721 and 10062 commands),
 //! compute_logits (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
-//! (stage-00015..16), the Linear, rotary and apply_rotary_emb calls of their
-//! own buckets (stage-00000..14, -00034..37; repeat_kv rides the Attend row
-//! inside the whole-model stages), benchmarks/serving-notes-plans-*.
+//! (stage-00015..16), the Linear, rotary, repeat_kv (a dma Convert) and
+//! apply_rotary_emb calls of their own buckets (stage-00000..14, -00034..53;
+//! repeat_kv also rides the Attend row), benchmarks/serving-notes-plans-*.
 //! "Function identical" marks a call whose official command composition (units,
 //! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the
@@ -333,7 +333,7 @@ impl Qwen2Attention {
         // CPU: the pair of cache views the update answers.
         let (keys, values) =
             // BACKEND:209-218 write_to_paged_cache(...) · HF:228 update(…)
-            // RNGD dma Scatter (prefill), Convert at the index (decode).
+            // RNGD dma Scatter (prefill), Convert (decode): DMA_W mode 2.
             cache.update(key_states, value_states, cache_position, end)?;
         // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:170
         // RNGD dpe attend: broadcast axis of the Attend row, 0 commands.
@@ -570,7 +570,7 @@ impl Qwen2Model {
         attention_mask: View,
     ) -> Option<Tensor> {
         // Q2:455 hidden_states = self.get_input_embeddings(…) · HF:373
-        // RNGD dma Gather: one table row per id at its index; FIRST.
+        // RNGD dma Gather, indirect DMA_W mode 1: a table row per id; FIRST.
         let mut hidden_states = self.embed_tokens.forward(input_ids)?;
         // Q2:472 for i, layer in enumerate(self.layers): · HF:409
         // RNGD: every layer's rows join one stage of the whole forward.

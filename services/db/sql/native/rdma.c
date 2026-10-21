@@ -17,7 +17,21 @@ struct cdl_rdma {
     uintptr_t base;
     size_t length;
     unsigned atomic_credit;
+    uint64_t physical_completions, published;
 };
+
+struct cdl_input {
+    void *address;
+    size_t length;
+    uint64_t expected, request, wide;
+};
+
+void cdl_rdma_completion_counts(const struct cdl_rdma *session, uint64_t *counts)
+{
+    counts[0] = session->physical_completions;
+    counts[1] = 0;
+    counts[2] = sizeof(*session) - offsetof(struct cdl_rdma, physical_completions);
+}
 
 static void stop_access(struct cdl_rdma *session)
 {
@@ -191,20 +205,15 @@ int cdl_rdma_submit(struct cdl_rdma *session, void *address, size_t length,
         { .addr = cell + 7, .length = 8, .lkey = session->mr->lkey },
         { .addr = cell + 24, .length = 8, .lkey = session->mr->lkey }
     };
-    struct ibv_send_wr response = {
-        .wr_id = request, .sg_list = &sources[1], .num_sge = 1,
-        .opcode = IBV_WR_RDMA_WRITE, .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
-        .wr.rdma = { .remote_addr = cell + (length >= 48 ? 32 : 24), .rkey = session->mr->rkey }
-    };
     struct ibv_send_wr high = {
-        .wr_id = request, .next = &response, .sg_list = &sources[2], .num_sge = 1,
-        .opcode = IBV_WR_ATOMIC_CMP_AND_SWP, .send_flags = IBV_SEND_FENCE,
+        .wr_id = request, .next = NULL, .sg_list = &sources[2], .num_sge = 1,
+        .opcode = IBV_WR_ATOMIC_CMP_AND_SWP, .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
         .wr.atomic = { .remote_addr = cell, .rkey = session->mr->rkey,
             .compare_add = (UINT64_C(1) << 55) | (expected >> 55), .swap = UINT64_C(1) << 56 }
     };
     struct ibv_send_wr compare = {
-        .wr_id = request, .next = &response, .sg_list = &sources[0], .num_sge = 1,
-        .opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
+        .wr_id = request, .next = NULL, .sg_list = &sources[0], .num_sge = 1,
+        .opcode = IBV_WR_ATOMIC_CMP_AND_SWP, .send_flags = wide ? 0 : IBV_SEND_SIGNALED,
         .wr.atomic = { .remote_addr = cell, .rkey = session->mr->rkey,
             .compare_add = expected, .swap = UINT64_C(1) << 56 }
     };
@@ -216,6 +225,8 @@ int cdl_rdma_submit(struct cdl_rdma *session, void *address, size_t length,
         compare.wr.atomic.compare_add = (expected & ((UINT64_C(1) << 55) - 1));
         compare.wr.atomic.swap = (UINT64_C(1) << 55) | (original >> 55);
     }
+    uint64_t terminal = session->published + UINT64_C(1);
+    (wide ? &high : &compare)->wr_id = terminal;
     struct ibv_send_wr *bad = NULL;
     atomic_thread_fence(memory_order_seq_cst);
     int result = ibv_post_send(session->qp[0], &compare, &bad);
@@ -224,6 +235,7 @@ int cdl_rdma_submit(struct cdl_rdma *session, void *address, size_t length,
         stop_access(session);
         return result;
     }
+    session->published = terminal;
     return 0;
 }
 
@@ -244,27 +256,21 @@ int cdl_rdma_poll(struct cdl_rdma *session, uint64_t *request,
         stop_access(session);
         return -EIO;
     }
-    *request = completion.wr_id;
-    if (completion.status != IBV_WC_SUCCESS || completion.opcode != IBV_WC_RDMA_WRITE) {
+    if (completion.status != IBV_WC_SUCCESS || completion.opcode != IBV_WC_COMP_SWAP) {
         snprintf(message, message_size, "RDMA completion: %s, vendor=%u, operation=%u",
             ibv_wc_status_str(completion.status), completion.vendor_err, completion.opcode);
         stop_access(session);
         return -EIO;
     }
-    /* A fenced RC write completes after the CAS and its source access. */
     atomic_thread_fence(memory_order_seq_cst);
+    session->physical_completions++;
+    *request = completion.wr_id;
     return 1;
 }
 
 struct cdl_packet {
     struct ibv_sge sources[3];
     struct ibv_send_wr requests[3];
-};
-
-struct cdl_input {
-    void *address;
-    size_t length;
-    uint64_t expected, request, wide;
 };
 
 size_t cdl_rdma_packet_bytes(void) { return sizeof(struct cdl_packet); }
@@ -284,18 +290,17 @@ int cdl_rdma_prepare(struct cdl_rdma *session, struct cdl_packet *packet,
             { .addr = cell + 24, .length = 8, .lkey = session->mr->lkey }
         },
         .requests = {
-            { .wr_id = request, .next = &packet->requests[wide ? 1 : 2],
+            { .wr_id = request, .next = wide ? &packet->requests[1] : NULL,
               .sg_list = &packet->sources[0], .num_sge = 1, .opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
+              .send_flags = wide ? 0 : IBV_SEND_SIGNALED,
               .wr.atomic = { .remote_addr = cell, .rkey = session->mr->rkey,
                   .compare_add = expected, .swap = UINT64_C(1) << 56 } },
-            { .wr_id = request, .next = &packet->requests[2],
+            { .wr_id = request, .next = NULL,
               .sg_list = &packet->sources[2], .num_sge = 1, .opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
-              .send_flags = IBV_SEND_FENCE,
+              .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
               .wr.atomic = { .remote_addr = cell, .rkey = session->mr->rkey,
                   .compare_add = (UINT64_C(1) << 55) | (expected >> 55), .swap = UINT64_C(1) << 56 } },
-            { .wr_id = request, .sg_list = &packet->sources[1], .num_sge = 1,
-              .opcode = IBV_WR_RDMA_WRITE, .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
-              .wr.rdma = { .remote_addr = cell + 32, .rkey = session->mr->rkey } }
+            {0}
         }
     };
     if (wide) {
@@ -314,6 +319,9 @@ static int address_order(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
+int cdl_rdma_post_graph(struct cdl_rdma *session, struct cdl_packet *packet,
+                        const struct cdl_input *inputs, size_t count, struct ibv_send_wr *terminal);
+
 int cdl_rdma_post_cohort(struct cdl_rdma *session, unsigned char *packets, size_t stride,
                         const struct cdl_input *inputs, size_t count)
 {
@@ -323,10 +331,11 @@ int cdl_rdma_post_cohort(struct cdl_rdma *session, unsigned char *packets, size_
     for (size_t i = 0; i < count; ++i) spans[i] = (uintptr_t)inputs[i].address;
     qsort(spans, count, sizeof(spans[0]), address_order);
     for (size_t i = 1; i < count; ++i) if (spans[i] - spans[i - 1] < 48) return EINVAL;
-    struct ibv_send_wr *head = NULL, **tail = &head;
+    struct ibv_send_wr *head = NULL, **tail = &head, *last = NULL;
     for (size_t i = 0; i < count; ++i) {
         struct cdl_packet *packet = (struct cdl_packet *)(packets + i * stride);
         packet->requests[0].send_flags = 0;
+        last = &packet->requests[0];
         *tail = &packet->requests[0];
         tail = &packet->requests[0].next;
     }
@@ -335,21 +344,13 @@ int cdl_rdma_post_cohort(struct cdl_rdma *session, unsigned char *packets, size_
         struct cdl_packet *packet = (struct cdl_packet *)(packets + i * stride);
         packet->requests[1].send_flags = first ? IBV_SEND_FENCE : 0;
         first = 0;
+        last = &packet->requests[1];
         *tail = &packet->requests[1];
         tail = &packet->requests[1].next;
     }
-    for (size_t i = 0; i < count; ++i) {
-        struct cdl_packet *packet = (struct cdl_packet *)(packets + i * stride);
-        packet->requests[2].send_flags = IBV_SEND_SIGNALED | (i == 0 ? IBV_SEND_FENCE : 0);
-        *tail = &packet->requests[2];
-        tail = &packet->requests[2].next;
-    }
     *tail = NULL;
-    struct ibv_send_wr *bad = NULL;
-    atomic_thread_fence(memory_order_seq_cst);
-    int result = ibv_post_send(session->qp[0], head, &bad);
-    if (result) stop_access(session);
-    return result;
+    last->send_flags |= IBV_SEND_FENCE | IBV_SEND_SIGNALED;
+    return cdl_rdma_post_graph(session, (struct cdl_packet *)packets, inputs, count, last);
 }
 
 struct cdl_patch { uint32_t offset, source; uint64_t add; };
@@ -380,37 +381,30 @@ int cdl_rdma_shape(struct cdl_rdma *session, int wide, struct cdl_shape *shape)
         },
         .requests = {
             { .num_sge = 1, .opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
+              .send_flags = wide ? 0 : IBV_SEND_SIGNALED,
               .wr.atomic = { .rkey = session->mr->rkey, .swap = UINT64_C(1) << 56 } },
-            { .num_sge = 1, .opcode = IBV_WR_ATOMIC_CMP_AND_SWP, .send_flags = IBV_SEND_FENCE,
+            { .num_sge = 1, .opcode = IBV_WR_ATOMIC_CMP_AND_SWP, .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
               .wr.atomic = { .rkey = session->mr->rkey, .swap = UINT64_C(1) << 56 } },
-            { .num_sge = 1, .opcode = IBV_WR_RDMA_WRITE, .send_flags = IBV_SEND_FENCE | IBV_SEND_SIGNALED,
-              .wr.rdma = { .rkey = session->mr->rkey } }
+            {0}
         }
     };
     memcpy(shape->image, &packet, sizeof(packet));
 #define LIVE(field) for (size_t word = offsetof(struct cdl_packet, field) / 8; word < (offsetof(struct cdl_packet, field) + sizeof(packet.field)) / 8; ++word) shape->active[word / 64] |= UINT64_C(1) << (word % 64)
     LIVE(sources[0]);
-    LIVE(sources[1]);
     LIVE(requests[0]);
-    LIVE(requests[2]);
     if (wide) { LIVE(sources[2]); LIVE(requests[1]); }
 #undef LIVE
 #define FIELD(field, kind, amount) shape->patches[shape->patch_count++] = (struct cdl_patch){ offsetof(struct cdl_packet, field), kind, amount }
     FIELD(sources[0].addr, 1, 16);
-    FIELD(sources[1].addr, 1, 7);
     FIELD(requests[0].wr_id, 3, 0);
     FIELD(requests[0].sg_list, 2, offsetof(struct cdl_packet, sources[0]));
-    FIELD(requests[0].next, 2, offsetof(struct cdl_packet, requests[wide ? 1 : 2]));
+    if (wide) FIELD(requests[0].next, 2, offsetof(struct cdl_packet, requests[1]));
     FIELD(requests[0].wr.atomic.remote_addr, 1, 0);
     FIELD(requests[0].wr.atomic.compare_add, wide ? 5 : 4, 0);
-    FIELD(requests[2].wr_id, 3, 0);
-    FIELD(requests[2].sg_list, 2, offsetof(struct cdl_packet, sources[1]));
-    FIELD(requests[2].wr.rdma.remote_addr, 1, 32);
     if (wide) {
         FIELD(sources[2].addr, 1, 24);
         FIELD(requests[0].wr.atomic.swap, 7, 0);
         FIELD(requests[1].wr_id, 3, 0);
-        FIELD(requests[1].next, 2, offsetof(struct cdl_packet, requests[2]));
         FIELD(requests[1].sg_list, 2, offsetof(struct cdl_packet, sources[2]));
         FIELD(requests[1].wr.atomic.remote_addr, 1, 0);
         FIELD(requests[1].wr.atomic.compare_add, 6, 0);
@@ -419,13 +413,26 @@ int cdl_rdma_shape(struct cdl_rdma *session, int wide, struct cdl_shape *shape)
     return 0;
 }
 
-int cdl_rdma_post_program(struct cdl_rdma *session, struct cdl_packet *packet)
+int cdl_rdma_post_graph(struct cdl_rdma *session, struct cdl_packet *packet,
+                        const struct cdl_input *inputs, size_t count, struct ibv_send_wr *terminal)
 {
+    if (!session->qp[0]) return ENOTCONN;
+    if (!inputs || !count || count > 256 || !terminal) return EINVAL;
+    uint64_t published = session->published + (uint64_t)count;
+    terminal->wr_id = published;
     struct ibv_send_wr *bad = NULL;
     atomic_thread_fence(memory_order_seq_cst);
     int result = ibv_post_send(session->qp[0], &packet->requests[0], &bad);
     if (result) stop_access(session);
+    else session->published = published;
     return result;
+}
+
+int cdl_rdma_post_program(struct cdl_rdma *session, struct cdl_packet *packet)
+{
+    const struct cdl_input input = { .request = packet->requests[0].wr_id };
+    struct ibv_send_wr *terminal = packet->requests[0].next ? packet->requests[0].next : &packet->requests[0];
+    return cdl_rdma_post_graph(session, packet, &input, 1, terminal);
 }
 
 struct cdl_graph_shape {

@@ -1,4 +1,4 @@
-use alloc::{collections::{BTreeMap, VecDeque}, rc::Rc, vec::Vec};
+use alloc::{collections::VecDeque, rc::Rc, vec::Vec};
 use core::{any::Any, ffi::{c_char, c_int, c_uint, c_void}, ptr::NonNull};
 use std::{ffi::{CStr, CString}, io, time::{Duration, Instant}};
 use serde::Serialize;
@@ -13,6 +13,7 @@ unsafe extern "C" {
         expected: u64, request: u64, wide: c_int, message: *mut c_char, message_size: usize) -> c_int;
     fn cdl_rdma_poll(session: *mut c_void, request: *mut u64, message: *mut c_char, message_size: usize) -> c_int;
     fn cdl_rdma_packet_bytes() -> usize;
+    fn cdl_rdma_completion_counts(session: *mut c_void, counts: *mut u64);
     fn cdl_rdma_prepare(session: *mut c_void, packet: *mut u8, address: *mut u8, length: usize,
         expected: u64, request: u64, wide: c_int) -> c_int;
     fn cdl_rdma_post_cohort(session: *mut c_void, packets: *mut u8, stride: usize,
@@ -50,11 +51,14 @@ struct CohortMetrics {
 pub(crate) struct Metrics {
     #[serde(flatten)] jit: crate::subring_jit::Metrics,
     #[serde(flatten)] cohort: CohortMetrics,
+    native_completion_records: u64, native_logical_completions: u64,
+    native_completion_storage_bytes: u64, native_result_copy_operations: u64,
+    native_pending_storage_bytes: usize, native_identity_copy_operations: u64,
 }
 
 pub(crate) struct Native {
-    session: NonNull<c_void>, _owner: Rc<dyn Any>, pending: BTreeMap<u64, Operation>,
-    ready: VecDeque<Entry>, active: bool, peak: usize,
+    session: NonNull<c_void>, _owner: Rc<dyn Any>, pending: VecDeque<Operation>,
+    ready: VecDeque<Entry>, active: bool, peak: usize, released: usize, logical_completions: u64, upper_request: u64,
     jit: crate::subring_jit::Cache,
     queued: Vec<Submission>, packets: Vec<core::mem::MaybeUninit<u64>>, stride: usize, cohort: CohortMetrics,
 }
@@ -62,7 +66,7 @@ pub(crate) struct Native {
 impl Native {
     /// # Safety
     /// The retained mapping is coherent registered RAM. Its peers grant the
-    /// device exclusive carrier access through the completed response write.
+    /// device exclusive carrier access through the completed native atomic.
     pub(crate) unsafe fn open(config: Configuration<'_>, base: *mut u8, length: usize,
         owner: Rc<dyn Any>) -> io::Result<Self>
     {
@@ -71,7 +75,7 @@ impl Native {
         let session = unsafe { cdl_rdma_open(device.as_ptr(), config.port.into(), config.gid.into(),
             base.cast(), length, &mut error) };
         let session = NonNull::new(session).ok_or_else(|| io::Error::from_raw_os_error(error))?;
-        Ok(Self { session, _owner: owner, pending: BTreeMap::new(), ready: VecDeque::new(), active: true, peak: 0,
+        Ok(Self { session, _owner: owner, pending: VecDeque::new(), ready: VecDeque::new(), active: true, peak: 0, released: 0, logical_completions: 0, upper_request: 0,
             jit: crate::subring_jit::Cache::new(), queued: Vec::new(), packets: Vec::new(),
             stride: unsafe { cdl_rdma_packet_bytes() }, cohort: CohortMetrics::default() })
     }
@@ -82,7 +86,15 @@ impl Native {
     pub(crate) fn pending(&self) -> usize { self.pending.len() }
     pub(crate) fn specialization(&mut self, enabled: bool) { self.jit.enabled(enabled); }
     pub(crate) fn graph_specialization(&mut self, enabled: bool) { self.jit.graph_enabled(enabled); }
-    pub(crate) fn execution(&self) -> Metrics { Metrics { jit: self.jit.metrics(), cohort: self.cohort } }
+    pub(crate) fn execution(&self) -> Metrics {
+        let mut counts = [0; 3];
+        unsafe { cdl_rdma_completion_counts(self.session.as_ptr(), counts.as_mut_ptr()); }
+        Metrics { jit: self.jit.metrics(), cohort: self.cohort,
+            native_completion_records: counts[0], native_logical_completions: self.logical_completions,
+            native_completion_storage_bytes: counts[2] + (core::mem::size_of::<usize>() + 2 * core::mem::size_of::<u64>()) as u64,
+            native_result_copy_operations: 0, native_identity_copy_operations: 0,
+            native_pending_storage_bytes: self.pending.capacity() * core::mem::size_of::<Operation>() }
+    }
     pub(crate) fn cohort(&mut self, limit: usize) -> io::Result<()> {
         if limit > 256 { return Err(io::Error::other("Native cohort requires at most 256 requests")); }
         self.flush();
@@ -112,21 +124,27 @@ impl Native {
         self.active = false;
         self.queued.clear();
         // Queue destruction retires native access before these owners return.
-        for (_, operation) in core::mem::take(&mut self.pending) {
+        self.released = 0;
+        let mut pending = core::mem::take(&mut self.pending);
+        pending.make_contiguous().sort_unstable_by_key(|operation| operation.entry.request);
+        for operation in pending {
             self.ready.push_back(Self::completion(operation.entry, status));
         }
     }
 
     pub(crate) fn submit(&mut self, entry: Entry, source: Source, expected: u64) {
         if !self.active { self.ready.push_back(Self::completion(entry, libc::ENOTCONN as u64)); return; }
-        if self.pending.contains_key(&entry.request) {
+        let empty = self.pending.is_empty();
+        if !empty && entry.request <= self.upper_request
+            && self.pending.iter().any(|operation| operation.entry.request == entry.request) {
             self.stop(libc::EINVAL as u64);
             self.ready.push_back(Self::completion(entry, libc::EINVAL as u64));
             return;
         }
         let (address, length) = source.region();
         let request = entry.request;
-        self.pending.insert(request, Operation { entry, _source: source, submitted: Instant::now() });
+        self.upper_request = if empty { request } else { self.upper_request.max(request) };
+        self.pending.push_back(Operation { entry, _source: source, submitted: Instant::now() });
         self.peak = self.peak.max(self.pending.len());
         let wide = entry.command == crate::subring_device::WIDE_COMPARE;
         if self.cohort.cohort_limit > 0 {
@@ -143,7 +161,7 @@ impl Native {
                 unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy());
             self.stop(u64::from(status.unsigned_abs()));
         } else {
-            self.cohort.single_posts += 1;
+            self.cohort.single_posts = self.cohort.single_posts.wrapping_add(1);
         }
     }
 
@@ -175,31 +193,42 @@ impl Native {
             return;
         }
         self.cohort.cohort_posts += 1;
-        self.cohort.cohort_requests += count as u64;
+        self.cohort.cohort_requests = self.cohort.cohort_requests.wrapping_add(count as u64);
         self.cohort.cohort_peak = self.cohort.cohort_peak.max(count);
-        self.cohort.cohort_fences += 1 + u64::from(self.queued.iter().any(|input| input.wide != 0));
+        self.cohort.cohort_fences += 1 + u64::from(self.queued.iter().filter(|input| input.wide != 0).count() > 1);
         self.cohort.cohort_packet_bytes = self.packets.capacity() * core::mem::size_of::<u64>();
         self.cohort.cohort_input_bytes = self.queued.capacity() * core::mem::size_of::<Submission>();
         self.cohort.cohort_stack_bytes = 256 * core::mem::size_of::<usize>();
         self.queued.clear();
     }
 
+    fn release(&mut self) -> Option<Entry> {
+        let operation = self.pending.pop_front()?;
+        self.released -= 1;
+        self.logical_completions = self.logical_completions.wrapping_add(1);
+        Some(Self::completion(operation.entry, 0))
+    }
+
     pub(crate) fn poll(&mut self) -> Option<Entry> {
         if let Some(entry) = self.ready.pop_front() { return Some(entry); }
         if self.pending.is_empty() { return None; }
+        if self.released > 0 { return self.release(); }
         let mut message = [0 as c_char; 256];
         let mut request = 0;
         let status = unsafe { cdl_rdma_poll(self.session.as_ptr(), &mut request, message.as_mut_ptr(), message.len()) };
         if status == 1 {
-            if let Some(operation) = self.pending.remove(&request) {
-                // The request's last native source read and write completed.
-                return Some(Self::completion(operation.entry, 0));
+            let released = request.wrapping_sub(self.logical_completions);
+            let published = self.cohort.cohort_requests.wrapping_add(self.cohort.single_posts);
+            let outstanding = published.wrapping_sub(self.logical_completions);
+            if released > 0 && released <= outstanding && released <= self.pending.len() as u64 {
+                self.released = released as usize;
+                return self.release();
             }
             self.stop(libc::EIO as u64);
         } else if status < 0 {
             std::eprintln!("RNIC completion: {}", unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy());
             self.stop(u64::from(status.unsigned_abs()));
-        } else if self.pending.first_key_value().is_some_and(|(_, operation)| operation.submitted.elapsed() > Duration::from_secs(5)) {
+        } else if self.pending.iter().min_by_key(|operation| operation.entry.request).is_some_and(|operation| operation.submitted.elapsed() > Duration::from_secs(5)) {
             self.stop(libc::ETIMEDOUT as u64);
         }
         self.ready.pop_front()

@@ -368,7 +368,7 @@ impl Schedule {
             (at.base == Base::Zero && at.index.is_none())
                 .then_some(at.addend as u64)
         };
-        let bytes = DirectDmaDescriptor {
+        let mut bytes = DirectDmaDescriptor {
             source_base: fixed(transfer.source).unwrap_or(0),
             destination_base: fixed(transfer.destination).unwrap_or(0),
             source_limits: limits,
@@ -377,11 +377,19 @@ impl Schedule {
             destination_strides,
         }
         .encode();
-        let fields =
-            [(0x10_u32, transfer.source), (0x18, transfer.destination)]
-                .into_iter()
-                .filter(|(_, at)| fixed(*at).is_none())
-                .collect::<Vec<_>>();
+        let (source, destination, delta) =
+            rows::indirect(&mut bytes, transfer.source, transfer.destination);
+        // A side past its integer at a fixed place takes its base here.
+        for (at, side) in [(0x10, source), (0x18, destination)] {
+            if let Some(base) = fixed(side) {
+                bytes[at..at + 8].copy_from_slice(&base.to_le_bytes());
+            }
+        }
+        let mut fields = [(0x10_u32, source), (0x18, destination)]
+            .into_iter()
+            .filter(|(_, at)| fixed(*at).is_none())
+            .collect::<Vec<_>>();
+        fields.extend(delta.map(|delta| (0x80, delta)));
         if fields.is_empty() {
             if let Some(&block) = shared.get(bytes.as_slice()) {
                 return Ok(block);

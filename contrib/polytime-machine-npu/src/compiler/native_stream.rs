@@ -3767,11 +3767,14 @@ pub(crate) enum Operand {
     /// back in order.
     Ring { reader: Unit },
     /// Alternating chunks of `chunk` flits: the run at `first` writes the
-    /// register file of `reader`, the stream's chunk reads it beside its own
+    /// register file of `reader` from the output of `writer` (`reader`
+    /// where the first run's chunks pass the units unchanged, else the last
+    /// unit that works on them), the stream's chunk reads it beside its own
     /// flit; the results of the stream's chunks commit.
     Runs {
         first: u32,
         reader: Unit,
+        writer: Unit,
         chunk: u16,
     },
 }
@@ -3814,6 +3817,7 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
         Operand::Runs {
             first,
             reader,
+            writer,
             chunk,
         } => {
             if chunk == 0 || flits % chunk != 0 {
@@ -3834,11 +3838,11 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
             main.set_u32(0x230, u32::from(chunk) << 24 | 2)?;
             main.set_u16(0x24e, 0x8002)?;
             main.set_u8(0x44c, reader.module())?;
-            main.set_u8(0x44d, reader.module())?;
-            let access = reader.access();
-            let per = 32 / access;
-            for indexer in [0x4e8_usize, 0x508] {
-                main.set_u16(indexer, chunk * per)?;
+            main.set_u8(0x44d, writer.module())?;
+            // Indexer 4 walks the reader's accesses, indexer 5 the writer's.
+            for (indexer, unit) in [(0x4e8_usize, reader), (0x508, writer)] {
+                let access = unit.access();
+                main.set_u16(indexer, chunk * (32 / access))?;
                 main.set_u16(indexer + 2, flits / chunk)?;
                 main.set_u16(indexer + 16, access)?;
             }

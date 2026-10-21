@@ -1091,8 +1091,8 @@ pub fn softmax(out: View, x: View, axis: usize, log: bool) -> Answer {
     )))
 }
 
-/// `topk`: the `k` largest (or smallest) of axis `axis`, in order, ties to
-/// the lower index.
+/// `topk`: the `k` largest (or smallest) of axis `axis`, ties to the lower
+/// index, in order where `sorted` and in any order elsewhere.
 #[inline(always)]
 pub fn topk(
     values: View,
@@ -1101,6 +1101,7 @@ pub fn topk(
     k: usize,
     axis: usize,
     largest: bool,
+    sorted: bool,
 ) -> Answer {
     let mut operands = [Operand::ABSENT; 3];
     operands[0] = x.innermost(axis).read();
@@ -1108,7 +1109,7 @@ pub fn topk(
     operands[2] = indices.innermost(axis).write();
     answered(Execute::execute(&TopKDescriptor::new(
         operands,
-        [k as u64, u64::from(largest), 1],
+        [k as u64, u64::from(largest), u64::from(sorted)],
     )))
 }
 
@@ -1122,7 +1123,7 @@ pub fn sort(
     axis: usize,
     descending: bool,
 ) -> Answer {
-    topk(values, indices, x, x.extents[axis], axis, descending)
+    topk(values, indices, x, x.extents[axis], axis, descending, true)
 }
 
 /// `cumsum(x, axis)`: the running sum along axis `axis` in ascending index

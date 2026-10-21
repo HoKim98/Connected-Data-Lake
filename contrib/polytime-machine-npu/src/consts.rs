@@ -1028,6 +1028,59 @@ pub(crate) mod compiler {
                 /// Chunks one alternating-run Main takes.
                 pub(crate) const PAIR_CHUNKS: u64 = 64;
 
+                /// `TopK` rows the rank composition takes: at most
+                /// `TOPK_WIDTH` columns (a lane a bit of the supplied
+                /// 16-byte tag slot; a row's pairwise differences, 4·W²
+                /// bytes, in one slice) and at most `TOPK_KEPT` values a row
+                /// (the kept words in one flit).
+                pub(crate) const TOPK_WIDTH: u64 = 128;
+
+                pub(crate) const TOPK_KEPT: u64 = 8;
+
+                /// Logic cluster unit XOR and its mode word's offset.
+                pub(crate) const XOR: usize = 2;
+
+                pub(crate) const AT_XOR: usize = 0x288;
+
+                /// The supplied flip's XOR mode: scalar 0 where the lane's
+                /// tag is clear, scalar 1 where it is set.
+                pub(crate) const FLIP_MODE: u64 = 0x0000_0011_1000_0a01;
+
+                /// The supplied rank count's AND mode (scalar 0 where the
+                /// lane's tag is clear, scalar 1 where it is set) and its
+                /// tensor-unit word (`+0xf8`).
+                pub(crate) const COUNT_MODE: u64 = 0x0000_0011_1000_0a31;
+
+                pub(crate) const COUNT_TENSOR: u32 = 0x0301_0208;
+
+                /// FXP Add operation 4, the saturating difference, and the
+                /// register-file reader modules FxpAdd and FxpMul.
+                pub(crate) const SATURATING_SUB: u64 = 4;
+
+                pub(crate) const READ_FXP_ADD: u8 = 0x06;
+
+                pub(crate) const READ_FXP_MUL: u8 = 0x08;
+
+                /// Compaction modes: the tag pass (mode 2, comparator 1)
+                /// writes each lane's tag into the SRF slot `TAG_WRITE`
+                /// names (`+0x248`); the keep pass (mode 1, comparator
+                /// equal, ID 1, mask 1) reads them (`TAG_READ`, Branch
+                /// `+0x230`) and moves the tagged lanes on, packed.
+                pub(crate) const TAG: u16 = 0x0012;
+
+                pub(crate) const KEEP: u16 = 0x1121;
+
+                pub(crate) const TAG_WRITE: u64 = 0x0000_0010_0a40_0001;
+
+                pub(crate) const TAG_READ: u64 = 0x0010_0a40_0000_0003;
+
+                /// EXEC unit masks: fetch and vector units alone (the tag
+                /// pass); fetch, vector, tensor and commit (the rank
+                /// count).
+                pub(crate) const VECTOR_TAGS: u16 = 0x0b;
+
+                pub(crate) const VECTOR_TENSOR: u16 = 0x3b;
+
                 /// The vector-unit row programs, in the order a stage asks
                 /// them.
                 pub(crate) const PROGRAMS: &[(&str, Program)] = &[
@@ -1063,6 +1116,9 @@ pub(crate) mod compiler {
                 pub(crate) const F16: u64 = 4;
 
                 pub(crate) const BOOL8: u64 = 12;
+
+                /// The encoding of E2M1 codes (an MXFP4 factor's blocks).
+                pub(crate) const E2M1: u64 = 13;
 
                 pub(crate) const ROLE_READ: u64 = 1;
 
@@ -1199,6 +1255,10 @@ pub(crate) mod compiler {
 
                 /// The `MapBinary` equality.
                 pub(crate) const BINARY_EQ: u64 = 10;
+
+                /// The `MapBinary` greater-or-equal: the comparisons hold the
+                /// words from `BINARY_EQ` through it.
+                pub(crate) const BINARY_GE: u64 = 15;
             }
 
             pub(crate) mod rows {

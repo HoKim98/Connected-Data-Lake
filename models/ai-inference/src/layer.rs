@@ -164,7 +164,7 @@ impl Embedding {
         // CPU: allocation; arena place inside a stage.
         let mut out = Tensor::empty(code::BF16, &shape);
         // EMBED:118 return F.embedding(x, weight)
-        // RNGD dma Gather: one table row per id at its entry index; WAIT.
+        // RNGD dma Gather, indirect DMA_W mode 1: a table row per id; WAIT.
         op::embedding(out.out(), self.weight, input_ids).ok()?;
         // EMBED:118 return F.embedding(x, weight)
         Some(out)
@@ -1098,10 +1098,10 @@ impl Cache {
         end: usize,
     ) -> Option<(View, View)> {
         // BACKEND:209 self.attn_op.write_to_paged_cache(key_to_write, ...)
-        // RNGD dma Scatter (prefill), Convert at the entry index (decode).
+        // RNGD dma Scatter (prefill), Convert (decode), DMA_W mode 2 at index.
         op::index_copy(self.keys.out(), 2, cache_position, key_states).ok()?;
         // BACKEND:214 self.attn_op.write_to_paged_cache(value_to_write, ...)
-        // RNGD dma Scatter (prefill), Convert at the entry index (decode).
+        // RNGD dma Scatter (prefill), Convert (decode), DMA_W mode 2 at index.
         op::index_copy(self.values.out(), 2, cache_position, value_states)
             // BACKEND:214 write_to_paged_cache(...)
             // CPU: the call's answer.

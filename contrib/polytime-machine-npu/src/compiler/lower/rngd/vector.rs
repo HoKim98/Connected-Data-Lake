@@ -1096,11 +1096,19 @@ impl Kernel {
         } else {
             (self.widen(first)?, self.widen(stream)?)
         };
+        // The register file takes the first run's chunks from the last unit
+        // that works on them ([`first_only`]), else from the reader's.
+        let writer = ops
+            .iter()
+            .rev()
+            .find(|op| on_first(op.mode))
+            .map_or(reader, |op| op.unit);
         self.pass(
             stream,
             Operand::Runs {
                 first: first.at,
                 reader,
+                writer,
                 chunk: self.chunk as u16,
             },
             ops,
@@ -1201,6 +1209,21 @@ impl Kernel {
 /// run's chunks pass the unit unchanged.
 const fn stream_only(mode: u64) -> u64 {
     mode & !0xff00_0f00 | 2 << 8 | 8 << 24 | 8 << 28
+}
+
+/// A scalar operation word applied where the Branch's count tag marks the
+/// first run's chunk (register comparator equal, ID 0, mask 8): the first
+/// run's chunks reach the register file through the unit, and the stream's
+/// chunks pass it unchanged (the supplied mid task's SwiGLU Main 1121: the
+/// up clips ahead of the FMA by the gated value).
+const fn first_only(mode: u64) -> u64 {
+    mode & !0xff00_0f00 | 2 << 8 | 8 << 28
+}
+
+/// Whether operation word `mode` works on the first run's chunks alone
+/// ([`first_only`]).
+const fn on_first(mode: u64) -> bool {
+    (mode >> 8) & 0xf == 2 && (mode >> 24) & 0xff == 0x80
 }
 
 /// The Logic or arithmetic operation taking `chosen` where tag bit 0 is
@@ -3915,7 +3938,10 @@ fn compute_row(
                 real(2),
                 out_lane,
             )?;
-            // The up operand: clamped and offset where the row names it.
+            // The up operand: clamped and offset where the row names it, on
+            // the first run's chunks of the alternating-run FMA Main, as the
+            // supplied mid task's Main 1121 clips the up run ahead of its FMA
+            // by the gated value.
             let mut ops = Vec::new();
             if !u_min.is_nan() {
                 ops.push(with(
@@ -3941,18 +3967,12 @@ fn compute_row(
                     offset as f32,
                 ));
             }
-            let up = if ops.is_empty() {
-                k.widen(up)?
-            } else {
-                k.map(up, &ops, Lane::F32)?
-            };
-            k.runs(
-                up,
-                activated,
-                Unit::Fma,
-                &[paired(Unit::Fma, code::FMA_MUL, OPERAND_FIRST)],
-                out_lane,
-            )?
+            let up = if ops.is_empty() { k.widen(up)? } else { up };
+            for op in &mut ops {
+                op.mode = first_only(op.mode);
+            }
+            ops.push(paired(Unit::Fma, code::FMA_MUL, OPERAND_FIRST));
+            k.runs(up, activated, Unit::Fma, &ops, out_lane)?
         }
         _ => return None,
     };
@@ -4545,6 +4565,12 @@ fn emit(
 pub(crate) fn admits(form: &Form, pes: u8) -> bool {
     let shape = Shape::of_form(form);
     plan_shape(&shape, pes).is_some() || pieces(&shape, pes).is_some()
+}
+
+/// Whether [`chain_program`] compiles `forms` with `live` over `pes` fused
+/// PEs.
+pub(crate) fn chain_admits(forms: &[Form], live: &[bool], pes: u8) -> bool {
+    plan_chain(forms, live, pes).is_some()
 }
 
 /// A row whose walk outgrows one pass over the slices: equal pieces of the

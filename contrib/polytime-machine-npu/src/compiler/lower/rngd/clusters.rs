@@ -177,8 +177,8 @@ pub(crate) fn split(
 /// The steps, each with its parts where its form parts it ([`parts`]), and
 /// every whole row that a later step's late index reads, itself or through
 /// whole rows since the last guard, store, skip, landing or loop end, moved
-/// ahead of the parted rows just before it that stand apart from it
-/// ([`apart`]).
+/// ahead of the parted rows just before it (parted by their own form or by
+/// the parts they follow) that stand apart from it ([`apart`]).
 fn early_indices(
     steps: &[Step],
     clusters: usize,
@@ -188,6 +188,17 @@ fn early_indices(
         .iter()
         .map(|step| parts(step, clusters, pes))
         .collect::<Vec<_>>();
+    // Per step: whether it parts, by its own form or by the parts of a
+    // parted row it follows ([`follow`]).
+    let mut parted = Vec::<Parted>::new();
+    let mut parting = vec![false; steps.len()];
+    for (index, step) in steps.iter().enumerate() {
+        let parts = cuts[index].clone().or_else(|| follow(step, &parted, pes));
+        if let (Some(parts), Step::Row(form)) = (&parts, step) {
+            record(&mut parted, form, parts);
+        }
+        parting[index] = parts.is_some();
+    }
     // Per step: whether a later late index reads through it, and the bytes
     // the late indices and their rows read, from the last bound on.
     let mut feeds = vec![false; steps.len()];
@@ -214,7 +225,7 @@ fn early_indices(
             continue;
         };
         while at > 0
-            && cuts[order[at - 1]].is_some()
+            && parting[order[at - 1]]
             && apart(&steps[order[at - 1]], &steps[index])
         {
             order.swap(at - 1, at);

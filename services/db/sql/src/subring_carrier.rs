@@ -119,7 +119,7 @@ impl Carrier {
         core::array::from_fn(|index| unsafe { self.pointer().add(offset + index).read_volatile() })
     }
 
-    pub(crate) fn result_byte(&self) -> u8 { unsafe { self.pointer().add(32).read_volatile() } }
+    pub(crate) fn result_byte(&self) -> u8 { unsafe { self.pointer().add(7).read_volatile() } }
 
     pub(crate) fn duplicate(&self) -> Result<Self, RingError> {
         retain(self.pool.pointer(), self.slot)?;

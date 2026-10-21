@@ -29,7 +29,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
   - index 하나의 더하는 `Scatter` take는 `Gather` take, `MapBinary` Add, 대입 `Scatter` take가 된다(`single_adds`).
   - 정수 합, `Compact`, 원소별 take의 rewrite(`integer_sums`, `compactions`, `elementwise_takes`): [REPLAY_SELECTIONS.md](REPLAY_SELECTIONS.md).
   - X가 하나로 걷는 뒤쪽 축 여럿의 `Reduce`는 그 곱인 가장 안쪽 축 하나의 `Reduce`다(`merged_reductions`).
-  - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`).
+  - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`). X를 혼자 쓰는 앞 row가 있고 X를 이 row만 읽으면 `Fill`이 그 writer 앞에 서고 행 `Convert`는 writer로 옮긴다(`destination`).
   - 원소를 건너뛰는 index 목록(index 묶음 표의 한 열)의 take는 목록 encoding `Convert`의 dense 사본을 읽는다(`dense_lists`). index로 움직이는 주소는 그 arena allocation 구간(`rows::Index::bounds`) 안에 있고 DMA 겹침 판정이 그 구간을 쓴다.
 - `Event::Guard`는 `rows::Step::Guard`, index는 late `rows::Index`가 된다.
   - segmented text의 window에 late field를 쓰는 store 앞에 `DC CIVAC`가 그 line을 PE cache에서 내보낸다(`rows::Compiled::resolve_fields`): segment load가 window byte를 cache 밑에서 바꾸므로 store는 적재된 byte에 field를 합치고 `DC CVAC`가 그 line을 memory에 쓴다. GPT-OSS model stage(callee 727, 층마다 late expert operand)는 이 규칙으로 한 cluster에서 돈다.
@@ -76,7 +76,7 @@ matrix-body rewrite(`plan_rows`의 `matrix`)는 B를 K 방향 unit stride로 읽
 - SiLU gating 사슬 `bf16(bf16(f32(g) · sigmoid(f32(g))) · u)`는 `Gated` row 하나가 된다.
 - clamp gating 사슬 `(clamp(u, lo, hi) + c) · (g′ · sigmoid(α · g′))`, `g′ = min(g, L)`도 `Gated` row 하나가 된다(`clamped_chain`, attribute `α L lo hi c`).
 - `Gated`의 gate·up이 matrix row BF16 출력의 짝수·홀수 원소이면 matrix row가 FP32를 쓰고 `Convert`가 up을 BF16으로 반올림한다(`wide_gates`, 공식 gate FP32 commit 1103).
-- 출력 행이 하나(M = 1)이고 bias·alpha·beta가 없는 matrix row의 temporary를 합 `y = gemm + r` 하나만 읽으면 matrix row가 `r`을 bias로 받아 `y`를 쓴다(FP32 합 + `r`의 반올림 한 번).
+- 출력 행이 하나(M = 1)이고 bias·alpha·beta가 없는 matrix row의 temporary를 합 `y = gemm + r` 하나만 읽으면 matrix row가 `r`을 bias로 받아 `y`를 쓴다(FP32 합 + `r`의 반올림 한 번). E2M1 부호 행렬의 matrix row 가운데 N이 K 이하인 행은 temporary의 반올림을 지키고 합은 제 행으로 남는다: 공급 down product는 합을 BF16으로 반올림하고(cast `0x16` Main) bias를 BF16으로 더한다(alternating-run Main). lowering은 그 합 행을 product의 vector 행과 한 vector chain으로 묶는다(`VECTOR_MAPS.md`, `dpe::summed_program`): 그 합을 읽는 index_copy `Convert`도 같은 chain에 든다.
 - matrix row의 dense FP32 temporary를 같은 원소 순서의 BF16 Convert 하나만 읽으면 matrix row가 BF16을 바로 쓴다(FP32 합의 nearest-even 반올림 한 번, Convert와 bit 동일).
 - zeroed allocation을 읽기 전에 row들이 전부 쓰면 영 채움이 빠진다.
 - broadcast 축이 있고 가장 안쪽 걷는 축 stride가 1 밖인 elementwise 입력은 dense `Convert` 사본을 읽는다(`dense_broadcasts`, [REPLAY_SHARING.md](REPLAY_SHARING.md)).

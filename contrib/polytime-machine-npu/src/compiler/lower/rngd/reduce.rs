@@ -34,7 +34,7 @@
 //! | `Softmax` | maximum (`Mul0` scale), exponential total (`FMA` x − max, `Exp`), probabilities (`FPU` ÷ total, BF16 cast); masks add by the alternating run (a Bool8 mask converts to FP32 `0`/`-3.4e38` by `Int8` fetch and `FXP` add and product); a sink adds `exp(sink − max)` to each total; the soft-cap runs `2cap·(σ(2x/cap) − ½)` first |
 //! | `Normalize` | the widest group: RMS: square total ÷ width and `Clip` + ε/G on every slice ahead of the group sum, an 8-byte cell a row into SRAM; `FPU` √, `Div` 1/x of the cells into the register file, a row a statistic; `Mul0` × inverse, `Mul1` × gain; a shift by `FMA`, gains past the register file by the alternating run. Layer and group: mean, centred run, square total ÷ width, inverse, products. A residual sum returns to HBM first |
 //! | `Reduce` | Sum, Mean, Max, Min, sum of squares; Any and All of Bool8 (`IntMax`, `IntMin`); ArgMax and ArgMin: the extreme, the Branch unit's sentinel where `d > 0`, column labels ORed in, `IntMin` |
-//! | `TopK` | k rounds of the maximum, its first column and that cell's removal |
+//! | `TopK` | BF16 rows of at most `TOPK_WIDTH` columns, k at most `TOPK_KEPT`: the supplied rank composition (score and column packed, ordered keys, every key's saturating differences, the route-14 count of the positive ones, the tag and keep compactions of the ranks below k, the score and column halves), one row a slice, Main0 and Main1 in turn; sorted, each rank less r and a route-14 select of the word of rank r in place of the compactions; other rows: k rounds of the maximum, its first column and that cell's removal |
 //! | `Scan` | log-step prefixes: rows in slots behind (ahead of) an identity span, each slot within one 2 KiB block; pass `s` copies every row from `s` elements back (ahead) by DMA and combines the two runs by the alternating run; longer rows move into lanes (column `j` flit `j`) by one-word fragments |
 //! | `Rotate` | split-half pairs: rows, rows with swapped halves, `[cos | cos]` and `[−sin | sin]` runs by DMA; two products and their sum by the alternating run; columns past the rotary width copy |
 //!
@@ -46,18 +46,22 @@ use polyasm_format::{executable::Opcode, operator::Encoding};
 use crate::compiler::{
     device::sram_page_table,
     isa::{MainSfrImage, TucCommand},
+    native_stream::compare_word,
 };
 
 use super::rows::{Address, Cell, Dma, EMPTY_DMA, Form, Unit, View};
 use crate::consts::compiler::lower::rngd::reduce::{
     ADD, AND, AT_AND, AT_DIV, AT_EXP, AT_FMA, AT_FPU, AT_FXP_ADD, AT_FXP_MUL,
-    AT_MUL0, AT_MUL1, AT_OR, BRANCH_COUNT16, BRANCH_GREATER, BROADCAST, CHUNK,
-    CONTIGUOUS, DIV, EXP, EXP_OP, FILE_ROWS, FLOAT_ADD, FLOAT_MAX, FLOAT_MIN,
-    FLOOR, FMA, FPU, FXP_ADD_WRAP, FXP_MUL_OP, INT_MAX, INT_MIN, LANE_ROWS,
-    LIMIT, LN, MAIN, MAX_FRAGMENT, MUL, MUL0, MUL1, NARROW_WIDTH, NEG_INFINITY,
-    OR, PAGE_TABLE, PAIR_CHUNKS, PAIR_ROWS, POS_INFINITY, READ_FMA, READ_FPU,
-    READ_MUL0, READ_MUL1, READ_OR, SIGMOID, SLICE_STRIDE, SLICE_WINDOW, SQRT,
-    SUB, SUB_OP, VECTOR, VECTOR_FILE,
+    AT_MUL0, AT_MUL1, AT_OR, AT_XOR, BRANCH_COUNT16, BRANCH_GREATER, BROADCAST,
+    CHUNK, CONTIGUOUS, COUNT_MODE, COUNT_TENSOR, DIV, EXP, EXP_OP, FILE_ROWS,
+    FLIP_MODE, FLOAT_ADD, FLOAT_MAX, FLOAT_MIN, FLOOR, FMA, FPU, FXP_ADD_WRAP,
+    FXP_MUL_OP, INT_MAX, INT_MIN, KEEP, LANE_ROWS, LIMIT, LN, MAIN,
+    MAX_FRAGMENT, MUL, MUL0, MUL1, NARROW_WIDTH, NEG_INFINITY, OR, PAGE_TABLE,
+    PAIR_CHUNKS, PAIR_ROWS, POS_INFINITY, READ_FMA, READ_FPU, READ_FXP_ADD,
+    READ_FXP_MUL, READ_MUL0, READ_MUL1, READ_OR, SATURATING_SUB, SIGMOID,
+    SLICE_STRIDE, SLICE_WINDOW, SQRT, SUB, SUB_OP, TAG, TAG_READ, TAG_WRITE,
+    TOPK_KEPT, TOPK_WIDTH, VECTOR, VECTOR_FILE, VECTOR_TAGS, VECTOR_TENSOR,
+    XOR,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::reduce::{
     PROGRAMS, SLICES, SRAM_BYTES,
@@ -676,8 +680,23 @@ pub(crate) enum Command {
         value: u64,
     },
     Exec(u16),
+    /// EXEC of Main context `main` (its image at `MAIN + main · 0x800`) on
+    /// `mask`.
+    ExecMain(u8, u16),
     /// EXEC of the Sub context on `mask`, and its WAIT.
     Sub(u16),
+    /// The register-file load (opcode 13): `bytes` of each slice's SRAM at
+    /// `source` into rows `[row, row + rows)` on the `2^log` slices of the
+    /// fused PEs.
+    Vrf {
+        source: u64,
+        bytes: u64,
+        row: u64,
+        rows: u64,
+        log: u32,
+    },
+    /// WAIT on the Sub context: the register-file load ahead is done.
+    VrfWait,
     /// WAIT on selector 0 (EXEC ID) or 1 (DMA tag).
     Wait(u8, u16),
     /// DMA_W of up to four transfers, slot `p` read by fused PE `p`.
@@ -701,6 +720,12 @@ pub(crate) struct Plan {
     pub(crate) commands: Vec<Command>,
     /// Main images the schedule runs.
     pub(crate) mains: usize,
+    /// The Main context [`Self::run_next`] loads next, whether its EXEC
+    /// ahead still runs, and whether a register-file load waits for its
+    /// WAIT.
+    context: u8,
+    running: bool,
+    filing: bool,
 }
 
 impl Plan {
@@ -915,6 +940,52 @@ impl Plan {
         self.mains += 1;
     }
 
+    /// Run `main` with `mask` on the Main context past the one before, as
+    /// the supplied tasks turn Main0 and Main1 in strict alternation: its
+    /// image loads while the EXEC ahead runs, then the WAIT for that EXEC
+    /// (and for a register-file load ahead), then its EXEC.
+    fn run_next(&mut self, main: &Main, mask: u16) {
+        let block = self.block(&main.bytes());
+        self.load(vec![Command::Load {
+            block,
+            target: MAIN + (u64::from(self.context) << 11),
+        }]);
+        if self.running {
+            self.commands.push(Command::Wait(0, 0));
+        }
+        if self.filing {
+            self.commands.push(Command::VrfWait);
+            self.filing = false;
+        }
+        self.commands.push(Command::ExecMain(self.context, mask));
+        self.running = true;
+        self.context ^= 1;
+        self.mains += 1;
+    }
+
+    /// The WAIT for the EXEC [`Self::run_next`] left running.
+    fn settle(&mut self) {
+        if self.running {
+            self.commands.push(Command::Wait(0, 0));
+            self.running = false;
+        }
+    }
+
+    /// Load `rows` register-file rows from `row` out of each slice's SRAM
+    /// at `source` (opcode 13 on the `2^log` slices of the fused PEs) once
+    /// the EXEC ahead is done; the next [`Self::run_next`] waits for it.
+    fn load_rows(&mut self, source: u64, row: u64, rows: u64, log: u32) {
+        self.settle();
+        self.commands.push(Command::Vrf {
+            source,
+            bytes: 32 * rows,
+            row,
+            rows,
+            log,
+        });
+        self.filing = true;
+    }
+
     /// `plans` one after another: blocks and constants shared where equal.
     fn concat(plans: Vec<Plan>) -> Plan {
         let mut out = Plan {
@@ -1029,9 +1100,30 @@ impl Plan {
                 Command::Exec(mask) => {
                     unit.command(TucCommand::execute(false, 0, mask), &[])?
                 }
+                Command::ExecMain(main, mask) => {
+                    unit.command(TucCommand::execute(false, main, mask), &[])?
+                }
                 Command::Sub(mask) => {
                     unit.command(TucCommand::execute(true, 0, mask), &[])?;
                     unit.command(TucCommand::wait(true, 0, 0), &[])?;
+                }
+                Command::Vrf {
+                    source,
+                    bytes,
+                    row,
+                    rows,
+                    log,
+                } => unit.command(
+                    TucCommand::registers(13, [0, 1, 2, 3], false)?,
+                    &[
+                        Cell::immediate(bytes << 24 | source),
+                        Cell::immediate(4 << 32 | u64::from(log) << 8),
+                        Cell::immediate(rows << 16 | row),
+                        Cell::immediate(0),
+                    ],
+                )?,
+                Command::VrfWait => {
+                    unit.command(TucCommand::wait(true, 0, 0), &[])?
                 }
                 Command::Wait(selector, id) => {
                     unit.command(TucCommand::wait(false, selector, id), &[])?
@@ -1567,6 +1659,42 @@ impl Rows {
             slice = end;
         }
         Ok(out)
+    }
+
+    /// SRAM to SRAM within each slice of one row: `count` words of `bytes`
+    /// from `from` into words `step` bytes apart from `to` (SRAM takes DMA
+    /// writes in whole 8-byte words, the rest of each word zero).
+    fn spread(
+        &self,
+        from: u64,
+        to: u64,
+        bytes: u64,
+        count: u64,
+        step: u64,
+    ) -> Vec<(Transfer, usize)> {
+        let mut out = Vec::new();
+        let mut slice = 0;
+        while slice < self.slices {
+            let end = (slice + SLICES - slice % SLICES).min(self.slices);
+            let mut axes = Vec::new();
+            if count > 1 {
+                axes.push((count, bytes, step));
+            }
+            if end - slice > 1 {
+                axes.push((end - slice, SLICE_STRIDE, SLICE_STRIDE));
+            }
+            out.push((
+                Transfer {
+                    source: At::sram(slice % SLICES, from),
+                    destination: At::sram(slice % SLICES, to),
+                    fragment: bytes,
+                    axes,
+                },
+                (slice / SLICES) as usize,
+            ));
+            slice = end;
+        }
+        out
     }
 
     /// [`Self::moves`] of whole rows, one slice a row (`Segment`).
@@ -3662,10 +3790,375 @@ fn scan_lanes(
     )?);
     Ok(plan)
 }
-/// The schedule of one `TopK` along X's innermost axis: `k` rounds, each the
+/// A Main of `route` for the rank composition: the supplied router TopK
+/// images hold the split and concat layers off on route 10.
+fn ranked_main(route: u8) -> Result<Main, String> {
+    let mut main = Main::new(route)?;
+    if route == 10 {
+        main.0.set_u8(0x3f2, 0)?;
+        main.0.set_u8(0x3f3, 0)?;
+    }
+    Ok(main)
+}
+
+/// The schedule of one `TopK` of the `k` largest of BF16 rows by rank, as
+/// the supplied router TopK (`topk_by_score_naive`, commands 402-469 of its
+/// mid task): one row a slice; the pack Main writes each score's
+/// BF16 bits with its column in the low half (`And 0xffff0000`, `Or` of the
+/// column run in the register file); the flip Main writes ordered integer
+/// keys (`Xor` of the magnitude bits where the word is negative) with the
+/// column's complement as the low half, so equal scores rank the lower
+/// column first; the keys enter the register file (opcode 13); the
+/// pairwise Main takes each key's saturating difference from every key
+/// (FXP Add op 4 with the broadcast key), and the route-14 Main counts the
+/// positive differences of each key: its rank. Unsorted with `k` 4 or 8, as
+/// the supplied task, the tag Main (compaction `0x12`) marks the ranks
+/// below `k` and the keep Main (compaction `0x1121`) commits the `k` marked
+/// words packed, in column order. Sorted, the offset Main writes each rank
+/// less `r` for every `r < k`, and the select Main, the rank count's
+/// composition, sums each packed word times the 1 its rank `r` takes: the
+/// word of rank `r` into slot `r`. The value Main keeps the score half
+/// (`And 0xffff0000`, BF16 cast), the index Main the column half (`And
+/// 0xffff`); an I64 index widens by one SRAM transfer into words of its
+/// own.
+fn ranked(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
+    let Some(x) = form.operand(0) else {
+        return Ok(None);
+    };
+    let (values, indices) = (form.operand(1), form.operand(2));
+    let k = form.attribute(0);
+    let sorted = form.attribute(2) != 0;
+    let width = x.extents[x.rank.max(1) - 1];
+    if x.rank == 0
+        || x.encoding != Encoding::Bf16
+        || form.attribute(1) == 0
+        || k == 0
+        || k > TOPK_KEPT
+        || k > width
+        || width % 8 != 0
+        || width > TOPK_WIDTH
+    {
+        return Ok(None);
+    }
+    let mut walks = vec![match aligned_to(x, x, width) {
+        Some(walk) => walk,
+        None => return Ok(None),
+    }];
+    let mut outputs = Vec::new();
+    for (view, index) in [(values, false), (indices, true)] {
+        let Some(view) = view else { continue };
+        let bytes = match (index, view.encoding) {
+            (false, Encoding::F32) => 4,
+            (false, Encoding::Bf16) => 2,
+            (true, Encoding::I32) => 4,
+            (true, Encoding::I64) => 8,
+            _ => return Ok(None),
+        };
+        if view.rank != x.rank
+            || view.extents[..x.rank - 1] != x.extents[..x.rank - 1]
+            || view.extents[x.rank - 1] != k
+        {
+            return Ok(None);
+        }
+        let Some(walk) = aligned_to(view, x, k) else {
+            return Ok(None);
+        };
+        outputs.push((*view, index, bytes, walks.len()));
+        walks.push(walk);
+    }
+    if outputs.is_empty() {
+        return Ok(None);
+    }
+    let Some((rows, walks)) = Rows::of(x, &walks, pes, 1) else {
+        return Ok(None);
+    };
+    let log = (SLICES * u64::from(pes.clamp(1, 4)))
+        .next_power_of_two()
+        .ilog2();
+    let built = blocked(&rows, |rows| -> Result<Plan, String> {
+        if rows.per > 1 {
+            return Err(String::from("one row a slice"));
+        }
+        let flits = width / 8;
+        let mut plan = Plan::new("vector-topk");
+        let mut sram = Sram { next: 0 };
+        let xr = sram.take(width * 2)?;
+        let lr = sram.take(width * 4)?;
+        let pk = sram.take(width * 4)?;
+        let ky = sram.take(width * 4)?;
+        let df = sram.take(width * width * 4)?;
+        let rk = sram.take(width * 4)?;
+        let kept = sram.take(32)?;
+        let ov = sram.take(32)?;
+        let oi = sram.take(32)?;
+        let wide = sram.take(8 * TOPK_KEPT)?;
+        let columns = plan
+            .constant((0..width as u32).flat_map(u32::to_le_bytes).collect());
+        let fixed = vec![0; rows.outer.len()];
+        let mut inward = rows.transfers(
+            At::Address(x.at),
+            &walks[0],
+            2,
+            width * 2,
+            xr,
+            width * 2,
+            true,
+        )?;
+        inward.extend(rows.transfers(
+            At::Constant(columns, 0),
+            &fixed,
+            4,
+            width * 4,
+            lr,
+            width * 4,
+            true,
+        )?);
+        plan.phase(inward);
+        // Register-file rows: the columns from row 0, the keys past them.
+        plan.load_rows(lr, 0, flits, log);
+        // Pack (supplied 403): the score's BF16 bits | its column.
+        let mut pack = ranked_main(10)?;
+        pack.fetch(xr, Load::Bf16, &[(flits, 16)])?;
+        pack.commit(pk, Store::F32, &[(flits, 32)])?;
+        pack.logic(&[AND, OR])?;
+        pack.unit(AT_AND, scalar(1, 0), 0xffff_0000)?;
+        pack.mode(AT_OR, file(1))?;
+        pack.reader(0, READ_OR, CONTIGUOUS, 0, &[flits], &[32])?;
+        plan.run_next(&pack, VECTOR);
+        // Flip (supplied 410): where the word is negative (Branch less than
+        // 0) Xor scalar 1, else scalar 0: the magnitude bits turn and the
+        // column turns into its complement.
+        let mut flip = ranked_main(10)?;
+        flip.fetch(pk, Load::F32, &[(flits, 32)])?;
+        flip.0.set_u16(0x54, 4)?;
+        flip.commit(ky, Store::F32, &[(flits, 32)])?;
+        flip.logic(&[XOR])?;
+        flip.unit(AT_XOR, FLIP_MODE, 0x0000_ffff)?;
+        flip.0.set_u32(AT_XOR + 12, 0x7fff_ffff)?;
+        flip.0.set_u32(0x230, compare_word(false, 2))?;
+        plan.run_next(&flip, VECTOR);
+        plan.load_rows(ky, flits, flits, log);
+        // Pairwise (supplied 422): key i − key j, saturating, for every j.
+        let mut pairwise = ranked_main(10)?;
+        pairwise.fetch(ky, Load::F32, &[(flits, 32), (width, 0)])?;
+        pairwise.0.set_u16(0x54, 4)?;
+        pairwise.commit(df, Store::F32, &[(width * flits, 32)])?;
+        pairwise.fixed(&[0])?;
+        pairwise.mode(AT_FXP_ADD, file(SATURATING_SUB))?;
+        pairwise.reader(
+            0,
+            READ_FXP_ADD,
+            BROADCAST,
+            32 * flits,
+            &[flits, width],
+            &[0, 4],
+        )?;
+        plan.run_next(&pairwise, VECTOR);
+        // Rank (supplied 433): the route-14 Main reads the differences of
+        // two keys flit by flit, the AND writes 1 where a difference is
+        // positive (Branch greater than 0) and 0 elsewhere, the reduce sums
+        // each key's ones, and each 8-byte cell holds the two keys' ranks.
+        let wide_row = 4 * width as i64;
+        let mut count = Main::new(14)?;
+        count.fetch(
+            df,
+            Load::F32,
+            &[
+                (1, 32),
+                (2, wide_row),
+                (flits, 32),
+                (width / 2, 2 * wide_row),
+            ],
+        )?;
+        count.0.set_u16(0x54, 4)?;
+        count.0.set_u32(0xf8, COUNT_TENSOR)?;
+        count.commit(rk, Store::F32, &[(width / 2, 8)])?;
+        count.0.set_u8(0x10c, 8)?;
+        count.0.set_u8(0x10d, 8)?;
+        count.logic(&[AND])?;
+        count.unit(AT_AND, COUNT_MODE, 0)?;
+        count.0.set_u32(AT_AND + 12, 1)?;
+        count.0.set_u32(0x230, compare_word(false, 3))?;
+        count.0.set_u32(0x3b0, 0x0125)?;
+        count.0.set_u16(
+            0x3b3,
+            u16::try_from(width / 4).map_err(|_| "rank accesses")?,
+        )?;
+        for (axis, limit) in
+            [2, 2, flits, width / 2, 1, 1, 1, 1].into_iter().enumerate()
+        {
+            count.0.set_u16(
+                0x3c0 + 2 * axis,
+                u16::try_from(limit).map_err(|_| "rank limit")?,
+            )?;
+        }
+        count.0.set_u8(0x3d1, 1)?;
+        count.0.set_u8(0x3d3, 2)?;
+        plan.run_next(&count, VECTOR_TENSOR);
+        if !sorted && (k == 4 || k == 8) {
+            // Tag (supplied 441): the ranks below k (Branch less than k).
+            let mut tag = ranked_main(10)?;
+            tag.fetch(rk, Load::F32, &[(flits, 32)])?;
+            tag.0.set_u16(0x54, 4)?;
+            tag.0.set_u16(0x1c0, TAG)?;
+            tag.0.set_u32(0x230, compare_word(false, 2))?;
+            tag.0.set_u32(0x238, k as u32)?;
+            tag.mode(0x248, TAG_WRITE)?;
+            plan.run_next(&tag, VECTOR_TAGS);
+            // Keep (supplied 449): the k tagged words packed, one commit of
+            // 4k bytes (the keep compaction commits whole packets of its
+            // lanes).
+            let mut keep = ranked_main(10)?;
+            keep.fetch(pk, Load::F32, &[(flits, 32)])?;
+            keep.0.set_u16(0x54, 4)?;
+            keep.commit(kept, Store::F32, &[])?;
+            keep.0.set_u8(0x10c, 4 * k as u8)?;
+            keep.0.set_u8(0x10d, 4 * k as u8)?;
+            keep.0.set_u16(0x1c0, KEEP)?;
+            keep.mode(0x230, TAG_READ)?;
+            plan.run_next(&keep, VECTOR);
+        } else {
+            // Offset: rank_j − r for every r below k (k reps of the rank run,
+            // FXP Add op 4 with r broadcast from the column run), into the
+            // differences' region.
+            let reps = k.next_multiple_of(2);
+            let mut offset = ranked_main(10)?;
+            offset.fetch(rk, Load::F32, &[(flits, 32), (reps, 0)])?;
+            offset.0.set_u16(0x54, 4)?;
+            offset.commit(df, Store::F32, &[(reps * flits, 32)])?;
+            offset.fixed(&[0])?;
+            offset.mode(AT_FXP_ADD, file(SATURATING_SUB))?;
+            offset.reader(
+                0,
+                READ_FXP_ADD,
+                BROADCAST,
+                0,
+                &[flits, reps],
+                &[0, 4],
+            )?;
+            plan.run_next(&offset, VECTOR);
+            // The packed words into the register-file rows past the keys.
+            plan.load_rows(pk, 2 * flits, flits, log);
+            // Select: the rank count's route-14 composition over the
+            // offsets of two reps flit by flit; the AND writes 1 where an
+            // offset is 0 (Branch equal to 0) and 0 elsewhere, FXP Mul takes
+            // its product with the packed word from the register file, and
+            // the IntAdd over the row leaves the word of rank r in slot r,
+            // two slots an 8-byte cell.
+            let mut select = Main::new(14)?;
+            select.fetch(
+                df,
+                Load::F32,
+                &[
+                    (1, 32),
+                    (2, wide_row),
+                    (flits, 32),
+                    (reps / 2, 2 * wide_row),
+                ],
+            )?;
+            select.0.set_u16(0x54, 4)?;
+            select.0.set_u32(0xf8, COUNT_TENSOR)?;
+            select.commit(kept, Store::F32, &[(reps / 2, 8)])?;
+            select.0.set_u8(0x10c, 8)?;
+            select.0.set_u8(0x10d, 8)?;
+            select.logic(&[AND])?;
+            select.unit(AT_AND, COUNT_MODE, 0)?;
+            select.0.set_u32(AT_AND + 12, 1)?;
+            select.0.set_u32(0x230, compare_word(false, 1))?;
+            select.fixed(&[2])?;
+            select.mode(AT_FXP_MUL, file(FXP_MUL_OP))?;
+            select.reader(
+                0,
+                READ_FXP_MUL,
+                CONTIGUOUS,
+                32 * 2 * flits,
+                &[2, flits, reps / 2],
+                &[0, 32, 0],
+            )?;
+            select.0.set_u32(0x3b0, 0x0125)?;
+            select.0.set_u16(
+                0x3b3,
+                u16::try_from(width / 4).map_err(|_| "rank accesses")?,
+            )?;
+            for (axis, limit) in
+                [2, 2, flits, reps / 2, 1, 1, 1, 1].into_iter().enumerate()
+            {
+                select.0.set_u16(
+                    0x3c0 + 2 * axis,
+                    u16::try_from(limit).map_err(|_| "rank limit")?,
+                )?;
+            }
+            select.0.set_u8(0x3d1, 1)?;
+            select.0.set_u8(0x3d3, 2)?;
+            plan.run_next(&select, VECTOR_TENSOR);
+        }
+        // Value (supplied 456): the score half; four words as the supplied
+        // 16-byte fetch and 8-byte BF16 commit, eight as one flit.
+        if let Some(&(view, ..)) = outputs.iter().find(|output| !output.1) {
+            let store = Store::of(view.encoding).ok_or("value encoding")?;
+            let mut value = ranked_main(10)?;
+            if k <= 4 && store == Store::Bf16 {
+                value.fetch(kept, Load::F32, &[(1, 16)])?;
+                value.0.set_u8(0x1c, 16)?;
+                value.0.set_u16(0x54, 2)?;
+                value.commit(ov, store, &[])?;
+                value.0.set_u8(0x10c, 8)?;
+                value.0.set_u8(0x10d, 8)?;
+            } else {
+                value.fetch(kept, Load::F32, &[(1, 32)])?;
+                value.0.set_u16(0x54, 4)?;
+                value.commit(ov, store, &[])?;
+            }
+            value.logic(&[AND])?;
+            value.unit(AT_AND, scalar(1, 0), 0xffff_0000)?;
+            plan.run_next(&value, VECTOR);
+        }
+        // Index (supplied 463): the column half, one 32-bit word each.
+        if outputs.iter().any(|output| output.1) {
+            let mut index = ranked_main(10)?;
+            index.fetch(kept, Load::F32, &[(1, 32)])?;
+            index.0.set_u16(0x54, 4)?;
+            index.commit(oi, Store::F32, &[])?;
+            index.logic(&[AND])?;
+            index.unit(AT_AND, scalar(1, 0), 0x0000_ffff)?;
+            plan.run_next(&index, VECTOR);
+        }
+        plan.settle();
+        let mut outward = Vec::new();
+        for &(view, index, bytes, walk) in &outputs {
+            let stage = match (index, bytes) {
+                (false, _) => ov,
+                (true, 8) => {
+                    plan.phase(rows.spread(oi, wide, 4, k, 8));
+                    wide
+                }
+                (true, _) => oi,
+            };
+            outward.extend(rows.moves(
+                At::Address(view.at),
+                &walks[walk],
+                bytes,
+                k * bytes,
+                stage,
+                k * bytes,
+                false,
+                Span::Lead,
+            )?);
+        }
+        plan.phase(outward);
+        Ok(plan)
+    });
+    Ok(built)
+}
+
+/// The schedule of one `TopK` along X's innermost axis: the rank
+/// composition of [`ranked`] where its form holds, else `k` rounds, each the
 /// row maximum of V, its first column, the value and index into column `r`
 /// of the outputs, and that cell's removal from V.
 fn top_k(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
+    if let Some(plan) = ranked(form, pes)? {
+        return Ok(Some(plan));
+    }
     let Some(x) = form.operand(0) else {
         return Ok(None);
     };

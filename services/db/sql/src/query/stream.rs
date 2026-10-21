@@ -52,10 +52,12 @@ pub(super) fn filter(source: &mut Source<'_>, expression: &Expr, executor: &Exec
             return Ok(());
         }
     }
+    if source.positions.is_empty() { return Ok(()); }
+    let program = program.capture();
     for position in 0..source.positions.len() {
         let row = source.positions[position];
         let scope = RowScope { fields: &source.fields, row: &source.rows[row], group: None, grouped_by: &[] };
-        if truth(&program.value(executor, &scope)?)? == Some(true) {
+        if program.truth(executor, &scope)? == Some(true) {
             source.positions[count] = row;
             count += 1;
         }
