@@ -1,0 +1,403 @@
+//! C entry points for a QEMU compute namespace. The owning device serializes
+//! calls and lends its mapped command payload for the duration of each call.
+
+use crate::{
+    Memory,
+    compute::{Execution, Limits, Namespace},
+    kernel::{Kernel, KernelProgram},
+    slm,
+    wire::{Command, Status},
+};
+use alloc::{boxed::Box, format, string::ToString, vec::Vec};
+use core::{ffi::c_void, ptr, slice};
+use std::{
+    fs,
+    io::{self, Read},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+};
+
+enum Endpoint {
+    Compute {
+        namespace: Namespace<Kernel>,
+        topology: Vec<(u32, u64)>,
+    },
+    Memory(slm::Namespace),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Mapping {
+    namespace: u32,
+    group: u32,
+    data: *mut u8,
+    length: usize,
+    generation: u64,
+}
+
+struct Invocation {
+    execution: Execution<KernelProgram>,
+    runtime: Kernel,
+    mappings: Vec<Mapping>,
+    data: *mut u8,
+    length: usize,
+}
+
+fn topology(
+    namespace: &mut Namespace<Kernel>,
+    previous: &mut Vec<(u32, u64)>,
+    mappings: &[Mapping],
+    group: u32,
+) {
+    let current: Vec<_> = mappings.iter().filter(|m| m.group == group)
+        .map(|m| (m.namespace, m.generation)).collect();
+    if *previous != current {
+        namespace.replace_memory_namespaces(current.iter().map(|m| m.0).collect());
+        *previous = current;
+    }
+}
+
+/// Admit a command in the serialized device context. The caller retains the
+/// payload, namespace, and mapped RAM until sigbpf_nvme_end, and serializes
+/// memory commands against the worker while allowing program management.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_begin(
+    endpoint: *mut c_void,
+    command: *const u8,
+    data: *mut u8,
+    length: usize,
+    mappings: *const Mapping,
+    count: usize,
+    group: u32,
+    invocation: *mut *mut c_void,
+) -> u16 {
+    if endpoint.is_null() || command.is_null() || invocation.is_null()
+        || (length != 0 && data.is_null()) || length > 1024 * 1024
+        || count > 256 || (count != 0 && mappings.is_null())
+    {
+        return Status::FIELD.0;
+    }
+    unsafe { invocation.write(ptr::null_mut()) };
+    catch_unwind(AssertUnwindSafe(|| {
+        let Endpoint::Compute { namespace, topology: previous } =
+            (unsafe { &mut *endpoint.cast::<Endpoint>() }) else {
+                return Status::FIELD.0;
+            };
+        let mappings = if count == 0 { &[] } else {
+            unsafe { slice::from_raw_parts(mappings, count) }
+        };
+        if mappings.iter().any(|m| m.data.is_null() || m.length > isize::MAX as usize) {
+            return Status::FIELD.0;
+        }
+        topology(namespace, previous, mappings, group);
+        let command = Command::from_bytes(unsafe { &*command.cast::<[u8; 64]>() });
+        let payload = if length == 0 { &[] } else {
+            unsafe { slice::from_raw_parts(data, length) }
+        };
+        let execution = match namespace.begin(&command, payload, &LocalMemory(mappings)) {
+            Ok(execution) => execution,
+            Err(status) => return status.0,
+        };
+        let job = Box::new(Invocation {
+            execution,
+            runtime: namespace.runtime().worker(),
+            mappings: mappings.to_vec(),
+            data,
+            length,
+        });
+        unsafe { invocation.write(Box::into_raw(job).cast()) };
+        0
+    })).unwrap_or(Status::INTERNAL.0)
+}
+
+/// One worker invokes this entry once. Its caller joins that worker before
+/// releasing the invocation or accessing its payload and memory ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_run(
+    invocation: *mut c_void,
+    result: *mut u64,
+) -> u16 {
+    if invocation.is_null() || result.is_null() { return Status::FIELD.0; }
+    unsafe { result.write(0) };
+    catch_unwind(AssertUnwindSafe(|| {
+        let job = unsafe { &mut *invocation.cast::<Invocation>() };
+        let data = if job.length == 0 { &mut [] } else {
+            unsafe { slice::from_raw_parts_mut(job.data, job.length) }
+        };
+        let completion = job.execution.run(
+            &mut job.runtime, data, &mut LocalMemory(&job.mappings),
+        );
+        unsafe { result.write(completion.result) };
+        completion.status.0
+    })).unwrap_or(Status::INTERNAL.0)
+}
+
+/// Release the program and range loans after completion or joined cancellation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_end(invocation: *mut c_void) {
+    if !invocation.is_null() {
+        unsafe { drop(Box::from_raw(invocation.cast::<Invocation>())) };
+    }
+}
+
+struct LocalMemory<'a>(&'a [Mapping]);
+
+impl LocalMemory<'_> {
+    fn mapping(&self, namespace: u32) -> Option<&Mapping> {
+        self.0.iter().find(|m| m.namespace == namespace)
+    }
+
+    fn address(
+        &self,
+        namespace: u32,
+        start: u64,
+        length: usize,
+    ) -> Option<*mut u8> {
+        let m = self.mapping(namespace)?;
+        let start = usize::try_from(start).ok()?;
+        if start.checked_add(length)? > m.length {
+            return None;
+        }
+        Some(unsafe { m.data.add(start) })
+    }
+}
+
+impl Memory for LocalMemory<'_> {
+    fn length(&self, namespace: u32) -> Option<u64> {
+        self.mapping(namespace).map(|m| m.length as u64)
+    }
+
+    fn bytes(
+        &mut self,
+        namespace: u32,
+        start: u64,
+        length: usize,
+    ) -> Option<&mut [u8]> {
+        let address = self.address(namespace, start, length)?;
+        Some(unsafe { slice::from_raw_parts_mut(address, length) })
+    }
+
+    fn reachable(&self, source: u32, destination: u32) -> bool {
+        match (self.mapping(source), self.mapping(destination)) {
+            (Some(a), Some(b)) => a.group == b.group,
+            _ => false,
+        }
+    }
+
+    fn copy(
+        &mut self,
+        source: u32,
+        start: u64,
+        destination: u32,
+        target: u64,
+        length: usize,
+    ) -> Option<()> {
+        let from = self.address(source, start, length)?;
+        let to = self.address(destination, target, length)?;
+        unsafe {
+            ptr::copy(from, to, length);
+        }
+        Some(())
+    }
+}
+
+/// The operator supplies immutable device images outside the guest's NVMe
+/// address space. Each namespace directory contains canonical PIND filenames,
+/// such as `2/254.sigbpf`. Host commands retain the normal fixed-slot rules.
+fn device_programs(
+    namespace: &mut Namespace<Kernel>,
+    limits: Limits,
+) -> io::Result<()> {
+    let Some(root) = std::env::var_os("SIGBPF_DEVICE_PROGRAM_DIR") else {
+        return Ok(());
+    };
+    let root = Path::new(&root);
+    if !root.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "device program directory",
+        ));
+    }
+    let entries = match fs::read_dir(root.join(namespace.id().to_string())) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let index = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".sigbpf"))
+            .and_then(|name| name.parse::<u16>().ok())
+            .filter(|index| *index < limits.program_slots)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "device program index",
+                )
+            })?;
+        if name != format!("{index}.sigbpf").as_str()
+            || !entry.file_type()?.is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "device program image path",
+            ));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(entry.path())?
+            .take(u64::from(limits.program_bytes) + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limits.program_bytes as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "device program image size",
+            ));
+        }
+        namespace
+            .device_program(index, 0, 0, bytes)
+            .map_err(|status| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("device program status {:x}", status.0),
+                )
+            })?;
+    }
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sigbpf_nvme_open(namespace: u32, csi: u8) -> *mut c_void {
+    catch_unwind(|| {
+        let endpoint = if csi == slm::CSI {
+            Endpoint::Memory(slm::Namespace::new(namespace).ok()?)
+        } else if csi == crate::compute::CSI {
+            let runtime = Kernel::open(Path::new("/dev/sigbpf")).ok()?;
+            let limits = Limits::default();
+            let mut namespace =
+                Namespace::new(namespace, limits, runtime, Vec::new()).ok()?;
+            device_programs(&mut namespace, limits).ok()?;
+            Endpoint::Compute {
+                namespace,
+                topology: Vec::new(),
+            }
+        } else {
+            return None;
+        };
+        Some(Box::into_raw(Box::new(endpoint)).cast::<c_void>())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_close(endpoint: *mut c_void) {
+    if !endpoint.is_null() {
+        unsafe {
+            drop(Box::from_raw(endpoint.cast::<Endpoint>()));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_reset(endpoint: *mut c_void) {
+    if let Some(endpoint) = unsafe { endpoint.cast::<Endpoint>().as_mut() } {
+        if let Endpoint::Compute { namespace, .. } = endpoint {
+            namespace.power_on();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_sanitize(endpoint: *mut c_void) -> u16 {
+    match unsafe { endpoint.cast::<Endpoint>().as_mut() } {
+        Some(Endpoint::Compute { namespace, .. }) => {
+            namespace.sanitize().err().map_or(0, |status| status.0)
+        }
+        Some(Endpoint::Memory(_)) => 0,
+        None => Status::FIELD.0,
+    }
+}
+
+/// The caller supplies a live endpoint, 64 command bytes, a distinct writable
+/// result word, and a writable payload allocation of at least `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_command(
+    endpoint: *mut c_void,
+    admin: bool,
+    command: *const u8,
+    data: *mut u8,
+    length: usize,
+    mappings: *const Mapping,
+    count: usize,
+    group: u32,
+    result: *mut u64,
+) -> u16 {
+    if endpoint.is_null()
+        || command.is_null()
+        || result.is_null()
+        || (length != 0 && data.is_null())
+        || length > 1024 * 1024
+        || count > 256
+        || (count != 0 && mappings.is_null())
+    {
+        return Status::FIELD.0;
+    }
+    unsafe {
+        result.write(0);
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let endpoint = unsafe { &mut *endpoint.cast::<Endpoint>() };
+        let command =
+            Command::from_bytes(unsafe { &*command.cast::<[u8; 64]>() });
+        let data = if length == 0 {
+            &mut []
+        } else {
+            unsafe { slice::from_raw_parts_mut(data, length) }
+        };
+        let mappings = if count == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(mappings, count) }
+        };
+        if mappings
+            .iter()
+            .any(|m| m.data.is_null() || m.length > isize::MAX as usize)
+        {
+            return Status::FIELD.0;
+        }
+        let mut memory = LocalMemory(mappings);
+        let completion = match endpoint {
+            Endpoint::Compute {
+                namespace,
+                topology: previous,
+            } => {
+                topology(namespace, previous, mappings, group);
+                if admin {
+                    namespace.admin(&command, data, &memory)
+                } else {
+                    match namespace.begin(&command, data, &memory) {
+                        Ok(execution) => {
+                            namespace.execute(execution, data, &mut memory)
+                        }
+                        Err(status) => Err(status).into(),
+                    }
+                }
+            }
+            Endpoint::Memory(namespace) => {
+                if admin {
+                    namespace.admin(&command, data, &mut memory)
+                } else {
+                    namespace.command(&command, data, &mut memory)
+                }
+            }
+        };
+        unsafe {
+            result.write(completion.result);
+        }
+        completion.status.0
+    }))
+    .unwrap_or(Status::INTERNAL.0)
+}

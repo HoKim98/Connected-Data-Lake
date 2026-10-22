@@ -71,12 +71,12 @@
 //! 0x241·0x27·0x2f·0x2b·0xb·0x3b·0x20b를 요청 형상 그대로 쓴다(같은 model.rs와
 //! 같은 lowering의 gpt-oss-20b-v2026.3 대조: lm_head Linear
 //! stage-00004: cluster마다 EXEC 0x2f×99·0x1002f×98, TRF 0x141×197;
-//! DecoderLayer stage-00005: cluster 0·1 명령 1892·2068 batch 83·89, cluster 0
-//! EXEC 0x27×25·0x10027×25, 0x2b×72·0x1002b×71, 0xb·0x1003b, 0x2f×6·0x1002f×6,
-//! 0x20b×4·0x1020b×4; benchmarks/serving-notes-stages-*의 node plan-gpt.txt).
-//! trace한 expert 행까지 cluster마다 Main image가 공식처럼 Main0·Main1 엄격
-//! 교대다(fused MXFP4 step의 자기 image는 앞 EXEC와 다른 context에서 시작하고,
-//! 그 뒤 vector 행은 차례로 번갈아 선다). Main WAIT는 공식처럼 모두 EXEC ID 0을
+//! DecoderLayer stage-00005: cluster 0·1 명령 1688·1573 batch 76·69, cluster 0
+//! EXEC 0x27×21·0x10027×21, 0x2b×59·0x1002b×58, 0xb·0x1003b, 0x2f×6·0x1002f×6,
+//! 0x20b×4·0x1020b×5; serving-notes-moe-tokenwise-*의 node plan-landed.txt).
+//! trace한 expert 행까지 cluster마다 Main image가 Main0·Main1로 교대하고,
+//! cluster의 두 expert fused MXFP4 step이 잇닿는 두 곳만 같은 context를 잇는다
+//! (공식은 엄격 교대다). Main WAIT는 공식처럼 모두 EXEC ID 0을
 //! 기다린다. 공식 attention·mid task와 unit 필드가 같은 Main: softmax ÷
 //! Main(attention 248), RMS 역수 Main(first 294, mid 397), MXFP4
 //! exponent·shift·dequant Main(mid 882·895·964), top-k tag·value(725·743).
@@ -581,7 +581,7 @@ impl Mlp {
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut hits = Tensor::empty(code::I64, &[self.experts]);
         // MOE:591-629 · HF:100 expert_mask.sum(dim=(-1, -2))
-        // RNGD Fill, Bool8 Convert, reduce 합(FP32 정수 합). 공식 expert gather
+        // RNGD Bool8 Convert, chain 덧셈(FP32 정수 합). 공식 expert gather
         op::sum(hits.out(), expert_mask, &[1, 2], false).ok()?;
         // MOE:591-629 · HF:100 torch.greater(…, 0)
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
@@ -658,7 +658,7 @@ impl Mlp {
             // CPU: expert View 선택.
             let (weight, scale) = self.gate_up_proj.expert(expert);
             // MOE:242-247 · HF:105 gate_up = current_state @ gate_up_proj[…]
-            // RNGD fused MXFP4 gemm 2880→5760 FP32, N/2씩. 공식 gate·up_output
+            // RNGD fused MXFP4 gemm 2880→5760 FP32 통째. 공식 gate·up_output
             let gate_up = Packed::project(
                 // MOE:242 x3d · HF:105 current_state
                 // CPU View 전달. project에서 RNGD 입력으로 배치.
@@ -670,13 +670,13 @@ impl Mlp {
                 self.gate_up_proj_bias.select(0, expert),
             )?;
             // MOE:248 apply_gated_activation(…) · HF:106-110
-            // RNGD up Convert, Gated 행(0x2b), N/2씩. 공식 mid apply_gate
+            // RNGD up Convert, Gated 행(0x2b) 통째. 공식 mid apply_gate
             let gated_output = self.apply_gate(gate_up.view())?;
             // MXFP4:318,326 w3[expert_ids] · HF:111 down_proj[expert_idx]
             // CPU: expert View 선택.
             let (weight, scale) = self.down_proj.expert(expert);
             // MOE:250-252 · HF:111 out = gated_output @ down_proj[…] + …
-            // RNGD fused MXFP4 dpe gemm·BF16 반올림·bias run, N/2씩. 공식 down
+            // RNGD fused MXFP4 dpe gemm·BF16 반올림·bias run 통째. 공식 down
             let out = Packed::project(
                 // MOE:250 gated · HF:111 gated_output
                 // CPU 활성화 View 전달. project에서 RNGD 입력으로 배치.
@@ -691,7 +691,7 @@ impl Mlp {
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut token_offsets = Tensor::empty(code::I64, &[count]);
             // MXFP4:402 (T, k) 선형 행 token * k · HF:113 token_idx
-            // RNGD where cluster, vector-maps I64 ×k wide shift. 공식 slot 주소
+            // RNGD where 표 lane k·a+b, Reduce 합, I64 Convert. 공식 slot 주소
             op::mul_scalar(
                 // MXFP4:402 token * k 출력 · HF:113
                 // CPU: 출력 View.
@@ -707,10 +707,10 @@ impl Mlp {
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
             let mut slots = Tensor::empty(code::I64, &[count]);
             // MXFP4:402 token * k + top_k_pos · HF:113 index 위치
-            // RNGD vector-maps I64 add(0x2b), where cluster. 공식 slot 주소
+            // RNGD 위 ×k와 한 where 표 lane(I64 Convert 하나). 공식 slot 주소
             op::add(slots.out(), token_offsets.view(), top_k_pos, 1.0).ok()?;
             // MXFP4:402 y3d.view(T, k, D) · HF:112-113 index_add_ 앞 배치
-            // RNGD summed chain bias run이 slot에 씀, mode 2 DMA_W. 공식 1464
+            // RNGD 모든 expert product 뒤 dma Convert, mode 2 DMA_W. 공식 1464
             op::index_copy(
                 // MXFP4:402 (T * k, D) 행 · HF:113 next_states
                 expert_states.out().view(&[tokens * self.top_k, hidden]),

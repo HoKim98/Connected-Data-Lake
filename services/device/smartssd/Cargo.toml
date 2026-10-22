@@ -1,0 +1,28 @@
+[package]
+name = "wasm-direct-service-device-smartssd"
+authors = { workspace = true }
+description = "SmartSSD command execution over shared device memory"
+edition = { workspace = true }
+license = { workspace = true }
+version = { workspace = true }
+
+[features]
+default = []
+std = []
+kernel = ["std", "dep:libc", "dep:polytime-machine-sigbpf"]
+qemu = ["kernel"]
+subring = ["std", "dep:libc", "dep:io-uring", "dep:wasm-direct-core"]
+
+[dependencies]
+libc = { workspace = true, optional = true }
+polytime-machine-sigbpf = { workspace = true, optional = true }
+io-uring = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, optional = true, features = ["alloc", "epipe", "foreign-lang-items"] }
+
+[[bin]]
+name = "sigbpf-load"
+path = "src/bin/sigbpf-load.rs"
+required-features = ["kernel"]
+
+[lints]
+workspace = true

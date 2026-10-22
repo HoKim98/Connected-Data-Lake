@@ -65,6 +65,7 @@ use crate::consts::compiler::lower::rngd::replay::{
     NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT, POSITION_SPAN, RANKED_COUNT,
     ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
     SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN, SMALL_DEPTH,
+    SUMMED_POINTS,
 };
 use crate::consts::compiler::lower::rngd::rows::CHAIN_LOOKAHEAD;
 
@@ -7842,6 +7843,73 @@ impl Planned {
                     &[FOLD_SUM, mask],
                 ),
             ];
+            // A sum over a few points of axes that stride past a kept
+            // unit-stride axis adds those points' runs element-wise: the
+            // Convert widens X in memory order (summed axes outer), so every
+            // run reads whole.
+            let summing = |axis: usize| mask >> axis & 1 == 1;
+            let kept = (0..x.rank)
+                .filter(|&axis| !summing(axis) && x.extents[axis] > 1)
+                .collect::<Vec<_>>();
+            if (2..=SUMMED_POINTS).contains(&summed)
+                && kept.last().is_some_and(|&axis| x.strides[axis] == 1)
+                && (0..x.rank).all(|axis| {
+                    if summing(axis) {
+                        y.extents[axis] == 1
+                            && (x.extents[axis] == 1 || x.strides[axis] != 1)
+                    } else {
+                        y.extents[axis] == x.extents[axis]
+                    }
+                })
+            {
+                let order = (0..x.rank)
+                    .filter(|&axis| summing(axis))
+                    .chain((0..x.rank).filter(|&axis| !summing(axis)))
+                    .collect::<Vec<_>>();
+                let mut walked = x;
+                for (to, &from) in order.iter().enumerate() {
+                    walked.extents[to] = x.extents[from];
+                    walked.strides[to] = x.strides[from];
+                }
+                let walked_extents = walked.extents[..x.rank].to_vec();
+                let run = |role: u64| {
+                    record(F32, &y_extents, &dense_strides(&y_extents), role)
+                };
+                let point = |point: u64| At {
+                    place: widened.place,
+                    offset: widened.offset + (point * count(&y) * 4) as i64,
+                    index: None,
+                };
+                rows = vec![row_event(
+                    Opcode::Convert,
+                    &[
+                        (0, walked, x_at),
+                        (
+                            1,
+                            record(
+                                F32,
+                                &walked_extents,
+                                &dense_strides(&walked_extents),
+                                ROLE_WRITE,
+                            ),
+                            widened,
+                        ),
+                    ],
+                    &[0],
+                )];
+                for summed_point in 1..summed {
+                    let first = if summed_point == 1 { point(0) } else { sums };
+                    rows.push(row_event(
+                        Opcode::MapBinary,
+                        &[
+                            (0, run(ROLE_READ), first),
+                            (1, run(ROLE_READ), point(summed_point)),
+                            (2, run(ROLE_WRITE), sums),
+                        ],
+                        &[BINARY_ADD, 0, 0],
+                    ));
+                }
+            }
             let read_sums =
                 record(F32, &y_extents, &dense_strides(&y_extents), ROLE_READ);
             rows.push(row_event(
@@ -8044,27 +8112,48 @@ impl Planned {
             // truths. One product of the truths with a table whose row 0 is
             // ones and row 1 + w every element's coordinate w, one sum a
             // row, the sums into the output's first row and into the count.
+            // Each integer `c · coordinate a + coordinate b` the rows past it
+            // make of the output's first row takes one more table row of
+            // every element's `c · a + b` and one Convert of its sum.
             if let (Some(mut total), Some(total_at)) = (total, total_at)
                 && self.pinned_at_one(index, total_at, &total)
             {
-                let lanes = width + 1;
+                let largest = extents.iter().copied().max().unwrap_or(1) as f64;
+                let affine = self
+                    .affine_lanes(index, &out, out_at, width)
+                    .into_iter()
+                    .filter(|&(factor, ..)| {
+                        (factor.abs() + 1.0) * largest < EXACT_INTEGERS
+                    })
+                    .collect::<Vec<_>>();
+                let lanes = width + 1 + affine.len() as u64;
+                let coordinate = |position: u64, lane: u64| -> f64 {
+                    if selecting == SELECTING_COORDINATES {
+                        let mut rest = position;
+                        let mut point = vec![0_u64; mask.rank];
+                        for axis in (0..mask.rank).rev() {
+                            point[axis] = rest % extents[axis];
+                            rest /= extents[axis];
+                        }
+                        point[lane as usize] as f64
+                    } else {
+                        position as f64
+                    }
+                };
                 let mut table = Vec::with_capacity((lanes * n * 4) as usize);
                 for lane in 0..lanes {
                     for position in 0..n {
                         let value = if lane == 0 {
-                            1.0_f32
-                        } else if selecting == SELECTING_COORDINATES {
-                            let mut rest = position;
-                            let mut point = vec![0_u64; mask.rank];
-                            for axis in (0..mask.rank).rev() {
-                                point[axis] = rest % extents[axis];
-                                rest /= extents[axis];
-                            }
-                            point[(lane - 1) as usize] as f32
+                            1.0
+                        } else if lane <= width {
+                            coordinate(position, lane - 1)
                         } else {
-                            position as f32
+                            let (factor, a, b, ..) =
+                                affine[(lane - width - 1) as usize];
+                            factor * coordinate(position, a)
+                                + coordinate(position, b)
                         };
-                        table.extend_from_slice(&value.to_le_bytes());
+                        table.extend_from_slice(&(value as f32).to_le_bytes());
                     }
                 }
                 let table_at = self.constant_at(table);
@@ -8165,6 +8254,40 @@ impl Planned {
                     ),
                 ];
                 replacements.push((index, rows));
+                for (lane, &(_, _, _, sum, product)) in
+                    affine.iter().enumerate()
+                {
+                    let Some((_, words, _)) = self.row(sum) else {
+                        continue;
+                    };
+                    let (Some(mut y), Some(y_at)) =
+                        (operand(words, 2), self.address(sum, 2))
+                    else {
+                        continue;
+                    };
+                    y.role = ROLE_WRITE;
+                    let y_extents = y.extents[..y.rank].to_vec();
+                    let read = record(
+                        F32,
+                        &y_extents,
+                        &dense_strides(&y_extents),
+                        ROLE_READ,
+                    );
+                    let lane_at = At {
+                        offset: sums.offset
+                            + 4 * (width + 1 + lane as u64) as i64,
+                        ..sums
+                    };
+                    replacements.push((
+                        sum,
+                        vec![row_event(
+                            Opcode::Convert,
+                            &[(0, read, lane_at), (1, y, y_at)],
+                            &[0],
+                        )],
+                    ));
+                    replacements.push((product, vec![Event::Removed]));
+                }
                 continue;
             }
             // A count a guard past the row holds at c (2..=RANKED_COUNT):
@@ -8549,6 +8672,116 @@ impl Planned {
         let rewritten = replacements.len();
         self.splice(replacements);
         rewritten
+    }
+
+    /// The rows past the `Compact` at `index` that make one integer
+    /// `c · coordinate a + coordinate b` of its output's first row: a
+    /// `MapBinary` product of coordinate `a` with the constant `c` into a
+    /// temporary whose one reader, a `MapBinary` sum, adds coordinate `b`.
+    /// Each answers `c`, `a`, `b`, the sum's row and the product's row.
+    fn affine_lanes(
+        &self,
+        index: usize,
+        out: &Operand,
+        out_at: At,
+        width: u64,
+    ) -> Vec<(f64, u64, u64, usize, usize)> {
+        let mut found = Vec::new();
+        let Some(bytes) = element(out.encoding) else {
+            return found;
+        };
+        if self.writer(out_at.place) != Some(index) {
+            return found;
+        }
+        let pitch = bytes * if out.rank == 2 { out.strides[1] } else { 1 };
+        // The coordinate one scalar view of the output's first row names.
+        let lane = |view: &Operand, at: At| -> Option<u64> {
+            let shift = at.offset - out_at.offset;
+            (view.encoding == out.encoding
+                && count(view) == 1
+                && at.place == out_at.place
+                && at.index.is_none()
+                && pitch > 0
+                && shift >= 0
+                && shift % pitch == 0)
+                .then_some((shift / pitch) as u64)
+                .filter(|&lane| lane < width)
+        };
+        for (product, _) in self.readers(out_at.place) {
+            let Some((Opcode::MapBinary, words, _)) = self.row(product) else {
+                continue;
+            };
+            let factor = f64::from_bits(attribute(words, 1));
+            let (Some(x), Some(x_at), Some(t), Some(t_at)) = (
+                operand(words, 0),
+                self.address(product, 0),
+                operand(words, 2),
+                self.address(product, 2),
+            ) else {
+                continue;
+            };
+            let Some(a) = lane(&x, x_at) else {
+                continue;
+            };
+            if product <= index
+                || attribute(words, 0) != BINARY_MUL
+                || operand(words, 1).is_some()
+                || !factor.is_finite()
+                || factor.fract() != 0.0
+                || t.encoding != out.encoding
+                || count(&t) != 1
+                || t_at.index.is_some()
+                || !self.temporary(t_at.place)
+                || self.writer(t_at.place) != Some(product)
+            {
+                continue;
+            }
+            let readers = self.readers(t_at.place);
+            let [(sum, _)] = readers.as_slice() else {
+                continue;
+            };
+            let sum = *sum;
+            let Some((Opcode::MapBinary, words, _)) = self.row(sum) else {
+                continue;
+            };
+            let (Some(p), Some(p_at), Some(q), Some(q_at), Some(y), Some(y_at)) = (
+                operand(words, 0),
+                self.address(sum, 0),
+                operand(words, 1),
+                self.address(sum, 1),
+                operand(words, 2),
+                self.address(sum, 2),
+            ) else {
+                continue;
+            };
+            let held = |view: &Operand, at: At| {
+                view.encoding == t.encoding
+                    && count(view) == 1
+                    && at.place == t_at.place
+                    && at.offset == t_at.offset
+                    && at.index.is_none()
+            };
+            let b = if held(&p, p_at) {
+                lane(&q, q_at)
+            } else if held(&q, q_at) {
+                lane(&p, p_at)
+            } else {
+                None
+            };
+            let Some(b) = b else {
+                continue;
+            };
+            if sum <= product
+                || attribute(words, 0) != BINARY_ADD
+                || y.encoding != out.encoding
+                || count(&y) != 1
+                || y_at.index.is_some()
+            {
+                continue;
+            }
+            found.push((factor, a, b, sum, product));
+        }
+        found
     }
 
     /// Whether a guard past event `index` holds the integer `count` at `at`

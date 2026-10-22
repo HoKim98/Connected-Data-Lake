@@ -540,7 +540,13 @@ impl ResidentProgram {
             .thread_name(|index| format!("rngd-{index}"))
             .build()
             .map_err(|error| error.to_string())?;
-        let watch = WriteWatch::open().map_err(|error| {
+        // Write faults reach the watch as they happen, so an unwritten call
+        // walks no page; a process without the full userfaultfd walks the
+        // pages of its read-only inputs each call.
+        let watch = WriteWatch::open_notified().or_else(|notified| {
+            ::wasm_direct_core::tracing::info!("Polytime resident write watch: {notified}; read-only inputs take a page walk each call");
+            WriteWatch::open()
+        }).map_err(|error| {
             ::wasm_direct_core::tracing::warn!("Polytime resident write watch: {error}; read-only inputs compare host bytes on each call");
         }).ok();
         Ok(Self {

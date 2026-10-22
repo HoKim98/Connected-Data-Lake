@@ -59,5 +59,5 @@ pub use self::program::{
 pub use self::sys::linux::{
     AttachXdp, DataUpdate, Interface, LinuxEnvironment, LinuxMachine,
     LinuxProgram, Load, Opening, ProgramRun, ProgramRunOutput, ProgramType,
-    XdpLink, XdpMode,
+    StructOpsTarget, XdpLink, XdpMode,
 };

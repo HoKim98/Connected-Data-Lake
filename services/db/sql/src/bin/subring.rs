@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!();
         return Ok(());
     }
-    if args.len() < 3 { return Err("Usage: db-subring topology | host|host-rdma|serve|serve-poly PATH BYTES [MODULE or DEVICE PORT GID] [--uring] [SLOTS] [--numa=NODE,NODE] [--rdma=DEVICE:PORT:GID] [--polylogy=PATH] [--file=NAME:PATH]".into()); }
+    if args.len() < 3 { return Err("Usage: db-subring topology | host|host-rdma|serve|serve-poly PATH BYTES [MODULE or DEVICE PORT GID] [--uring] [--sigbpf] [SLOTS] [--numa=NODE,NODE] [--rdma=DEVICE:PORT:GID] [--polylogy=PATH] [--file=NAME:PATH]".into()); }
     let path = Path::new(&args[1]);
     let length: usize = args[2].parse()?;
     match args[0].as_str() {
@@ -51,11 +51,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(not(feature = "subring-rdma"))]
                 { return Err("RDMA serving requires the subring-rdma feature".into()); }
             } else { unsafe { Client::create(path, length, capacity) }? };
+            if args.iter().any(|argument| argument == "--sigbpf") { client.enable_sigbpf()?; }
             println!("{{\"state\":\"ready\",\"bytes\":{length},\"slots\":{capacity}}}");
             io::stdout().flush()?;
             for line in io::stdin().lock().lines() {
                 let line = line?;
                 if line.trim().is_empty() { continue; }
+                let controls = serde_json::from_str::<serde_json::Value>(&line).ok();
+                if let Some(engine) = controls.as_ref().and_then(|value| value.get("signal_engine")).and_then(serde_json::Value::as_str) {
+                    client.signal_engine(engine)?;
+                }
+                let timings = controls.as_ref().and_then(|value| value.get("transport_timings")).and_then(serde_json::Value::as_bool).unwrap_or(false);
                 #[cfg(feature = "subring-rdma")]
                 let profile = {
                     let controls = serde_json::from_str::<serde_json::Value>(&line).ok();
@@ -70,8 +76,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     controls.as_ref().and_then(|value| value.get("profile")).and_then(serde_json::Value::as_bool).unwrap_or(false)
                 };
+                let started = timings.then(std::time::Instant::now);
                 let response = client.call(line.as_bytes())?;
+                let elapsed = started.map(|started| started.elapsed().as_nanos());
                 let mut output = io::stdout().lock();
+                if timings {
+                    let mut value = serde_json::from_slice::<serde_json::Value>(response.bytes())?;
+                    value["transport_ns"] = serde_json::Value::from(u64::try_from(elapsed.expect("enabled transport timing"))?);
+                    serde_json::to_writer(&mut output, &value)?;
+                    output.write_all(b"\n")?;
+                    output.flush()?;
+                    continue;
+                }
                 #[cfg(feature = "subring-rdma")]
                 if profile {
                     let mut value = serde_json::from_slice::<serde_json::Value>(response.bytes())?;
@@ -89,8 +105,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "subring-polytime")]
         "serve-poly" => {
             let poly = args.get(3).ok_or("Polytime serving requires its guest module")?;
-            unsafe { wasm_direct_service_db_sql::transport::serve_poly(path, length,
-                args.iter().any(|argument| argument == "--uring"), Path::new(poly)) }?;
+            let model = args.iter().find_map(|value| value.strip_prefix("--signal-model=")).map(Path::new);
+            unsafe { wasm_direct_service_db_sql::transport::serve_poly_signal(path, length,
+                args.iter().any(|argument| argument == "--uring"), Path::new(poly), model) }?;
         }
         _ => return Err("Command requires host or serve".into()),
     }

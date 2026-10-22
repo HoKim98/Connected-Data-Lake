@@ -2313,8 +2313,8 @@ pub(crate) fn groups(
             let transfer =
                 Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
                     .fragments(whole_w, row)
-                    .axis(2, slice_channels, ws, row)
-                    .axis(3, hi, row, SLICE_STRIDE)
+                    .axis(2, hi, row, SLICE_STRIDE)
+                    .axis(3, slice_channels, ws, row)
                     .axis(4, pgroups, slice_channels * ws, gs);
             whole[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
             if short_chunks {
@@ -2323,8 +2323,8 @@ pub(crate) fn groups(
                     Address::zero(SLICE_WINDOW + hi * SLICE_STRIDE + buffer),
                 )
                 .fragments(short_w, short)
-                .axis(2, slice_channels, ws, row)
-                .axis(3, data, short, SLICE_STRIDE)
+                .axis(2, data, short, SLICE_STRIDE)
+                .axis(3, slice_channels, ws, row)
                 .axis(4, pgroups, slice_channels * ws, gs);
                 part[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
             }
@@ -2492,13 +2492,13 @@ pub(crate) fn groups(
     };
     // The panel's bias: each K group's channels into the epilogue run area of
     // every slice of the group (tag 12), then into the register file.
-    let bias = |schedule: &mut Schedule,
-                shared: &mut BTreeMap<Vec<u8>, BlockId>,
-                first: u64,
-                per: u64,
-                pgroups: u64|
+    let bias_run = |schedule: &mut Schedule,
+                    shared: &mut BTreeMap<Vec<u8>, BlockId>,
+                    first: u64,
+                    per: u64,
+                    pgroups: u64|
      -> Result<(), String> {
-        let (Some(Post::Add(Run::Channels { at, wide })), Some((piece, fill))) =
+        let (Some(Post::Add(Run::Channels { at, wide })), Some(_)) =
             (biased, bias_fill)
         else {
             return Ok(());
@@ -2521,6 +2521,12 @@ pub(crate) fn groups(
             *slot = Some(schedule.descriptor(&transfer, pe, shared)?);
         }
         schedule.dma(slots, 12)?;
+        Ok(())
+    };
+    let bias_load = |schedule: &mut Schedule| -> Result<(), String> {
+        let (Some(_), Some((piece, fill))) = (biased, bias_fill) else {
+            return Ok(());
+        };
         schedule.wait_dma(12);
         match fill {
             Some(fill) => {
@@ -2534,6 +2540,15 @@ pub(crate) fn groups(
             }
         }
         Ok(())
+    };
+    let bias = |schedule: &mut Schedule,
+                shared: &mut BTreeMap<Vec<u8>, BlockId>,
+                first: u64,
+                per: u64,
+                pgroups: u64|
+     -> Result<(), String> {
+        bias_run(schedule, shared, first, per, pgroups)?;
+        bias_load(schedule)
     };
     // One panel without vector steps keeps its weights in SRAM and its
     // channel rows in the TRF over every row block; block b + 1's rows
@@ -2602,8 +2617,8 @@ pub(crate) fn groups(
                 let transfer =
                     Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
                         .fragments(whole_w, row)
-                        .axis(2, slice_channels, ws, row)
-                        .axis(3, hi, row, SLICE_STRIDE)
+                        .axis(2, hi, row, SLICE_STRIDE)
+                        .axis(3, slice_channels, ws, row)
                         .axis(4, pgroups, slice_channels * ws, gs);
                 whole[pe] = Some(schedule.descriptor(&transfer, pe, shared)?);
                 if short_chunks {
@@ -2614,8 +2629,8 @@ pub(crate) fn groups(
                         ),
                     )
                     .fragments(short_w, short)
-                    .axis(2, slice_channels, ws, row)
-                    .axis(3, data, short, SLICE_STRIDE)
+                    .axis(2, data, short, SLICE_STRIDE)
+                    .axis(3, slice_channels, ws, row)
                     .axis(
                         4,
                         pgroups,
@@ -2983,6 +2998,11 @@ pub(crate) fn groups(
             let transfers = weights(schedule, &mut shared, 0, 0)?;
             post(schedule, transfers)?;
         }
+        // The first panel's bias run rides the engine ahead of the inputs
+        // and the second panel's weights.
+        if !resident && let Some(&(first, per, pgroups)) = panels.first() {
+            bias_run(schedule, &mut shared, first, per, pgroups)?;
+        }
         if !resident {
             input(schedule, &mut shared, (row0, rows), false)?;
         }
@@ -3023,11 +3043,21 @@ pub(crate) fn groups(
             if zero_chunks {
                 schedule.wait_dma(2);
             }
-            if !resident || block == 0 {
+            if resident && block == 0 {
                 bias(schedule, &mut shared, first, per, pgroups)?;
+            }
+            if !resident {
+                bias_load(schedule)?;
             }
             schedule.load_main(main)?;
             schedule.exec(false, 0x2f);
+            // The next panel's bias run rides the engine behind that panel's
+            // weights.
+            if !resident
+                && let Some(&(first, per, pgroups)) = panels.get(index + 1)
+            {
+                bias_run(schedule, &mut shared, first, per, pgroups)?;
+            }
             // The first block's fill zeroed the short slices' columns for
             // every block of no more rows.
             if resident && let Some(&next_block) = blocks.get(block + 1) {

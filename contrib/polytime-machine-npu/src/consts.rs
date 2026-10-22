@@ -1157,6 +1157,10 @@ pub(crate) mod compiler {
                 /// of integers stays below it in magnitude.
                 pub(crate) const EXACT_INTEGERS: f64 = 16_777_216.0;
 
+                /// The most points an integer sum over axes that stride past
+                /// its kept unit-stride axis adds as element-wise runs.
+                pub(crate) const SUMMED_POINTS: u64 = 16;
+
                 /// Most elements one compaction ranks through FP32 positions
                 /// and one indirect take (`dma` `MAX_INDICES`).
                 pub(crate) const COMPACT_ELEMENTS: u64 = 8192;
@@ -4900,6 +4904,25 @@ pub(crate) mod runtime {
         pub(crate) const UFFD_FEATURE_WP_UNPOPULATED: u64 = 1 << 13;
 
         pub(crate) const UFFD_FEATURE_WP_ASYNC: u64 = 1 << 15;
+
+        pub(crate) const UFFD_FEATURE_EVENT_REMAP: u64 = 1 << 2;
+
+        pub(crate) const UFFD_FEATURE_EVENT_REMOVE: u64 = 1 << 3;
+
+        pub(crate) const UFFD_FEATURE_EVENT_UNMAP: u64 = 1 << 6;
+
+        pub(crate) const UFFDIO_WAKE: libc::c_ulong = 0x8010_aa02;
+
+        pub(crate) const UFFD_EVENT_PAGEFAULT: u8 = 0x12;
+
+        pub(crate) const UFFD_EVENT_REMAP: u8 = 0x14;
+
+        pub(crate) const UFFD_EVENT_REMOVE: u8 = 0x15;
+
+        pub(crate) const UFFD_EVENT_UNMAP: u8 = 0x16;
+
+        /// Messages one read of a notified watch takes.
+        pub(crate) const MESSAGES: usize = 64;
 
         pub(crate) const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610;
 

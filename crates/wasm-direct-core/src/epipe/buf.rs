@@ -694,7 +694,7 @@ mod shared_mapping_tests {
     }
 
     #[test]
-    fn attach_rejects_a_mapping_with_incompatible_chunk_alignment() {
+    fn attach_preserves_offsets_across_different_chunk_residues() {
         const CREATOR_ADDR: usize = 0x0000_5400_0000_0000;
         const ATTACHER_ADDR: usize = 0x0000_5500_0020_0000;
         const REGION_LEN: usize = 16 * 1024 * 1024;
@@ -711,8 +711,9 @@ mod shared_mapping_tests {
             Mapping::shared_at(file.as_raw_fd(), REGION_LEN, ATTACHER_ADDR);
 
         // SAFETY: both mappings are live and cover the same file region. The
-        // second VA intentionally violates the creator's chunk alignment.
-        let creator = unsafe {
+        // second VA has a different residue modulo the chunk stride while
+        // retaining the alignment required by the shared atomic metadata.
+        let mut creator = unsafe {
             SharedQueue::create_in(
                 creator_map.ptr,
                 REGION_LEN,
@@ -721,18 +722,24 @@ mod shared_mapping_tests {
             )
         }
         .unwrap();
-        let error = match unsafe {
+        let attacher = unsafe {
             SharedQueue::attach(
                 attacher_map.ptr,
                 REGION_LEN,
                 CHUNK_SIZE,
                 MIN_CHUNKS,
             )
-        } {
-            Ok(_) => panic!("misaligned local slab base is accepted"),
-            Err(error) => error,
-        };
-        assert_eq!(error.kind(), &crate::error::ErrorKind::InvalidData);
-        drop(creator);
+        }.unwrap();
+        let mut sent = creator.try_alloc().unwrap();
+        sent.extend_from_slice(b"relocated shared chunk").unwrap();
+        let length = sent.len().to_u64();
+        let creator_offset = sent.as_ptr().addr() - creator_map.ptr.addr();
+        let index = sent.freeze().leak();
+        // SAFETY: the single live reference moves to the attached mapping.
+        let received = unsafe { attacher.get_raw(index, length) }.unwrap();
+        assert_eq!(received.as_slice(), b"relocated shared chunk");
+        assert_eq!(received.as_ptr().addr() - attacher_map.ptr.addr(), creator_offset);
+        drop(received);
+        assert!(unsafe { creator.get_raw(index, length) }.is_none());
     }
 }

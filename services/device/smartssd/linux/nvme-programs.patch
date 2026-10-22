@@ -1,0 +1,57 @@
+Subject: [PATCH] nvme: derive Execute Program DLEN from mapped payloads
+
+The Computational Programs command set places the DPTR byte count in
+CDW4. Set it from the mapped request for ioctl and io_uring submissions,
+including vectors and registered buffers. Keep metadata mappings exclusive
+to command sets that provide a metadata region.
+
+---
+--- a/drivers/nvme/host/ioctl.c
++++ b/drivers/nvme/host/ioctl.c
+@@ -122,8 +122,13 @@
+ 	bool supports_metadata = bdev && blk_get_integrity(bdev->bd_disk);
+ 	struct nvme_ctrl *ctrl = nvme_req(req)->ctrl;
+ 	bool has_metadata = meta_buffer && meta_len;
++	bool execute_program = ns && ns->head->ids.csi == NVME_CSI_CP &&
++		nvme_req(req)->cmd->common.opcode == nvme_cmd_execute_program;
+ 	struct bio *bio = NULL;
+ 	int ret;
++
++	if (execute_program && (meta_buffer || meta_len))
++		return -EINVAL;
+ 
+ 	if (!nvme_ctrl_sgl_supported(ctrl))
+ 		dev_warn_once(ctrl->device, "using unchecked data buffer\n");
+@@ -144,6 +149,11 @@
+ 				0, rq_data_dir(req));
+ 	if (ret)
+ 		return ret;
++
++	/* Execute Program uses CDW4 for the mapped payload byte count. */
++	if (execute_program)
++		nvme_req(req)->cmd->common.metadata =
++			cpu_to_le64(blk_rq_bytes(req));
+ 
+ 	if (has_metadata) {
+ 		ret = blk_rq_integrity_map_user(req, meta_buffer, meta_len);
+--- a/include/linux/nvme.h
++++ b/include/linux/nvme.h
+@@ -572,6 +572,7 @@
+ enum {
+ 	NVME_CSI_NVM			= 0,
+ 	NVME_CSI_ZNS			= 2,
++	NVME_CSI_CP			= 4,
+ };
+ 
+ enum {
+@@ -941,6 +942,10 @@
+ };
+ 
+ /* I/O commands */
++
++enum nvme_cp_opcode {
++	nvme_cmd_execute_program	= 0x01,
++};
+ 
+ enum nvme_opcode {
+ 	nvme_cmd_flush		= 0x00,

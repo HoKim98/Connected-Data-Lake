@@ -60,6 +60,7 @@ machine-ebpf = ["dep:polytime-machine-ebpf"]
 machine-gpu = ["dep:polytime-machine-gpu"]
 machine-host = ["dep:polytime-machine-host"]
 machine-linux = ["dep:polytime-machine-linux"]
+machine-sigbpf = ["dep:polytime-machine-sigbpf", "polytime-machine-sigbpf/polytime"]
 machine-npu = ["dep:polytime-machine-npu"]
 machine-polyasm = ["dep:polytime-machine-polyasm"]
 machine-qemu = ["dep:polytime-machine-qemu"]
@@ -107,6 +108,7 @@ std = [
     "polytime-machine-gpu?/std",
     "polytime-machine-host?/std",
     "polytime-machine-linux?/std",
+    "polytime-machine-sigbpf?/std",
     "polytime-machine-npu?/std",
     "polytime-machine-polyasm?/std",
     "polytime-machine-qemu?/std",
@@ -140,6 +142,7 @@ polytime-machine-ebpf = { workspace = true, optional = true }
 polytime-machine-gpu = { workspace = true, optional = true }
 polytime-machine-host = { workspace = true, optional = true }
 polytime-machine-linux = { workspace = true, optional = true }
+polytime-machine-sigbpf = { workspace = true, optional = true }
 polytime-machine-npu = { workspace = true, optional = true }
 polytime-machine-polyasm = { workspace = true, optional = true }
 polytime-machine-qemu = { workspace = true, optional = true }

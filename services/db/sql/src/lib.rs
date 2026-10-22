@@ -26,6 +26,8 @@ mod subring_storage;
 pub mod subring_topology;
 #[cfg(all(feature = "subring-native", target_os = "linux"))]
 pub mod transport;
+#[cfg(all(feature = "subring-polytime", target_os = "linux"))]
+mod transport_signal;
 #[cfg(all(feature = "guest", feature = "distributed"))]
 pub mod execution;
 #[cfg(feature = "guest")]

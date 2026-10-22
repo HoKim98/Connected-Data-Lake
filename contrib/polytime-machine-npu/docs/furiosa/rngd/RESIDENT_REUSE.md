@@ -18,6 +18,18 @@
 
 `zero_padded_prefix`는 host prefix와 영 byte 꼬리를 하나의 tensor 값으로 표현한다. 공통 prefix가 같고 길이 차이의 byte가 모두 0이면 generation이 유지된다. 사용 범위 밖 물리 allocation은 HBM 영 값으로 채운다. 활성 prefix 끝에서 할당 끝까지의 구간과 PE 출력 범위 밖 구간도 Copy 좌표로 지운다. `zero_tail_after`는 알려진 영 꼬리의 시작 byte를 기록한다. `clear_chunks`는 영 buffer의 크기만큼 HBM copy를 나누며 각 4096-byte host page의 실제 backing을 생성한다.
 
+## 상수 입력의 쓰기 감시
+
+`ReadOnly` 입력은 host byte에 쓰기가 닿기 전까지 장치 allocation을 그대로 쓴다. `runtime/write_watch.rs::WriteWatch::take_written_many`가 한 호출의 모든 `ReadOnly` 범위에 대해 그 범위의 앞 관찰 뒤 쓰기를 답하고, 쓰기가 닿은 입력은 `HostUpdated` 비교로 간다. 범위의 첫 관찰은 쓰기로 답한다. `ResidentProgram::load`는 통지형 감시를 먼저 열고, full userfaultfd 권한을 가진 process가 그 감시를 쓴다. 그 밖의 process는 page walk 감시를 연다.
+
+| 감시                     | 보호                                                      | 쓰기의 기록                                                                                                                                | 쓰기 0개 호출의 비용                                                           |
+| ------------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| 통지형 (`open_notified`) | userfaultfd 동기 write protection, kernel mode fault 포함 | 감시 thread가 fault page를 기록하고 보호를 풀어 writer를 깨운다. 제거 event는 그 범위를, unmap·이동 event는 그 범위와 등록 해제를 기록한다 | 범위 조회만                                                                    |
+| page walk (`open`)       | userfaultfd 비동기 write protection                       | kernel이 보호를 풀고, `PAGEMAP_SCAN`이 쓰인 page를 찾아 다시 보호한다                                                                      | 감시 범위 전체의 page walk (GptOssModel 호출의 458 입력 12.6 GB에 0.56-2.5 ms) |
+
+통지형 감시의 take는 기록된 page run에 새 epoch를 찍고 그 page를 다시 보호한다. 감시 thread는 page를 기록한 뒤 writer를 깨우므로, take가 비운 기록 밖에 쓰기 가능한 page는 0개다.
+
 ```sh
 rg -n 'enum InputResidency|fn can_reuse_device_input|fn can_defer_output|fn holds_output|fn record_device_outputs|fn record_host_contents|zero_tail_after|fn clear_chunks' contrib/polytime-machine-npu/src/runtime/resident.rs
+rg -n 'fn open_notified|fn take_written_many|fn take_notified|fn resolve' contrib/polytime-machine-npu/src/runtime/write_watch.rs
 ```

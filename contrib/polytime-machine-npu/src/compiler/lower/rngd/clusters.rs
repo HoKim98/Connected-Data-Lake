@@ -17,6 +17,16 @@
 //! the parted rows just before it that stand apart from it
 //! ([`early_indices`]): the integer stands before the barrier those rows'
 //! readers meet, and the index reader past them reads it in their epoch.
+//! Every guard and every whole row that writes linear memory alone and that
+//! a later guard or late index reads then moves ahead of the rows of other
+//! work just before it that stand apart from it ([`early_blocks`]), and a
+//! whole row that writes at a run-time index an allocation a later row
+//! writes at a run-time index before any row reads it moves past the rows
+//! after it that stand apart from it ([`late_writes`]); a guard passes the
+//! index rows before it and sinks past the index steps after it that read
+//! neither its integer nor the bytes the rows it closes wrote: the integers
+//! of every selected block stand ahead of the blocks' products, the blocks
+//! and the products of the selected blocks run side by side.
 //! Each cluster's steps then compile to their own command schedule
 //! ([`super::rows::compile`]) whose barriers meet the others at shared words
 //! ([`super::rows::Sync`]).
@@ -26,7 +36,8 @@
 //!
 //! | Row | Parts |
 //! |---|---|
-//! | `Gemm` (block exponents of B go with B's channels) | the outermost batch axis of two or more points; else the channels N from 256 on where N is four rows' worth or more and B holds 64 MiB or more, in runs of 64; else the rows M from 32 on; else the channels N from 256 on |
+//! | `Gemm` whose B the stage selects at run time (B's address counts a late index) | the whole row on one cluster, the other selected blocks' products on the other clusters |
+//! | any other `Gemm` (block exponents of B go with B's channels) | the outermost batch axis of two or more points; else the channels N from 256 on where N is four rows' worth or more and B holds 64 MiB or more, in runs of 64; else the rows M from 32 on; else the channels N from 256 on |
 //! | `MapUnary`, `MapBinary`, `MapTernary`, `Gated`, `Select`, `Convert` of 64 Ki elements or more | the outermost output axis every operand walks or broadcasts |
 //! | `Softmax`, `Normalize` (RMS, layer) of 64 Ki elements or more | the outermost axis before the last one every operand walks or broadcasts |
 //! | `Attend` whose KV heads divide among the clusters | whole KV heads with their query heads' groups and sinks |
@@ -76,6 +87,8 @@ pub(crate) fn split(
     // The written operands of the parted rows, latest last.
     let mut parted = Vec::<Parted>::new();
     let (steps, cuts) = early_indices(steps, clusters, pes);
+    let (steps, cuts) = early_blocks(steps, cuts, pes);
+    let (steps, cuts) = late_writes(steps, cuts, pes);
     for (index, (step, cut)) in steps.iter().zip(cuts).enumerate() {
         // Every cluster ends a loop pass at one barrier: a later pass reads
         // what any cluster wrote in an earlier one.
@@ -240,6 +253,209 @@ fn early_indices(
             .map(|&index| held[index].take().flatten())
             .collect(),
     )
+}
+
+/// Per step: whether it parts, by its own form (`cuts`) or by the parts of
+/// a parted row it follows ([`follow`]).
+fn parting(steps: &[Step], cuts: &[Option<Vec<Step>>], pes: u8) -> Vec<bool> {
+    let mut parted = Vec::<Parted>::new();
+    let mut parting = vec![false; steps.len()];
+    for (index, step) in steps.iter().enumerate() {
+        let parts = cuts[index].clone().or_else(|| follow(step, &parted, pes));
+        if let (Some(parts), Step::Row(form)) = (&parts, step) {
+            record(&mut parted, form, parts);
+        }
+        parting[index] = parts.is_some();
+    }
+    parting
+}
+
+/// The steps with every guard and every whole row that writes linear
+/// memory alone and that a later guard or late index reads, itself or
+/// through such rows, from the last store, skip, landing or loop end on,
+/// moved ahead of the rows of other work just before it that stand apart
+/// from it ([`apart`]); a guard also moves ahead of such index rows, and an
+/// index row ahead of a guard whose integer none of its late indices reads.
+/// Each guard then sinks past the index steps after it that read neither its
+/// integer nor the bytes the rows it closes wrote. The integers of every
+/// selected block then stand before the rows that use the blocks, the blocks
+/// deal over the clusters side by side, and their guards' barriers meet once
+/// ahead of the blocks' products.
+fn early_blocks(
+    steps: Vec<Step>,
+    cuts: Vec<Option<Vec<Step>>>,
+    pes: u8,
+) -> (Vec<Step>, Vec<Option<Vec<Step>>>) {
+    let parting = parting(&steps, &cuts, pes);
+    let mut indexing = vec![false; steps.len()];
+    let mut wanted = Vec::<Span>::new();
+    for (index, step) in steps.iter().enumerate().rev() {
+        match step {
+            Step::Guard(_) => {
+                indexing[index] = true;
+                wanted.extend(spans(step).0);
+            }
+            Step::Row(_) => {
+                let (reads, writes) = spans(step);
+                if !parting[index]
+                    && writes.iter().all(|span| span.base == Base::Linear)
+                    && writes
+                        .iter()
+                        .any(|span| wanted.iter().any(|held| held.meets(span)))
+                {
+                    indexing[index] = true;
+                    wanted.extend(reads);
+                }
+                wanted.extend(late(step));
+            }
+            _ => wanted.clear(),
+        }
+    }
+    let meets = |touched: &[Span], held: &[Span]| {
+        touched
+            .iter()
+            .any(|span| held.iter().any(|other| other.meets(span)))
+    };
+    let mut order = Vec::<usize>::with_capacity(steps.len());
+    for index in 0..steps.len() {
+        order.push(index);
+        if !indexing[index] {
+            continue;
+        }
+        let mut at = order.len() - 1;
+        while at > 0 {
+            let before = order[at - 1];
+            // An index step passes a row of other work; a guard passes an
+            // index row; an index row passes a guard whose integer none of
+            // its late indices reads.
+            let passes = match (&steps[before], &steps[index]) {
+                (Step::Row(_), _) if !indexing[before] => true,
+                (Step::Row(_), Step::Guard(_)) => true,
+                (Step::Guard(_), Step::Row(_)) => {
+                    !meets(&late(&steps[index]), &spans(&steps[before]).0)
+                }
+                _ => false,
+            };
+            if !passes || !apart(&steps[before], &steps[index]) {
+                break;
+            }
+            order.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+    // Each guard then sinks past the index steps after it that read neither
+    // its integer nor the bytes the rows since the step before them that is
+    // no row wrote: the blocks it closes run beside the blocks past it.
+    for position in (0..order.len()).rev() {
+        let index = order[position];
+        if !matches!(steps[index], Step::Guard(_)) {
+            continue;
+        }
+        let held = spans(&steps[index]).0;
+        let start = order[..position]
+            .iter()
+            .rposition(|&before| !matches!(steps[before], Step::Row(_)))
+            .map_or(0, |at| at + 1);
+        let protected = order[start..position]
+            .iter()
+            .flat_map(|&before| spans(&steps[before]).1)
+            .collect::<Vec<_>>();
+        let mut at = position;
+        while at + 1 < order.len() {
+            let next = order[at + 1];
+            let reads = spans(&steps[next]).0;
+            if !indexing[next]
+                || !matches!(steps[next], Step::Row(_) | Step::Guard(_))
+                || meets(&reads, &held)
+                || meets(&reads, &protected)
+                || !apart(&steps[index], &steps[next])
+            {
+                break;
+            }
+            order.swap(at, at + 1);
+            at += 1;
+        }
+    }
+    reorder(steps, cuts, &order)
+}
+
+/// The steps with every whole row that writes at a run-time index an
+/// allocation a later row before the next bound also writes at a run-time
+/// index moved past the rows after it that stand apart from it ([`apart`]),
+/// the later writes first: the rows that make each write's bytes run ahead
+/// of the writes, beside the rows of the others.
+fn late_writes(
+    steps: Vec<Step>,
+    cuts: Vec<Option<Vec<Step>>>,
+    pes: u8,
+) -> (Vec<Step>, Vec<Option<Vec<Step>>>) {
+    let parting = parting(&steps, &cuts, pes);
+    let indexed = steps
+        .iter()
+        .map(|step| match step {
+            Step::Row(form) => form
+                .operands
+                .iter()
+                .flatten()
+                .filter(|view| {
+                    matches!(view.role, Role::Write | Role::ReadWrite)
+                })
+                .filter_map(|view| {
+                    let (start, end) =
+                        view.at.index.filter(|index| index.late)?.bounds?;
+                    span_at(
+                        view.at.base,
+                        start,
+                        end.saturating_sub(start) as u64,
+                        false,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let mut order = (0..steps.len()).collect::<Vec<_>>();
+    for index in (0..steps.len()).rev() {
+        if parting[index] || indexed[index].is_empty() {
+            continue;
+        }
+        let Some(mut at) = order.iter().position(|&held| held == index) else {
+            continue;
+        };
+        let meets = |touched: &[Span]| {
+            touched
+                .iter()
+                .any(|span| indexed[index].iter().any(|held| held.meets(span)))
+        };
+        let rewritten = order[at + 1..]
+            .iter()
+            .take_while(|&&next| matches!(steps[next], Step::Row(_)))
+            .find(|&&next| {
+                meets(&spans(&steps[next]).0) || meets(&indexed[next])
+            })
+            .is_some_and(|&next| !meets(&spans(&steps[next]).0));
+        if !rewritten {
+            continue;
+        }
+        while at + 1 < order.len()
+            && matches!(steps[order[at + 1]], Step::Row(_))
+            && apart(&steps[index], &steps[order[at + 1]])
+        {
+            order.swap(at, at + 1);
+            at += 1;
+        }
+    }
+    reorder(steps, cuts, &order)
+}
+
+/// `steps` with their `cuts` in `order`.
+fn reorder(
+    steps: Vec<Step>,
+    cuts: Vec<Option<Vec<Step>>>,
+    order: &[usize],
+) -> (Vec<Step>, Vec<Option<Vec<Step>>>) {
+    let mut held = steps.into_iter().zip(cuts).map(Some).collect::<Vec<_>>();
+    order.iter().filter_map(|&index| held[index].take()).unzip()
 }
 
 /// The one cluster that wrote, since the last barrier, the bytes the first
@@ -673,6 +889,12 @@ fn cuts(form: &Form, clusters: usize) -> Option<(Vec<Cut>, u64, u64)> {
         .collect::<Vec<_>>();
     match form.row {
         Opcode::Gemm => {
+            // A B the stage selects at run time (one expert's weights)
+            // keeps its product whole on one cluster: the products of the
+            // other selected blocks take the other clusters.
+            if form.operand(1)?.at.index.is_some_and(|index| index.late) {
+                return None;
+            }
             // Slots past the bias hold block exponents of B: each part
             // takes the exponents of its own channels.
             let exponents = present

@@ -7,7 +7,7 @@ use io_uring::{opcode, types, IoUring};
 use portable_atomic::{AtomicU64, Ordering};
 
 use crate::{Engine, query::RingContext,
-    subring::{Arena, Entry, Payload, RingError, SubRing, Transfer}, subring_sql::{self, *}};
+    subring::{Arena, Entry, Payload, SubRing, Transfer}, subring_sql::{self, *}};
 use crate::subring_device::{self as accelerator, ComparisonDevice};
 #[cfg(feature = "subring-rdma")]
 pub use crate::rdma::Configuration as RdmaConfiguration;
@@ -16,6 +16,7 @@ pub use crate::subring_storage::Configuration as FileConfiguration;
 
 const BIND: u32 = 1;
 const NOTIFY: u32 = 2;
+const SIGNAL_BIND: u32 = 3;
 
 fn fault(error: impl core::fmt::Display) -> io::Error { io::Error::other(format!("{error}")) }
 
@@ -74,6 +75,18 @@ impl Mapping {
         unsafe { &*self.address.as_ptr().cast::<AtomicU64>().add(index) }
     }
 
+    fn signal(&self) -> io::Result<Option<usize>> {
+        let files = usize::try_from(self.word(FILE_COUNT).load(Ordering::Relaxed)).map_err(fault)?;
+        if control_extent(files).filter(|extent| *extent < self.length).is_none() {
+            return Err(fault("Signal directory requires an admitted control extent"));
+        }
+        let base = signal_base(files);
+        match self.word(base + SIGNAL_MODE).load(Ordering::Acquire) {
+            0 => Ok(None), 1 | 2 => Ok(Some(base)),
+            _ => Err(fault("Signal directory requires a registered mode")),
+        }
+    }
+
     fn bind(&self, offset: usize, length: usize, node: u16) -> io::Result<()> {
         let bits = usize::BITS as usize;
         let mut mask = alloc::vec![0usize; usize::from(node) / bits + 1];
@@ -117,7 +130,7 @@ impl DeviceCommands {
 
 struct Link {
     ring: SubRing, device: Option<SubRing>, arena: Arena, spaces: Vec<(Arena, usize)>,
-    mapping: Rc<Mapping>, commands: Option<DeviceCommands>, capacity: usize,
+    mapping: Rc<Mapping>, commands: Option<DeviceCommands>, capacity: usize, signal: Option<usize>,
 }
 
 impl Link {
@@ -166,7 +179,7 @@ impl Link {
             }
             Some(device)
         } else { None };
-        Ok(Self { ring, device, arena, spaces, mapping, commands: None, capacity })
+        Ok(Self { ring, device, arena, spaces, mapping, commands: None, capacity, signal: None })
     }
 
     unsafe fn attach(path: &Path, length: usize, device: bool) -> io::Result<Self> {
@@ -177,6 +190,11 @@ impl Link {
         while mapping.word(STATE).load(Ordering::Acquire) != READY { thread::yield_now(); }
         if mapping.word(0).load(Ordering::Relaxed) != MAGIC {
             return Err(fault("Mapped SQL link requires matching geometry"));
+        }
+        let signal = mapping.signal()?;
+        if let Some(base) = signal {
+            commands.as_mut().ok_or_else(|| fault("sigBPF requires its kernel device endpoint"))?
+                .issue(&mapping.file, SIGNAL_BIND, (base * 8) as u64, (SIGNAL_WORDS * 8) as u64)?;
         }
         let capacity = usize::try_from(mapping.word(5).load(Ordering::Relaxed)).map_err(fault)?;
         let spaces = unsafe { attach_spaces(mapping.address.as_ptr(), length, capacity, mapping.clone()) }.map_err(fault)?;
@@ -194,7 +212,22 @@ impl Link {
             }) }.map_err(fault)?)
         } else { None };
         mapping.word(STATE).store(ATTACHED, Ordering::Release);
-        Ok(Self { ring, device, arena, spaces, mapping, commands, capacity })
+        Ok(Self { ring, device, arena, spaces, mapping, commands, capacity, signal })
+    }
+
+    fn offer(&self) {
+        if let Some(base) = self.signal { self.mapping.word(base + SIGNAL_OFFER).fetch_add(1, Ordering::Release); }
+    }
+
+    fn completion(&self) -> Option<Entry> {
+        if let Some(base) = self.signal {
+            let state = self.mapping.word(base + SIGNAL_STATE).load(Ordering::Acquire);
+            let acknowledged = self.mapping.word(base + SIGNAL_ACK).load(Ordering::Relaxed);
+            if state & 1 == 0 || state >> 1 <= acknowledged { return None; }
+        }
+        let completion = self.ring.take_completion()?;
+        if let Some(base) = self.signal { self.mapping.word(base + SIGNAL_ACK).fetch_add(1, Ordering::Release); }
+        Some(completion)
     }
 
     fn notify(&mut self) -> io::Result<()> {
@@ -218,6 +251,30 @@ pub struct Client {
 }
 
 impl Client {
+    /// Enables kernel-published completion signals before the peer attaches.
+    pub fn enable_sigbpf(&mut self) -> io::Result<()> {
+        if self.link.mapping.word(STATE).load(Ordering::Acquire) != READY {
+            return Err(fault("sigBPF selection requires the ready endpoint"));
+        }
+        let files = usize::try_from(self.link.mapping.word(FILE_COUNT).load(Ordering::Relaxed)).map_err(fault)?;
+        let base = signal_base(files);
+        self.link.mapping.word(base + SIGNAL_MODE).store(1, Ordering::Release);
+        self.link.signal = self.link.mapping.signal()?;
+        Ok(())
+    }
+
+    /// Selects the execution engine at a completed request boundary.
+    pub fn signal_engine(&mut self, engine: &str) -> io::Result<()> {
+        let mode = match engine { "sigbpf" => 1, "verilog" => 2,
+            _ => return Err(fault("Signal engine requires sigbpf or verilog")) };
+        let base = self.link.signal.ok_or_else(|| fault("Signal engine requires an enabled endpoint"))?;
+        let offered = self.link.mapping.word(base + SIGNAL_OFFER).load(Ordering::Acquire);
+        let acknowledged = self.link.mapping.word(base + SIGNAL_ACK).load(Ordering::Acquire);
+        if offered != acknowledged { return Err(fault("Signal selection requires acknowledged completions")); }
+        self.link.mapping.word(base + SIGNAL_MODE).store(mode, Ordering::Release);
+        Ok(())
+    }
+
     /// Creates a private arena file for a cooperating device or worker.
     ///
     /// # Safety
@@ -487,12 +544,14 @@ impl Client {
         self.link.notify()?;
         let mut bytes = Vec::new();
         let mut ordinal = 0;
+        let mut empty_polls = 0u8;
         loop {
             let completion = loop {
-                if let Some(completion) = self.link.ring.take_completion() { break completion; }
+                if let Some(completion) = self.link.completion() { break completion; }
                 #[cfg(feature = "subring-rdma")]
                 if self.drive_native()? { continue; }
-                self.link.idle();
+                empty_polls = empty_polls.wrapping_add(1);
+                if empty_polls == 0 { thread::yield_now(); } else { core::hint::spin_loop(); }
             };
             if completion.request != self.request || completion.device != 1 || completion.command != SQL
                 || completion.arguments[3] != ordinal {
@@ -558,6 +617,7 @@ pub unsafe fn serve(path: &Path, length: usize, device: bool) -> io::Result<()> 
                 let (index, length) = unsafe { output.handoff() }.map_err(fault)?;
                 let completion = Entry { arguments: [index, length, 0, 0], ..entry };
                 link.ring.complete(completion).map_err(|_| fault("SQL completion queue requires credit"))?;
+                link.offer();
                 link.notify()?;
             }
             Err(_) => {
@@ -568,6 +628,7 @@ pub unsafe fn serve(path: &Path, length: usize, device: bool) -> io::Result<()> 
                 loop {
                     let (completion, count) = response_fragment(&link.arena, &encoded[offset..], entry, ordinal).map_err(fault)?;
                     link.ring.complete(completion).map_err(|_| fault("SQL completion queue requires credit"))?;
+                    link.offer();
                     link.notify()?;
                     offset += count;
                     if completion.arguments[2] == 0 { break; }
@@ -592,10 +653,6 @@ pub unsafe fn serve(path: &Path, length: usize, device: bool) -> io::Result<()> 
     Ok(())
 }
 
-impl From<RingError> for io::Error {
-    fn from(error: RingError) -> Self { fault(error) }
-}
-
 #[cfg(feature = "subring-polytime")]
 struct GuestOverlay { address: *mut u8, length: usize }
 
@@ -618,6 +675,16 @@ impl Drop for GuestOverlay {
 /// The guest module implements the `db::subring` interface on this allocation.
 #[cfg(feature = "subring-polytime")]
 pub unsafe fn serve_poly(path: &Path, length: usize, device: bool, poly: &Path) -> io::Result<()> {
+    unsafe { serve_poly_signal(path, length, device, poly, None) }
+}
+
+/// Drives the admitted kernel callback and an optional emitted RTL model.
+///
+/// # Safety
+/// The shared object implements the signal model ABI and the peers preserve
+/// the arena ownership rules and select engines at acknowledged boundaries.
+#[cfg(feature = "subring-polytime")]
+pub unsafe fn serve_poly_signal(path: &Path, length: usize, device: bool, poly: &Path, model: Option<&Path>) -> io::Result<()> {
     use core::{alloc::Layout, future::Future, task::Poll};
     use wasm_direct_core::{RuntimeBuilder, default::TryDefault, dylib::{Symbol, handle::GuestWorkHandleExt}};
     use wasm_direct_dylib_polytime::PolytimeLaneBuilder;
@@ -628,6 +695,18 @@ pub unsafe fn serve_poly(path: &Path, length: usize, device: bool, poly: &Path) 
     let mapping = Mapping::map(file, length)?;
     while mapping.word(STATE).load(Ordering::Acquire) != READY { thread::yield_now(); }
     if mapping.word(0).load(Ordering::Relaxed) != MAGIC { return Err(fault("SQL arena requires its format identity")); }
+    let signal = mapping.signal()?;
+    if let Some(base) = signal {
+        commands.as_mut().ok_or_else(|| fault("sigBPF requires its kernel device endpoint"))?
+            .issue(&mapping.file, SIGNAL_BIND, (base * 8) as u64, (SIGNAL_WORDS * 8) as u64)?;
+    }
+    let mut model = model.map(|path| unsafe { crate::transport_signal::Model::open(path) }).transpose()?;
+    let plain = if model.is_some() {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        commands.as_mut().ok_or_else(|| fault("RTL signal execution requires the PCI endpoint"))?
+            .issue(&file, BIND, 0, length as u64)?;
+        Some(file)
+    } else { None };
     let capacity = usize::try_from(mapping.word(5).load(Ordering::Relaxed)).map_err(fault)?;
     let alignment = Arena::chunk_bytes(capacity).map_err(fault)?.max(PREFIX);
     let lane = PolytimeLaneBuilder::default().build().map_err(fault)?;
@@ -648,10 +727,44 @@ pub unsafe fn serve_poly(path: &Path, length: usize, device: bool, poly: &Path) 
     if mapped == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
     let overlay = GuestOverlay { address: pointer, length };
     let mut notified = 0;
+    let mut observed = (0, 0);
+    let signal_timings = std::env::var_os("CDL_SIGNAL_TIMINGS").is_some();
+    let mut signal_cost = [Vec::<u64>::new(), Vec::<u64>::new()];
     let answer = runtime.block_on(async {
         let mut future = core::pin::pin!(work(address, length as u64));
         core::future::poll_fn(|context| {
             let state = future.as_mut().poll(context);
+            if let Some(base) = signal {
+                let offered = mapping.word(base + SIGNAL_OFFER).load(Ordering::Acquire);
+                let acknowledged = mapping.word(base + SIGNAL_ACK).load(Ordering::Acquire);
+                if observed != (offered, acknowledged) {
+                    let mode = mapping.word(base + SIGNAL_MODE).load(Ordering::Acquire);
+                    let started = signal_timings.then(std::time::Instant::now);
+                    let answer = (|| {
+                        if mode == 2 {
+                            let model = model.as_mut().ok_or_else(|| fault("RTL selection requires its emitted model"))?;
+                            let previous = mapping.word(base + SIGNAL_STATE).load(Ordering::Acquire);
+                            let ready = u64::from(acknowledged >= previous >> 1);
+                            if offered > u64::MAX >> 1 { return Err(fault("Signal sequence exceeds its scalar extent")); }
+                            let output = model.step([previous, ready, if offered == 0 { 0 } else { (offered << 1) | 1 }, 0, 0])?;
+                            mapping.word(base + SIGNAL_CALLS).fetch_add(1, Ordering::Relaxed);
+                            if previous & 1 != 0 && ready == 0 { mapping.word(base + SIGNAL_HOLDS).fetch_add(1, Ordering::Relaxed); }
+                            mapping.word(base + SIGNAL_STATE).store(output, Ordering::Release);
+                            if previous != output {
+                                mapping.word(base + SIGNAL_PUBLISHED).fetch_add(1, Ordering::Relaxed);
+                                commands.as_mut().expect("RTL device binding").issue(plain.as_ref().expect("RTL notification endpoint"), NOTIFY, 0, 0)?;
+                            }
+                            Ok(())
+                        } else {
+                            commands.as_mut().expect("sigBPF device binding").issue(&mapping.file, NOTIFY, 0, 0)
+                        }
+                    })();
+                    if let Err(error) = answer { return Poll::Ready(Err(error)); }
+                    if let Some(started) = started { signal_cost[usize::from(mode == 2)].push(started.elapsed().as_nanos() as u64); }
+                    observed = (offered, acknowledged);
+                }
+                return state.map(|answer| answer.map_err(fault));
+            }
             let completed = mapping.word(12).load(Ordering::Acquire);
             while notified < completed {
                 let answer = if let Some(commands) = &mut commands {
@@ -663,6 +776,9 @@ pub unsafe fn serve_poly(path: &Path, length: usize, device: bool, poly: &Path) 
             state.map(|answer| answer.map_err(fault))
         }).await
     });
+    if signal_timings {
+        std::eprintln!("SIGNAL_EXECUTION {{\"sigbpf_ns\":{:?},\"verilog_ns\":{:?}}}", signal_cost[0], signal_cost[1]);
+    }
     drop(overlay);
     answer
 }

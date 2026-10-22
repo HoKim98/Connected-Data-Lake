@@ -25,7 +25,9 @@
 //! Reloading a boundary creates a new origin, which starts with an empty
 //! grant.
 //!
-//! All execution storage is borrowed or const-generic. Tracing goes through
+//! Instruction and guest storage are borrowed or const-generic. The optional
+//! safe profile owns provenance metadata bounded by the lent stack and call
+//! depth. Tracing goes through
 //! `::wasm_direct_core::tracing`. The optional eBPF [`Helper`] namespace
 //! remains separate from the
 //! closed PolyASM host-operation namespace.
@@ -42,14 +44,20 @@
 
 extern crate std;
 
+mod admission;
+mod assembly;
 mod consts;
 mod copy;
+mod elf;
 mod frame;
 mod machine;
+#[cfg(all(feature = "native", target_arch = "x86_64", target_os = "linux"))]
+pub mod native;
 mod options;
 mod packet;
 mod private;
 mod product;
+pub mod profile;
 mod run;
 mod selection;
 
@@ -57,8 +65,17 @@ mod selection;
 // register map and lends it the stack, the packets and the data symbols a
 // run reads: it names these here.
 pub use self::{
+    admission::{AdmissionError, AdmissionReason},
+    assembly::{AssemblyError, assemble},
     consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS},
-    machine::{DataSymbol, DataSymbols, Stack, UbpfMachine},
+    elf::{DataSymbol as ElfDataSymbol, Elf, ElfError, HelperSymbol},
+    machine::{
+        DataSymbol, DataSymbols, Helper, HelperCalling, Stack, TraceCalling,
+        Tracer, UbpfMachine,
+    },
     options::UbpfMachineOptions,
     packet::Packets,
+    profile::{
+        ExecutionProfile, RegionKind, ResultKind, SafeHelper, SafeRegion,
+    },
 };

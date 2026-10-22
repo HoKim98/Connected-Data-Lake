@@ -1773,7 +1773,16 @@ pub(crate) fn compile_kept(
         compiled.commands.extend(unit.commands);
         compiled.constants = unit.pool;
         compiled.scratch_bytes = compiled.scratch_bytes.max(unit.scratch);
-        compiled.tabled = unit.tabled;
+        // The pair table stands in the vector table registers through the
+        // steps between the products of one layer (fused MXFP4 products,
+        // vector chains, dma rows); any other program leaves the registers
+        // unknown, so the next product loads the table, as the supplied mid
+        // task loads it once a layer.
+        compiled.tabled = unit.tabled
+            && matches!(
+                name,
+                "dpe gemm" | "dpe gemm summed" | "vector chain" | "dma"
+            );
         let label = match step {
             Step::Row(form) => form.label(),
             Step::Store { bytes, .. } => format!("Store {} bytes", bytes.len()),

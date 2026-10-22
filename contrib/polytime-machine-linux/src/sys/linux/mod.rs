@@ -9,7 +9,7 @@ use ::alloc::{string::String, vec, vec::Vec};
 use ::core::mem::size_of;
 use ::std::{
     fs, io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     path::Path,
 };
 
@@ -35,6 +35,15 @@ pub enum ProgramType {
     SocketFilter = 1,
     /// An XDP packet context.
     Xdp = 6,
+    /// Kernel-subsystem callbacks with a typed BTF attachment.
+    StructOps = 27,
+}
+
+/// The module BTF and callback selected by a kernel subsystem.
+pub struct StructOpsTarget<'a> {
+    pub btf: BorrowedFd<'a>,
+    pub type_id: u32,
+    pub member: u32,
 }
 
 /// Which XDP attachment mode Linux is asked to use.
@@ -160,6 +169,15 @@ impl LinuxProgram {
         err(Display),
     )]
     pub fn load(request: Load<'_>) -> Result<Self> {
+        Self::load_inner(request, None)
+    }
+
+    /// Loads a typed callback through the subsystem's kernel admission hook.
+    pub fn load_struct_ops(program: &Program, target: StructOpsTarget<'_>) -> Result<Self> {
+        Self::load_inner(Load { program, program_type: ProgramType::StructOps }, Some(target))
+    }
+
+    fn load_inner(request: Load<'_>, target: Option<StructOpsTarget<'_>>) -> Result<Self> {
         let Load {
             program,
             program_type,
@@ -235,6 +253,18 @@ impl LinuxProgram {
             address: log.as_mut_ptr().addr(),
         })?;
 
+        if let Some(target) = target {
+            write_u32(Write32 { buffer: &mut attribute, offset: 68, value: target.member })?;
+            write_u32(Write32 { buffer: &mut attribute, offset: 108, value: target.type_id })?;
+            write_u32(Write32 {
+                buffer: &mut attribute, offset: 112,
+                value: u32::try_from(target.btf.as_raw_fd()).map_err(|_| {
+                    ::wasm_direct_core::error::Error::from_kind(
+                        ::wasm_direct_core::error::ErrorKind::InvalidInput,
+                    )
+                })?,
+            })?;
+        }
         let descriptor = call_bpf(BpfCall {
             command: BPF_PROG_LOAD,
             attribute: &mut attribute,

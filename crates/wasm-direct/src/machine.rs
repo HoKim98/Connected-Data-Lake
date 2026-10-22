@@ -20,6 +20,7 @@ mod device;
 mod packet;
 mod program;
 mod shader;
+mod sigbpf;
 mod ubpf;
 mod vm;
 
@@ -30,6 +31,7 @@ use program::Program;
 enum Target {
     #[value(alias = "linux-ebpf")]
     Ebpf,
+    Sigbpf,
     #[value(alias = "linux-xdp")]
     Xdp,
     Ubpf,
@@ -53,7 +55,7 @@ impl Target {
     /// The file extension of this machine's artifact.
     fn extension(self) -> &'static str {
         match self {
-            Self::Ebpf | Self::Xdp | Self::Ubpf => "bpf",
+            Self::Ebpf | Self::Sigbpf | Self::Xdp | Self::Ubpf => "bpf",
             Self::Verilog => "v",
             Self::Ptx => "ptx",
             Self::Cuda => "cubin",
@@ -68,6 +70,7 @@ impl Target {
     fn name(self) -> &'static str {
         match self {
             Self::Ebpf => "ebpf",
+            Self::Sigbpf => "sigbpf",
             Self::Xdp => "xdp",
             Self::Ubpf => "ubpf",
             Self::Verilog => "verilog",
@@ -95,7 +98,7 @@ impl Target {
     /// own and states the host width.
     fn width(self) -> PointerWidth {
         match self {
-            Self::Ebpf | Self::Xdp | Self::Ubpf => {
+            Self::Ebpf | Self::Sigbpf | Self::Xdp | Self::Ubpf => {
                 Capabilities::BPF.pointer_width
             }
             Self::Verilog => Capabilities::VERILOG.pointer_width,
@@ -220,6 +223,8 @@ pub(super) struct Selection {
     #[command(flatten)]
     linux: bpf::Linux,
     #[command(flatten)]
+    sigbpf: sigbpf::Options,
+    #[command(flatten)]
     packet: packet::Options,
     #[command(flatten)]
     checks: program::Checks,
@@ -293,6 +298,7 @@ impl Selection {
             && !matches!(
                 target,
                 Target::Ubpf
+                    | Target::Sigbpf
                     | Target::Verilog
                     | Target::Shader
                     | Target::X86_64
@@ -537,11 +543,21 @@ impl Selection {
         body(&mut machine)
     }
 
+    /// Admits one source through the eBPF and FPGA signal representations.
+    fn emit_sigbpf(&self, program: &Program) -> Result<Vec<u8>> {
+        self.sigbpf.artifact(program, || self.verilog(program, |machine| {
+            program.emit(machine)?;
+            machine.emit_top()?;
+            Ok(machine.emitted().to_vec())
+        }))
+    }
+
     /// Emits the artifact `target` executes for one program.
     fn artifact(&self, artifact: Artifact<'_>) -> Result<Vec<u8>> {
         let Artifact { program, target } = artifact;
         match target {
             Target::Ebpf | Target::Xdp => bpf::artifact(program),
+            Target::Sigbpf => self.emit_sigbpf(program),
             Target::Ubpf => ubpf::artifact(program),
             Target::Verilog => self.verilog(program, |machine| {
                 program.emit(machine)?;
@@ -655,6 +671,11 @@ impl Selection {
             }
             if matches!(target, Target::Ebpf | Target::Xdp) && raw_bpf(source) {
                 self.execute_kernel_bpf(source, target, 1)?;
+                continue;
+            }
+            if target == Target::Sigbpf && raw_bpf(source) {
+                self.sigbpf.execute(&std::fs::read(source)?, &self.machine_register,
+                    &self.machine_expect, 1)?;
                 continue;
             }
             #[cfg(feature = "polyverse")]
@@ -773,6 +794,8 @@ impl Selection {
                 samples,
                 expected: &self.machine_expect,
             }),
+            Target::Sigbpf => self.sigbpf.execute(&self.emit_sigbpf(program)?,
+                &self.machine_register, &self.machine_expect, samples),
             Target::Ptx | Target::Cuda | Target::Dpu => {
                 bail!(InvalidInput, "external device dispatch was bypassed")
             }
@@ -970,6 +993,12 @@ impl Selection {
                         samples,
                     })?,
                     String::from("bpf-independent-runtime"),
+                )
+            } else if target == Target::Sigbpf && raw_bpf(source) {
+                (
+                    self.sigbpf.execute(&std::fs::read(source)?, &self.machine_register,
+                        &self.machine_expect, samples)?,
+                    String::from("sigbpf-kernel-load-attach-invoke"),
                 )
             } else if matches!(target, Target::Ebpf | Target::Xdp)
                 && raw_bpf(source)

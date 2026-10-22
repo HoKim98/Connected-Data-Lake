@@ -14,7 +14,10 @@
 
 #define CDL_BIND 1
 #define CDL_NOTIFY 2
+#define CDL_SIGNAL_BIND 3
 #define CDL_BELL_OFFSET 64
+
+extern int sigbpf_step(unsigned int member, const u64 arguments[5], u64 *output);
 
 struct cdl_device {
 	struct pci_dev *pci;
@@ -36,6 +39,8 @@ struct cdl_file {
 	u64 offset;
 	u64 length;
 	bool bound;
+	atomic64_t *signal;
+	int (*signal_step)(unsigned int member, const u64 arguments[5], u64 *output);
 };
 
 struct cdl_range { __le64 offset; __le64 length; };
@@ -80,6 +85,8 @@ static int cdl_open(struct inode *inode, struct file *file)
 static int cdl_release(struct inode *inode, struct file *file)
 {
 	struct cdl_file *session = file->private_data;
+	if (session->signal_step)
+		symbol_put(sigbpf_step);
 	kref_put(&session->device->refs, cdl_destroy);
 	kfree(session);
 	return 0;
@@ -126,7 +133,34 @@ static int cdl_command(struct io_uring_cmd *command, unsigned int issue_flags)
 			result = -EINVAL;
 			break;
 		}
+		if (session->signal) {
+			atomic64_t *signal = session->signal;
+			u64 state = atomic64_read_acquire(&signal[1]);
+			u64 acknowledged = atomic64_read_acquire(&signal[2]);
+			u64 offered = atomic64_read_acquire(&signal[3]);
+			u64 arguments[5] = { state, acknowledged >= (state >> 1),
+				offered ? (offered << 1) | 1 : 0, session->offset, device->id };
+			u64 output;
+			if (offered > (U64_MAX >> 1)) { result = -EOVERFLOW; break; }
+			result = session->signal_step(0, arguments, &output);
+			if (result) break;
+			atomic64_inc(&signal[4]);
+			if ((state & 1) && !arguments[1]) atomic64_inc(&signal[5]);
+			atomic64_set_release(&signal[1], output);
+			if (state == output) break;
+			atomic64_inc(&signal[6]);
+		}
 		atomic64_inc_return((atomic64_t *)(device->memory + session->offset + CDL_BELL_OFFSET));
+		break;
+	case CDL_SIGNAL_BIND:
+		if (!session->bound || length != 8 * sizeof(u64) || !IS_ALIGNED(offset, sizeof(u64)) ||
+		    offset > session->length || length > session->length - offset || session->signal) {
+			result = -EINVAL;
+			break;
+		}
+		session->signal_step = symbol_get(sigbpf_step);
+		if (!session->signal_step) { result = -ENODEV; break; }
+		session->signal = device->memory + session->offset + offset;
 		break;
 	default:
 		result = -EOPNOTSUPP;

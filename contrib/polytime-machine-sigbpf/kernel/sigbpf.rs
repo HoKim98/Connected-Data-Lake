@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Linux admission and invocation of statically checked signal transitions.
+
+use core::{
+    alloc::Layout,
+    ffi::c_void,
+    mem,
+    ptr::{self, NonNull},
+    sync::atomic::{AtomicPtr, Ordering},
+};
+use kernel::{
+    alloc::{
+        allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, NumaNode,
+    },
+    bindings,
+    prelude::*,
+    sync::rcu,
+    types::Opaque,
+    uaccess::{UserPtr, UserSlice},
+};
+
+#[allow(unreachable_pub)]
+mod abi;
+mod memory;
+#[path = "../src/signal.rs"]
+#[allow(unreachable_pub)]
+mod signal;
+#[path = "../src/types.rs"]
+#[allow(unreachable_pub)]
+mod types;
+use abi::{Operations as sigbpf_ops, Step};
+
+module! {
+    type: SigBpf,
+    name: "sigbpf",
+    authors: ["sigBPF contributors"],
+    description: "Static signal admission for BPF device transitions",
+    license: "GPL",
+}
+
+// The function fields have the C BTF representation. Kernel-owned instances may
+// have null members, so invocation reads these fields as Option<Step> through
+// raw pointers, and never constructs a reference to a complete instance.
+static CHANNELS: [AtomicPtr<sigbpf_ops>; 65536] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; 65536];
+
+struct KernelMemory;
+
+// SAFETY: KVmalloc provides the requested layout and exclusive ownership.
+// Admission releases each allocation with its original layout exactly once.
+unsafe impl signal::Memory for KernelMemory {
+    fn allocate(&self, layout: Layout) -> Option<NonNull<u8>> {
+        KVmalloc::alloc(layout, GFP_KERNEL_ACCOUNT, NumaNode::NO_NODE)
+            .ok()
+            .map(NonNull::cast)
+    }
+
+    unsafe fn release(&self, allocation: NonNull<u8>, layout: Layout) {
+        // SAFETY: The caller transfers the original allocation and layout.
+        unsafe { KVmalloc::free(allocation, layout) };
+    }
+
+    fn checkpoint(&self) -> bool {
+        // SAFETY: Admission runs in sleepable process context with no spinlock
+        // or RCU read-side lock held.
+        unsafe { bindings::__cond_resched() };
+        !kernel::current!().signal_pending()
+    }
+}
+
+unsafe fn member_offset(
+    t: *const bindings::btf_type,
+    member: *const bindings::btf_member,
+) -> u32 {
+    // SAFETY: BPF supplies live BTF descriptors for the duration of its
+    // callback.
+    unsafe {
+        ((*member).offset
+            & if (*t).info >> 31 != 0 {
+                0xffffff
+            } else {
+                u32::MAX
+            })
+            / 8
+    }
+}
+
+unsafe extern "C" fn check_member(
+    t: *const bindings::btf_type,
+    member: *const bindings::btf_member,
+    program: *const bindings::bpf_prog,
+) -> i32 {
+    // SAFETY: BPF owns these immutable descriptors throughout admission.
+    let (offset, length, image) = unsafe {
+        if (*program).sleepable() != 0 {
+            return EINVAL.to_errno();
+        }
+        (
+            member_offset(t, member),
+            (*program).len as usize,
+            ptr::addr_of!((*program).__bindgen_anon_2).cast::<u8>(),
+        )
+    };
+    let rule = match offset {
+        0 => types::Rule::hold(),
+        8 => types::Rule::paired(),
+        _ => return EINVAL.to_errno(),
+    };
+    if length == 0 || length > 65536 {
+        return E2BIG.to_errno();
+    }
+    // SAFETY: bpf_prog stores len bpf_insn entries in its trailing union.
+    // The checked length bounds the multiplication and slice size.
+    let image = unsafe { core::slice::from_raw_parts(image, length * 8) };
+    let outcome = signal::admit_with(
+        image,
+        &[rule],
+        types::Options::default(),
+        &KernelMemory,
+    );
+    if kernel::current!().signal_pending() {
+        return EINTR.to_errno();
+    }
+    match outcome.status {
+        0 => 0,
+        3 => E2BIG.to_errno(),
+        _ => EACCES.to_errno(),
+    }
+}
+
+unsafe extern "C" fn access(
+    offset: i32,
+    size: i32,
+    kind: bindings::bpf_access_type,
+    program: *const bindings::bpf_prog,
+    info: *mut bindings::bpf_insn_access_aux,
+) -> bool {
+    if !(0..40).contains(&offset)
+        || ![1, 2, 4, 8].contains(&size)
+        || kind != bindings::bpf_access_type_BPF_READ
+        || offset % size != 0
+    {
+        return false;
+    }
+    // SAFETY: These descriptors and output storage are supplied by BPF. The
+    // checks match the read-only tracing context before BTF field resolution.
+    unsafe { bindings::btf_ctx_access(offset, size, kind, program, info) }
+}
+
+unsafe extern "C" fn init_btf(_: *mut bindings::btf) -> i32 {
+    0
+}
+
+unsafe extern "C" fn init_member(
+    t: *const bindings::btf_type,
+    member: *const bindings::btf_member,
+    destination: *mut c_void,
+    source: *const c_void,
+) -> i32 {
+    // SAFETY: BPF supplies buffers sized and aligned for sigbpf_ops, under
+    // exclusive initialization. Only integer fields are read from user data.
+    unsafe {
+        match member_offset(t, member) {
+            16 => {
+                let channel = (*source.cast::<sigbpf_ops>()).channel;
+                if channel > 65535 {
+                    return EINVAL.to_errno();
+                }
+                (*destination.cast::<sigbpf_ops>()).channel = channel;
+                1
+            }
+            20 => {
+                if (*source.cast::<sigbpf_ops>()).reserved == 0 {
+                    1
+                } else {
+                    EINVAL.to_errno()
+                }
+            }
+            _ => 0,
+        }
+    }
+}
+
+unsafe extern "C" fn register(
+    data: *mut c_void,
+    _: *mut bindings::bpf_link,
+) -> i32 {
+    // SAFETY: BPF has completed all member initialization and keeps the
+    // allocation alive until unregister has returned.
+    let channel = unsafe { (*data.cast::<sigbpf_ops>()).channel } as usize;
+    let Some(slot) = CHANNELS.get(channel) else {
+        return EINVAL.to_errno();
+    };
+    match slot.compare_exchange(
+        ptr::null_mut(),
+        data.cast(),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => 0,
+        Err(_) => EBUSY.to_errno(),
+    }
+}
+
+unsafe extern "C" fn unregister(data: *mut c_void, _: *mut bindings::bpf_link) {
+    // SAFETY: BPF retains this allocation through the entire callback.
+    let channel = unsafe { (*data.cast::<sigbpf_ops>()).channel } as usize;
+    if let Some(slot) = CHANNELS.get(channel) {
+        let _ = slot.compare_exchange(
+            data.cast(),
+            ptr::null_mut(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+    // SAFETY: This callback runs in process context outside an RCU read-side
+    // critical section. The grace period completes all invocations of data.
+    unsafe { bindings::synchronize_rcu() };
+}
+
+fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
+    if member > 1 {
+        return Err(EINVAL);
+    }
+    let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
+    let _guard = rcu::read_lock();
+    let operations = slot.load(Ordering::Acquire);
+    if operations.is_null() {
+        return Err(ENODEV);
+    }
+    // SAFETY: RCU retains this immutable BPF allocation, and the
+    // release/acquire pair publishes initialized fields. Option<Step>
+    // permits the null field of an unused operation. Both members share the
+    // stated five-word ABI.
+    let step = unsafe {
+        operations
+            .cast::<Option<Step>>()
+            .add(member as usize)
+            .read()
+    }
+    .ok_or(ENODEV)?;
+    // SAFETY: BPF admits only non-sleepable programs with this ABI. The RCU
+    // guard keeps the trampoline and its owning allocation alive during call.
+    Ok(unsafe {
+        step(
+            arguments[0],
+            arguments[1],
+            arguments[2],
+            arguments[3],
+            arguments[4],
+        )
+    })
+}
+
+/// # Safety
+/// arguments points to five readable u64 words, output to one writable word.
+/// Both remain live for the call; output is exclusively writable.
+#[no_mangle]
+pub unsafe extern "C" fn sigbpf_channel_step(
+    channel: u32,
+    member: u32,
+    arguments: *const u64,
+    output: *mut u64,
+) -> i32 {
+    if arguments.is_null() || output.is_null() {
+        return EINVAL.to_errno();
+    }
+    // SAFETY: The caller supplies five aligned readable words.
+    let arguments = unsafe { arguments.cast::<[u64; 5]>().read() };
+    match invoke(channel, member, arguments) {
+        Ok(value) => {
+            // SAFETY: The caller provides exclusive output storage.
+            unsafe { output.write(value) };
+            0
+        }
+        Err(error) => error.to_errno(),
+    }
+}
+
+/// # Safety
+/// The argument and output requirements match sigbpf_channel_step.
+#[no_mangle]
+pub unsafe extern "C" fn sigbpf_step(
+    member: u32,
+    arguments: *const u64,
+    output: *mut u64,
+) -> i32 {
+    // SAFETY: The caller meets the same pointer requirements.
+    unsafe { sigbpf_channel_step(0, member, arguments, output) }
+}
+
+// Linux's export section format, expressed inside the Rust translation unit.
+// Kbuild derives the symbol type information from Rust DWARF.
+core::arch::global_asm!(
+    r#"
+.pushsection .export_symbol,"a"
+__export_symbol_sigbpf_step:
+.asciz "GPL"
+.asciz ""
+.balign 8
+.quad sigbpf_step
+__export_symbol_sigbpf_channel_step:
+.asciz "GPL"
+.asciz ""
+.balign 8
+.quad sigbpf_channel_step
+.popsection
+"#
+);
+
+#[no_mangle]
+unsafe extern "C" fn sigbpf_hold_stub(
+    state: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+) -> u64 {
+    state
+}
+#[no_mangle]
+unsafe extern "C" fn sigbpf_pair_stub(
+    state: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+) -> u64 {
+    state
+}
+
+// Module initialization initializes these slots before publishing them. BPF
+// exclusively owns later descriptor mutations; file/device tables stay fixed.
+struct Slot<T>(Opaque<T>);
+// SAFETY: All accesses occur through the explicitly documented raw-pointer
+// initialization and kernel callback protocols above. The type stays private.
+unsafe impl<T> Sync for Slot<T> {}
+impl<T> Slot<T> {
+    const fn new(value: T) -> Self {
+        Self(Opaque::new(value))
+    }
+
+    fn get(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
+static STUBS: Slot<sigbpf_ops> = Slot::new(sigbpf_ops {
+    hold: sigbpf_hold_stub,
+    paired: sigbpf_pair_stub,
+    channel: 0,
+    reserved: 0,
+});
+static ADMISSION: Slot<bindings::bpf_verifier_ops> =
+    Slot::new(bindings::bpf_verifier_ops {
+        is_valid_access: Some(access),
+        // SAFETY: The remaining fields are nullable function pointers.
+        ..unsafe { mem::zeroed() }
+    });
+// SAFETY: These C descriptor types contain only integers, raw pointers and
+// nullable function pointers. Initialization fills them before registration.
+static OPERATIONS: Slot<bindings::bpf_struct_ops> =
+    Slot::new(unsafe { mem::zeroed() });
+// SAFETY: The zeroed descriptor is filled before file operations are published.
+static FILES: Slot<bindings::file_operations> =
+    Slot::new(unsafe { mem::zeroed() });
+// SAFETY: The zeroed descriptor is filled before device registration.
+static DEVICE: Slot<bindings::miscdevice> = Slot::new(unsafe { mem::zeroed() });
+
+fn ioctl(command: u32, argument: usize) -> Result<isize> {
+    if command == types::MEMORY_IOCTL {
+        return memory_ioctl(argument);
+    }
+    if command != 0xc0385301 {
+        return Err(ENOTTY);
+    }
+    let (mut reader, mut writer) =
+        UserSlice::new(UserPtr::from_addr(argument), 56).reader_writer();
+    let mut request = [0u8; 56];
+    reader.read_slice(&mut request)?;
+    let mut arguments = [0u64; 5];
+    for (index, value) in arguments.iter_mut().enumerate() {
+        *value = u64::from_ne_bytes(
+            request[index * 8..index * 8 + 8]
+                .try_into()
+                .map_err(|_| EINVAL)?,
+        );
+    }
+    let member =
+        u32::from_ne_bytes(request[48..52].try_into().map_err(|_| EINVAL)?);
+    let channel =
+        u32::from_ne_bytes(request[52..56].try_into().map_err(|_| EINVAL)?);
+    let output = invoke(channel, member, arguments)?;
+    request[40..48].copy_from_slice(&output.to_ne_bytes());
+    writer.write_slice(&request)?;
+    Ok(0)
+}
+
+fn memory_ioctl(argument: usize) -> Result<isize> {
+    let (mut reader, mut writer) =
+        UserSlice::new(UserPtr::from_addr(argument), 40).reader_writer();
+    let mut bytes = [0u8; 40];
+    reader.read_slice(&mut bytes)?;
+    let mut request = types::MemoryRequest {
+        address: u64::from_ne_bytes(bytes[..8].try_into().map_err(|_| EINVAL)?),
+        count: u32::from_ne_bytes(bytes[8..12].try_into().map_err(|_| EINVAL)?),
+        stride: u32::from_ne_bytes(
+            bytes[12..16].try_into().map_err(|_| EINVAL)?,
+        ),
+        member: u32::from_ne_bytes(
+            bytes[16..20].try_into().map_err(|_| EINVAL)?,
+        ),
+        channel: u32::from_ne_bytes(
+            bytes[20..24].try_into().map_err(|_| EINVAL)?,
+        ),
+        reserved: u32::from_ne_bytes(
+            bytes[36..40].try_into().map_err(|_| EINVAL)?,
+        ),
+        ..types::MemoryRequest::default()
+    };
+    let result = memory::execute(&mut request);
+    bytes[24..32].copy_from_slice(&request.output.to_ne_bytes());
+    bytes[32..36].copy_from_slice(&request.completed.to_ne_bytes());
+    writer.write_slice(&bytes)?;
+    result.map(|_| 0)
+}
+
+unsafe extern "C" fn ioctl_entry(
+    _: *mut bindings::file,
+    command: u32,
+    argument: usize,
+) -> isize {
+    ioctl(command, argument).unwrap_or_else(|error| error.to_errno() as isize)
+}
+
+struct SigBpf;
+
+impl kernel::Module for SigBpf {
+    fn init(module: &'static ThisModule) -> Result<Self> {
+        // SAFETY: Module initialization owns these static slots exclusively.
+        // Kernel callbacks borrow them only after registration, through module
+        // teardown. miscdevice mode retains the original owner-only access.
+        unsafe {
+            FILES.get().write(bindings::file_operations {
+                owner: module.as_ptr(),
+                unlocked_ioctl: Some(ioctl_entry),
+                compat_ioctl: bindings::compat_ptr_ioctl,
+                ..mem::zeroed()
+            });
+            DEVICE.get().write(bindings::miscdevice {
+                minor: bindings::MISC_DYNAMIC_MINOR as i32,
+                name: c"sigbpf".as_ptr().cast(),
+                fops: FILES.get(),
+                mode: 0o600,
+                ..mem::zeroed()
+            });
+            OPERATIONS.get().write(bindings::bpf_struct_ops {
+                verifier_ops: ADMISSION.get(),
+                init: Some(init_btf),
+                check_member: Some(check_member),
+                init_member: Some(init_member),
+                reg: Some(register),
+                unreg: Some(unregister),
+                cfi_stubs: STUBS.get().cast(),
+                owner: module.as_ptr(),
+                name: c"sigbpf_ops".as_ptr().cast(),
+                ..mem::zeroed()
+            });
+            kernel::error::to_result(bindings::misc_register(DEVICE.get()))?;
+            let status = bindings::__register_bpf_struct_ops(OPERATIONS.get());
+            if status != 0 {
+                bindings::misc_deregister(DEVICE.get());
+                return Err(Error::from_errno(status));
+            }
+        }
+        pr_info!("Rust signal admission registered\n");
+        Ok(Self)
+    }
+}
+
+impl Drop for SigBpf {
+    fn drop(&mut self) {
+        // SAFETY: Successful initialization registered this pinned static
+        // device. Open files and BPF registrations hold module references.
+        unsafe { bindings::misc_deregister(DEVICE.get()) };
+    }
+}

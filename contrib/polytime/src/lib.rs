@@ -126,6 +126,8 @@ pub use ::polytime_backend_interpret as backend_interpret;
 #[cfg(feature = "backend-jit")]
 pub use ::polytime_backend_jit as backend_jit;
 pub use ::polytime_core as core;
+#[cfg(feature = "machine-sigbpf")]
+pub use ::polytime_machine_sigbpf as machine_sigbpf;
 #[cfg(feature = "frontend-c")]
 pub use ::polytime_frontend_c as frontend_c;
 #[cfg(feature = "frontend-cranelift")]

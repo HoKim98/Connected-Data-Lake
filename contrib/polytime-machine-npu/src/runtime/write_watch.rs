@@ -6,20 +6,29 @@
 //! pagemap scan reports and re-protects exactly those pages. Each scan stamps
 //! the written pages with a fresh epoch, so ranges that share a page each
 //! observe a write that another range's scan collected first.
+//!
+//! A notified watch protects its pages in synchronous mode instead: every
+//! write fault reaches the watch's own thread, which records the page and
+//! resumes the writer with the page writable. The next take stamps those
+//! pages and protects them again, so a call that met no write walks no page.
 
 use crate::consts::runtime::write_watch::{
-    HUGE, MADV_COLLAPSE, PAGE, PAGE_IS_WRITTEN, PAGEMAP_SCAN,
+    HUGE, MADV_COLLAPSE, MESSAGES, PAGE, PAGE_IS_WRITTEN, PAGEMAP_SCAN,
     PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, REGIONS, UFFD_API,
-    UFFD_FEATURE_WP_ASYNC, UFFD_FEATURE_WP_UNPOPULATED, UFFD_USER_MODE_ONLY,
-    UFFDIO_API, UFFDIO_REGISTER, UFFDIO_REGISTER_MODE_WP, UFFDIO_WRITEPROTECT,
+    UFFD_EVENT_PAGEFAULT, UFFD_EVENT_REMAP, UFFD_EVENT_REMOVE,
+    UFFD_EVENT_UNMAP, UFFD_FEATURE_EVENT_REMAP, UFFD_FEATURE_EVENT_REMOVE,
+    UFFD_FEATURE_EVENT_UNMAP, UFFD_FEATURE_WP_ASYNC,
+    UFFD_FEATURE_WP_UNPOPULATED, UFFD_USER_MODE_ONLY, UFFDIO_API,
+    UFFDIO_REGISTER, UFFDIO_REGISTER_MODE_WP, UFFDIO_WAKE, UFFDIO_WRITEPROTECT,
     UFFDIO_WRITEPROTECT_MODE_WP,
 };
 use std::{
     collections::BTreeMap,
     fs::File,
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::Mutex,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    sync::{Arc, Mutex, PoisonError},
+    thread::JoinHandle,
 };
 
 #[repr(C)]
@@ -42,6 +51,32 @@ struct ProtectArgument {
     start: u64,
     length: u64,
     mode: u64,
+}
+
+#[repr(C)]
+struct RangeArgument {
+    start: u64,
+    length: u64,
+}
+
+/// One userfaultfd message.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Message {
+    event: u8,
+    reserved: [u8; 7],
+    /// A fault's flags, address and thread; a removal's or an unmapping's
+    /// start and end; a move's source, destination and length.
+    arguments: [u64; 3],
+}
+
+/// The thread a notified watch's faults reach.
+struct Notifier {
+    /// Page runs writes reached since the previous take, each with whether
+    /// its mapping left.
+    runs: Arc<Mutex<Vec<(u64, u64, bool)>>>,
+    stop: OwnedFd,
+    thread: Option<JoinHandle<()>>,
 }
 
 #[repr(C)]
@@ -83,6 +118,26 @@ pub(crate) struct WriteWatch {
     uffd: OwnedFd,
     pagemap: File,
     state: Mutex<State>,
+    notifier: Option<Notifier>,
+}
+
+impl Drop for WriteWatch {
+    fn drop(&mut self) {
+        let Some(notifier) = &mut self.notifier else {
+            return;
+        };
+        let one = 1u64;
+        unsafe {
+            libc::write(
+                notifier.stop.as_raw_fd(),
+                (&raw const one).cast(),
+                std::mem::size_of::<u64>(),
+            );
+        }
+        if let Some(thread) = notifier.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl WriteWatch {
@@ -115,6 +170,63 @@ impl WriteWatch {
                 written: BTreeMap::new(),
                 observed: BTreeMap::new(),
             }),
+            notifier: None,
+        })
+    }
+
+    /// A watch whose write faults reach a thread of its own, for
+    /// [`Self::take_written_many`] alone. Faults from kernel mode (a read
+    /// into a watched buffer) reach the thread too, which takes the
+    /// privilege of a full userfaultfd.
+    pub(crate) fn open_notified() -> io::Result<Self> {
+        let descriptor = unsafe {
+            libc::syscall(
+                libc::SYS_userfaultfd,
+                libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let uffd = unsafe { OwnedFd::from_raw_fd(descriptor as i32) };
+        let mut api = ApiArgument {
+            api: UFFD_API,
+            features: UFFD_FEATURE_WP_UNPOPULATED
+                | UFFD_FEATURE_EVENT_REMAP
+                | UFFD_FEATURE_EVENT_REMOVE
+                | UFFD_FEATURE_EVENT_UNMAP,
+            ioctls: 0,
+        };
+        if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stop =
+            unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if stop < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stop = unsafe { OwnedFd::from_raw_fd(stop) };
+        let pagemap = File::open("/proc/self/pagemap")?;
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let (descriptor, stopping, resolved) =
+            (uffd.as_raw_fd(), stop.as_raw_fd(), Arc::clone(&runs));
+        let thread = std::thread::Builder::new()
+            .name("polytime-npu-watch".into())
+            .spawn(move || resolve(descriptor, stopping, &resolved))?;
+        Ok(Self {
+            uffd,
+            pagemap,
+            state: Mutex::new(State {
+                epoch: 1,
+                registered: BTreeMap::new(),
+                written: BTreeMap::new(),
+                observed: BTreeMap::new(),
+            }),
+            notifier: Some(Notifier {
+                runs,
+                stop,
+                thread: Some(thread),
+            }),
         })
     }
 
@@ -134,12 +246,18 @@ impl WriteWatch {
             })
             .collect::<Vec<_>>();
         let mut failed = vec![false; ranges.len()];
+        if let Some(notifier) = &self.notifier {
+            self.take_notified(&mut state, notifier);
+        }
         for (index, span) in pages.iter().enumerate() {
             let Some((start, end)) = *span else { continue };
             if covering(&state.registered, start, end).is_none() {
                 state.observed.remove(&ranges[index]);
                 failed[index] = self.register(&mut state, start, end).is_err();
             }
+        }
+        if self.notifier.is_some() {
+            return answer(&mut state, ranges, &pages, &failed);
         }
         // Requested page spans, joined where they touch: one walk per run of
         // adjacent tensors, within the registered pages of those tensors.
@@ -183,30 +301,7 @@ impl WriteWatch {
                 }
             }
         }
-        let now = state.epoch;
-        ranges
-            .iter()
-            .zip(&pages)
-            .zip(&failed)
-            .map(|((range, span), &failed)| {
-                let Some((start, end)) = *span else {
-                    return false;
-                };
-                if failed {
-                    state.observed.remove(range);
-                    return true;
-                }
-                let latest = overlapping(&state.written, start, end)
-                    .iter()
-                    .map(|&(_, _, epoch)| epoch)
-                    .max()
-                    .unwrap_or(0);
-                match state.observed.insert(*range, now) {
-                    Some(previous) => latest > previous,
-                    None => true,
-                }
-            })
-            .collect()
+        answer(&mut state, ranges, &pages, &failed)
     }
 
     /// Watch the page range `start..end` whole, as it stands: the pages keep
@@ -445,8 +540,11 @@ impl WriteWatch {
             return Err(io::Error::last_os_error());
         }
         // Pages written before registration carry no protection; the scan
-        // stamps them before the whole range is protected.
-        self.collect(state, start, end)?;
+        // stamps them before the whole range is protected. A notified watch
+        // answers a range's first observation as written.
+        if self.notifier.is_none() {
+            self.collect(state, start, end)?;
+        }
         let mut protect = ProtectArgument {
             start,
             length: end - start,
@@ -476,6 +574,69 @@ impl WriteWatch {
         }
         state.registered.insert(begin, stop);
         Ok(())
+    }
+
+    /// Stamp the page runs the notified watch's thread met since the
+    /// previous take and protect their pages again. A run whose mapping left
+    /// ends the registration it lay in; a run that keeps its protection off
+    /// returns to the thread's runs for the next take.
+    fn take_notified(&self, state: &mut State, notifier: &Notifier) {
+        let mut runs = std::mem::take(
+            &mut *notifier.runs.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        if runs.is_empty() {
+            return;
+        }
+        runs.sort_unstable();
+        let mut joined: Vec<(u64, u64, bool)> = Vec::new();
+        for (start, end, left) in runs {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 && left == last.2 => {
+                    last.1 = last.1.max(end)
+                }
+                _ => joined.push((start, end, left)),
+            }
+        }
+        state.epoch += 1;
+        let epoch = state.epoch;
+        let mut open = Vec::new();
+        for (start, end, left) in joined {
+            stamp(&mut state.written, start, end, epoch);
+            if left {
+                let gone = state
+                    .registered
+                    .range(..end)
+                    .filter(|entry| *entry.1 > start)
+                    .map(|(&begin, _)| begin)
+                    .collect::<Vec<_>>();
+                for begin in gone {
+                    state.registered.remove(&begin);
+                }
+                continue;
+            }
+            let mut protect = ProtectArgument {
+                start,
+                length: end - start,
+                mode: UFFDIO_WRITEPROTECT_MODE_WP,
+            };
+            if unsafe {
+                libc::ioctl(
+                    self.uffd.as_raw_fd(),
+                    UFFDIO_WRITEPROTECT,
+                    &mut protect,
+                )
+            } != 0
+            {
+                open.push((start, end, left));
+            }
+        }
+        if !open.is_empty() {
+            notifier
+                .runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(open);
+        }
     }
 
     /// Stamp every page written since its last protection and protect it.
@@ -524,6 +685,121 @@ impl WriteWatch {
         }
         Ok(())
     }
+}
+
+/// The thread of a notified watch, until `stop` reads: each write fault adds
+/// its page to `runs` and resumes its writer with the page writable; each
+/// removal adds its range, and each unmapping or move its range with the
+/// mapping gone. A page joins `runs` before its writer resumes, so a take
+/// that empties `runs` leaves no writable page unrecorded.
+fn resolve(uffd: RawFd, stop: RawFd, runs: &Mutex<Vec<(u64, u64, bool)>>) {
+    let mut messages = [Message::default(); MESSAGES];
+    loop {
+        let mut ready = [
+            libc::pollfd {
+                fd: uffd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: the watch joins this thread before it closes either
+        // descriptor.
+        if unsafe { libc::poll(ready.as_mut_ptr(), 2, -1) } < 0 {
+            continue;
+        }
+        if ready[1].revents != 0 {
+            return;
+        }
+        let read = unsafe {
+            libc::read(
+                uffd,
+                messages.as_mut_ptr().cast(),
+                std::mem::size_of_val(&messages),
+            )
+        };
+        let Ok(read) = usize::try_from(read) else {
+            continue;
+        };
+        let mut held = runs.lock().unwrap_or_else(PoisonError::into_inner);
+        for message in &messages[..read / std::mem::size_of::<Message>()] {
+            let [first, second, third] = message.arguments;
+            match message.event {
+                UFFD_EVENT_PAGEFAULT => {
+                    let page = second & !(PAGE - 1);
+                    held.push((page, page + PAGE, false));
+                    // Clearing the protection wakes the writer; a page the
+                    // kernel keeps protected wakes it to fault again.
+                    let mut open = ProtectArgument {
+                        start: page,
+                        length: PAGE,
+                        mode: 0,
+                    };
+                    while unsafe {
+                        libc::ioctl(uffd, UFFDIO_WRITEPROTECT, &mut open)
+                    } != 0
+                    {
+                        if io::Error::last_os_error().raw_os_error()
+                            != Some(libc::EAGAIN)
+                        {
+                            let mut range = RangeArgument {
+                                start: page,
+                                length: PAGE,
+                            };
+                            unsafe {
+                                libc::ioctl(uffd, UFFDIO_WAKE, &mut range);
+                            }
+                            break;
+                        }
+                    }
+                }
+                UFFD_EVENT_REMOVE => held.push((first, second, false)),
+                UFFD_EVENT_UNMAP => held.push((first, second, true)),
+                UFFD_EVENT_REMAP => {
+                    held.push((first, first.saturating_add(third), true))
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether each range met a write since its previous observation, every
+/// range observed now.
+fn answer(
+    state: &mut State,
+    ranges: &[(u64, u64)],
+    pages: &[Option<(u64, u64)>],
+    failed: &[bool],
+) -> Vec<bool> {
+    let now = state.epoch;
+    ranges
+        .iter()
+        .zip(pages)
+        .zip(failed)
+        .map(|((range, span), &failed)| {
+            let Some((start, end)) = *span else {
+                return false;
+            };
+            if failed {
+                state.observed.remove(range);
+                return true;
+            }
+            let latest = overlapping(&state.written, start, end)
+                .iter()
+                .map(|&(_, _, epoch)| epoch)
+                .max()
+                .unwrap_or(0);
+            match state.observed.insert(*range, now) {
+                Some(previous) => latest > previous,
+                None => true,
+            }
+        })
+        .collect()
 }
 
 /// Intervals of `written` that intersect `start..end`.

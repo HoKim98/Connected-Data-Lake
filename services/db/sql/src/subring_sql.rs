@@ -27,8 +27,18 @@ pub(crate) const ENDPOINT_ORDER: usize = ENDPOINT_TABLE + MAX_ENDPOINTS * ENDPOI
 pub(crate) const FILE_COUNT: usize = 31;
 pub(crate) const FILE_TABLE: usize = ENDPOINT_ORDER + MAX_ENDPOINTS;
 pub(crate) const FILE_WORDS: usize = 10;
+pub(crate) const SIGNAL_WORDS: usize = 8;
+pub(crate) const SIGNAL_MODE: usize = 0;
+pub(crate) const SIGNAL_STATE: usize = 1;
+pub(crate) const SIGNAL_ACK: usize = 2;
+pub(crate) const SIGNAL_OFFER: usize = 3;
+pub(crate) const SIGNAL_CALLS: usize = 4;
+pub(crate) const SIGNAL_HOLDS: usize = 5;
+pub(crate) const SIGNAL_PUBLISHED: usize = 6;
+pub(crate) fn signal_base(files: usize) -> usize { FILE_TABLE + files * FILE_WORDS }
 pub(crate) fn control_extent(files: usize) -> Option<usize> {
     FILE_TABLE.checked_add(files.checked_mul(FILE_WORDS)?)?
+        .checked_add(SIGNAL_WORDS)?
         .checked_mul(core::mem::size_of::<AtomicU64>())?
         .checked_add(PREFIX - 1).map(|bytes| bytes / PREFIX * PREFIX)
 }
@@ -259,6 +269,13 @@ mod guest {
             bail!(InvalidData, "SQL arena requires matching geometry");
         }
         let capacity = usize::try_from(field(5).load(Ordering::Relaxed)).map_err(|_| error!(InvalidData, "SQL ring capacity"))?;
+        let files = usize::try_from(field(FILE_COUNT).load(Ordering::Relaxed))
+            .map_err(|_| error!(InvalidData, "SQL signal directory"))?;
+        if control_extent(files).filter(|extent| *extent < length).is_none() {
+            bail!(InvalidData, "SQL signal directory extent");
+        }
+        let signal = signal_base(files);
+        let signal_enabled = matches!(field(signal + SIGNAL_MODE).load(Ordering::Acquire), 1 | 2);
         let spaces = unsafe { attach_spaces(base, length, capacity, Rc::new(())) }
             .map_err(|_| error!(InvalidData, "SQL memory space attachment"))?;
         let arena = spaces[0].0.clone();
@@ -302,6 +319,7 @@ mod guest {
                 let (completion, count) = response_fragment(&arena, &encoded[offset..], entry, ordinal)
                     .map_err(|_| error!(OutOfMemory, "SQL response reservation"))?;
                 ring.complete(completion).map_err(|_| error!(OutOfMemory, "SQL completion credit"))?;
+                if signal_enabled { field(signal + SIGNAL_OFFER).fetch_add(1, Ordering::Release); }
                 offset += count;
                 if completion.arguments[2] == 0 { break; }
                 let acknowledgement = loop {

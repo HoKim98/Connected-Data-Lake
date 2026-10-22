@@ -21,8 +21,12 @@ default = []
 # The options struct is a `clap` one, so the crate reads `std` in every
 # configuration; this feature forwards the choice to the crates below.
 std = ["polytime-core/std", "polytime-machine-ebpf/std", "wasm-direct-core/std"]
+native = ["std", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:libc"]
 
 [dependencies]
+cranelift-codegen = { workspace = true, optional = true, features = ["std", "x86"] }
+cranelift-frontend = { workspace = true, optional = true, features = ["std"] }
+libc = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }

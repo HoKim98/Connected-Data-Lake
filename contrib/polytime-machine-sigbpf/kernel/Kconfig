@@ -1,0 +1,8 @@
+config SIGBPF
+	tristate "Static signal admission for BPF device transitions"
+	depends on RUST && 64BIT && BPF_SYSCALL && BPF_JIT && DEBUG_INFO_BTF
+	help
+	  Register signal transition operations with the BPF admission path.
+	  Each operation satisfies its selected signal relation before the
+	  kernel exposes it through the sigbpf device.
+	  Signal analysis uses bounded work and accounted allocations.

@@ -1,0 +1,189 @@
+//! Signal-checked PolyASM bodies admitted and invoked by the Linux subsystem.
+use super::*;
+use polytime_machine_sigbpf::{Rule, SigBpfImage};
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Relation {
+    Hold,
+    Paired,
+}
+
+impl Relation {
+    fn rule(self) -> Rule {
+        match self {
+            Self::Hold => Rule::hold(),
+            Self::Paired => Rule::paired(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Paired => "paired",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+#[group(skip)]
+pub(super) struct Options {
+    /// Signal relation applied to the emitted transition body.
+    #[arg(long, value_enum, default_value = "hold")]
+    sigbpf_relation: Relation,
+    /// Loader owning the Linux struct_ops attachment and invocation.
+    #[arg(long, default_value = "sigbpf-load")]
+    sigbpf_loader: PathBuf,
+    /// Completion bound for the signal relation on the FPGA representation.
+    #[arg(long, default_value_t = 64)]
+    sigbpf_rtl_cycles: u32,
+}
+
+impl Options {
+    pub(super) fn artifact(
+        &self,
+        program: &Program,
+        rtl: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let body =
+            polytime_machine_linux::Program::decode(&bpf::artifact(program)?)?;
+        if body.linked_data().is_some() {
+            bail!(
+                Unsupported,
+                "sigBPF scalar transitions use register arguments and private stack state"
+            )
+        }
+        let image = match SigBpfImage::from_scalar_body(
+            &body.encode(),
+            vec![self.sigbpf_relation.rule()],
+            Default::default(),
+        ) {
+            Ok(image) => image,
+            Err(outcome) => bail!(
+                InvalidData,
+                "sigBPF admission status={} instruction={} rule={} arguments={:?} output={}",
+                outcome.status,
+                outcome.instruction,
+                outcome.rule,
+                outcome.arguments,
+                outcome.output
+            ),
+        };
+        let outcome = polytime_machine_sigbpf::rtl::admit(
+            &rtl()?,
+            program.entry,
+            image.rules(),
+            self.sigbpf_rtl_cycles,
+            polytime_machine_sigbpf::rtl::Mapping::Xilinx7,
+        )?;
+        if outcome.status != 0 {
+            let diagnostic = outcome
+                .log
+                .lines()
+                .rev()
+                .find(|line| {
+                    line.contains("ERROR:")
+                        || line.contains("SAT proof finished")
+                        || line.contains("timeout")
+                })
+                .unwrap_or("RTL signal analysis completed");
+            bail!(
+                InvalidData,
+                "sigBPF FPGA admission status={} cycles={}: {}",
+                outcome.status,
+                outcome.cycles,
+                diagnostic
+            )
+        }
+        ::wasm_direct_core::tracing::info!(
+            record = program.entry,
+            cycles = outcome.cycles,
+            relation = self.sigbpf_relation.name(),
+            "sigBPF eBPF and FPGA signal admission completed"
+        );
+        Ok(image.bytes().to_vec())
+    }
+
+    pub(super) fn execute(
+        &self,
+        bytes: &[u8],
+        registers: &[RegisterValue],
+        expected: &[RegisterValue],
+        samples: usize,
+    ) -> Result<Vec<f64>> {
+        let mut arguments = [0_u64; 5];
+        for value in registers {
+            let index = match value.register {
+                Register::R1 => 0,
+                Register::R2 => 1,
+                Register::R3 => 2,
+                Register::R4 => 3,
+                Register::R5 => 4,
+                _ => bail!(
+                    InvalidInput,
+                    "sigBPF scalar arguments occupy R1 through R5"
+                ),
+            };
+            arguments[index] = value.value;
+        }
+        for value in expected {
+            if value.register != Register::R0 {
+                bail!(InvalidInput, "sigBPF returns its signal word in R0")
+            }
+        }
+        let image = SigBpfImage::new(
+            bytes.to_vec(),
+            vec![self.sigbpf_relation.rule()],
+            Default::default(),
+        )
+        .map_err(|outcome| {
+            ::wasm_direct_core::error::error!(
+                InvalidData,
+                "sigBPF admission status={} instruction={} rule={}",
+                outcome.status,
+                outcome.instruction,
+                outcome.rule
+            )
+        })?;
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), image.bytes())?;
+        let mut elapsed = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let started = std::time::Instant::now();
+            let output = std::process::Command::new(&self.sigbpf_loader)
+                .arg(self.sigbpf_relation.name())
+                .arg(file.path())
+                .args(arguments.map(|value| value.to_string()))
+                .output()?;
+            let text = String::from_utf8_lossy(&output.stdout);
+            if !output.status.success() {
+                bail!(
+                    InvalidData,
+                    "sigBPF kernel load/invocation status={:?}: {} {}",
+                    output.status.code(),
+                    text,
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            }
+            let returned = text
+                .lines()
+                .find_map(|line| line.strip_prefix("admitted=1 output="))
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+            for value in expected {
+                if returned != value.value {
+                    bail!(
+                        InvalidData,
+                        "sigBPF R0={returned}, requested={}",
+                        value.value
+                    )
+                }
+            }
+            elapsed.push(elapsed_ns(started));
+            ::wasm_direct_core::tracing::info!(
+                r0 = returned,
+                "sigBPF kernel transition completed"
+            );
+        }
+        Ok(elapsed)
+    }
+}

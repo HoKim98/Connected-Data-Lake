@@ -1,0 +1,24 @@
+[package]
+name = "polytime-machine-sigbpf"
+authors = { workspace = true }
+description = "Signal relations over Polytime eBPF images and Linux admission"
+edition = { workspace = true }
+license = "GPL-2.0-or-later"
+version = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs", "kernel/*", "signal.c", "signal.h"]
+
+[features]
+default = []
+std = []
+polytime = ["dep:polytime-machine-ebpf"]
+
+[dependencies]
+polytime-machine-ebpf = { workspace = true, optional = true }
+
+[[bin]]
+name = "sigbpf"
+path = "src/main.rs"
+required-features = ["std"]
+
+[lints]
+workspace = true

@@ -47,6 +47,7 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
+    admission::{AdmissionError, AdmissionReason},
     consts::{
         HOST_ANSWER_REGISTERS, HOST_ARGUMENT_REGISTERS, HOST_CALL_WIDTH,
         MACHINE_REGISTERS, NATIVE_PACKET, NATIVE_PACKET_RANGE,
@@ -264,6 +265,63 @@ pub struct HelperCalling<'a> {
 
     /// The guest address space the helper reads and writes.
     pub memory: &'a mut [u8],
+
+    /// The separately lent stack, with its guest address retained.
+    pub stack: Option<Stack<'a>>,
+}
+
+impl HelperCalling<'_> {
+    /// Borrows a complete guest range from its owning memory window.
+    pub fn bytes(&self, address: u64, length: usize) -> Result<&[u8]> {
+        if let Ok(start) = usize::try_from(address)
+            && let Some(bytes) =
+                self.memory.get(start..).and_then(|tail| tail.get(..length))
+        {
+            return Ok(bytes);
+        }
+        if let Some(stack) = &self.stack
+            && let Some(start) = address
+                .checked_sub(stack.address)
+                .and_then(|offset| usize::try_from(offset).ok())
+            && let Some(bytes) =
+                stack.bytes.get(start..).and_then(|tail| tail.get(..length))
+        {
+            return Ok(bytes);
+        }
+        bail!(
+            InvalidInput,
+            "a helper range leaves the lent memory windows"
+        )
+    }
+
+    /// Borrows a writable guest range from its owning memory window.
+    pub fn bytes_mut(
+        &mut self,
+        address: u64,
+        length: usize,
+    ) -> Result<&mut [u8]> {
+        if let Ok(start) = usize::try_from(address)
+            && let Some(end) = start.checked_add(length)
+            && end <= self.memory.len()
+        {
+            return Ok(&mut self.memory[start..end]);
+        }
+        if let Some(stack) = &mut self.stack
+            && let Some(start) = address
+                .checked_sub(stack.address)
+                .and_then(|offset| usize::try_from(offset).ok())
+            && let Some(bytes) = stack
+                .bytes
+                .get_mut(start..)
+                .and_then(|tail| tail.get_mut(..length))
+        {
+            return Ok(bytes);
+        }
+        bail!(
+            InvalidInput,
+            "a helper range leaves the lent memory windows"
+        )
+    }
 }
 
 /// A host-supplied eBPF helper dispatcher.
@@ -305,14 +363,19 @@ pub struct Return {
     provenance: [Option<PacketPointer>; PRESERVED_REGISTERS],
 }
 
-/// The machine userspace BPF is.
-///
-/// `REGISTERS` is the guest file, `STEPS` the arena this machine writes into,
-/// and `DEPTH` how many suspended callers the return stack holds. All
-/// three are const generics because a machine is often hardware and hardware
-/// has no heap; this one runs in software, and is written under the same
-/// constraint anyway so that the two machines sharing this instruction set
-/// are written the same way.
+/// A complete, borrowed interpreter observation at an instruction boundary.
+pub struct TraceCalling<'a> {
+    pub instruction: usize,
+    pub registers: &'a [u64; 16],
+    pub stack: &'a [u8],
+}
+
+/// An observation hook over the complete interpreter register and stack view.
+pub type Tracer = fn(TraceCalling<'_>);
+
+/// The independent BPF interpreter and PolyASM instruction emitter.
+/// `REGISTERS` bounds the guest file, `STEPS` the instruction arena, and
+/// `DEPTH` the suspended callers retained by the return stack.
 pub struct UbpfMachine<
     'a,
     const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
@@ -326,6 +389,14 @@ pub struct UbpfMachine<
     relocations: [Relocation; STEPS],
     opened: [Opened; STEPS],
     helper: Option<Helper>,
+    helper_ordinals: Option<&'a [u32]>,
+    frame_sizes: &'a [(u32, u32)],
+    tracer: Option<Tracer>,
+    safe: Option<crate::profile::State>,
+    safe_regions: &'a [crate::SafeRegion],
+    safe_helpers: &'a [crate::SafeHelper],
+    execution_started: bool,
+    admission_error: Option<AdmissionError>,
     unwind_helper: Option<u32>,
     linear: &'a mut [u8],
     data_symbols: &'a [DataSymbol],
@@ -339,6 +410,7 @@ pub struct UbpfMachine<
     pointer: u64,
     registers: [u64; MACHINE_REGISTERS],
     retired: u64,
+    current_instruction: usize,
     returns: [Return; DEPTH],
     written: usize,
     fixup_count: usize,
@@ -378,6 +450,14 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             relocations: [Relocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
             helper: None,
+            helper_ordinals: None,
+            frame_sizes: &[],
+            tracer: None,
+            safe: None,
+            safe_regions: &[],
+            safe_helpers: &[],
+            execution_started: false,
+            admission_error: None,
             unwind_helper: None,
             linear,
             data_symbols: &[],
@@ -391,6 +471,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             pointer,
             registers: [0; MACHINE_REGISTERS],
             retired: 0,
+            current_instruction: 0,
             returns: [Return {
                 pointer: 0,
                 slot: 0,
@@ -407,6 +488,55 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             frame_steps: [crate::frame::Step::EMPTY; STEPS],
             transfer_origins: [0; STEPS],
         }
+    }
+
+    /// Supplies local-function frame sizes for an already adopted image.
+    pub fn bind_frame_sizes(&mut self, sizes: &'a [(u32, u32)]) -> Result<()> {
+        for (index, &(entry, bytes)) in sizes.iter().enumerate() {
+            if bytes % 16 != 0 {
+                bail!(
+                    InvalidInput,
+                    "local function (at PC {entry}) has improperly sized stack use ({bytes})"
+                )
+            }
+            let is_entry = entry == 0
+                || self.instructions().iter().enumerate().any(|(pc, insn)| {
+                    insn.opcode == 0x85
+                        && insn.source() == 1
+                        && pc as i64 + 1 + insn.immediate as i64 == entry as i64
+                });
+            if entry as usize >= self.written
+                || !is_entry
+                || sizes[..index].iter().any(|&(at, _)| at == entry)
+            {
+                bail!(
+                    InvalidInput,
+                    "frame placement names an invalid local entry"
+                )
+            }
+        }
+        self.frame_sizes = sizes;
+        Ok(())
+    }
+
+    pub fn bind_tracer(&mut self, tracer: Tracer) {
+        self.tracer = Some(tracer);
+    }
+
+    fn local_frame_bytes(&self, pc: usize) -> u32 {
+        let mut owner = 0;
+        for (index, insn) in self.instructions().iter().enumerate() {
+            if insn.opcode == 0x85 && insn.source() == 1 {
+                let target = index as i64 + 1 + insn.immediate as i64;
+                if target >= 0 && target as usize <= pc {
+                    owner = owner.max(target as u32);
+                }
+            }
+        }
+        self.frame_sizes
+            .iter()
+            .find(|&&(at, _)| at == owner)
+            .map_or(self.options.frame_bytes, |&(_, bytes)| bytes)
     }
 
     /// Binds authoritative data placements before an instruction image opens.
@@ -505,6 +635,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// [`Machine::enter`]: ::polytime_core::machine::Machine::enter
     #[inline]
     pub fn adopt(&mut self, record: u32, words: &[Insn]) -> Result<()> {
+        self.admission_error = None;
         if !self.options.frame_bytes.is_multiple_of(16) {
             bail!(
                 InvalidInput,
@@ -516,16 +647,29 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(InvalidInput, "words arrived while a record stands open")
         }
         if self.opened().iter().any(|opened| opened.record == record) {
-            bail!(InvalidInput, "record {record} has already been adopted")
+            return self.reject(0, AdmissionReason::AlreadyLoaded);
         }
         let first = self.written;
         if words.len() > STEPS.saturating_sub(first) {
-            bail!(
-                OutOfMemory,
-                "the adopted program exceeds the instruction arena"
-            )
+            return self.reject(
+                0,
+                AdmissionReason::Capacity(STEPS.saturating_sub(first)),
+            );
         }
-        Self::admit(words)?;
+        self.admit(words)?;
+        if let Some(ordinals) = self.helper_ordinals {
+            for (slot, word) in words.iter().enumerate() {
+                if word.opcode == JMP | OP_CALL
+                    && word.source() == SOURCE_IMMEDIATE
+                    && !ordinals.contains(&(word.immediate as u32))
+                {
+                    return self.reject(
+                        slot,
+                        AdmissionReason::MissingHelper(word.immediate as u32),
+                    );
+                }
+            }
+        }
         let Some(slots) = self
             .code
             .get_mut(first..)
@@ -564,6 +708,90 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         &self.options
     }
 
+    /// Selects runtime pointer tracking before adopting or executing code.
+    pub fn set_execution_profile(
+        &mut self,
+        profile: crate::ExecutionProfile,
+    ) -> Result<()> {
+        if self.written > 0 || self.open.is_some() || self.execution_started {
+            bail!(
+                InvalidInput,
+                "execution profile is fixed by the instruction image"
+            )
+        }
+        self.safe = match profile {
+            crate::ExecutionProfile::Legacy => None,
+            crate::ExecutionProfile::Safe => Some(crate::profile::State::new()),
+        };
+        Ok(())
+    }
+
+    /// Binds external storage addressed by safe helper results.
+    ///
+    /// # Safety
+    /// Each pointer region must remain live and accessible with its declared
+    /// permissions until this machine is dropped. The caller must coordinate
+    /// every alias, helper and thread so each access has exclusive writable
+    /// access or shared immutable access as appropriate. External addresses
+    /// must stay disjoint from the guest linear and stack address windows.
+    /// External storage must also be disjoint from the allocations borrowed
+    /// as the machine's linear memory and stack.
+    pub unsafe fn bind_safe_regions(
+        &mut self,
+        regions: &'a [crate::SafeRegion],
+    ) -> Result<()> {
+        if self.written > 0 || self.open.is_some() {
+            bail!(InvalidInput, "safe region bindings require an empty image")
+        }
+        for (i, region) in regions.iter().enumerate() {
+            region.check()?;
+            if regions[..i].iter().any(|other| other.id == region.id)
+                || region.address < self.linear.len() as u64
+                || (region.address
+                    < self.linear.as_ptr() as u64 + self.linear.len() as u64
+                    && (self.linear.as_ptr() as u64)
+                        < region.address + region.size)
+                || self.stack.as_ref().is_some_and(|stack| {
+                    (region.address < stack.address + stack.bytes.len() as u64
+                        && stack.address < region.address + region.size)
+                        || (region.address
+                            < stack.bytes.as_ptr() as u64
+                                + stack.bytes.len() as u64
+                            && (stack.bytes.as_ptr() as u64)
+                                < region.address + region.size)
+                })
+            {
+                bail!(
+                    InvalidInput,
+                    "safe region identity or address overlaps a guest window"
+                )
+            }
+        }
+        self.safe_regions = regions;
+        Ok(())
+    }
+
+    /// Associates trusted helper dispatch with its result metadata.
+    pub fn bind_safe_helpers(
+        &mut self,
+        helpers: &'a [crate::SafeHelper],
+    ) -> Result<()> {
+        if self.written > 0 || self.open.is_some() {
+            bail!(InvalidInput, "safe helper bindings require an empty image")
+        }
+        for (i, helper) in helpers.iter().enumerate() {
+            helper.check()?;
+            if helpers[..i]
+                .iter()
+                .any(|other| other.ordinal == helper.ordinal)
+            {
+                bail!(InvalidInput, "duplicate safe helper ordinal")
+            }
+        }
+        self.safe_helpers = helpers;
+        Ok(())
+    }
+
     /// Selects the eBPF helper namespace used by adopted programs.
     ///
     /// Once selected, every eBPF helper call reaches this dispatcher instead
@@ -573,6 +801,26 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     #[inline]
     pub fn serve_helpers(&mut self, helper: Helper) {
         self.helper = Some(helper);
+        self.helper_ordinals = None;
+    }
+
+    /// Binds a closed helper namespace before adopting instruction words.
+    /// Immediate calls are checked during adoption and indirect calls at
+    /// dispatch, against the same borrowed list of installed ordinals.
+    pub fn bind_helpers(
+        &mut self,
+        helper: Helper,
+        ordinals: &'a [u32],
+    ) -> Result<()> {
+        if self.written != 0 || self.open.is_some() {
+            bail!(
+                InvalidInput,
+                "helper bindings require an empty instruction image"
+            )
+        }
+        self.helper = Some(helper);
+        self.helper_ordinals = Some(ordinals);
+        Ok(())
     }
 
     /// Selects the eBPF helper whose zero answer unwinds the whole program.
@@ -592,7 +840,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     ///
     /// These checks describe the bytecode format and local-call boundaries;
     /// plugin bounds and execution budgets remain owned by their callers.
-    fn admit(words: &[Insn]) -> Result<()> {
+    fn admit(&mut self, words: &[Insn]) -> Result<()> {
         if words.is_empty() {
             bail!(InvalidData, "an adopted program contains no instructions")
         }
@@ -601,9 +849,26 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         entries[0] = true;
         let mut slot = 0;
         while let Some(insn) = words.get(slot).copied() {
+            if insn.destination() > FRAME_POINTER {
+                return self.reject(slot, AdmissionReason::Destination);
+            }
+            if insn.source() > FRAME_POINTER {
+                return self.reject(slot, AdmissionReason::Source);
+            }
+            if insn.opcode == 0x18 && insn.source() != 0 {
+                return self.reject(slot, AdmissionReason::WideSource);
+            }
             let destination = BpfRegister::decode(insn.destination())?;
             BpfRegister::decode(insn.source())?;
-            let instruction = shape(insn)?;
+            let instruction = match shape(insn) {
+                Ok(instruction) => instruction,
+                Err(_) => {
+                    return self.reject(
+                        slot,
+                        AdmissionReason::UnknownOpcode(insn.opcode),
+                    );
+                }
+            };
             if destination == BpfRegister::FramePointer
                 && matches!(
                     instruction,
@@ -614,10 +879,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         | Shape::Wide
                 )
             {
-                bail!(
-                    InvalidData,
-                    "an adopted instruction writes the frame pointer"
-                )
+                return self.reject(slot, AdmissionReason::Destination);
             }
             match instruction {
                 Shape::BrTable32 => {
@@ -655,7 +917,15 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     bail!(InvalidData, "a native table landing has no table")
                 }
                 Shape::Atomic { .. } => {
-                    atomic(insn.immediate)?;
+                    if atomic(insn.immediate).is_err() {
+                        return self.reject(
+                            slot,
+                            AdmissionReason::AtomicImmediate(
+                                insn.immediate,
+                                insn.opcode,
+                            ),
+                        );
+                    }
                 }
                 Shape::Continuation => {
                     bail!(
@@ -672,21 +942,25 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     operate(operation, wide, signed, 0, 0)?;
                 }
                 Shape::Swap { bits, order } => {
+                    if !matches!(bits, 16 | 32 | 64) {
+                        return self.reject(slot, AdmissionReason::EndianWidth);
+                    }
                     swapped(0, bits, order)?;
                 }
                 Shape::Wide => {
-                    let upper =
-                        words.get(slot + 1).copied().ok_or_else(|| {
-                            error!(
-                                InvalidData,
-                                "a wide constant lost its upper half"
-                            )
-                        })?;
-                    if shape(upper)? != Shape::Continuation {
-                        bail!(
-                            InvalidData,
-                            "a wide constant has an invalid upper half"
-                        )
+                    let Some(upper) = words.get(slot + 1).copied() else {
+                        return self
+                            .reject(slot, AdmissionReason::WideIncomplete);
+                    };
+                    if upper.opcode != 0 {
+                        return self
+                            .reject(slot, AdmissionReason::WideIncomplete);
+                    }
+                    if upper.registers != 0 || upper.offset != 0 {
+                        return self.reject(
+                            slot + 1,
+                            AdmissionReason::WideContinuation,
+                        );
                     }
                     continuations[slot + 1] = true;
                     slot += 1;
@@ -731,10 +1005,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                                 ..
                             }
                     ) {
-                        bail!(
-                            InvalidData,
-                            "a subprogram falls through into another subprogram"
-                        )
+                        return self
+                            .reject(slot - 1, AdmissionReason::SubprogramEnd);
                     }
                 }
                 entry = slot;
@@ -766,21 +1038,22 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     .and_then(|at| at.checked_add(displacement))
                     .and_then(|at| at.checked_add(1))
                     .and_then(|at| usize::try_from(at).ok())
-                    .filter(|at| *at < words.len())
-                    .ok_or_else(|| {
-                        error!(InvalidData, "a jump leaves the adopted program")
-                    })?;
+                    .filter(|at| *at < words.len());
+                let Some(target) = target else {
+                    return self.reject(slot, AdmissionReason::JumpBounds);
+                };
                 if continuations[target] {
-                    bail!(InvalidData, "a jump targets a wide continuation")
+                    return self
+                        .reject(slot, AdmissionReason::JumpContinuation);
                 }
                 if operation == OP_JA && target == slot {
-                    bail!(InvalidData, "an unconditional jump targets itself")
+                    return self.reject(slot, AdmissionReason::InfiniteLoop);
                 }
                 if target < entry
                     || (target > slot
                         && entries[slot + 1..=target].contains(&true))
                 {
-                    bail!(InvalidData, "a jump leaves its local subprogram")
+                    return self.reject(slot, AdmissionReason::JumpBounds);
                 }
             }
         }
@@ -796,12 +1069,32 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     ..
                 }
         ) {
-            bail!(
-                InvalidData,
-                "the last subprogram has no exit or unconditional jump"
-            )
+            return self
+                .reject(words.len() - 1, AdmissionReason::SubprogramEnd);
         }
         Ok(())
+    }
+
+    /// Answers the structured cause of the most recent failed adoption.
+    pub fn admission_error(&self) -> Option<&AdmissionError> {
+        self.admission_error.as_ref()
+    }
+
+    fn reject(
+        &mut self,
+        instruction: usize,
+        reason: AdmissionReason,
+    ) -> Result<()> {
+        self.admission_error = Some(AdmissionError {
+            instruction,
+            reason,
+        });
+        Err(::wasm_direct_core::error::Error::from_kind(match reason {
+            AdmissionReason::Capacity(_) => {
+                ::wasm_direct_core::error::ErrorKind::OutOfMemory
+            }
+            _ => ::wasm_direct_core::error::ErrorKind::InvalidData,
+        }))
     }
 
     /// Answers how many instructions the last run retired.
@@ -813,6 +1106,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Forgets everything written, keeping the policy it is built with.
     #[inline]
     pub fn forget(&mut self) {
+        self.admission_error = None;
+        self.frame_sizes = &[];
         self.written = 0;
         self.fixup_count = 0;
         self.relocation_count = 0;
@@ -846,6 +1141,16 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .ok_or_else(|| {
                 error!(InvalidInput, "the stack address overflows")
             })?;
+        if self.safe_regions.iter().any(|region| {
+            (region.address < top
+                && stack.address < region.address + region.size)
+                || (region.address
+                    < stack.bytes.as_ptr() as u64 + stack.bytes.len() as u64
+                    && (stack.bytes.as_ptr() as u64)
+                        < region.address + region.size)
+        }) {
+            bail!(InvalidInput, "the stack overlaps an external safe region")
+        }
         self.stack = Some(stack);
         self.pointer = top;
         self.stored_pointers = [None; STEPS];
@@ -1351,6 +1656,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(InvalidInput, "the frame pointer is read-only")
         }
         self.provenance[register.index()] = None;
+        if let Some(safe) = &mut self.safe {
+            safe.tags[register.index()] = crate::profile::Tag::default();
+        }
         *self.registers.get_mut(register.index()).ok_or_else(|| {
             error!(InvalidInput, "no register r{}", register.number())
         })? = value;
@@ -1363,29 +1671,63 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         base: BpfRegister,
         offset: i16,
         bytes: u32,
+        store: bool,
     ) -> Result<usize> {
-        let address = i64::try_from(self.read(base)?)
-            .ok()
-            .and_then(|base| base.checked_add(i64::from(offset)))
-            .and_then(|address| usize::try_from(address).ok())
+        if let Some(safe) = &self.safe {
+            safe.access(
+                base.index(),
+                self.read(base)?,
+                offset,
+                bytes,
+                if store {
+                    crate::profile::WRITE
+                } else {
+                    crate::profile::READ
+                },
+            )?;
+        }
+        let access = if store { "store" } else { "load" };
+        let pc = self.current_instruction;
+        let address = self
+            .read(base)?
+            .checked_add_signed(i64::from(offset))
             .ok_or_else(|| {
+                let reason = if offset < 0 { "underflow" } else { "overflow" };
                 error!(
                     InvalidInput,
-                    "the guest named an address outside its memory"
+                    "uBPF error: address {reason} in {access} at PC {pc}"
                 )
             })?;
         let end = address
-            .checked_add(bytes.to_usize())
-            .ok_or_else(|| error!(InvalidInput, "a guest access overflows"))?;
-        if end > self.linear.len()
+            .checked_add(u64::from(bytes))
+            .ok_or_else(|| error!(InvalidInput,
+                "uBPF error: integer overflow in {access} at PC {pc}, addr {address:#x}, size {bytes}"))?;
+        if end > self.linear.len() as u64
             && !self.stack.as_ref().is_some_and(|stack| {
-                address as u64 >= stack.address
-                    && end as u64 <= stack.address + stack.bytes.len() as u64
+                address >= stack.address
+                    && end <= stack.address + stack.bytes.len() as u64
             })
+            && !self.external_cell(address, bytes)
         {
-            bail!(InvalidInput, "the guest addressed past its memory")
+            bail!(
+                InvalidInput,
+                "uBPF error: out of bounds memory {access} at PC {pc}, addr {address:#x}, size {bytes}"
+            )
         }
-        Ok(address)
+        usize::try_from(address).map_err(|_| {
+            error!(InvalidInput, "guest address exceeds the host address width")
+        })
+    }
+
+    fn external_cell(&self, address: u64, bytes: u32) -> bool {
+        self.safe.is_some()
+            && self.safe_regions.iter().any(|region| {
+                region.kind == crate::RegionKind::Pointer
+                    && address >= region.address
+                    && address
+                        .checked_add(u64::from(bytes))
+                        .is_some_and(|end| end <= region.address + region.size)
+            })
     }
 
     /// Reads one little-endian cell of `bytes` bytes.
@@ -1440,8 +1782,20 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             value[..source.len()].copy_from_slice(source);
             return Ok(u64::from_le_bytes(value));
         }
-        let address = self.cell(base, offset, bytes)?;
+        let address = self.cell(base, offset, bytes, false)?;
         let mut cells = [u8::ZERO; size_of::<u64>()];
+        if self.external_cell(address as u64, bytes) {
+            // SAFETY: the unsafe region binding lends this complete range;
+            // cell enforces the originating tag's bounds and permissions.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    address as *const u8,
+                    cells.as_mut_ptr(),
+                    bytes as usize,
+                );
+            }
+            return Ok(u64::from_le_bytes(cells));
+        }
         for (index, slot) in cells.iter_mut().take(bytes.to_usize()).enumerate()
         {
             *slot = address
@@ -1477,7 +1831,10 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if self.provenance[base.index()].is_some() {
             bail!(InvalidInput, "borrowed packet storage is read-only")
         }
-        let address = self.cell(base, offset, bytes)?;
+        let address = self.cell(base, offset, bytes, true)?;
+        if let Some(safe) = &mut self.safe {
+            safe.invalidate(address as u64, bytes);
+        }
         for stored in &mut self.stored_pointers {
             if stored.is_some_and(|pointer| {
                 pointer.address < address + bytes.to_usize()
@@ -1487,6 +1844,18 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             }
         }
         let cells = value.to_le_bytes();
+        if self.external_cell(address as u64, bytes) {
+            // SAFETY: the binding lends writable storage; cell checks the
+            // originating tag and the complete access before this write.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    cells.as_ptr(),
+                    address as *mut u8,
+                    bytes as usize,
+                );
+            }
+            return Ok(());
+        }
         for (index, byte) in cells.iter().take(bytes.to_usize()).enumerate() {
             let slot = address
                 .checked_add(index)
@@ -1540,6 +1909,22 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         width: u32,
     ) -> Result<()> {
         let wide = width == u64::BITS / u8::BITS;
+        let safe_address = if let Some(safe) = &self.safe {
+            Some(safe.access(
+                base.index(),
+                self.read(base)?,
+                offset,
+                width,
+                crate::profile::READ
+                    | crate::profile::WRITE
+                    | crate::profile::ATOMIC,
+            )?)
+        } else {
+            None
+        };
+        if let (Some(safe), Some(address)) = (&mut self.safe, safe_address) {
+            safe.invalidate(address, width);
+        }
         let held = self.peek(base, offset, width)?;
         let operand = self.read(source)?;
         match atomic {
@@ -1614,7 +1999,21 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Executes the typed host-operation boundary carried by one eBPF call.
     fn handshake(&mut self, ordinal: u32) -> Result<()> {
+        let metadata = if let Some(safe) = &mut self.safe {
+            Some(safe.helper_begin(
+                ordinal,
+                self.safe_helpers,
+                self.safe_regions,
+            )?)
+        } else {
+            None
+        };
         if let Some(helper) = self.helper {
+            if let Some(ordinals) = self.helper_ordinals
+                && !ordinals.contains(&ordinal)
+            {
+                bail!(InvalidData, "unregistered helper {ordinal}")
+            }
             let mut arguments = [0_u64; HOST_ARGUMENT_REGISTERS.len()];
             for (argument, register) in
                 arguments.iter_mut().zip(HOST_ARGUMENT_REGISTERS)
@@ -1626,9 +2025,22 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 ordinal,
                 arguments,
                 memory: &mut *self.linear,
+                stack: self.stack.as_mut().map(|stack| Stack {
+                    address: stack.address,
+                    bytes: &mut *stack.bytes,
+                }),
             })?;
             self.write(BpfRegister::R0, answer)?;
+            if let (Some(safe), Some(metadata)) = (&mut self.safe, metadata) {
+                safe.helper_end(metadata, answer, self.safe_regions)?;
+            }
             return Ok(());
+        }
+        if self.safe.is_some() {
+            bail!(
+                Unsupported,
+                "safe execution requires the bound eBPF helper namespace"
+            )
         }
         let id = u8::try_from(ordinal)
             .map_err(|_| error!(Unsupported, "no host call {ordinal}"))?;
@@ -1769,6 +2181,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         err(Display),
     )]
     fn enter(&mut self, record: u32) -> Result<u32> {
+        self.execution_started = true;
         let mut slot = self.entry(record)?.to_usize();
         crate::private::admit::<STEPS>(crate::private::Planning {
             instructions: self.instructions(),
@@ -1794,8 +2207,32 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         self.stored_pointers = [None; STEPS];
         self.private_slots = [None; STEPS];
         self.boundary_origin = 0;
+        if let Some(safe) = &mut self.safe {
+            let stack =
+                self.stack.as_ref().map_or((0, self.linear.len()), |stack| {
+                    (stack.address, stack.bytes.len())
+                });
+            safe.start(self.linear.len(), stack, DEPTH)?;
+            self.registers[1] = 0;
+            self.registers[2] = self.linear.len() as u64;
+        }
         loop {
             self.retired += 1;
+            self.current_instruction = slot;
+            if let Some(tracer) = self.tracer {
+                let mut registers = [0; 16];
+                registers[..self.registers.len()]
+                    .copy_from_slice(&self.registers);
+                registers[10] = self.pointer;
+                tracer(TraceCalling {
+                    instruction: slot,
+                    registers: &registers,
+                    stack: self
+                        .stack
+                        .as_ref()
+                        .map_or(&[], |stack| &*stack.bytes),
+                });
+            }
             let insn = *self.instructions().get(slot).ok_or_else(|| {
                 error!(InvalidData, "a run left the program at slot {slot}")
             })?;
@@ -1809,7 +2246,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 source_value = ?self.read(source),
                 "independent instruction"
             );
-            match shape(insn)? {
+            let decoded = shape(insn)?;
+            if self.safe.is_some()
+                && !matches!(
+                    decoded,
+                    Shape::Atomic { .. }
+                        | Shape::Call
+                        | Shape::HostCall { .. }
+                        | Shape::Continuation
+                        | Shape::Leave
+                        | Shape::Load { .. }
+                        | Shape::Extend { .. }
+                        | Shape::Operate { .. }
+                        | Shape::Store { .. }
+                        | Shape::StoreImmediate { .. }
+                        | Shape::Swap { .. }
+                        | Shape::Transfer { .. }
+                        | Shape::Wide
+                )
+            {
+                bail!(
+                    Unsupported,
+                    "safe profile executes the canonical BPF instruction vocabulary"
+                )
+            }
+            match decoded {
                 Shape::XLoad8U32O32 => {
                     let address = u64::from(self.read(source)? as u32)
                         .checked_add_signed(i64::from(insn.immediate))
@@ -4814,9 +5275,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ],
                     };
                     depth += 1;
+                    if let Some(safe) = &mut self.safe {
+                        safe.call();
+                    }
                     self.pointer = self
                         .pointer
-                        .checked_sub(u64::from(self.options.frame_bytes))
+                        .checked_sub(u64::from(self.local_frame_bytes(slot)))
                         .filter(|pointer| {
                             self.stack
                                 .as_ref()
@@ -4894,15 +5358,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     {
                         self.provenance[name.index()] = identity;
                     }
+                    if let Some(safe) = &mut self.safe {
+                        safe.leave()?;
+                    }
                     slot = frame.slot.to_usize();
                     continue;
                 }
                 Shape::Load { signed, width } => {
                     let value = self.peek(source, insn.offset, width)?;
+                    let safe_tag = if let Some(safe) = &self.safe {
+                        let address = safe.access(
+                            source.index(),
+                            self.read(source)?,
+                            insn.offset,
+                            width,
+                            crate::profile::READ,
+                        )?;
+                        safe.loaded(source.index(), address, width)
+                    } else {
+                        crate::profile::Tag::default()
+                    };
                     let identity = if width == 8
                         && self.provenance[source.index()].is_none()
                     {
-                        let address = self.cell(source, insn.offset, width)?;
+                        let address =
+                            self.cell(source, insn.offset, width, false)?;
                         self.stored_pointers
                             .iter()
                             .flatten()
@@ -4918,10 +5398,16 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     };
                     self.write(destination, value)?;
                     self.provenance[destination.index()] = identity;
+                    if let Some(safe) = &mut self.safe {
+                        safe.tags[destination.index()] = safe_tag;
+                    }
                 }
                 Shape::Extend { bits, wide } => {
                     let value = self.read(source)?;
                     let value = extended(value, bits, wide)?;
+                    if let Some(safe) = &self.safe {
+                        safe.alu(insn, value)?;
+                    }
                     self.write(destination, value)?;
                 }
                 Shape::Operate {
@@ -4937,6 +5423,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         immediate
                     };
                     let value = operate(operation, wide, signed, left, right)?;
+                    let safe_tag = if let Some(safe) = &self.safe {
+                        safe.alu(insn, value)?
+                    } else {
+                        crate::profile::Tag::default()
+                    };
                     let identity = match (operation, wide, register) {
                         (OP_MOV, true, true) => self.provenance[source.index()],
                         (OP_SUB, true, true)
@@ -4994,15 +5485,37 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     };
                     self.write(destination, value)?;
                     self.provenance[destination.index()] = identity;
+                    if let Some(safe) = &mut self.safe {
+                        safe.tags[destination.index()] = safe_tag;
+                    }
                 }
                 Shape::Store { width } => {
                     let value = self.read(source)?;
+                    let saved = if let Some(safe) = &self.safe {
+                        Some((
+                            safe.access(
+                                destination.index(),
+                                self.read(destination)?,
+                                insn.offset,
+                                width,
+                                crate::profile::WRITE,
+                            )?,
+                            safe.tags[source.index()],
+                        ))
+                    } else {
+                        None
+                    };
                     self.poke(destination, insn.offset, width, value)?;
+                    if let (Some(safe), Some((address, tag))) =
+                        (&mut self.safe, saved)
+                    {
+                        safe.stored(destination.index(), address, width, tag);
+                    }
                     if width == 8
                         && let Some(identity) = self.provenance[source.index()]
                     {
                         let address =
-                            self.cell(destination, insn.offset, width)?;
+                            self.cell(destination, insn.offset, width, true)?;
                         let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
                                 .ok_or_else(|| error!(StorageFull, "packet pointer storage identities exceed the arena"))?;
                         *vacant = Some(StoredPointer {
@@ -5017,6 +5530,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 Shape::Swap { bits, order } => {
                     let value = self.read(destination)?;
                     let value = swapped(value, bits, order)?;
+                    if let Some(safe) = &self.safe {
+                        safe.alu(insn, value)?;
+                    }
                     self.write(destination, value)?;
                 }
                 Shape::Transfer {

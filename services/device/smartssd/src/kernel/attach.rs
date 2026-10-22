@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Linux struct_ops registration and invocation through the native UAPI.
+
+use core::{
+    ffi::{CStr, c_char, c_int, c_long, c_void},
+    ptr::NonNull,
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
+    vec::Vec,
+};
+
+/// An open descriptor belonging to the registered sigBPF miscellaneous device.
+pub struct Device(File);
+
+/// Invoke the admitted transition on borrowed rows, returning its final word.
+pub fn invoke_memory(
+    device: &Device,
+    member: u32,
+    channel: u32,
+    rows: &mut [u8],
+    count: u32,
+    stride: u32,
+) -> io::Result<u64> {
+    use polytime_machine_sigbpf::{MEMORY_IOCTL, MemoryRequest, memory_span};
+    if memory_span(count, stride) != Some(rows.len()) {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut request = MemoryRequest {
+        address: rows.as_mut_ptr() as u64,
+        count,
+        stride,
+        member,
+        channel,
+        ..MemoryRequest::default()
+    };
+    // SAFETY: The synchronous ioctl borrows the complete writable row extent.
+    // The caller retains its admitted program and range owners through return.
+    if unsafe {
+        libc::ioctl(
+            device.0.as_raw_fd(),
+            MEMORY_IOCTL as libc::c_ulong,
+            &mut request,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if request.completed != count {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(request.output)
+}
+
+impl Device {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let metadata = file.metadata()?;
+        let registered = fs::read_to_string("/sys/class/misc/sigbpf/dev")?;
+        let actual = std::format!(
+            "{}:{}",
+            libc::major(metadata.rdev()),
+            libc::minor(metadata.rdev())
+        );
+        if !metadata.file_type().is_char_device() || registered.trim() != actual
+        {
+            return Err(io::Error::from_raw_os_error(libc::ENODEV));
+        }
+        Ok(Self(file))
+    }
+}
+
+#[link(name = "bpf")]
+unsafe extern "C" {
+    fn libbpf_get_error(pointer: *const c_void) -> c_long;
+    fn btf__load_vmlinux_btf() -> *mut c_void;
+    fn btf__load_from_kernel_by_id_split(
+        id: u32,
+        base: *const c_void,
+    ) -> *mut c_void;
+    fn btf__free(btf: *mut c_void);
+    fn btf__find_by_name_kind(
+        btf: *const c_void,
+        name: *const c_char,
+        kind: u32,
+    ) -> c_int;
+    fn btf__type_by_id(btf: *const c_void, id: u32) -> *const BtfType;
+    fn btf__name_by_offset(btf: *const c_void, offset: u32) -> *const c_char;
+    fn btf__new_empty() -> *mut c_void;
+    fn btf__add_int(
+        btf: *mut c_void,
+        name: *const c_char,
+        bytes: usize,
+        encoding: c_int,
+    ) -> c_int;
+    fn btf__add_func_proto(btf: *mut c_void, result: c_int) -> c_int;
+    fn btf__add_func_param(
+        btf: *mut c_void,
+        name: *const c_char,
+        id: c_int,
+    ) -> c_int;
+    fn btf__add_ptr(btf: *mut c_void, id: c_int) -> c_int;
+    fn btf__add_struct(
+        btf: *mut c_void,
+        name: *const c_char,
+        bytes: u32,
+    ) -> c_int;
+    fn btf__add_field(
+        btf: *mut c_void,
+        name: *const c_char,
+        id: c_int,
+        offset: u32,
+        width: u32,
+    ) -> c_int;
+    fn btf__load_into_kernel(btf: *mut c_void) -> c_int;
+    fn btf__fd(btf: *const c_void) -> c_int;
+    fn bpf_btf_get_next_id(start: u32, next: *mut u32) -> c_int;
+    fn bpf_btf_get_fd_by_id(id: u32) -> c_int;
+    fn bpf_obj_get_info_by_fd(
+        fd: c_int,
+        info: *mut c_void,
+        length: *mut u32,
+    ) -> c_int;
+}
+
+#[repr(C)]
+struct BtfType {
+    name: u32,
+    info: u32,
+    size: u32,
+}
+#[repr(C)]
+struct BtfMember {
+    name: u32,
+    id: u32,
+    offset: u32,
+}
+#[repr(C, align(8))]
+struct BtfInfo {
+    data: u64,
+    size: u32,
+    id: u32,
+    name: u64,
+    name_length: u32,
+    kernel: u32,
+}
+struct Btf(NonNull<c_void>);
+
+impl Btf {
+    fn owned(pointer: *mut c_void) -> io::Result<Self> {
+        // SAFETY: libbpf_get_error accepts all pointer values returned by
+        // libbpf.
+        let error = unsafe { libbpf_get_error(pointer) };
+        if error < 0 {
+            return Err(io::Error::from_raw_os_error(-error as i32));
+        }
+        NonNull::new(pointer)
+            .map(Self)
+            .ok_or_else(io::Error::last_os_error)
+    }
+
+    fn raw(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
+    fn structure(&self, name: &CStr) -> io::Result<u32> {
+        // SAFETY: Both the owned BTF and NUL-terminated name are live for the
+        // call.
+        checked(unsafe { btf__find_by_name_kind(self.raw(), name.as_ptr(), 4) })
+            .map(|id| id as u32)
+    }
+}
+
+impl Drop for Btf {
+    fn drop(&mut self) {
+        // SAFETY: This wrapper uniquely owns the BTF allocation.
+        unsafe {
+            btf__free(self.raw());
+        }
+    }
+}
+
+fn checked(value: c_int) -> io::Result<c_int> {
+    if value < 0 {
+        Err(io::Error::from_raw_os_error(-value))
+    } else {
+        Ok(value)
+    }
+}
+
+fn descriptor(value: c_long) -> io::Result<OwnedFd> {
+    if value < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let value = c_int::try_from(value)
+        .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    // SAFETY: The successful BPF descriptor-creating call transfers a fresh fd.
+    Ok(unsafe { OwnedFd::from_raw_fd(value) })
+}
+
+fn module(base: &Btf) -> io::Result<(Btf, OwnedFd)> {
+    let mut id = 0;
+    loop {
+        // SAFETY: next points to a live u32, separate from the by-value start
+        // ID.
+        if unsafe { bpf_btf_get_next_id(id, &mut id) } != 0 {
+            let error = io::Error::last_os_error();
+            return Err(if error.raw_os_error() == Some(libc::ENOENT) {
+                io::Error::from_raw_os_error(libc::ENODEV)
+            } else {
+                error
+            });
+        }
+        // SAFETY: The kernel owns the enumerated ID; the call transfers a new
+        // fd.
+        let Ok(fd) = descriptor(unsafe { bpf_btf_get_fd_by_id(id) }.into())
+        else {
+            continue;
+        };
+        let mut name = [0u8; 128];
+        let mut info = BtfInfo {
+            data: 0,
+            size: 0,
+            id: 0,
+            name: name.as_mut_ptr() as u64,
+            name_length: name.len() as u32,
+            kernel: 0,
+        };
+        let mut length = core::mem::size_of_val(&info) as u32;
+        // SAFETY: info, length, and its named output buffer remain live and
+        // writable.
+        let status = unsafe {
+            bpf_obj_get_info_by_fd(
+                fd.as_raw_fd(),
+                (&mut info as *mut BtfInfo).cast(),
+                &mut length,
+            )
+        };
+        if status == 0
+            && info.kernel != 0
+            && CStr::from_bytes_until_nul(&name).ok() == Some(c"sigbpf")
+        {
+            // SAFETY: The base outlives the split BTF throughout admission.
+            let module = Btf::owned(unsafe {
+                btf__load_from_kernel_by_id_split(id, base.raw())
+            })?;
+            return Ok((module, fd));
+        }
+    }
+}
+
+fn interface() -> io::Result<Btf> {
+    // SAFETY: This libbpf constructor transfers an empty BTF allocation.
+    let btf = Btf::owned(unsafe { btf__new_empty() })?;
+    // SAFETY: All names are static C strings, type IDs come from this BTF, and
+    // every mutation runs with exclusive ownership of the BTF allocation.
+    unsafe {
+        let scalar =
+            checked(btf__add_int(btf.raw(), c"sigbpf_scalar".as_ptr(), 8, 0))?;
+        let word =
+            checked(btf__add_int(btf.raw(), c"sigbpf_channel".as_ptr(), 4, 0))?;
+        let prototype = checked(btf__add_func_proto(btf.raw(), scalar))?;
+        for name in [c"state", c"input", c"auxiliary", c"metadata", c"lane"] {
+            checked(btf__add_func_param(btf.raw(), name.as_ptr(), scalar))?;
+        }
+        let pointer = checked(btf__add_ptr(btf.raw(), prototype))?;
+        checked(btf__add_struct(btf.raw(), c"sigbpf_ops".as_ptr(), 24))?;
+        checked(btf__add_field(btf.raw(), c"hold".as_ptr(), pointer, 0, 0))?;
+        checked(btf__add_field(
+            btf.raw(),
+            c"paired".as_ptr(),
+            pointer,
+            64,
+            0,
+        ))?;
+        checked(btf__add_field(btf.raw(), c"channel".as_ptr(), word, 128, 0))?;
+        checked(btf__add_field(
+            btf.raw(),
+            c"reserved".as_ptr(),
+            word,
+            160,
+            0,
+        ))?;
+        checked(btf__load_into_kernel(btf.raw()))?;
+    }
+    Ok(btf)
+}
+
+#[repr(C, align(8))]
+struct Attributes([u8; 144]);
+
+impl Attributes {
+    fn word(&mut self, offset: usize, value: u32) {
+        self.0[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    fn wide(&mut self, offset: usize, value: u64) {
+        self.0[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    fn call(&mut self, command: u32) -> c_long {
+        // SAFETY: Attributes has the Linux union's alignment and initialized
+        // storage. Each caller keeps embedded pointees alive for the syscall.
+        unsafe {
+            libc::syscall(
+                libc::SYS_bpf,
+                command,
+                self.0.as_mut_ptr(),
+                self.0.len(),
+            )
+        }
+    }
+}
+
+pub fn attach(
+    image: &[u8],
+    member: u32,
+    channel: u32,
+    log: &mut [u8],
+) -> io::Result<OwnedFd> {
+    if image.is_empty()
+        || image.len() % 8 != 0
+        || image.len() > 65536 * 8
+        || member > 1
+        || channel > 65535
+        || log.len() > u32::MAX as usize
+    {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    // SAFETY: libbpf returns ownership of the parsed vmlinux BTF.
+    let base = Btf::owned(unsafe { btf__load_vmlinux_btf() })?;
+    let split = if base.structure(c"sigbpf_ops").is_ok() {
+        None
+    } else {
+        Some(module(&base)?)
+    };
+    let btf = split.as_ref().map(|(btf, _)| btf).unwrap_or(&base);
+    let module_fd = split.as_ref().map(|(_, fd)| fd.as_raw_fd()).unwrap_or(0);
+    let type_id = btf.structure(c"sigbpf_ops")?;
+    let value_id = btf.structure(c"bpf_struct_ops_sigbpf_ops")?;
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, 27); // BPF_PROG_TYPE_STRUCT_OPS
+    attributes.word(4, (image.len() / 8) as u32);
+    attributes.wide(8, image.as_ptr() as u64);
+    attributes.wide(16, c"GPL".as_ptr() as u64);
+    attributes.word(24, u32::from(!log.is_empty()));
+    attributes.word(28, log.len() as u32);
+    attributes.wide(32, log.as_mut_ptr() as u64);
+    attributes.0[48..59].copy_from_slice(b"sigbpf_step");
+    attributes.word(68, member);
+    attributes.word(108, type_id);
+    attributes.word(112, module_fd as u32);
+    let loaded = descriptor(attributes.call(5)); // BPF_PROG_LOAD
+    let program = match loaded {
+        Err(error)
+            if error.raw_os_error() == Some(libc::ENOSPC)
+                && !log.is_empty() =>
+        {
+            // A full diagnostic buffer can mask admission's final result.
+            // Repeat the complete kernel admission with logging disabled;
+            // the program, attachment, and signal checks stay identical.
+            attributes.word(24, 0);
+            attributes.word(28, 0);
+            attributes.wide(32, 0);
+            attributes.word(140, 0); // Clear the previous log_true_size output.
+            descriptor(attributes.call(5))?
+        }
+        result => result?,
+    };
+    // SAFETY: The BTF object owns the type and its member array for this scope.
+    let pointer = unsafe { btf__type_by_id(btf.raw(), value_id) };
+    let Some(pointer) = NonNull::new(pointer.cast_mut()) else {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    };
+    // SAFETY: The BTF API returns a live, aligned type record for value_id.
+    let record = unsafe { pointer.as_ref() };
+    if record.size < 24 || record.size > 1048576 {
+        return Err(io::Error::from_raw_os_error(libc::E2BIG));
+    }
+    let mut value = Vec::new();
+    value
+        .try_reserve_exact(record.size as usize)
+        .map_err(|_| io::Error::from_raw_os_error(libc::ENOMEM))?;
+    value.resize(record.size as usize, 0);
+    let mut data_offset = None;
+    // SAFETY: BTF_KIND_STRUCT records contain exactly vlen trailing members.
+    let members = unsafe {
+        core::slice::from_raw_parts(
+            pointer.as_ptr().add(1).cast::<BtfMember>(),
+            (record.info & 65535) as usize,
+        )
+    };
+    for field in members {
+        // SAFETY: Name offsets originate in this parsed BTF's member array.
+        let name = unsafe { btf__name_by_offset(btf.raw(), field.name) };
+        if name.is_null() {
+            continue;
+        }
+        // SAFETY: The BTF API returns a NUL-terminated string valid while btf
+        // lives.
+        if unsafe { CStr::from_ptr(name) } != c"data" {
+            continue;
+        }
+        let offset = if record.info >> 31 == 0 {
+            field.offset
+        } else {
+            field.offset & 0x00ffffff
+        };
+        if offset % 8 != 0 || offset as usize / 8 + 24 > value.len() {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        data_offset = Some(offset as usize / 8);
+    }
+    let data = data_offset
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let at = data + member as usize * 8;
+    value[at..at + 8]
+        .copy_from_slice(&(program.as_raw_fd() as u64).to_ne_bytes());
+    value[data + 16..data + 20].copy_from_slice(&channel.to_ne_bytes());
+    let interface = interface()?;
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, 26); // BPF_MAP_TYPE_STRUCT_OPS
+    attributes.word(4, 4);
+    attributes.word(8, record.size);
+    attributes.word(12, 1);
+    attributes.word(16, if split.is_some() { 1 << 15 } else { 0 });
+    // SAFETY: The loaded interface BTF owns its kernel fd for this scope.
+    attributes.word(48, checked(unsafe { btf__fd(interface.raw()) })? as u32);
+    attributes.word(60, value_id);
+    attributes.word(72, module_fd as u32);
+    let map = descriptor(attributes.call(0))?; // BPF_MAP_CREATE
+    let key = 0u32;
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, map.as_raw_fd() as u32);
+    attributes.wide(8, &key as *const u32 as u64);
+    attributes.wide(16, value.as_ptr() as u64);
+    if attributes.call(2) != 0 {
+        return Err(io::Error::last_os_error());
+    } // BPF_MAP_UPDATE_ELEM
+    Ok(map)
+}
+
+/// Loads an ordinary Linux syscall program for the scalar comparison path.
+pub fn load_scalar(image: &[u8], log: &mut [u8]) -> io::Result<OwnedFd> {
+    if image.is_empty()
+        || image.len() % 8 != 0
+        || image.len() > 65536 * 8
+        || log.len() > u32::MAX as usize
+    {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, 31); // BPF_PROG_TYPE_SYSCALL
+    attributes.word(4, (image.len() / 8) as u32);
+    attributes.wide(8, image.as_ptr() as u64);
+    attributes.wide(16, c"GPL".as_ptr() as u64);
+    attributes.word(24, u32::from(!log.is_empty()));
+    attributes.word(28, log.len() as u32);
+    attributes.wide(32, log.as_mut_ptr() as u64);
+    attributes.word(44, 1 << 4); // BPF_F_SLEEPABLE
+    attributes.0[48..61].copy_from_slice(b"signal_scalar");
+    descriptor(attributes.call(5))
+}
+
+/// Runs the scalar comparison interface with its specified 32-bit return field.
+pub fn invoke_scalar(
+    program: BorrowedFd<'_>,
+    arguments: [u64; 5],
+) -> io::Result<u32> {
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, program.as_raw_fd() as u32);
+    attributes.word(40, core::mem::size_of_val(&arguments) as u32);
+    attributes.wide(48, arguments.as_ptr() as u64);
+    // This command writes the return field in the attribute buffer.
+    // SAFETY: The initialized UAPI buffer and input context are live for the
+    // syscall; the kernel receives exclusive access to the result storage.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            10u32,
+            attributes.0.as_mut_ptr(),
+            attributes.0.len(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u32::from_ne_bytes(
+        attributes.0[4..8].try_into().expect("return field"),
+    ))
+}
+
+pub fn detach(descriptor: BorrowedFd<'_>) -> io::Result<()> {
+    let key = 0u32;
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, descriptor.as_raw_fd() as u32);
+    attributes.wide(8, &key as *const u32 as u64);
+    if attributes.call(3) == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub fn invoke(
+    device: &Device,
+    member: u32,
+    channel: u32,
+    arguments: [u64; 5],
+) -> io::Result<u64> {
+    if member > 1 || channel > 65535 {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    #[repr(C, align(8))]
+    struct Request {
+        arguments: [u64; 5],
+        output: u64,
+        member: u32,
+        channel: u32,
+    }
+    let mut request = Request {
+        arguments,
+        output: 0,
+        member,
+        channel,
+    };
+    let command = (3u32 << 30)
+        | ((core::mem::size_of::<Request>() as u32) << 16)
+        | (u32::from(b'S') << 8)
+        | 1;
+    // SAFETY: Device retains an fd for the registered sigBPF driver. This
+    // command borrows its exactly sized, initialized UAPI request exclusively.
+    if unsafe {
+        libc::ioctl(
+            device.0.as_raw_fd(),
+            command as libc::c_ulong,
+            &mut request,
+        )
+    } == 0
+    {
+        Ok(request.output)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}

@@ -1,0 +1,420 @@
+--- a/hw/nvme/ctrl.c
++++ b/hw/nvme/ctrl.c
+@@ -4697,6 +4697,113 @@
+     return __nvme_io_cmd_nvm(n, req);
+ }
+ 
++static uint16_t nvme_sigbpf_cmd(NvmeCtrl *n, NvmeNamespace *ns,
++                                 NvmeRequest *req, bool admin)
++{
++    NvmeCmd *cmd = &req->cmd;
++    uint64_t len = 0, result = 0;
++    uint8_t *data = NULL;
++    uint16_t status;
++    bool from_device = false, borrowed = false;
++    dma_addr_t mapped = 0;
++    DMADirection direction;
++
++    if (NVME_CMD_FLAGS_FUSE(cmd->flags) ||
++        (admin && NVME_CMD_FLAGS_PSDT(cmd->flags) != NVME_PSDT_PRP)) {
++        return NVME_INVALID_FIELD | NVME_DNR;
++    }
++    if (admin) {
++        switch (cmd->opcode) {
++        case 0x85:
++            if (!(le32_to_cpu(cmd->cdw10) & (1 << 24))) {
++                len = le32_to_cpu(cmd->cdw14);
++            }
++            break;
++        case 0x89:
++            if ((le32_to_cpu(cmd->cdw10) & 15) == 0) {
++                len = (le32_to_cpu(cmd->cdw11) & 255) * 32;
++            }
++            break;
++        case NVME_ADM_CMD_IDENTIFY:
++            len = NVME_IDENTIFY_DATA_SIZE;
++            from_device = true;
++            break;
++        case NVME_ADM_CMD_GET_LOG_PAGE:
++            len = ((((uint64_t)le32_to_cpu(cmd->cdw11) & 0xffff) << 16) |
++                   (le32_to_cpu(cmd->cdw10) >> 16)) + 1;
++            len *= 4;
++            from_device = true;
++            break;
++        }
++    } else if (ns->csi == 3) {
++        switch (cmd->opcode) {
++        case 1:
++            if (!(le16_to_cpu(n->features.hbs.cdfe) & (1 << 4))) {
++                return NVME_INVALID_FIELD | NVME_DNR;
++            }
++            len = ((le32_to_cpu(cmd->cdw12) & 255) + 1) * 32;
++            break;
++        case 2:
++            from_device = true;
++            /* fall through */
++        case 5:
++            len = le32_to_cpu(cmd->cdw12);
++            break;
++        }
++    } else {
++        len = ldl_le_p((uint8_t *)cmd + 16);
++    }
++    if (len > (1 << 20) ||
++        (n->params.mdts && len > ((uint64_t)n->page_size << n->params.mdts))) {
++        return NVME_INVALID_FIELD | NVME_DNR;
++    }
++    direction = from_device ? DMA_DIRECTION_FROM_DEVICE :
++                              DMA_DIRECTION_TO_DEVICE;
++    if (len) {
++        status = nvme_map_dptr(n, &req->sg, len, cmd);
++        if (status) {
++            return status;
++        }
++        if ((req->sg.flags & NVME_SG_DMA) && req->sg.qsg.nsg == 1) {
++            mapped = len;
++            data = pci_dma_map(PCI_DEVICE(n), req->sg.qsg.sg[0].base,
++                               &mapped, direction);
++            if (data && mapped != len) {
++                pci_dma_unmap(PCI_DEVICE(n), data, mapped, direction, 0);
++                data = NULL;
++            }
++            borrowed = data != NULL;
++        } else if (!(req->sg.flags & NVME_SG_DMA) &&
++                   req->sg.iov.niov == 1 && req->sg.iov.iov[0].iov_len == len) {
++            data = req->sg.iov.iov[0].iov_base;
++            borrowed = true;
++        }
++        if (!borrowed) {
++            data = g_malloc0(len);
++        }
++        if (!from_device && !borrowed) {
++            status = nvme_tx(n, &req->sg, data, len,
++                             NVME_TX_DIRECTION_TO_DEVICE);
++            if (status) {
++                g_free(data);
++                return status;
++            }
++        }
++    }
++    trace_pci_nvme_sigbpf_data(ns->params.nsid, len, borrowed);
++    status = nvme_sigbpf_call(n, ns, admin, cmd, data, len, &result);
++    if (!status && from_device && len && !borrowed) {
++        status = nvme_tx(n, &req->sg, data, len, NVME_TX_DIRECTION_FROM_DEVICE);
++    }
++    stq_le_p(&req->cqe, result);
++    if (borrowed && (req->sg.flags & NVME_SG_DMA)) {
++        pci_dma_unmap(PCI_DEVICE(n), data, mapped, direction, len);
++    } else if (!borrowed) {
++        g_free(data);
++    }
++    return status;
++}
++
+ static uint16_t nvme_io_cmd(NvmeCtrl *n, NvmeRequest *req)
+ {
+     NvmeNamespace *ns;
+@@ -4725,6 +4832,18 @@
+      * (NVM and Zoned), so always do an NVM Flush.
+      */
+ 
++    ns = nvme_ns(n, nsid);
++    if (ns && ns->sigbpf) {
++        req->ns = ns;
++        if (ns->status) {
++            return ns->status;
++        }
++        if (req->cmd.opcode == NVME_CMD_FLUSH) {
++            return NVME_SUCCESS;
++        }
++        return nvme_sigbpf_cmd(n, ns, req, false);
++    }
++
+     if (req->cmd.opcode == NVME_CMD_FLUSH) {
+         return nvme_flush(n, req);
+     }
+@@ -5256,6 +5375,7 @@
+     NvmeEffectsLog log = {};
+     const uint32_t *iocs = NULL;
+     uint32_t trans_len;
++    bool compute = false;
+ 
+     if (off >= sizeof(log)) {
+         trace_pci_nvme_err_invalid_log_page_offset(off, sizeof(log));
+@@ -5281,6 +5401,29 @@
+     }
+ 
+     memcpy(log.acs, n->cse.acs, sizeof(log.acs));
++    for (int i = 1; i <= NVME_MAX_NAMESPACES; i++) {
++        NvmeNamespace *ns = nvme_ns(n, i);
++        if (ns && ns->sigbpf) {
++            compute = true;
++            break;
++        }
++    }
++    if (compute) {
++        log.acs[0x85] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++        log.acs[0x88] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++        log.acs[0x89] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++        if (csi == 4 && NVME_CC_CSS(ldl_le_p(&n->bar.cc)) == NVME_CC_CSS_ALL) {
++            log.iocs[0] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++            log.iocs[1] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++        }
++        if (csi == 3 && NVME_CC_CSS(ldl_le_p(&n->bar.cc)) == NVME_CC_CSS_ALL) {
++            log.iocs[0] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++            log.iocs[1] = cpu_to_le32(NVME_CMD_EFF_CSUPP | NVME_CMD_EFF_LBCC);
++            log.iocs[2] = cpu_to_le32(NVME_CMD_EFF_CSUPP);
++            log.iocs[4] = cpu_to_le32(NVME_CMD_EFF_CSUPP | NVME_CMD_EFF_LBCC);
++            log.iocs[5] = cpu_to_le32(NVME_CMD_EFF_CSUPP | NVME_CMD_EFF_LBCC);
++        }
++    }
+ 
+     if (iocs) {
+         memcpy(log.iocs, iocs, sizeof(log.iocs));
+@@ -5552,6 +5695,24 @@
+     }
+ 
+     switch (lid) {
++    case 0x1a:
++    case 0x1b: {
++        g_autofree uint8_t *data = NULL;
++        g_autofree uint8_t *out = NULL;
++        size_t bytes;
++
++        if (!nvme_sigbpf_present(n) || lsp > 1 ||
++            (le32_to_cpu(req->cmd.cdw14) & (1 << 23))) {
++            return NVME_INVALID_FIELD | NVME_DNR;
++        }
++        data = nvme_sigbpf_reachability(n, lid == 0x1b, lsp, &bytes);
++        if (off >= bytes) {
++            return NVME_INVALID_FIELD | NVME_DNR;
++        }
++        out = g_malloc0(len);
++        memcpy(out, data + off, MIN(len, bytes - off));
++        return nvme_c2h(n, out, len, req);
++    }
+     case NVME_LOG_ERROR_INFO:
+         return nvme_error_info(n, rae, len, off, req);
+     case NVME_LOG_SMART_INFO:
+@@ -5773,6 +5934,10 @@
+ {
+     trace_pci_nvme_identify_ctrl();
+ 
++    if (nvme_sigbpf_present(n)) {
++        ((uint8_t *)&n->id_ctrl)[134] = 3;
++        n->id_ctrl.ocfs |= cpu_to_le16(1 << 4);
++    }
+     return nvme_c2h(n, (uint8_t *)&n->id_ctrl, sizeof(n->id_ctrl), req);
+ }
+ 
+@@ -5936,6 +6101,8 @@
+         }
+     }
+ 
++    stl_le_p((uint8_t *)&ns->id_ns_ind + 20,
++              nvme_sigbpf_present(n) ? ns->sigbpf_group : 0);
+     return nvme_c2h(n, (uint8_t *)&ns->id_ns_ind, sizeof(NvmeIdNsInd), req);
+ }
+ 
+@@ -6042,7 +6209,7 @@
+         return NVME_INVALID_NSID | NVME_DNR;
+     }
+ 
+-    if (c->csi != NVME_CSI_NVM && c->csi != NVME_CSI_ZONED) {
++    if (c->csi != NVME_CSI_NVM && c->csi != NVME_CSI_ZONED && c->csi != 3 && c->csi != 4) {
+         return NVME_INVALID_FIELD | NVME_DNR;
+     }
+ 
+@@ -6167,6 +6334,12 @@
+ 
+     NVME_SET_CSI(*list, NVME_CSI_NVM);
+     NVME_SET_CSI(*list, NVME_CSI_ZONED);
++    for (int i = 1; i <= NVME_MAX_NAMESPACES; i++) {
++        NvmeNamespace *ns = nvme_ns(n, i);
++        if (ns && ns->sigbpf) {
++            NVME_SET_CSI(*list, ns->csi);
++        }
++    }
+ 
+     return nvme_c2h(n, list, data_len, req);
+ }
+@@ -6919,6 +7092,8 @@
+     case NVME_CSI_NVM:
+         return true;
+ 
++    case 3:
++    case 4:
+     case NVME_CSI_ZONED:
+         cc = ldl_le_p(&n->bar.cc);
+ 
+@@ -6933,6 +7108,7 @@
+     assert(ns->attached > 0);
+ 
+     n->namespaces[ns->params.nsid] = NULL;
++    n->sigbpf_change_count++;
+     ns->attached--;
+ }
+ 
+@@ -7708,6 +7884,36 @@
+ {
+     trace_pci_nvme_admin_cmd(nvme_cid(req), nvme_sqid(req), req->cmd.opcode,
+                              nvme_adm_opc_str(req->cmd.opcode));
++
++    {
++        NvmeNamespace *ns = nvme_ns(n, le32_to_cpu(req->cmd.nsid));
++        uint8_t op = req->cmd.opcode;
++        uint8_t cns = le32_to_cpu(req->cmd.cdw10);
++        uint8_t csi = le32_to_cpu(req->cmd.cdw11) >> 24;
++        bool identify = op == NVME_ADM_CMD_IDENTIFY && (csi == 3 || csi == 4) &&
++                        (cns == 5 || cns == 6);
++        bool log = op == NVME_ADM_CMD_GET_LOG_PAGE &&
++                   cns >= 0x82 && cns <= 0x84;
++
++        if (identify && cns == 6) {
++            for (int i = 1; i <= NVME_MAX_NAMESPACES; i++) {
++                NvmeNamespace *candidate = nvme_ns(n, i);
++                if (candidate && candidate->sigbpf && candidate->csi == csi) {
++                    ns = candidate;
++                    break;
++                }
++            }
++        }
++        if (op == 0x85 || op == 0x88 || op == 0x89 || identify || log) {
++            if (!ns || !ns->sigbpf || (identify && ns->csi != csi)) {
++                return NVME_INVALID_NSID | NVME_DNR;
++            }
++            return nvme_sigbpf_cmd(n, ns, req, true);
++        }
++        if (ns && ns->sigbpf && op == NVME_ADM_CMD_FORMAT_NVM) {
++            return NVME_INVALID_NSID | NVME_DNR;
++        }
++    }
+ 
+     if (!(n->cse.acs[req->cmd.opcode] & NVME_CMD_EFF_CSUPP)) {
+         trace_pci_nvme_err_invalid_admin_opc(req->cmd.opcode);
+@@ -8032,6 +8238,8 @@
+     NvmeNamespace *ns;
+     int i;
+ 
++    n->sigbpf_change_count = 0;
++
+     for (i = 1; i <= NVME_MAX_NAMESPACES; i++) {
+         ns = nvme_ns(n, i);
+         if (!ns) {
+@@ -9621,6 +9829,7 @@
+     assert(nsid && nsid <= NVME_MAX_NAMESPACES);
+ 
+     n->namespaces[nsid] = ns;
++    n->sigbpf_change_count++;
+     ns->attached++;
+ }
+ 
+@@ -9835,6 +10044,12 @@
+ 
+     trace_pci_nvme_pci_reset();
+     nvme_ctrl_reset(n, NVME_RESET_FUNCTION);
++    for (int i = 1; i <= NVME_MAX_NAMESPACES; i++) {
++        NvmeNamespace *ns = nvme_ns(n, i);
++        if (ns) {
++            nvme_sigbpf_reset(ns);
++        }
++    }
+ }
+ 
+ static void nvme_sriov_post_write_config(PCIDevice *dev, uint16_t old_num_vfs)
+--- a/hw/nvme/meson.build
++++ b/hw/nvme/meson.build
+@@ -1 +1 @@
+-system_ss.add(when: 'CONFIG_NVME_PCI', if_true: files('ctrl.c', 'dif.c', 'ns.c', 'subsys.c', 'nguid.c'))
+\ No newline at end of file
++system_ss.add(when: 'CONFIG_NVME_PCI', if_true: files('sigbpf.c', 'ctrl.c', 'dif.c', 'ns.c', 'subsys.c', 'nguid.c'))
+\ No newline at end of file
+--- a/hw/nvme/ns.c
++++ b/hw/nvme/ns.c
+@@ -19,6 +19,7 @@
+ #include "qapi/error.h"
+ #include "qemu/bitops.h"
+ #include "system/system.h"
++#include "system/hostmem.h"
+ #include "system/block-backend.h"
+ #include "migration/vmstate.h"
+ 
+@@ -706,6 +707,7 @@
+ 
+ void nvme_ns_cleanup(NvmeNamespace *ns)
+ {
++    nvme_sigbpf_close(ns);
+     if (ns->params.zoned) {
+         g_free(ns->id_ns_zoned);
+         g_free(ns->zone_array);
+@@ -884,10 +886,14 @@
+         return;
+     }
+ 
++    if (!nvme_sigbpf_open(ns, errp)) {
++        return;
++    }
++
+     subsys->namespaces[nsid] = ns;
+ 
+     ns->id_ns.endgid = cpu_to_le16(0x1);
+-    ns->id_ns_ind.endgrpid = cpu_to_le16(0x1);
++    ns->id_ns_ind.endgrpid = cpu_to_le16(ns->sigbpf ? 0 : 1);
+ 
+     if (!ns->params.shared) {
+         ns->ctrl = n;
+@@ -1057,6 +1063,10 @@
+ };
+ 
+ static const Property nvme_ns_props[] = {
++    DEFINE_PROP_STRING("sigbpf", NvmeNamespace, sigbpf_path),
++    DEFINE_PROP_LINK("sigbpf-memory", NvmeNamespace, sigbpf_memory,
++                     TYPE_MEMORY_BACKEND, HostMemoryBackend *),
++    DEFINE_PROP_UINT32("sigbpf-group", NvmeNamespace, sigbpf_group, 1),
+     DEFINE_BLOCK_PROPERTIES(NvmeNamespace, blkconf),
+     DEFINE_PROP_BOOL("detached", NvmeNamespace, params.detached, false),
+     DEFINE_PROP_BOOL("shared", NvmeNamespace, params.shared, true),
+--- a/hw/nvme/nvme.h
++++ b/hw/nvme/nvme.h
+@@ -256,6 +256,10 @@
+     unsigned int nlbaf;
+     size_t       lbasz;
+     uint8_t      csi;
++    char         *sigbpf_path;
++    HostMemoryBackend *sigbpf_memory;
++    uint32_t     sigbpf_group;
++    void         *sigbpf;
+     uint16_t     status;
+     int          attached;
+     uint8_t      pif;
+@@ -412,6 +416,14 @@
+ void nvme_ns_init_format(NvmeNamespace *ns);
+ int nvme_ns_setup(NvmeNamespace *ns, Error **errp);
+ void nvme_ns_drain(NvmeNamespace *ns);
++bool nvme_sigbpf_open(NvmeNamespace *ns, Error **errp);
++void nvme_sigbpf_close(NvmeNamespace *ns);
++void nvme_sigbpf_reset(NvmeNamespace *ns);
++bool nvme_sigbpf_present(NvmeCtrl *n);
++uint8_t *nvme_sigbpf_reachability(NvmeCtrl *n, bool associations,
++                                 bool identifiers, size_t *length);
++uint16_t nvme_sigbpf_call(NvmeCtrl *n, NvmeNamespace *ns, bool admin, NvmeCmd *cmd,
++                          uint8_t *data, size_t len, uint64_t *result);
+ void nvme_ns_shutdown(NvmeNamespace *ns);
+ void nvme_ns_cleanup(NvmeNamespace *ns);
+ 
+@@ -658,6 +670,7 @@
+     NvmeSQueue      admin_sq;
+     NvmeCQueue      admin_cq;
+     NvmeIdCtrl      id_ctrl;
++    uint64_t        sigbpf_change_count;
+ 
+     struct {
+         struct {
+--- a/hw/nvme/trace-events
++++ b/hw/nvme/trace-events
+@@ -227,3 +227,5 @@
+ pci_nvme_ub_db_wr_invalid_sqtail(uint32_t qid, uint16_t new_tail) "submission queue doorbell write value beyond queue size, sqid=%"PRIu32", new_head=%"PRIu16", ignoring"
+ pci_nvme_ub_unknown_css_value(void) "unknown value in cc.css field"
+ pci_nvme_ub_too_many_mappings(void) "too many prp/sgl mappings"
++
++pci_nvme_sigbpf_data(uint32_t nsid, uint64_t len, bool borrowed) "nsid=%"PRIu32" len=%"PRIu64" borrowed=%d"

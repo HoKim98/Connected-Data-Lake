@@ -1,16 +1,76 @@
 //! Relocatable eBPF objects linked into a caller-owned instruction arena.
 //!
 //! Every integer is decoded as little endian. Sections and symbol tables are
-//! borrowed from the object; no allocation, host pointer relocation, external
-//! loader or interpreter is involved.
+//! borrowed from the object. Successful links write directly into the lent
+//! arena; unresolved symbol diagnostics own the reported name.
 
 use ::polytime_machine_ebpf::Insn;
-use ::wasm_direct_core::{
-    error::{bail, error},
-    primitive::{BigPrimitive, ShortPrimitive, SignedPrimitive},
+use ::wasm_direct_core::primitive::{
+    BigPrimitive, ShortPrimitive, SignedPrimitive,
 };
 
-use crate::{Result, consts::SECTION_LIMIT};
+const SECTION_LIMIT: usize = 32;
+type Result<T> = core::result::Result<T, ElfError>;
+
+/// The object field that prevented linking into the guest instruction arena.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElfError {
+    Header,
+    Magic,
+    Class,
+    ByteOrder,
+    Version,
+    OsAbi,
+    Type,
+    Machine(u16),
+    SectionLimit,
+    SectionHeader,
+    Section,
+    Text,
+    SymbolTable,
+    StringTable,
+    SymbolIndex,
+    SymbolName,
+    RelocationOffset,
+    RelocationType(u32),
+    Helper(std::string::String),
+    Malformed(&'static str),
+}
+
+impl core::fmt::Display for ElfError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Header => f.write_str("not enough data for ELF header"),
+            Self::Magic => f.write_str("wrong magic"),
+            Self::Class => f.write_str("wrong class"),
+            Self::ByteOrder => f.write_str("wrong byte order"),
+            Self::Version => f.write_str("wrong version"),
+            Self::OsAbi => f.write_str("wrong OS ABI"),
+            Self::Type => f.write_str("wrong type, expected relocatable"),
+            Self::Machine(value) => {
+                write!(f, "wrong machine, expected none or BPF, got {value}")
+            }
+            Self::SectionLimit => f.write_str("too many sections"),
+            Self::SectionHeader => {
+                f.write_str("bad section header offset or size")
+            }
+            Self::Section => f.write_str("bad section offset or size"),
+            Self::Text => f.write_str("text section not found"),
+            Self::SymbolTable => f.write_str("bad symbol table section index"),
+            Self::StringTable => f.write_str("bad string table section index"),
+            Self::SymbolIndex => f.write_str("bad symbol index"),
+            Self::SymbolName => f.write_str("bad symbol name"),
+            Self::RelocationOffset => f.write_str("bad relocation offset"),
+            Self::RelocationType(value) => {
+                write!(f, "bad relocation type {value}")
+            }
+            Self::Helper(name) => write!(f, "function '{name}' not found"),
+            Self::Malformed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl core::error::Error for ElfError {}
 
 /// A name in the host's explicitly selected eBPF helper namespace.
 pub struct HelperSymbol<'a> {
@@ -119,51 +179,41 @@ impl Elf<'_> {
     /// after entry placement. A failed link leaves the machine records
     /// untouched.
     pub fn link(self, output: &mut [Insn]) -> Result<&[Insn]> {
-        let header = span(Span {
-            bytes: self.bytes,
-            offset: 0,
-            length: 64,
-        })?;
-        if header[..8] != [0x7f, b'E', b'L', b'F', 2, 1, 1, 0] {
-            bail!(
-                InvalidData,
-                "expected ELF64 little-endian System V version one"
-            )
+        let header = self.bytes.get(..64).ok_or(ElfError::Header)?;
+        if header[..4] != [0x7f, b'E', b'L', b'F'] {
+            return Err(ElfError::Magic);
         }
-        if u16::from_le_bytes(field::<2>(Field {
-            bytes: header,
-            offset: 16,
-        })?) != 1
-            || !matches!(
-                u16::from_le_bytes(field::<2>(Field {
-                    bytes: header,
-                    offset: 18
-                })?),
-                0 | 247
-            )
-            || u16::from_le_bytes(field::<2>(Field {
-                bytes: header,
-                offset: 52,
-            })?) != 64
-            || u16::from_le_bytes(field::<2>(Field {
-                bytes: header,
-                offset: 58,
-            })?) != 64
+        if header[4] != 2 {
+            return Err(ElfError::Class);
+        }
+        if header[5] != 1 {
+            return Err(ElfError::ByteOrder);
+        }
+        if header[6] != 1 {
+            return Err(ElfError::Version);
+        }
+        if header[7] != 0 {
+            return Err(ElfError::OsAbi);
+        }
+        let kind = u16::from_le_bytes([header[16], header[17]]);
+        if kind != 1 {
+            return Err(ElfError::Type);
+        }
+        let machine = u16::from_le_bytes([header[18], header[19]]);
+        if !matches!(machine, 0 | 247) {
+            return Err(ElfError::Machine(machine));
+        }
+        if u16::from_le_bytes([header[52], header[53]]) != 64
+            || u16::from_le_bytes([header[58], header[59]]) != 64
         {
-            bail!(
-                InvalidData,
-                "expected a relocatable eBPF object with ELF64 headers"
-            )
+            return Err(ElfError::SectionHeader);
         }
         let count = usize::from(u16::from_le_bytes(field::<2>(Field {
             bytes: header,
             offset: 60,
         })?));
         if count == 0 || count > SECTION_LIMIT {
-            bail!(
-                InvalidData,
-                "the ELF section count exceeds the loader's arena"
-            )
+            return Err(ElfError::SectionLimit);
         }
         let section_offset = index(u64::from_le_bytes(field::<8>(Field {
             bytes: header,
@@ -173,7 +223,8 @@ impl Elf<'_> {
             bytes: self.bytes,
             offset: section_offset,
             length: count * 64,
-        })?;
+        })
+        .map_err(|_| ElfError::SectionHeader)?;
         let mut sections = [Section::default(); SECTION_LIMIT];
         let mut written = 0_usize;
         for (section, header) in
@@ -209,7 +260,8 @@ impl Elf<'_> {
                         bytes: self.bytes,
                         offset,
                         length,
-                    })?
+                    })
+                    .map_err(|_| ElfError::Section)?
                 },
                 link: u32::from_le_bytes(field::<4>(Field {
                     bytes: header,
@@ -229,13 +281,12 @@ impl Elf<'_> {
             };
             if section.executable() {
                 if !length.is_multiple_of(8) {
-                    bail!(
-                        InvalidData,
-                        "an executable section ends inside an instruction"
-                    )
+                    return Err(ElfError::Malformed(
+                        "an executable section ends inside an instruction",
+                    ));
                 }
                 written = written.checked_add(length / 8).ok_or_else(|| {
-                    error!(InvalidData, "ELF instruction count overflows")
+                    ElfError::Malformed("ELF instruction count overflows")
                 })?;
             }
         }
@@ -247,9 +298,8 @@ impl Elf<'_> {
             })?)))
             .filter(|section| section.kind == 3)
             .ok_or_else(|| {
-                error!(
-                    InvalidData,
-                    "ELF section names point outside every string table"
+                ElfError::Malformed(
+                    "ELF section names point outside every string table",
                 )
             })?;
         for section in sections {
@@ -261,20 +311,14 @@ impl Elf<'_> {
                 if section.entry_bytes != 24
                     || !section.bytes.len().is_multiple_of(24)
                 {
-                    bail!(
-                        InvalidData,
-                        "a symbol table has an invalid entry size"
-                    )
+                    return Err(ElfError::Malformed(
+                        "a symbol table has an invalid entry size",
+                    ));
                 }
                 let strings = sections
                     .get(section.link)
                     .filter(|section| section.kind == 3)
-                    .ok_or_else(|| {
-                        error!(
-                            InvalidData,
-                            "a symbol table has an invalid string table"
-                        )
-                    })?;
+                    .ok_or_else(|| ElfError::StringTable)?;
                 for bytes in section.bytes.as_chunks::<24>().0.iter() {
                     let symbol = Symbol::read(bytes)?;
                     name(Name {
@@ -284,9 +328,8 @@ impl Elf<'_> {
                     if symbol.section != 0 && symbol.section < 0xff00 {
                         let target =
                             sections.get(symbol.section).ok_or_else(|| {
-                                error!(
-                                    InvalidData,
-                                    "an ELF symbol names an invalid section"
+                                ElfError::Malformed(
+                                    "an ELF symbol names an invalid section",
                                 )
                             })?;
                         span(Span {
@@ -299,15 +342,11 @@ impl Elf<'_> {
             }
         }
         if written == 0 {
-            bail!(
-                InvalidData,
-                "the ELF object contains no executable instructions"
-            )
+            return Err(ElfError::Text);
         }
         let output = output.get_mut(..written).ok_or_else(|| {
-            error!(
-                OutOfMemory,
-                "the linked object exceeds the instruction arena"
+            ElfError::Malformed(
+                "the linked object exceeds the instruction arena",
             )
         })?;
         let mut entry = None;
@@ -328,20 +367,16 @@ impl Elf<'_> {
                         .get(symbol.section)
                         .filter(|section| section.executable())
                         .ok_or_else(|| {
-                            error!(
-                                InvalidData,
-                                "the entry function lies outside an executable section"
-                            )
+                            ElfError::Malformed("the entry function lies outside an executable section")
                         })?;
                     if entry.is_some()
                         || symbol.bytes == 0
                         || !symbol.value.is_multiple_of(8)
                         || !symbol.bytes.is_multiple_of(8)
                     {
-                        bail!(
-                            InvalidData,
-                            "the entry function is ambiguous or has invalid instruction boundaries"
-                        )
+                        return Err(ElfError::Malformed(
+                            "the entry function is ambiguous or has invalid instruction boundaries",
+                        ));
                     }
                     entry = Some(Entry {
                         first: target.first + symbol.value / 8,
@@ -360,10 +395,9 @@ impl Elf<'_> {
                     && !section.bytes.is_empty()
                 {
                     if entry.is_some() {
-                        bail!(
-                            InvalidData,
-                            "the ELF object contains more than one .text entry"
-                        )
+                        return Err(ElfError::Malformed(
+                            "the ELF object contains more than one .text entry",
+                        ));
                     }
                     entry = Some(Entry {
                         first: section.first,
@@ -372,9 +406,7 @@ impl Elf<'_> {
                 }
             }
         }
-        let entry = entry.ok_or_else(|| {
-            error!(NotFound, "the ELF entry function is missing")
-        })?;
+        let entry = entry.ok_or_else(|| ElfError::Text)?;
         for (section_index, section) in sections
             .iter()
             .enumerate()
@@ -422,10 +454,9 @@ impl Elf<'_> {
                             source: landed,
                         })?;
                     } else {
-                        bail!(
-                            InvalidData,
-                            "an unrelocated local call leaves its original section"
-                        )
+                        return Err(ElfError::Malformed(
+                            "an unrelocated local call leaves its original section",
+                        ));
                     }
                 }
                 output[landed] = instruction;
@@ -437,9 +468,8 @@ impl Elf<'_> {
         {
             let target =
                 sections.get(relocation_section.info).ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "a relocation names an invalid target section"
+                    ElfError::Malformed(
+                        "a relocation names an invalid target section",
                     )
                 })?;
             if !target.executable() {
@@ -449,20 +479,14 @@ impl Elf<'_> {
                 || relocation_section.entry_bytes != 16
                 || !relocation_section.bytes.len().is_multiple_of(16)
             {
-                bail!(
-                    InvalidData,
-                    "executable eBPF relocations must be ELF64 REL entries"
-                )
+                return Err(ElfError::Malformed(
+                    "executable eBPF relocations must be ELF64 REL entries",
+                ));
             }
             let symbols = sections
                 .get(relocation_section.link)
                 .filter(|section| section.kind == 2)
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "a relocation names an invalid symbol table"
-                    )
-                })?;
+                .ok_or_else(|| ElfError::SymbolTable)?;
             let strings = sections[symbols.link].bytes;
             for relocation in
                 relocation_section.bytes.as_chunks::<16>().0.iter()
@@ -472,10 +496,7 @@ impl Elf<'_> {
                     offset: 0,
                 })?))?;
                 if !offset.is_multiple_of(8) || offset >= target.bytes.len() {
-                    bail!(
-                        InvalidData,
-                        "a relocation names a byte outside every instruction"
-                    )
+                    return Err(ElfError::RelocationOffset);
                 }
                 let information = u64::from_le_bytes(field::<8>(Field {
                     bytes: relocation,
@@ -484,16 +505,18 @@ impl Elf<'_> {
                 let symbol_index = index(information >> 32)?;
                 let symbol_bytes =
                     symbol_index.checked_mul(24).ok_or_else(|| {
-                        error!(
-                            InvalidData,
-                            "a relocation symbol offset overflows"
+                        ElfError::Malformed(
+                            "a relocation symbol offset overflows",
                         )
                     })?;
-                let symbol = Symbol::read(span(Span {
-                    bytes: symbols.bytes,
-                    offset: symbol_bytes,
-                    length: 24,
-                })?)?;
+                let symbol = Symbol::read(
+                    span(Span {
+                        bytes: symbols.bytes,
+                        offset: symbol_bytes,
+                        length: 24,
+                    })
+                    .map_err(|_| ElfError::SymbolIndex)?,
+                )?;
                 let symbol_name = name(Name {
                     bytes: strings,
                     offset: symbol.name,
@@ -506,17 +529,15 @@ impl Elf<'_> {
                     2 | 10 => {
                         let instruction = &mut output[source];
                         if instruction.opcode != 0x85 {
-                            bail!(
-                                InvalidData,
-                                "a call relocation targets another instruction"
-                            )
+                            return Err(ElfError::Malformed(
+                                "a call relocation targets another instruction",
+                            ));
                         }
                         if symbol.section == 0 {
                             if instruction.source() != 0 {
-                                bail!(
-                                    InvalidData,
-                                    "an undefined helper symbol is encoded as a local call"
-                                )
+                                return Err(ElfError::Malformed(
+                                    "an undefined helper symbol is encoded as a local call",
+                                ));
                             }
                             let ordinal = self
                                 .helpers
@@ -525,16 +546,18 @@ impl Elf<'_> {
                                     helper.name.as_bytes() == symbol_name
                                 })
                                 .ok_or_else(|| {
-                                    error!(
-                                        NotFound,
-                                        "an ELF helper symbol is unresolved"
+                                    ElfError::Helper(
+                                        std::string::String::from_utf8_lossy(
+                                            symbol_name,
+                                        )
+                                        .into_owned(),
                                     )
                                 })?
                                 .ordinal;
-                            instruction.immediate = i32::try_from(ordinal).map_err(|_| error!(InvalidData, "the helper ordinal exceeds its immediate"))?;
+                            instruction.immediate = i32::try_from(ordinal).map_err(|_| ElfError::Malformed("the helper ordinal exceeds its immediate"))?;
                         } else {
                             let destination = sections.get(symbol.section).filter(|section| section.executable())
-                                .ok_or_else(|| error!(InvalidData, "a local call names a non-executable section"))?;
+                                .ok_or_else(|| ElfError::Malformed("a local call names a non-executable section"))?;
                             let original =
                                 Insn::from_bytes(field::<8>(Field {
                                     bytes: target.bytes,
@@ -545,12 +568,11 @@ impl Elf<'_> {
                             let resolved = i64::try_from(symbol.value).ok().and_then(|value| value.checked_add(addend))
                                 .and_then(|value| usize::try_from(value).ok())
                                 .filter(|value| value.is_multiple_of(8) && *value < destination.bytes.len())
-                                .ok_or_else(|| error!(InvalidData, "a relocated local call leaves its section"))?;
+                                .ok_or_else(|| ElfError::Malformed("a relocated local call leaves its section"))?;
                             if instruction.source() != 1 {
-                                bail!(
-                                    InvalidData,
-                                    "a defined function call lacks the local-call source"
-                                )
+                                return Err(ElfError::Malformed(
+                                    "a defined function call lacks the local-call source",
+                                ));
                             }
                             instruction.immediate =
                                 displacement(Displacement {
@@ -563,7 +585,7 @@ impl Elf<'_> {
                     }
                     1 => {
                         let destination = sections.get(symbol.section).filter(|section| section.kind == 1 && section.flags & 6 == 2)
-                            .ok_or_else(|| error!(InvalidData, "a data relocation names no allocated data section"))?;
+                            .ok_or_else(|| ElfError::Malformed("a data relocation names no allocated data section"))?;
                         let original = Insn::from_bytes(field::<8>(Field {
                             bytes: target.bytes,
                             offset,
@@ -573,10 +595,9 @@ impl Elf<'_> {
                                 .checked_add(16)
                                 .is_none_or(|end| end > target.bytes.len())
                         {
-                            bail!(
-                                InvalidData,
-                                "a data relocation needs a complete wide immediate"
-                            )
+                            return Err(ElfError::Malformed(
+                                "a data relocation needs a complete wide immediate",
+                            ));
                         }
                         let addend = if symbol.kind == 3 {
                             u64::from(original.immediate.to_unsigned())
@@ -588,16 +609,14 @@ impl Elf<'_> {
                             .checked_add(index(addend)?)
                             .and_then(|value| value.checked_add(symbol.bytes))
                             .ok_or_else(|| {
-                                error!(
-                                    InvalidData,
-                                    "the data relocation overflows its section"
+                                ElfError::Malformed(
+                                    "the data relocation overflows its section",
                                 )
                             })?;
                         if bound > destination.bytes.len() {
-                            bail!(
-                                InvalidData,
-                                "the data relocation leaves its section"
-                            )
+                            return Err(ElfError::Malformed(
+                                "the data relocation leaves its section",
+                            ));
                         }
                         let section_name = name(Name {
                             bytes: names.bytes,
@@ -612,18 +631,16 @@ impl Elf<'_> {
                                         == section_name
                             })
                             .ok_or_else(|| {
-                                error!(
-                                    NotFound,
-                                    "an ELF data symbol has no guest address"
+                                ElfError::Malformed(
+                                    "an ELF data symbol has no guest address",
                                 )
                             })?;
                         let address = binding
                             .address
                             .checked_add(addend)
                             .ok_or_else(|| {
-                                error!(
-                                    InvalidData,
-                                    "the relocated guest address overflows"
+                                ElfError::Malformed(
+                                    "the relocated guest address overflows",
                                 )
                             })?;
                         let continuation =
@@ -635,10 +652,7 @@ impl Elf<'_> {
                         output[continuation].immediate =
                             i32::from_le_bytes(halves[1]);
                     }
-                    _ => bail!(
-                        InvalidData,
-                        "the executable ELF relocation type lies outside the supported set"
-                    ),
+                    kind => return Err(ElfError::RelocationType(kind)),
                 }
             }
         }
@@ -660,7 +674,7 @@ fn displacement(position: Displacement) -> Result<i32> {
     distance
         .and_then(|distance| i32::try_from(distance).ok())
         .ok_or_else(|| {
-            error!(InvalidData, "a linked call exceeds its signed displacement")
+            ElfError::Malformed("a linked call exceeds its signed displacement")
         })
 }
 
@@ -675,7 +689,7 @@ fn span(value: Span<'_>) -> Result<&[u8]> {
         .offset
         .checked_add(value.length)
         .and_then(|end| value.bytes.get(value.offset..end))
-        .ok_or_else(|| error!(InvalidData, "an ELF range exceeds the object"))
+        .ok_or_else(|| ElfError::Malformed("an ELF range exceeds the object"))
 }
 
 struct Field<'a> {
@@ -690,12 +704,12 @@ fn field<const BYTES: usize>(value: Field<'_>) -> Result<[u8; BYTES]> {
         length: BYTES,
     })?
     .try_into()
-    .map_err(|_| error!(InvalidData, "an ELF integer is truncated"))
+    .map_err(|_| ElfError::Malformed("an ELF integer is truncated"))
 }
 
 fn index(value: u64) -> Result<usize> {
     usize::try_from(value).map_err(|_| {
-        error!(InvalidData, "an ELF integer exceeds the host address width")
+        ElfError::Malformed("an ELF integer exceeds the host address width")
     })
 }
 
@@ -714,7 +728,5 @@ fn name(value: Name<'_>) -> Result<&[u8]> {
                 .position(|byte| *byte == 0)
                 .map(|end| &bytes[..end])
         })
-        .ok_or_else(|| {
-            error!(InvalidData, "an ELF string has no terminating zero")
-        })
+        .ok_or_else(|| ElfError::SymbolName)
 }

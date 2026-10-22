@@ -52,6 +52,7 @@ members = [
     "contrib/polytime-machine-polyasm",
     "contrib/polytime-machine-qemu",
     "contrib/polytime-machine-shader",
+    "contrib/polytime-machine-sigbpf",
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
     "contrib/polytime-machine-wasm",
@@ -142,6 +143,7 @@ polytime-machine-npu = { path = "contrib/polytime-machine-npu" }
 polytime-machine-polyasm = { path = "contrib/polytime-machine-polyasm" }
 polytime-machine-qemu = { path = "contrib/polytime-machine-qemu" }
 polytime-machine-shader = { path = "contrib/polytime-machine-shader" }
+polytime-machine-sigbpf = { path = "contrib/polytime-machine-sigbpf" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
 polytime-machine-verilog = { path = "contrib/polytime-machine-verilog" }
 polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }

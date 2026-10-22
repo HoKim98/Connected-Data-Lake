@@ -73,6 +73,7 @@ machine-targets = [
     "dep:polytime-machine-linux",
     "dep:polytime-machine-qemu",
     "dep:polytime-machine-shader",
+    "dep:polytime-machine-sigbpf",
     "dep:polytime-machine-ubpf",
     "dep:polytime-machine-verilog",
     "dep:wgpu",
@@ -220,6 +221,7 @@ polytime-machine-qemu = { workspace = true, optional = true }
 polytime-machine-shader = { workspace = true, optional = true, features = [
     "engine",
 ] }
+polytime-machine-sigbpf = { workspace = true, optional = true, features = ["std"] }
 polytime-machine-ubpf = { workspace = true, optional = true }
 polytime-machine-verilog = { workspace = true, optional = true }
 polyverse = { workspace = true, optional = true }
