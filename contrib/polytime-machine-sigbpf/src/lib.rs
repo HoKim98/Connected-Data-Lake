@@ -14,8 +14,8 @@ use alloc::{
 };
 use core::ptr::NonNull;
 
-pub mod signal;
 pub mod linux;
+pub mod signal;
 mod types;
 pub use types::{Condition, Options, Outcome, Projection, Rule};
 pub use types::{MEMORY_IOCTL, MEMORY_ROW_BYTES, MemoryRequest, memory_span};

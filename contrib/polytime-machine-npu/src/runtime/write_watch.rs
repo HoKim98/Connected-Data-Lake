@@ -14,7 +14,7 @@
 
 use crate::consts::runtime::write_watch::{
     HUGE, MADV_COLLAPSE, MESSAGES, PAGE, PAGE_IS_WRITTEN, PAGEMAP_SCAN,
-    PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, REGIONS, UFFD_API,
+    PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, REGIONS, STAMPS, UFFD_API,
     UFFD_EVENT_PAGEFAULT, UFFD_EVENT_REMAP, UFFD_EVENT_REMOVE,
     UFFD_EVENT_UNMAP, UFFD_FEATURE_EVENT_REMAP, UFFD_FEATURE_EVENT_REMOVE,
     UFFD_FEATURE_EVENT_UNMAP, UFFD_FEATURE_WP_ASYNC,
@@ -112,6 +112,11 @@ struct State {
     written: BTreeMap<u64, (u64, u64)>,
     /// The epoch at which each exact host range was last observed.
     observed: BTreeMap<(u64, u64), u64>,
+    /// The page runs of a notified watch's takes, oldest first: start, end,
+    /// epoch and whether the mapping left.
+    stamps: Vec<(u64, u64, u64, bool)>,
+    /// The oldest epoch whose runs all stand in `stamps`.
+    stamps_from: u64,
 }
 
 pub(crate) struct WriteWatch {
@@ -169,6 +174,8 @@ impl WriteWatch {
                 registered: BTreeMap::new(),
                 written: BTreeMap::new(),
                 observed: BTreeMap::new(),
+                stamps: Vec::new(),
+                stamps_from: 0,
             }),
             notifier: None,
         })
@@ -221,6 +228,8 @@ impl WriteWatch {
                 registered: BTreeMap::new(),
                 written: BTreeMap::new(),
                 observed: BTreeMap::new(),
+                stamps: Vec::new(),
+                stamps_from: 0,
             }),
             notifier: Some(Notifier {
                 runs,
@@ -228,6 +237,61 @@ impl WriteWatch {
                 thread: Some(thread),
             }),
         })
+    }
+
+    /// The epoch of a notified watch: ranges a take at this epoch answered
+    /// unwritten stay unwritten until a later run reaches their pages.
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.notifier.as_ref()?;
+        self.state.lock().ok().map(|state| state.epoch)
+    }
+
+    /// Whether a run of the disjoint sorted page runs `runs` reaches the
+    /// pages of `range`.
+    pub(crate) fn reaches(runs: &[(u64, u64)], range: (u64, u64)) -> bool {
+        let (address, length) = range;
+        let (start, end) = (
+            address & !(PAGE - 1),
+            (address + length).next_multiple_of(PAGE),
+        );
+        let at = runs.partition_point(|run| run.1 <= start);
+        length != 0 && runs.get(at).is_some_and(|run| run.0 < end)
+    }
+
+    /// The page runs a notified watch stamped after `epoch`, with the epoch
+    /// now; `None` where a mapping left since, more than `limit` runs
+    /// arrived, or the runs since `epoch` stand outside `stamps`.
+    pub(crate) fn runs_since(
+        &self,
+        epoch: u64,
+        limit: usize,
+    ) -> Option<(Vec<(u64, u64)>, u64)> {
+        let notifier = self.notifier.as_ref()?;
+        let mut state = self.state.lock().ok()?;
+        self.take_notified(&mut state, notifier);
+        if epoch.saturating_add(1) < state.stamps_from {
+            return None;
+        }
+        let mut runs = Vec::new();
+        for &(start, end, stamped, left) in state.stamps.iter().rev() {
+            if stamped <= epoch {
+                break;
+            }
+            if left || runs.len() == limit {
+                return None;
+            }
+            runs.push((start, end));
+        }
+        // The runs joined into disjoint sorted intervals.
+        runs.sort_unstable();
+        let mut joined: Vec<(u64, u64)> = Vec::with_capacity(runs.len());
+        for (start, end) in runs {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => joined.push((start, end)),
+            }
+        }
+        Some((joined, state.epoch))
     }
 
     /// [`Self::take_written`] for every range of one call. Each registered
@@ -602,6 +666,7 @@ impl WriteWatch {
         let mut open = Vec::new();
         for (start, end, left) in joined {
             stamp(&mut state.written, start, end, epoch);
+            state.stamps.push((start, end, epoch, left));
             if left {
                 let gone = state
                     .registered
@@ -629,6 +694,11 @@ impl WriteWatch {
             {
                 open.push((start, end, left));
             }
+        }
+        if state.stamps.len() > STAMPS {
+            let from = state.stamps[state.stamps.len() - STAMPS / 2].2 + 1;
+            state.stamps.retain(|stamp| stamp.2 >= from);
+            state.stamps_from = from;
         }
         if !open.is_empty() {
             notifier

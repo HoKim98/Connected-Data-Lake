@@ -57,10 +57,10 @@
 //!
 //! Three roles carry one run. `local` (this machine) builds the modules, the
 //! gateway and the runner, ships them to `--node` and starts the node role
-//! there; `node` takes the node's hardware lock, leases the cards through
-//! polylogy in VFIO mode, stages the gateway's fs root and boots one VM over
-//! the cards; `guest` runs inside that VM over the node's root (9p): it runs
-//! every block, then writes `control/results.json`.
+//! there; `node` takes the hardware lock of its card set, leases the cards
+//! through polylogy in VFIO mode, stages the gateway's fs root and boots one
+//! VM over the cards; `guest` runs inside that VM over the node's root (9p):
+//! it runs every block, then writes `control/results.json`.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -721,7 +721,8 @@ fn fetch(
     Ok(())
 }
 
-/// Prepared experiments with distinct card sets, sharing one node lock.
+/// Prepared experiments with distinct card sets, sharing the hardware lock
+/// of their joined card set.
 #[derive(Clone, Debug, clap::Args)]
 pub struct Batch {
     /// Local entries written by `experiment --prepare`, one per model.
@@ -851,7 +852,8 @@ fn node_batch(entries: &Value) -> Outcome<()> {
     if experiments.is_empty() {
         return Err(Fault::new("a batch names its prepared experiments"));
     }
-    lock()?;
+    let cards = cards.into_iter().collect::<Vec<_>>();
+    lock(&cards)?;
     let outcome = (|| {
         let required = experiments
             .iter()
@@ -890,7 +892,7 @@ fn node_batch(entries: &Value) -> Outcome<()> {
             Err(Fault::new(failures.join("; ")))
         }
     })();
-    unlock();
+    unlock(&cards);
     outcome
 }
 
@@ -1141,20 +1143,33 @@ fn holder() -> String {
     format!("{OWNER} {}", std::process::id())
 }
 
-/// Takes the node's hardware lock. A lock whose holder line names a runner
-/// process that has ended passes to this run; every other holder keeps it
-/// until it lets go.
-fn lock() -> Outcome<()> {
+/// The hardware lock of a card set: the node's lock when the run takes every
+/// card, and for the card numbers `--available` names a lock named after
+/// them, so runs over disjoint card sets hold their locks side by side.
+fn lock_path(cards: &[usize]) -> PathBuf {
+    let mut cards = cards.to_vec();
+    cards.sort_unstable();
+    cards.dedup();
+    if cards.is_empty() {
+        PathBuf::from(LOCK)
+    } else {
+        let names = cards.iter().map(ToString::to_string).collect::<Vec<_>>();
+        PathBuf::from(format!("{LOCK}.{}", names.join("-")))
+    }
+}
+
+/// Takes the hardware lock of `cards`. A lock whose holder line names a
+/// runner process that has ended passes to this run; every other holder
+/// keeps it until it lets go.
+fn lock(cards: &[usize]) -> Outcome<()> {
+    let lock = lock_path(cards);
     let mine = holder();
     loop {
-        if std::fs::create_dir(LOCK).is_ok() {
-            return write_file(
-                &Path::new(LOCK).join("owner"),
-                &format!("{mine}\n"),
-            );
+        if std::fs::create_dir(&lock).is_ok() {
+            return write_file(&lock.join("owner"), &format!("{mine}\n"));
         }
-        let owner = std::fs::read_to_string(Path::new(LOCK).join("owner"))
-            .unwrap_or_default();
+        let owner =
+            std::fs::read_to_string(lock.join("owner")).unwrap_or_default();
         let ended = owner
             .trim()
             .strip_prefix(OWNER)
@@ -1165,10 +1180,11 @@ fn lock() -> Outcome<()> {
                 owner = owner.trim(),
                 "the hardware lock passes on from an ended runner",
             );
-            let _ = std::fs::remove_dir_all(LOCK);
+            let _ = std::fs::remove_dir_all(&lock);
             continue;
         }
         ::wasm_direct_core::tracing::info!(
+            lock = %lock.display(),
             owner = owner.trim(),
             "the hardware lock has a holder",
         );
@@ -1176,18 +1192,19 @@ fn lock() -> Outcome<()> {
     }
 }
 
-fn unlock() {
-    if std::fs::read_to_string(Path::new(LOCK).join("owner"))
+fn unlock(cards: &[usize]) {
+    let lock = lock_path(cards);
+    if std::fs::read_to_string(lock.join("owner"))
         .is_ok_and(|owner| owner.trim() == holder())
     {
-        let _ = std::fs::remove_dir_all(LOCK);
+        let _ = std::fs::remove_dir_all(&lock);
     }
 }
 
 fn node(arguments: &Experiment) -> Outcome<()> {
-    lock()?;
+    lock(&arguments.available)?;
     let outcome = node_locked(arguments);
-    unlock();
+    unlock(&arguments.available);
     outcome
 }
 

@@ -1,6 +1,6 @@
 # GPT-OSS-120B 하드웨어 구성
 
-하드웨어 실행은 `/mnt/build/npu-hw.lock`을 보유한다. 측정은 runner `furiosa-npu-driver-rngd-runner experiment --goal N`이고, `benchmarks/<kind>-*`에 runner 명령 script와 결과를 둔다.
+하드웨어 실행은 `--available`이 이름 지은 card 묶음의 잠금(`/mnt/build/npu-hw.lock.<card>-<card>`, 모든 card는 `/mnt/build/npu-hw.lock`)을 보유한다. 측정은 runner `furiosa-npu-driver-rngd-runner experiment --goal N`이고, `benchmarks/<kind>-*`에 runner 명령 script와 결과를 둔다.
 
 | 공통      | 값                                                                                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

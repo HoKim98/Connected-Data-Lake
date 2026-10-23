@@ -10,11 +10,11 @@
 | `DeviceResident`        | 같은 generation·Copy 배치의 출력 allocation        |
 | `DeviceResidentMutable` | 같은 조건의 PE 갱신 입력 allocation                |
 
-`can_reuse_device_input`은 guest identity, generation, 물리 크기, `covers_prefix`, 출력 padding 상태를 결합한다. `can_defer_output`은 출력의 독립 할당 조건을, `holds_output`은 활성 I/O block과 tensor allocation의 물리 주소 동등을 계산한다. `record_device_outputs`는 실행 결과의 generation·buffer 연결을 기록한다. `record_host_contents`는 D2H로 guest에 전달한 byte를 보관한다.
+`can_reuse_device_input`은 guest identity, generation, 물리 크기, `covers_prefix`, 출력 padding 상태를 결합한다. `can_defer_output`은 출력의 독립 할당 조건을, `holds_output`은 활성 I/O block과 tensor allocation의 물리 주소 동등을 계산한다. `record_device_outputs`는 실행 결과의 generation·buffer 연결을 기록한다. `record_host_contents`는 D2H로 guest에 전달한 byte 가운데 앞선 호출이 `HostUpdated`·`Mutable` 입력으로 비교한 identity의 byte를 보관한다(guest가 표본만 뽑는 logits에는 host 사본이 0개다). `ResidentProgram::load`는 모든 stage의 같은 tensor layout을 하나의 layout으로 묶고, `TensorLayout::accepts`는 spans를 공유한 두 layout을 fragment 비교 없이 받는다.
 
 ## 독립 출력과 영 값
 
-출력 할당은 활성 입력의 chip·주소를 `occupied` 집합으로 보호한다. 같은 guest 주소의 호환 layout에서 빈 buffer를 고르고 부족한 크기에는 필요 크기의 buffer를 할당한다. EDF의 동일 I/O block 포트는 같은 device 주소를 사용한다.
+출력 할당은 활성 입력의 chip·주소를 `occupied` 집합으로 보호한다. 같은 guest 주소의 호환 layout에서 빈 buffer를 고르고 부족한 크기에는 필요 크기의 buffer를 할당한다. EDF의 동일 I/O block 포트는 같은 device 주소를 사용한다. lazy가 꺼진 호출에서 `DIRECT_OUTPUT_BYTES`(4 KiB) 이상의 출력이 호출의 다른 포트와 떨어져 있고 그 다운로드가 host byte 전체를 덮으면(`ResidentProgram::downloads_cover`), 그 출력은 stage host scratch 대신 guest byte로 바로 내려받고 뒤 복사는 0번이다. 같은 호출에서 `DIRECT_OUTPUT_BYTES` 이상의 mutable 입력이 호출의 다른 포트와 떨어져 있으면, 장치가 다시 쓴 행은 그 입력의 guest byte로 바로 내려받고 나머지 byte는 호출이 읽은 그대로 남는다. 그 입력의 호출 전 host 복사와 호출 뒤 복사는 0번이다.
 
 `zero_padded_prefix`는 host prefix와 영 byte 꼬리를 하나의 tensor 값으로 표현한다. 공통 prefix가 같고 길이 차이의 byte가 모두 0이면 generation이 유지된다. 사용 범위 밖 물리 allocation은 HBM 영 값으로 채운다. 활성 prefix 끝에서 할당 끝까지의 구간과 PE 출력 범위 밖 구간도 Copy 좌표로 지운다. `zero_tail_after`는 알려진 영 꼬리의 시작 byte를 기록한다. `clear_chunks`는 영 buffer의 크기만큼 HBM copy를 나누며 각 4096-byte host page의 실제 backing을 생성한다.
 
@@ -29,7 +29,9 @@
 
 통지형 감시의 take는 기록된 page run에 새 epoch를 찍고 그 page를 다시 보호한다. 감시 thread는 page를 기록한 뒤 writer를 깨우므로, take가 비운 기록 밖에 쓰기 가능한 page는 0개다.
 
+통지형 감시는 take가 찍은 page run을 epoch과 함께 `STAMPS`개까지 보관한다. stage는 앞 호출의 감시 범위와 그 호출이 쓰기로 답한 범위를 기록하고(`Quiet`), 다음 호출에서 그 뒤에 찍힌 run(`WriteWatch::runs_since`, `QUIET_RUNS`개까지)이 page에 닿은 범위와 앞 호출이 쓰기로 답한 범위만 take한다. 나머지 범위는 쓰기 0개로 답한다. mapping이 떠난 run이 있거나 run이 `QUIET_RUNS`개를 넘으면 모든 범위를 take한다.
+
 ```sh
 rg -n 'enum InputResidency|fn can_reuse_device_input|fn can_defer_output|fn holds_output|fn record_device_outputs|fn record_host_contents|zero_tail_after|fn clear_chunks' contrib/polytime-machine-npu/src/runtime/resident.rs
-rg -n 'fn open_notified|fn take_written_many|fn take_notified|fn resolve' contrib/polytime-machine-npu/src/runtime/write_watch.rs
+rg -n 'fn open_notified|fn take_written_many|fn take_notified|fn runs_since|fn resolve' contrib/polytime-machine-npu/src/runtime/write_watch.rs
 ```

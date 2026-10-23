@@ -38,7 +38,8 @@ pub(crate) mod experiment {
     pub(crate) const LEASE_TTL_MS: u64 = 600_000;
 
     /// The node's hardware lock: a directory whose `owner` file names its
-    /// holder.
+    /// holder. A run over the cards `--available` names holds the lock of
+    /// that card set, this path with `.` and the card numbers joined by `-`.
     pub(crate) const LOCK: &str = "/mnt/build/npu-hw.lock";
 
     /// The two-sided 95% quantile of the standard normal distribution, the

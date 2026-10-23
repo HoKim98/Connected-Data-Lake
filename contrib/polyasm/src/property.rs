@@ -21,7 +21,7 @@ pub use self::{
     function::{
         approximate_dot, bind_static_clock, lower_marked_call_site, marker,
         offload, request_offload, require_always, require_not_always,
-        require_statement,
+        require_statement, sigbpf,
     },
 };
 

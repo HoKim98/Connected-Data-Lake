@@ -711,9 +711,22 @@ pub(crate) mod compiler {
                 /// span, when a cluster takes it (`clusters::split`).
                 pub(crate) const STEP_WEIGHT: u64 = 1 << 14;
 
+                /// Bytes one step and one barrier weigh in a dealing's path
+                /// (`clusters::split`): a step's transfers and Mains and a
+                /// barrier's meeting take about the time an engine moves
+                /// this many bytes in.
+                pub(crate) const PATH_STEP: u64 = 1 << 20;
+
+                pub(crate) const PATH_BARRIER: u64 = 1 << 20;
+
                 /// Written operands of parted rows an elementwise row follows
                 /// (`clusters::follow`), latest first.
                 pub(crate) const PARTED_KEPT: usize = 16;
+
+                /// Steps before a whole elementwise row whose whole
+                /// elementwise writers of its inputs join its group
+                /// (`clusters::gathered`).
+                pub(crate) const GATHER_WINDOW: usize = 32;
             }
 
             pub(crate) mod dma {
@@ -1285,6 +1298,13 @@ pub(crate) mod compiler {
                 /// elementwise row a replay looks through for its reader
                 /// (`replay::Planned::chained_rows`).
                 pub(crate) const CHAIN_LOOKAHEAD: usize = 8;
+
+                /// Steps past a fused MXFP4 product the stage order looks
+                /// through for the next one, and the bytes an elementwise row
+                /// between them spans at most (`rows::early_product`).
+                pub(crate) const EARLY_STEPS: usize = 4;
+
+                pub(crate) const EARLY_ROW_BYTES: u64 = 64 << 10;
 
                 /// An empty DMA_W slot.
                 pub(crate) const EMPTY_DMA: u64 = 0xffff_ffff;
@@ -2984,6 +3004,21 @@ pub(crate) mod compiler {
         /// EXEC pairs (two weight rows each) of one batch.
         pub(crate) const G_PAIRS: u64 = 8;
 
+        /// Dequantization passes of one fused product whose exponent spans
+        /// and code rows land at once, two DMA tags a pass past the pair
+        /// table's tag 0 and the first input row's tag past them.
+        pub(crate) const G_STAGED_PASSES: usize = 8;
+
+        /// The first DMA tag of the exponent spans and code rows a fused
+        /// product posts for the next one (two a pass), and the passes of a
+        /// next product those tags take.
+        pub(crate) const G_EARLY_TAG: u64 = 28;
+
+        pub(crate) const G_EARLY_PASSES: usize = 2;
+
+        /// Bytes each staged pass's exponent span starts on in `SCALE_SRAM`.
+        pub(crate) const G_SPAN_ALIGN: u64 = 64;
+
         /// Block data of one K: the GEMV Main image, then the TRF image.
         pub(crate) const G_BLOCK_TRF: u64 = 1344;
 
@@ -4189,6 +4224,11 @@ pub(crate) mod compiler {
         /// Most iterations one stood-in loop counts.
         pub(crate) const TRIP_LIMIT: i128 = 1 << 40;
 
+        /// Least step in bytes of an element of an array of structures: a
+        /// floating load past one base and steps this wide or wider reads a
+        /// field of one element.
+        pub(crate) const STRUCTURE_STRIDE: u64 = 16;
+
         /// Calls nested inside one trace.
         pub(crate) const DEPTH: u32 = 4096;
 
@@ -4390,6 +4430,10 @@ pub(crate) mod offload {
 
     /// Fresh ports from this size on take whole guest pages of their own.
     pub(crate) const OWN_PAGES_BYTES: u64 = 64 << 10;
+
+    /// Outputs from this size on, apart from the call's other ports, take
+    /// their device bytes into their guest bytes in place.
+    pub(crate) const DIRECT_OUTPUT_BYTES: u64 = 4 << 10;
 
     /// Host-updated inputs from this size on compare the pages opened since
     /// their last call alone.
@@ -4923,6 +4967,14 @@ pub(crate) mod runtime {
 
         /// Messages one read of a notified watch takes.
         pub(crate) const MESSAGES: usize = 64;
+
+        /// Stamped page runs a notified watch keeps for the stages that ask
+        /// what reached their pages since an epoch.
+        pub(crate) const STAMPS: usize = 4096;
+
+        /// Runs since a stage's last call up to which the stage takes the
+        /// ranges they reach alone.
+        pub(crate) const QUIET_RUNS: usize = 4096;
 
         pub(crate) const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610;
 

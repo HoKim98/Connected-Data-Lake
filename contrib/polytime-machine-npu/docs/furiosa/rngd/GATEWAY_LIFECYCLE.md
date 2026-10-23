@@ -46,7 +46,7 @@ The warm-up profile (`offload/profile.rs`) times each bound call from its arriva
 
 ## Entry and allocations
 
-- A call whose argument words pass one PE frame (`wire::FRAME_ARGV`, 122) writes them to the task's HBM buffer; the frame carries `[wire::ARGV_MARKER, count]` with one copy record into `wire::ARGV_AREA`, where the PE hands them to the task (`RngdSession::spill_argv`, `pe_bootstrap` `argv_ready`).
+- A call whose argument words pass one PE frame (`wire::FRAME_ARGV`, 122) writes them to the task's HBM buffer; the frame carries `[wire::ARGV_MARKER, count]` with one copy record into `wire::ARGV_AREA`, where the PE hands them to the task (`RngdSession::spill_argv`, `pe_bootstrap` `argv_ready`). The buffer keeps the words of its last upload, and a call with the same words reuses it without an upload; changed words reach the buffer inside the chip's input transfer batch (`RngdSession::argv_transfer`).
 - The task entry builds each argument structure's image in linear memory, writes field words into their parents and loads a register-protocol callee's argument registers (`descriptor::arguments_entry`); a words-protocol callee takes the word array in register 0.
 - Allocator entry points the closure calls take bodies (`lower::rngd::fresh`): an allocation the caller receives goes to a fresh output port, every other one to an arena in linear memory the entry empties per call.
 - The runtime places each fresh port in a guest allocation by the image's own allocator (`trace::Tracer::allocate`), copies the port back and writes the guest address where the CPU body leaves it; a replay allocates in its replica.

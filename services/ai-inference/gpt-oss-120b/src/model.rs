@@ -67,16 +67,16 @@
 //! EXEC 0x23×226·0x10023×195, 0x27×32·0x10027×33, 0x2b×153·0x1002b×222,
 //! 0x2f×56·0x1002f×16, 0x33×178·0x10033×145, 0x37×32·0x10037×8, 0x3b×8,
 //! 0x20b×23·0x1020b×8, 0x1000b×8, TRF 0x141×100·0x241×116).
-//! 우리 stage는 Main image를 cluster마다 Main0·Main1 교대로 싣고 mask 0x141·
-//! 0x241·0x27·0x2f·0x2b·0xb·0x3b·0x20b를 요청 형상 그대로 쓴다(같은 model.rs와
-//! 같은 lowering의 gpt-oss-20b-v2026.3 대조: lm_head Linear
+//! 우리 stage는 Main image를 cluster마다 Main0·Main1 교대로 싣고 mask
+//! 0x141·0x241·0x27·0x2f·0x2b·0xb·0x3b·0x20b를 요청 형상 그대로 쓴다(같은
+//! model.rs와 같은 lowering의 gpt-oss-20b-v2026.3 대조: lm_head Linear
 //! stage-00004: cluster마다 EXEC 0x2f×99·0x1002f×98, TRF 0x141×197;
-//! DecoderLayer stage-00005: cluster 0·1 명령 1688·1573 batch 76·69, cluster 0
-//! EXEC 0x27×21·0x10027×21, 0x2b×59·0x1002b×58, 0xb·0x1003b, 0x2f×6·0x1002f×6,
-//! 0x20b×4·0x1020b×5; serving-notes-moe-tokenwise-*의 node plan-landed.txt).
-//! trace한 expert 행까지 cluster마다 Main image가 Main0·Main1로 교대하고,
-//! cluster의 두 expert fused MXFP4 step이 잇닿는 두 곳만 같은 context를 잇는다
-//! (공식은 엄격 교대다). Main WAIT는 공식처럼 모두 EXEC ID 0을
+//! DecoderLayer stage-00006: cluster 0·1 명령 1440·1276 batch 58·50, cluster 0
+//! EXEC 0x27×21·0x10027×21, 0x2b×50·0x1002b×45, 0x1000b·0x3b, 0x2f×6·0x1002f×6,
+//! 0x20b×4·0x1020b×3; serving-notes-plans-*의 results-gpt-oss-*.txt). trace한
+//! slot 행까지 cluster마다 Main image가 Main0·Main1로 교대하고, slot마다
+//! gate_up GEMV 뒤 bias 행 Main 셋만 GEMV 끝 context를 잇는다 (공식은 엄격
+//! 교대다). Main WAIT는 공식처럼 모두 EXEC ID 0을
 //! 기다린다. 공식 attention·mid task와 unit 필드가 같은 Main: softmax ÷
 //! Main(attention 248), RMS 역수 Main(first 294, mid 397), MXFP4
 //! exponent·shift·dequant Main(mid 882·895·964), top-k tag·value(725·743).
@@ -98,6 +98,9 @@
 //! deployment가 CPU 본체를 지킨다). Model::forward는 같은 model.rs의
 //! 20b-v2026.3 plan에서 bucket마다 token id 값 word가 달라 CPU 본체를
 //! 지키므로 embedding, rotary cos·sin, final norm은 호스트 CPU에서 돈다.
+//! own120 run의 MoE는 expert 순회 form이고, 지금 code의 MoE는 T·k ≤ E에서
+//! moe.py:328 pick_op의 activation-stationary slot으로 돌며 그 stage 구성은
+//! 같은 model.rs의 gpt-oss-20b-v2026.3 crate(npu-identity round s155)를 따른다.
 //! 줄의 공식 이름은 EDF backtrace op_name의 끝 부분 또는 placeholder 이름이다.
 //! "기능 동일"은 그 줄 연산의 공식 명령 구성(unit, TUC opcode, EXEC 단어,
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
@@ -210,10 +213,10 @@ impl Attention {
         // RNGD dpe gemm 2880→4096 route 11 + bias(0x2f), N/2씩. 공식 q_proj_rs
         let query = self.q_proj.forward(hidden_states)?;
         // GPT:257 k = self.k_proj(hidden_states) · HF:299
-        // RNGD dpe gemm 2880→512 route 11 + bias(0x2f), N/2씩. 공식 qkv_proj_rs
+        // RNGD dpe gemm 2880→512 route 11 0x2f+bias, V와 한 pass. qkv_proj_rs
         let key = self.k_proj.forward(hidden_states)?;
         // GPT:258 v = self.v_proj(hidden_states) · HF:300
-        // RNGD dpe gemm 2880→512 route 11 + bias(0x2f), N/2씩. 공식 qkv_proj_rs
+        // RNGD dpe gemm 2880→512 route 11 0x2f+bias, K와 한 pass. qkv_proj_rs
         let value = self.v_proj.forward(hidden_states)?;
         let query_states = query
             // BACKEND:308 · HF:298 self.q_proj(hidden_states) 출력
@@ -252,10 +255,10 @@ impl Attention {
         // RNGD cos·sin FP32 변환, mul·add 0x2b, cluster 0. 공식 qkv rope
         let query_embedded = apply_rotary_emb(query_states, cos, sin)?;
         // GPT:260 q, k = self.rotary_emb(position_ids, q, k) · HF:303
-        // RNGD cos·sin FP32 변환, mul·add 0x2b, cluster 1. 공식 qkv rope
+        // RNGD k FP32 변환, mul·add 0x2b, q 뒤 cluster 0. 공식 qkv rope
         let key_embedded = apply_rotary_emb(key_states, cos, sin)?;
         // BACKEND:209-218,335-354 · HF:307 past_key_value.update(…)
-        // RNGD dma Convert(+index), K·V 모두 cluster 1. 공식 kv_scatter_index
+        // RNGD dma Convert(+index), K·V는 cluster 0·1. 공식 kv_scatter_index
         let (keys, values) = cache.update(
             // BACKEND:209-213 write_to_paged_cache(key…) · HF:307 key_states
             // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
@@ -416,7 +419,7 @@ impl Packed {
         // CPU 할당; 채택 stage의 RNGD scratch·출력 배치.
         let mut product = Tensor::empty(code::BF16, &shape);
         // MXFP4:395 dequantize_weight · MOE:242 torch.bmm · HF:105 @
-        // RNGD fused MXFP4 dequant·GEMV, N/2씩. 공식 gather_2d…dequantized
+        // RNGD fused MXFP4 N/2씩: 지수·code DMA_W 먼저, Main 교대. 공식 gather
         op::mm_scaled(product.out(), input, weight, scale).ok()?;
         // MOE:244 gate_proj + b1[:, :, None] · HF:105 … + gate_up_proj_bias
         // CPU 할당; 채택 stage의 RNGD scratch·출력 배치.
@@ -558,6 +561,46 @@ impl Mlp {
         // ROUTER:162 topk_scores.to(router_logits.dtype) · HF:144
         // RNGD vector chain Convert F32→BF16(0x2b). 공식 mid Typecast
         op::copy(routing_weights.out(), normalized.view()).ok()?;
+        // MOELAYER:328 _op = self.pick_op(num_tokens=T) · HF:94-114
+        // CPU: 형상 분기, MOELAYER:161,248 T > E/k면 weight stationary
+        let expert_states = if tokens * self.top_k > self.experts {
+            // MOELAYER:252 self._weight_stationary_op · HF:96-113
+            // RNGD: trace한 expert마다 펼친 step 묶음(weight_stationary).
+            self.weight_stationary(hidden_states, router_indices.view())?
+        } else {
+            // MOELAYER:255 self._activation_stationary_op · HF:96-113
+            // RNGD: trace한 slot마다 펼친 step 묶음(activation_stationary).
+            self.activation_stationary(hidden_states, router_indices.view())?
+        };
+        // MOELAYER:355 torch.einsum("TkD, TkD -> TD", …) · HF:112-113
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
+        let mut next_states = Tensor::empty(code::BF16, &[tokens, 1, hidden]);
+        // MOELAYER:355-356 torch.einsum("TkD, TkD -> TD", …) · HF:112-113
+        // RNGD vector Convert·곱·깊이 순 합(0x2b). 공식 output_reduced
+        op::matmul(
+            // MOELAYER:355 TD 출력 · HF:113 next_states
+            next_states.out(),
+            // MOELAYER:356 gating_scores · HF:112 routing_weights[…, None]
+            routing_weights.view().unsqueeze(1),
+            // MOELAYER:356 hidden_states (T, k, D) · HF:112 out
+            expert_states.view(),
+        )
+        // MOELAYER:355-356 · HF:112-113 einsum 결과 전달
+        .ok()?;
+        // MOELAYER:367 hidden_states.reshape(original_shape) · HF:114
+        // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
+        Some(next_states.reshaped(&[batch, sequence, hidden]))
+    }
+
+    /// The expert-parallel form of `MoE.compute`: each expert that a token
+    /// selects gathers its tokens, and its outputs return to their slots.
+    fn weight_stationary(
+        &self,
+        hidden_states: View,
+        router_indices: View,
+    ) -> Option<Tensor> {
+        let [tokens, hidden] =
+            [hidden_states.extents[0], hidden_states.extents[1]];
         // MOELAYER:345-351 _op.compute(…) (T, k, D) · HF:94 next_states
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut expert_states =
@@ -573,7 +616,7 @@ impl Mlp {
             Tensor::empty(code::I32, &[tokens, self.top_k, self.experts]);
         // MOE:600-602 _one_hot(expert_ids, E) · HF:96 one_hot(router_indices)
         // RNGD dma Fill, eq Bool8, I32 Convert 통째. 공식 expert gather
-        op::one_hot(one_hot.out(), router_indices.view()).ok()?;
+        op::one_hot(one_hot.out(), router_indices).ok()?;
         // MOE:603 · HF:97 expert_mask = expert_mask.permute(2, 1, 0)
         // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
         let expert_mask = one_hot.view().permute(&[2, 1, 0]);
@@ -723,24 +766,83 @@ impl Mlp {
             // MXFP4:402 · HF:113 배치 결과 전달
             .ok()?;
         }
-        // MOELAYER:355 torch.einsum("TkD, TkD -> TD", …) · HF:112-113
+        // MOE:542,640 return self._gather(mlp_out, …) · HF:113
+        // CPU: 결과 소유권 반환.
+        Some(expert_states)
+    }
+
+    /// `MXFP4TokenWiseMoEOp.compute`: each token stays in place, and each of
+    /// its top-k slots reads the weights of its expert.
+    fn activation_stationary(
+        &self,
+        hidden_states: View,
+        router_indices: View,
+    ) -> Option<Tensor> {
+        let [tokens, hidden] =
+            [hidden_states.extents[0], hidden_states.extents[1]];
+        // MXFP4:380 Tk = T * k · HF:94 (T, k) 행 수
+        // CPU: 형상 정수 곱.
+        let slots = tokens * self.top_k;
+        // MXFP4:316 w1[expert_ids] 정수 index · HF:101 expert_hitted
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
-        let mut next_states = Tensor::empty(code::BF16, &[tokens, 1, hidden]);
-        // MOELAYER:355-356 torch.einsum("TkD, TkD -> TD", …) · HF:112-113
-        // RNGD vector Convert·곱·깊이 순 합(0x2b). 공식 output_reduced
-        op::matmul(
-            // MOELAYER:355 TD 출력 · HF:113 next_states
-            next_states.out(),
-            // MOELAYER:356 gating_scores · HF:112 routing_weights[…, None]
-            routing_weights.view().unsqueeze(1),
-            // MOELAYER:356 hidden_states (T, k, D) · HF:112 out
-            expert_states.view(),
-        )
-        // MOELAYER:355-356 · HF:112-113 einsum 결과 전달
-        .ok()?;
-        // MOELAYER:367 hidden_states.reshape(original_shape) · HF:114
+        let mut ids = Tensor::empty(code::I64, &[slots]);
+        // MXFP4:316 w1[expert_ids] 정수 index · HF:101 expert_hitted
+        // RNGD vector-maps Convert I32→I64. 공식 expert id의 PE 읽기
+        op::copy(ids.out(), router_indices.view(&[slots])).ok()?;
+        // MXFP4:399 y3d (Tk, D, 1) · HF:94 next_states
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
+        let mut y3d = Tensor::empty(code::BF16, &[slots, hidden]);
+        // MXFP4:383-399 Tk slot의 bmm · HF:101 for expert_idx in …
+        // RNGD: trace한 slot마다 펼친 step 묶음.
+        for (slot, &id) in ids.integers().iter().enumerate() {
+            // MXFP4:316 w1[expert_ids] · HF:103 expert_mask[expert_idx[0]]
+            // RNGD: 가중치는 이 번호의 +index 주소(값 분기 0개).
+            let expert = usize::try_from(id.cast_unsigned()).ok()?;
+            // MXFP4:316,324 w1[expert_ids] · HF:105 gate_up_proj[expert_idx]
+            // CPU: expert View 선택.
+            let (weight, scale) = self.gate_up_proj.expert(expert);
+            // MOE:242-247 · HF:105 gate_up = current_state @ gate_up_proj[…]
+            // RNGD fused MXFP4 gemm 2880→5760 FP32 통째. 공식 gate·up_output
+            let gate_up = Packed::project(
+                // MOE:417 expanded_x[slot] · HF:105 current_state
+                // CPU View 전달. project에서 RNGD 입력으로 배치.
+                hidden_states.slice(
+                    0,
+                    slot / self.top_k,
+                    slot / self.top_k + 1,
+                    1,
+                ),
+                weight,
+                scale,
+                // MXFP4:320 b1[expert_ids] · HF:105 gate_up_proj_bias[…]
+                // CPU expert bias View 선택.
+                self.gate_up_proj_bias.select(0, expert),
+            )?;
+            // MOE:248 apply_gated_activation(…) · HF:106-110
+            // RNGD up Convert, Gated 행(0x2b) 통째. 공식 mid apply_gate
+            let gated_output = self.apply_gate(gate_up.view())?;
+            // MXFP4:318,326 w3[expert_ids] · HF:111 down_proj[expert_idx]
+            // CPU: expert View 선택.
+            let (weight, scale) = self.down_proj.expert(expert);
+            // MOE:250-252 · HF:111 out = gated_output @ down_proj[…] + …
+            // RNGD fused MXFP4 dpe gemm·BF16 반올림·bias run 통째. 공식 down
+            let out = Packed::project(
+                // MOE:250 gated · HF:111 gated_output
+                // CPU 활성화 View 전달. project에서 RNGD 입력으로 배치.
+                gated_output.view(),
+                weight,
+                scale,
+                // MXFP4:322 b3[expert_ids] · HF:111 down_proj_bias[…]
+                // CPU expert bias View 선택.
+                self.down_proj_bias.select(0, expert),
+            )?;
+            // MXFP4:399 y3d[slot] = down_proj · HF:112-113 next_states 행
+            // RNGD: down bias run이 y3d slot 행을 쓴다(명령 0개). 공식 moe 출력
+            op::copy(y3d.out().slice(0, slot, slot + 1, 1), out.view()).ok()?;
+        }
+        // MXFP4:402 return y3d.view(T, k, D) · HF:112-113
         // CPU: 주소·shape/stride. NPU 명령은 이 View를 받는 op가 결정.
-        Some(next_states.reshaped(&[batch, sequence, hidden]))
+        Some(y3d.reshaped(&[tokens, self.top_k, hidden]))
     }
 
     /// `GptOssExperts._apply_gate`.

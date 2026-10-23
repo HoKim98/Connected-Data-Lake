@@ -1,6 +1,7 @@
 use crate::property::{
-    Always, Architecture, CompilerStaticClockCertificate, NotAlways, Property,
-    StaticCallable, StaticClock, StaticClockArchitecture,
+    Always, Architecture, CompilerStaticClockCertificate, EBPF, NotAlways,
+    Property, StaticCallable, StaticClock, StaticClockArchitecture, Verilog,
+    arch,
 };
 
 #[cfg(target_abi = "polyasm")]
@@ -25,6 +26,16 @@ where
     Arch: Architecture,
     F: Always<P, Arch>,
 {
+}
+
+#[inline(always)]
+pub fn sigbpf<F>(function: F) -> F
+where
+    F: Copy + Always<EBPF, arch::Ebpf> + Always<Verilog, arch::Fpga>,
+{
+    __polyasm_compiler_require_always::<EBPF, arch::Ebpf, F>(function);
+    __polyasm_compiler_require_always::<Verilog, arch::Fpga, F>(function);
+    function
 }
 
 /// Compiler-only negative function-item marker retained in authoritative

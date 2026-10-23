@@ -56,8 +56,9 @@ use polyasm_format::{
 
 use super::rows::{Base, Form, Step, View};
 use crate::consts::compiler::lower::rngd::clusters::{
-    CHANNEL_BYTES, CHANNEL_RUN, CHANNEL_WEIGHT, PART_CHANNELS, PART_ELEMENTS,
-    PART_ROWS, PARTED_KEPT, STEP_WEIGHT,
+    CHANNEL_BYTES, CHANNEL_RUN, CHANNEL_WEIGHT, GATHER_WINDOW, PART_CHANNELS,
+    PART_ELEMENTS, PART_ROWS, PARTED_KEPT, PATH_BARRIER, PATH_STEP,
+    STEP_WEIGHT,
 };
 
 /// One axis of one operand a part narrows.
@@ -74,21 +75,112 @@ pub(crate) fn split(
     pes: u8,
 ) -> Vec<Vec<Step>> {
     let clusters = clusters.max(1);
-    let mut lists = vec![Vec::new(); clusters];
     if clusters == 1 {
-        lists[0] = steps.to_vec();
-        return lists;
+        return vec![steps.to_vec()];
     }
+    let (steps, cuts) = early_indices(steps, clusters, pes);
+    let (steps, cuts) = early_blocks(steps, cuts, pes);
+    let (steps, cuts) = late_writes(steps, cuts, pes);
+    let groups = gathered(&steps, &cuts);
+    // The dealing that copies every whole row of settled inputs where that
+    // meets fewer barriers or its path weighs less, else the dealing of one
+    // cluster a whole row. The path: per barrier epoch the heaviest cluster's
+    // steps, each its operand bytes and `PATH_STEP`, and `PATH_BARRIER` a
+    // barrier (every cluster passes the same barriers).
+    let alone = deal(&steps, cuts.clone(), clusters, pes, &groups, false);
+    let copied = deal(&steps, cuts, clusters, pes, &groups, true);
+    let path = |lists: &[Vec<Step>]| {
+        let mut heaviest = Vec::<u64>::new();
+        for list in lists {
+            let mut loads = vec![0_u64];
+            for step in list {
+                if matches!(step, Step::Barrier) {
+                    loads.push(0);
+                } else if let Some(load) = loads.last_mut() {
+                    *load += weight(step) - STEP_WEIGHT + PATH_STEP;
+                }
+            }
+            if heaviest.len() < loads.len() {
+                heaviest.resize(loads.len(), 0);
+            }
+            for (held, load) in heaviest.iter_mut().zip(loads) {
+                *held = (*held).max(load);
+            }
+        }
+        let barriers = heaviest.len().saturating_sub(1) as u64;
+        heaviest.iter().sum::<u64>() + barriers * PATH_BARRIER
+    };
+    let barriers = |lists: &[Vec<Step>]| {
+        lists[0]
+            .iter()
+            .filter(|step| matches!(step, Step::Barrier))
+            .count()
+    };
+    if barriers(&copied) < barriers(&alone) || path(&copied) < path(&alone) {
+        copied
+    } else {
+        alone
+    }
+}
+
+/// The steps dealt over `clusters` clusters ([`split`]). With `copies`
+/// every whole row whose operands name no run-time index, whose reads
+/// stand settled for every cluster (or past the barrier it meets on every
+/// cluster) and whose writes take linear bytes that
+/// its reads, the rows copied since the last barrier and the steps after it
+/// up to the first whole row that reads a later parted row's bytes (within
+/// [`GATHER_WINDOW`] steps) leave untouched runs on every cluster: every
+/// cluster writes the same bytes, every cluster then reads them with no
+/// barrier, and a later write of them meets a barrier first.
+fn deal(
+    steps: &[Step],
+    cuts: Vec<Option<Vec<Step>>>,
+    clusters: usize,
+    pes: u8,
+    groups: &[usize],
+    copies: bool,
+) -> Vec<Vec<Step>> {
+    let mut lists = vec![Vec::new(); clusters];
     // Bytes each cluster read and wrote since the last barrier, and the
     // work it took since then.
     let mut read = vec![Vec::<Span>::new(); clusters];
     let mut written = vec![Vec::<Span>::new(); clusters];
     let mut load = vec![0_u64; clusters];
+    // The bytes the copied rows wrote since the last barrier.
+    let mut common = Vec::<Span>::new();
     // The written operands of the parted rows, latest last.
     let mut parted = Vec::<Parted>::new();
-    let (steps, cuts) = early_indices(steps, clusters, pes);
-    let (steps, cuts) = early_blocks(steps, cuts, pes);
-    let (steps, cuts) = late_writes(steps, cuts, pes);
+    // The cluster each group's rows took since the last barrier.
+    let mut taken = std::collections::BTreeMap::<usize, usize>::new();
+    let cut_at = cuts.iter().map(Option::is_some).collect::<Vec<_>>();
+    // Whether a step after `index` writes `own` before the first whole row
+    // that reads a parted row's bytes past `index`.
+    let written_ahead = |index: usize, own: &[Span]| {
+        let mut parted_writes = Vec::<Span>::new();
+        for (at, later) in
+            steps.iter().enumerate().skip(index + 1).take(GATHER_WINDOW)
+        {
+            let (reads, writes) = spans(later);
+            if !cut_at[at]
+                && matches!(later, Step::Row(_))
+                && reads.iter().any(|read| {
+                    parted_writes.iter().any(|held| held.meets(read))
+                })
+            {
+                return false;
+            }
+            if writes
+                .iter()
+                .any(|written| own.iter().any(|held| held.meets(written)))
+            {
+                return true;
+            }
+            if cut_at[at] {
+                parted_writes.extend(writes);
+            }
+        }
+        false
+    };
     for (index, (step, cut)) in steps.iter().zip(cuts).enumerate() {
         // Every cluster ends a loop pass at one barrier: a later pass reads
         // what any cluster wrote in an earlier one.
@@ -100,6 +192,8 @@ pub(crate) fn split(
                 held.clear();
             }
             load.fill(0);
+            taken.clear();
+            common.clear();
         }
         let meets =
             |cluster: usize, (reads, writes): &(Vec<Span>, Vec<Span>)| {
@@ -112,13 +206,39 @@ pub(crate) fn split(
                             read[other].iter().any(|held| held.meets(span))
                         })
                     })
+                    || writes
+                        .iter()
+                        .any(|span| common.iter().any(|held| held.meets(span)))
             };
         let parts = cut.or_else(|| follow(step, &parted, pes));
         if let (Some(parts), Step::Row(form)) = (&parts, step) {
             record(&mut parted, form, parts);
         }
+        let copied = copies
+            && parts.is_none()
+            && matches!(step, Step::Row(form)
+                if form.operands.iter().flatten().all(|view| view.at.index.is_none()))
+            && {
+                let touched = spans(step);
+                !touched.0.is_empty()
+                    && touched.1.iter().all(|span| {
+                        span.base == Base::Linear
+                            && !touched.0.iter().any(|held| held.meets(span))
+                    })
+                    && {
+                        // A row that meets other clusters' bytes on every
+                        // cluster takes the barrier any placement of it
+                        // takes; past it every read stands settled.
+                        let met = (0..clusters)
+                            .filter(|&cluster| meets(cluster, &touched))
+                            .count();
+                        met == 0 || met == clusters
+                    }
+                    && !written_ahead(index, &touched.1)
+            };
         let work: Vec<Option<Step>> = match (parts, step) {
             (Some(parts), _) => parts.into_iter().map(Some).collect(),
+            _ if copied => (0..clusters).map(|_| Some(step.clone())).collect(),
             // Every cluster checks a guard, so all of them leave together;
             // every cluster reads a skip and holds its landing, so all of
             // them pass the same steps and meet at the same barriers.
@@ -129,10 +249,11 @@ pub(crate) fn split(
                 | Step::Land(_)
                 | Step::Again { .. },
             ) => (0..clusters).map(|_| Some(step.clone())).collect(),
-            // A whole row goes to the least loaded cluster it runs on
-            // without a barrier; a row that reads no bytes goes to the one
-            // cluster that wrote the other bytes the first later step
-            // touching its bytes reads.
+            // A whole row goes to the cluster its group took since the last
+            // barrier, else to the least loaded cluster it runs on without a
+            // barrier; a row that reads no bytes goes to the one cluster that
+            // wrote the other bytes the first later step touching its bytes
+            // reads.
             (None, Step::Row(_)) => {
                 let touched = spans(step);
                 let beside = touched
@@ -144,10 +265,16 @@ pub(crate) fn split(
                     .flatten()
                     .filter(|&cluster| !meets(cluster, &touched));
                 let taker = beside.unwrap_or_else(|| {
-                    (0..clusters)
+                    taken
+                        .get(&groups[index])
+                        .copied()
                         .filter(|&cluster| !meets(cluster, &touched))
-                        .min_by_key(|&cluster| (load[cluster], cluster))
-                        .unwrap_or(0)
+                        .unwrap_or_else(|| {
+                            (0..clusters)
+                                .filter(|&cluster| !meets(cluster, &touched))
+                                .min_by_key(|&cluster| (load[cluster], cluster))
+                                .unwrap_or(0)
+                        })
                 });
                 (0..clusters)
                     .map(|cluster| (cluster == taker).then(|| step.clone()))
@@ -173,18 +300,90 @@ pub(crate) fn split(
                 held.clear();
             }
             load.fill(0);
+            taken.clear();
+            common.clear();
         }
+        let whole = work.iter().filter(|part| part.is_some()).count() == 1
+            && matches!(step, Step::Row(_));
         for (cluster, (part, (reads, writes))) in
             work.into_iter().zip(touched).enumerate()
         {
             let Some(part) = part else { continue };
+            if whole {
+                taken.insert(groups[index], cluster);
+            }
             load[cluster] += weight(&part);
             lists[cluster].push(part);
             read[cluster].extend(reads);
-            written[cluster].extend(writes);
+            if copied {
+                if cluster == 0 {
+                    common.extend(writes);
+                }
+            } else {
+                written[cluster].extend(writes);
+            }
         }
     }
     lists
+}
+
+/// The group of each step: a whole elementwise row with no run-time index
+/// that reads the outputs of two or more such rows of the [`GATHER_WINDOW`]
+/// steps before it joins their group, so the rows one sum or product
+/// gathers run on one cluster with no barrier between them (the
+/// routing-weighted sum of the expert rows: its FP32 products and
+/// depth-order sums).
+fn gathered(steps: &[Step], cuts: &[Option<Vec<Step>>]) -> Vec<usize> {
+    let whole = |index: usize| {
+        cuts[index].is_none()
+            && matches!(&steps[index], Step::Row(form)
+                if matches!(
+                    form.row,
+                    Opcode::MapUnary
+                        | Opcode::MapBinary
+                        | Opcode::MapTernary
+                        | Opcode::Gated
+                        | Opcode::Select
+                        | Opcode::Convert
+                ) && form
+                    .operands
+                    .iter()
+                    .flatten()
+                    .all(|view| view.at.index.is_none()))
+    };
+    fn root(roots: &mut [usize], mut at: usize) -> usize {
+        while roots[at] != at {
+            roots[at] = roots[roots[at]];
+            at = roots[at];
+        }
+        at
+    }
+    let touched = steps.iter().map(spans).collect::<Vec<_>>();
+    let mut roots = (0..steps.len()).collect::<Vec<_>>();
+    for later in 0..steps.len() {
+        if !whole(later) {
+            continue;
+        }
+        let writers = (later.saturating_sub(GATHER_WINDOW)..later)
+            .filter(|&earlier| {
+                whole(earlier)
+                    && touched[earlier].1.iter().any(|written| {
+                        touched[later].0.iter().any(|read| read.meets(written))
+                    })
+            })
+            .collect::<Vec<_>>();
+        if writers.len() < 2 {
+            continue;
+        }
+        for earlier in writers {
+            let (from, to) =
+                (root(&mut roots, earlier), root(&mut roots, later));
+            roots[from] = to;
+        }
+    }
+    (0..steps.len())
+        .map(|index| root(&mut roots, index))
+        .collect()
 }
 
 /// The steps, each with its parts where its form parts it ([`parts`]), and

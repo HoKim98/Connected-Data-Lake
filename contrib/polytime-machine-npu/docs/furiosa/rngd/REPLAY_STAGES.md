@@ -29,7 +29,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
   - index 하나의 더하는 `Scatter` take는 `Gather` take, `MapBinary` Add, 대입 `Scatter` take가 된다(`single_adds`).
   - 정수 합, `Compact`, 원소별 take의 rewrite(`integer_sums`, `compactions`, `elementwise_takes`): [REPLAY_SELECTIONS.md](REPLAY_SELECTIONS.md).
   - X가 하나로 걷는 뒤쪽 축 여럿의 `Reduce`는 그 곱인 가장 안쪽 축 하나의 `Reduce`다(`merged_reductions`).
-  - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`). X를 혼자 쓰는 앞 row가 있고 X를 이 row만 읽으면 `Fill`이 그 writer 앞에 서고 행 `Convert`는 writer로 옮긴다(`destination`).
+  - 폭이 8의 배수 밖인 행의 `Softmax`(mask·sink 밖)와 가장 안쪽 축 `Reduce` Max·Min·Sum·ArgMax·ArgMin은 그 연산의 항등값(최저·최고 유한값, 0)으로 다음 8의 배수까지 채운 행을 읽는다(ArgMax·ArgMin은 같은 값 중 앞 위치를 고르므로 원래 열이 이긴다): `Fill`, 행 `Convert`, 원래 row, softmax는 앞 열 `Convert`(`padded_rows`). X를 혼자 쓰는 앞 row가 있고 X를 이 row만 읽으면 `Fill`이 그 writer 앞에 서고 행 `Convert`는 writer로 옮긴다(`destination`). 채운 `Softmax`의 Y를 읽는 Sum `Reduce`는 그 채운 답 행을 읽는다(채운 열의 답 0이 합의 항등값).
   - 원소를 건너뛰는 index 목록(index 묶음 표의 한 열)의 take는 목록 encoding `Convert`의 dense 사본을 읽는다(`dense_lists`). index로 움직이는 주소는 그 arena allocation 구간(`rows::Index::bounds`) 안에 있고 DMA 겹침 판정이 그 구간을 쓴다.
 - `Event::Guard`는 `rows::Step::Guard`, index는 late `rows::Index`가 된다.
   - segmented text의 window에 late field를 쓰는 store 앞에 `DC CIVAC`가 그 line을 PE cache에서 내보낸다(`rows::Compiled::resolve_fields`): segment load가 window byte를 cache 밑에서 바꾸므로 store는 적재된 byte에 field를 합치고 `DC CVAC`가 그 line을 memory에 쓴다. GPT-OSS model stage(callee 727, 층마다 late expert operand)는 이 규칙으로 한 cluster에서 돈다.

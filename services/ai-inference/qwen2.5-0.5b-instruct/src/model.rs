@@ -20,11 +20,11 @@
 //! program the gateway log prints for the call's row (`stage-*: schedule
 //! cluster N step M <program> <row>`, `contrib/polytime-machine-npu/src/
 //! compiler/lower/rngd`) and its TUC commands. Each stage spans the eight
-//! PEs of both fused clusters: at decode the clusters part each
-//! projection's N and the attention heads (7 a cluster), cluster 0 runs the
-//! Normalize rows and both clusters part the other vector rows, at prefill
-//! each cluster takes 64 of the 128 rows; a Barrier step joins the clusters
-//! between dependent rows. `dpe gemm` = DMA_W of the X and W panels,
+//! PEs of both fused clusters: at decode the clusters part each projection's N
+//! and the attention heads (7 a cluster), both clusters run the layer Normalize
+//! rows (clusters.rs copies) and part the other vector rows, at prefill each
+//! cluster takes 64 of the 128 rows; a Barrier step joins the clusters between
+//! dependent rows. `dpe gemm` = DMA_W of the X and W panels,
 //! LOADSFR of the Main and TRF images, EXEC TRF 0x21000141, EXEC DPE
 //! 0x20000027 (stationary walk, route 9, K up to 1024) or 0x2000002f (route
 //! 11: K groups of 8 slices, VRU 0x0143 past the group accumulator), WAIT;
@@ -61,25 +61,25 @@
 //! 0x27×2, 0x2b×4·0x1002b×4, 0x2f×5·0x1002f×4, 0x33×9·0x10033×4,
 //! 0x20b·0x1020b, TRF 0x141×4·0x241×4; ATT_EDF decode: 0x23×4·0x10023×4,
 //! 0x2b×4·0x1002b×6, 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2,
-//! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images
-//! in the same strict Main0/Main1 alternation (decode stage-00018, cluster
-//! 0: EXEC 0x27×36·0x10027×36, 0x2b×170·0x1002b×168, 0x2f×96·0x1002f×97,
-//! 0x20b×48·0x1020b×49, TRF 0x141×265·0x241×145; cluster 1: 0x27×36·
-//! 0x10027×36, 0x2b×120·0x1002b×120, 0x2f×96·0x1002f×96, 0x20b×24·
-//! 0x1020b×24, TRF 0x141×264·0x241×96) and take the masks 0x141, 0x241,
-//! 0x27, 0x2f, 0x2b and 0x20b at the request's own extents on PE 0-7. The
-//! RMS statistic, inverse and product Mains hold the unit fields of the MID RMS
-//! Mains (MID 413 and 433), the softmax max, exp-sum and divide Mains those of
-//! the prefill ATT_EDF (the decode ATT_EDF reduces max and exp-sum through VRU
-//! 0x1543), the SiLU × up pair Main that of MID and LAST, the prefill down pass
-//! that of MID 0xbc70, the decode quads passes those of MID 0x10078 and 0xf4e8.
-//! The stages: Qwen2Model::forward whole (prefill stage-00017: 752 and 627
-//! steps, 15603 and 14525 commands on the two clusters at 128 rows; decode
-//! stage-00018..32: 607 and 552 steps, 11721 and 10062 commands),
-//! compute_logits (stage-00033, 371 and 365 commands), RmsNorm::forward_wide
-//! (stage-00015..16), the Linear, rotary, repeat_kv (a dma Convert) and
-//! apply_rotary_emb calls of their own buckets (stage-00000..14, -00034..53;
-//! repeat_kv also rides the Attend row), benchmarks/serving-notes-plans-*.
+//! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images in
+//! the same strict Main0/Main1 alternation (decode stage-00016, cluster 0: EXEC
+//! 0x27×47·0x10027×25, 0x2b×175·0x1002b×217, 0x2f×119·0x1002f×98,
+//! 0x20b×48·0x1020b×49, TRF 0x141×289·0x241×169; cluster 1: 0x27×47·0x10027×25,
+//! 0x2b×169·0x1002b×209, 0x2f×119·0x1002f×98, 0x20b×47·0x1020b×49, TRF
+//! 0x141×289·0x241×168) and take the masks 0x141, 0x241, 0x27, 0x2f, 0x2b and
+//! 0x20b at the request's own extents on PE 0-7. The RMS statistic, inverse and
+//! product Mains hold the unit fields of the MID RMS Mains (MID 413 and 433),
+//! the softmax max, exp-sum and divide Mains those of the prefill ATT_EDF (the
+//! decode ATT_EDF reduces max and exp-sum through VRU 0x1543), the SiLU × up
+//! pair Main that of MID and LAST, the prefill down pass that of MID 0xbc70,
+//! the decode quads passes those of MID 0x10078 and 0xf4e8. The stages:
+//! Qwen2Model::forward whole (prefill stage-00015: 752 and 677 steps, 15347 and
+//! 14933 commands on the two clusters at 128 rows; decode stage-00016..30: 637
+//! and 621 steps, 12957 and 12850 commands; both clusters run the gathers, the
+//! layer Normalize rows and the k and v products, clusters.rs copies),
+//! compute_logits (stage-00031, 371 and 365 commands), the Linear, rotary and
+//! apply_rotary_emb calls of their own buckets (stage-00000..14, -00032..35;
+//! repeat_kv rides the Attend row), benchmarks/serving-notes-plans-*.
 //! "Function identical" marks a call whose official command composition (units,
 //! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the

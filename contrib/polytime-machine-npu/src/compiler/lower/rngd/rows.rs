@@ -31,11 +31,12 @@ use polytime_core::ir::Image;
 use crate::compiler::native_stream::Stream;
 use crate::consts::compiler::lower::rngd::rows::{
     AGAIN, AREA_HEADER, BARRIER, BATCH_CELLS, BATCH_COMMANDS, CHAIN_LOOKAHEAD,
-    CHAIN_ROWS, COHERENT, ENGINE_PROGRAMS, ENTRY_FRAME, GATE, GROUP_BLOCK,
-    GROUP_GLOBAL, GROUP_LINEAR, GROUP_VALUE, GROUP_WORD, GROUP_ZERO, JUMP,
-    LOAD_RUN, LOAD_TAG, MAIN_END, MAIN_SFR, MAIN_SHIFT, MARK, OPCODE_EXEC,
-    OPCODE_LOAD, OPCODE_SET, POLL_LIMIT, SETTLED, SKIP, STALL_RECORD, STALLED,
-    UNPATCHED, WINDOW_BYTES, WINDOW_LIMIT,
+    CHAIN_ROWS, COHERENT, EARLY_ROW_BYTES, EARLY_STEPS, ENGINE_PROGRAMS,
+    ENTRY_FRAME, GATE, GROUP_BLOCK, GROUP_GLOBAL, GROUP_LINEAR, GROUP_VALUE,
+    GROUP_WORD, GROUP_ZERO, JUMP, LOAD_RUN, LOAD_TAG, MAIN_END, MAIN_SFR,
+    MAIN_SHIFT, MARK, OPCODE_EXEC, OPCODE_LOAD, OPCODE_SET, POLL_LIMIT,
+    SETTLED, SKIP, STALL_RECORD, STALLED, UNPATCHED, WINDOW_BYTES,
+    WINDOW_LIMIT,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::rows::{
     BASE_ALIGN, EMPTY_DMA, HBM_WRITE_BACK_ALIAS, TEXT_BYTES, TRAPPED,
@@ -577,6 +578,15 @@ pub(crate) struct Unit {
     /// The pair table of the MXFP4 dequantization stands in the vector
     /// table registers (a TAB of it ran in the cluster's steps so far).
     tabled: bool,
+    /// The fused MXFP4 product after this row's ([`early_product`]), whose
+    /// spans and rows this row's product posts where it stages them.
+    early: Option<Form>,
+    /// The product before this row posted its spans and rows.
+    posted: bool,
+    /// This row's product posted the next product's spans and rows.
+    staged: bool,
+    /// This row's product took the spans and rows posted for it.
+    consumed: bool,
 }
 
 impl Unit {
@@ -593,6 +603,27 @@ impl Unit {
     /// The row's commands load the pair table into the table registers.
     pub(crate) fn table(&mut self) {
         self.tabled = true;
+    }
+
+    /// The fused MXFP4 product after this row's whose spans and rows this
+    /// row's product posts where it stages them.
+    pub(crate) fn early(&self) -> Option<&Form> {
+        self.early.as_ref()
+    }
+
+    /// Whether the product before this row posted its spans and rows.
+    pub(crate) fn posted(&self) -> bool {
+        self.posted
+    }
+
+    /// This row's product posts the next product's spans and rows.
+    pub(crate) fn stage(&mut self) {
+        self.staged = true;
+    }
+
+    /// This row's product takes the spans and rows posted for it.
+    pub(crate) fn consume(&mut self) {
+        self.consumed = true;
     }
 
     fn push_block(&mut self, block: Block) -> BlockId {
@@ -784,6 +815,88 @@ pub(crate) struct Compiled {
     /// The pair table stands in the vector table registers past the
     /// steps so far ([`Unit::tabled`]).
     tabled: bool,
+    /// The step whose fused MXFP4 product takes the spans and rows a step
+    /// before it posted ([`Unit::posted`]).
+    posted: Option<usize>,
+}
+
+/// The step past the fused MXFP4 product at `index` whose spans and rows
+/// that product posts behind its own dequantization, and its form: the
+/// next `Gemm` within [`EARLY_STEPS`] steps past rows of elementwise
+/// kinds alone, each of whose operands spans at most [`EARLY_ROW_BYTES`]
+/// (their runs stay below the exponent and code areas), the integers its
+/// addresses count written ahead of `index`, and a form whose fused
+/// program takes the posted spans and rows.
+fn early_product(
+    steps: &[Step],
+    index: usize,
+    pes: u8,
+) -> Option<(usize, Form)> {
+    let Step::Row(form) = &steps[index] else {
+        return None;
+    };
+    if form.row != Opcode::Gemm
+        || form
+            .operand(1)
+            .is_none_or(|b| b.encoding != operator::Encoding::E2m1)
+    {
+        return None;
+    }
+    let at = (index + 1..steps.len().min(index + 1 + EARLY_STEPS)).find(
+        |&at| matches!(&steps[at], Step::Row(row) if row.row == Opcode::Gemm),
+    )?;
+    let between = steps[index + 1..at].iter().all(|step| {
+        matches!(step, Step::Row(row)
+        if matches!(
+            row.row,
+            Opcode::Convert
+                | Opcode::MapUnary
+                | Opcode::MapBinary
+                | Opcode::MapTernary
+                | Opcode::Gated
+                | Opcode::Select
+        ) && row.operands.iter().flatten().all(|view| {
+            view.span().is_some_and(|(_, bytes)| bytes <= EARLY_ROW_BYTES)
+        }))
+    });
+    let Step::Row(next) = &steps[at] else {
+        return None;
+    };
+    let integers = next
+        .operands
+        .iter()
+        .flatten()
+        .filter_map(|view| view.at.index)
+        .map(|integer| {
+            (
+                integer.word.map_or(Base::Linear, Base::Word),
+                integer.offset,
+                integer.offset + i64::from(integer.bytes),
+            )
+        })
+        .collect::<Vec<_>>();
+    let settled = steps[index..at]
+        .iter()
+        .all(|step| !overlaps(&written(step), &integers));
+    if !between || !settled {
+        return None;
+    }
+    // The next product's fused program takes the posted spans and rows.
+    let mut unit = Unit {
+        pes,
+        first_block: 0,
+        blocks: Vec::new(),
+        commands: Vec::new(),
+        pool: Vec::new(),
+        scratch: 0,
+        tabled: true,
+        early: None,
+        posted: true,
+        staged: false,
+        consumed: false,
+    };
+    (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
+        .then(|| (at, next.clone()))
 }
 
 /// Whether two lists of spans share a byte.
@@ -986,8 +1099,9 @@ fn read_later(
     false
 }
 
-/// The bytes `step` writes, by base: an indexed or unknown span covers its
-/// whole base.
+/// The bytes `step` writes, by base: an indexed span covers the allocation
+/// its index moves in where the index bounds name it, an unknown span or an
+/// unbounded index its whole base.
 fn written(step: &Step) -> Vec<(Base, i64, i64)> {
     match step {
         Step::Row(form) => form
@@ -1006,6 +1120,13 @@ fn written(step: &Step) -> Vec<(Base, i64, i64)> {
                     view.at.addend + offset,
                     view.at.addend + offset + bytes as i64,
                 ),
+                (
+                    Some(Index {
+                        bounds: Some((start, end)),
+                        ..
+                    }),
+                    Some(_),
+                ) => (view.at.base, start, end),
                 _ => (view.at.base, i64::MIN, i64::MAX),
             })
             .collect(),
@@ -1021,8 +1142,9 @@ fn written(step: &Step) -> Vec<(Base, i64, i64)> {
 }
 
 /// The bytes `step` reads, by base: the operands it reads, the integers its
-/// addresses count and its guard's integer; an indexed or unknown span
-/// covers its whole base.
+/// addresses count and its guard's integer; an indexed span covers the
+/// allocation its index moves in where the index bounds name it, an unknown
+/// span or an unbounded index its whole base.
 pub(crate) fn read(step: &Step) -> Vec<(Base, i64, i64)> {
     let integer = |index: &Index| {
         (
@@ -1048,6 +1170,13 @@ pub(crate) fn read(step: &Step) -> Vec<(Base, i64, i64)> {
                             view.at.addend + offset,
                             view.at.addend + offset + bytes as i64,
                         ),
+                        (
+                            Some(Index {
+                                bounds: Some((start, end)),
+                                ..
+                            }),
+                            Some(_),
+                        ) => (view.at.base, start, end),
                         _ => (view.at.base, i64::MIN, i64::MAX),
                     });
                 }
@@ -1499,6 +1628,7 @@ pub(crate) fn compile_kept(
         lands: Vec::new(),
         written: Vec::new(),
         tabled: false,
+        posted: None,
     };
     // Every step compiles, so a stage some program leaves names each form it
     // leaves once, at its first step.
@@ -1509,6 +1639,7 @@ pub(crate) fn compile_kept(
     // Rows a `Gemm` ahead of them took into its pass, by the program name.
     let mut absorbed = Vec::<(usize, &str)>::new();
     for (index, step) in steps.iter().enumerate() {
+        let early = early_product(steps, index, pes);
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
             first_block: compiled.blocks.len() as u32,
@@ -1517,6 +1648,10 @@ pub(crate) fn compile_kept(
             pool: std::mem::take(&mut compiled.constants),
             scratch: 0,
             tabled: compiled.tabled,
+            early: early.as_ref().map(|(_, form)| form.clone()),
+            posted: compiled.posted == Some(index),
+            staged: false,
+            consumed: false,
         };
         let first = compiled.commands.len();
         let mut taken = None;
@@ -1578,22 +1713,49 @@ pub(crate) fn compile_kept(
                     .flat_map(|(_, spans)| spans)
                     .chain(later.iter())
                     .collect::<Vec<_>>();
+                // The output views a row writes; a view a later row of the
+                // chain writes again leaves with that row's output.
+                let outputs = |form: &Form| {
+                    form.operands
+                        .iter()
+                        .flatten()
+                        .filter(|view| {
+                            matches!(
+                                view.role,
+                                operator::Role::Write
+                                    | operator::Role::ReadWrite
+                            )
+                        })
+                        .map(|view| View {
+                            role: operator::Role::Write,
+                            ..*view
+                        })
+                        .collect::<Vec<_>>()
+                };
                 let live = forms[..length]
                     .iter()
-                    .map(|form| {
-                        written(&Step::Row(form.clone())).into_iter().any(
-                            |(base, low, high)| {
-                                base != Base::Linear
-                                    || low == i64::MIN
-                                    || outside.iter().any(
-                                        |&&(held, first, end)| {
-                                            held == base
-                                                && first < high
-                                                && low < end
-                                        },
-                                    )
-                            },
-                        )
+                    .enumerate()
+                    .map(|(at, form)| {
+                        let views = outputs(form);
+                        written(&Step::Row(form.clone()))
+                            .into_iter()
+                            .zip(&views)
+                            .any(|((base, low, high), view)| {
+                                let rewritten = view.at.index.is_none()
+                                    && forms[at + 1..length].iter().any(
+                                        |later| outputs(later).contains(view),
+                                    );
+                                !rewritten
+                                    && (base != Base::Linear
+                                        || low == i64::MIN
+                                        || outside.iter().any(
+                                            |&&(held, first, end)| {
+                                                held == base
+                                                    && first < high
+                                                    && low < end
+                                            },
+                                        ))
+                            })
                     })
                     .collect::<Vec<_>>();
                 let mut unit = fresh(&mut compiled);
@@ -1610,6 +1772,48 @@ pub(crate) fn compile_kept(
                     compiled.constants = unit.pool;
                     length -= 1;
                 }
+            }
+        }
+        // A `Gemm` whose next row is a `Gemm` over the same A, apart from
+        // its bytes, takes that row into its pass (`dpe::paired_program`).
+        if taken.is_none()
+            && let Step::Row(form) = step
+            && form.row == Opcode::Gemm
+        {
+            // Each row of the run writes bytes no other row of it touches.
+            let mut run = Vec::new();
+            while run.is_empty()
+                && let Some(Step::Row(next)) = steps.get(index + 1 + run.len())
+                && next.row == Opcode::Gemm
+                && next.operand(0) == form.operand(0)
+            {
+                let at = index + 1 + run.len();
+                let apart = (index..at).all(|held| {
+                    let (own, then) =
+                        (written(&steps[held]), written(&steps[at]));
+                    !overlaps(&own, &reads[at])
+                        && !overlaps(&own, &then)
+                        && !overlaps(&then, &reads[held])
+                });
+                if !apart || absorbed.iter().any(|&(held, _)| held == at) {
+                    break;
+                }
+                run.push(next.clone());
+            }
+            for count in (1..=run.len()).rev() {
+                let mut unit = fresh(&mut compiled);
+                let mark = unit.pool.len();
+                if let Ok(true) =
+                    super::dpe::paired_program(form, &run[..count], &mut unit)
+                {
+                    taken = Some(("dpe gemm", unit));
+                    absorbed.extend(
+                        (index + 1..=index + count).map(|at| (at, "dpe gemm")),
+                    );
+                    break;
+                }
+                unit.pool.truncate(mark);
+                compiled.constants = unit.pool;
             }
         }
         // A `Gemm` whose Y one later `MapUnary` or `MapBinary` row alone
@@ -1783,6 +1987,19 @@ pub(crate) fn compile_kept(
                 name,
                 "dpe gemm" | "dpe gemm summed" | "vector chain" | "dma"
             );
+        // Spans and rows posted for a product that took none of them stand
+        // in flight with no reader: the stage takes no schedule.
+        if compiled.posted == Some(index) && !unit.consumed {
+            return Err((
+                index,
+                String::from("posted MXFP4 spans and rows with no product"),
+            ));
+        }
+        compiled.posted = match (&early, unit.staged) {
+            (Some((at, _)), true) => Some(*at),
+            _ if compiled.posted == Some(index) => None,
+            _ => compiled.posted,
+        };
         let label = match step {
             Step::Row(form) => form.label(),
             Step::Store { bytes, .. } => format!("Store {} bytes", bytes.len()),

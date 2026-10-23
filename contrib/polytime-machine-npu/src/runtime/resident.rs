@@ -12,6 +12,7 @@ use super::{
     driver::{DeviceBuffer, DmaDirection, DmaTransfer, RngdSession},
     write_watch::WriteWatch,
 };
+use crate::consts::runtime::write_watch::QUIET_RUNS;
 use crate::layout::{CopyFragment, CopySlice, TaskTensorBinding};
 use crate::stage::{DeviceStage, PublicPort, StageSet};
 
@@ -89,8 +90,18 @@ pub(crate) struct ResidentStage {
     active_inputs: Vec<u64>,
     /// Per input port: the last call's host bytes equal the call before's.
     unchanged_inputs: Vec<bool>,
+    /// The watched ranges of the last call and what it met.
+    quiet: Option<Quiet>,
     input_plans: Arc<Vec<ResidentPort>>,
     output_plans: Arc<Vec<ResidentPort>>,
+}
+
+/// What a stage's last call watched: the write watch's epoch after it, the
+/// watched ranges and which of them the call met written.
+struct Quiet {
+    epoch: u64,
+    ranges: Vec<(u64, u64)>,
+    written: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,10 +114,13 @@ struct TensorLayout {
 }
 
 impl TensorLayout {
+    /// Layouts that share their spans came from one layout: their fragments
+    /// agree.
     fn accepts(&self, requested: &Self) -> bool {
         self.size == requested.size
             && (self.shared || !requested.shared)
-            && self.fragments == requested.fragments
+            && (Arc::ptr_eq(&self.spans, &requested.spans)
+                || self.fragments == requested.fragments)
     }
 
     fn covers_prefix(&self, requested: &Self, bytes: u64) -> bool {
@@ -160,6 +174,8 @@ struct ResidentPort {
     downloads: Arc<Vec<Vec<(u64, u64, u64)>>>,
     ordered_downloads: Vec<bool>,
     disjoint_downloads: bool,
+    /// The host bytes from zero the downloads of every chip write together.
+    covered: u64,
 }
 
 struct TensorAllocation {
@@ -192,6 +208,9 @@ pub(crate) struct ResidentProgram {
     spare: Vec<(bool, Vec<DeviceBuffer>)>,
     generations: BTreeMap<u64, u64>,
     host_contents: BTreeMap<u64, Vec<u8>>,
+    /// Identities a call compared as a host-updated or mutable input: an
+    /// output of one of them keeps a host record for that comparison.
+    compared_inputs: BTreeSet<u64>,
     /// Output ports `(stage, port)` whose stage writes every byte of their
     /// layout: a fresh allocation of one takes no clearing.
     whole_outputs: BTreeSet<(usize, usize)>,
@@ -383,6 +402,8 @@ impl ResidentProgram {
             stack_pool.push(pool);
         }
         let mut stages = Vec::new();
+        // Equal layouts of every stage share one layout.
+        let mut known = Vec::new();
         for (ordinal, (member, compiled)) in
             stage_members.iter().zip(compiled_stages).enumerate()
         {
@@ -488,14 +509,18 @@ impl ResidentProgram {
                 compiled
                     .inputs
                     .iter()
-                    .map(|port| resident_port(&compiled, port, true))
+                    .map(|port| {
+                        resident_port(&compiled, port, true, &mut known)
+                    })
                     .collect::<Result<Vec<_>, _>>()?,
             );
             let output_plans = Arc::new(
                 compiled
                     .outputs
                     .iter()
-                    .map(|port| resident_port(&compiled, port, false))
+                    .map(|port| {
+                        resident_port(&compiled, port, false, &mut known)
+                    })
                     .collect::<Result<Vec<_>, _>>()?,
             );
             if ::wasm_direct_core::tracing::enabled!(
@@ -531,6 +556,7 @@ impl ResidentProgram {
                 active_blocks: Vec::new(),
                 active_inputs: Vec::new(),
                 unchanged_inputs: Vec::new(),
+                quiet: None,
                 input_plans,
                 output_plans,
             });
@@ -557,6 +583,7 @@ impl ResidentProgram {
             spare: Vec::new(),
             generations: BTreeMap::new(),
             host_contents: BTreeMap::new(),
+            compared_inputs: BTreeSet::new(),
             whole_outputs: BTreeSet::new(),
             zeroes,
             zero_buffers,
@@ -1209,6 +1236,20 @@ impl ResidentProgram {
         }
     }
 
+    /// Whether the downloads of output `port_ordinal` of `stage_ordinal`
+    /// write every byte of its first `bytes` host bytes.
+    pub(crate) fn downloads_cover(
+        &self,
+        stage_ordinal: usize,
+        port_ordinal: usize,
+        bytes: u64,
+    ) -> bool {
+        self.stages
+            .get(stage_ordinal)
+            .and_then(|stage| stage.output_plans.get(port_ordinal))
+            .is_some_and(|plan| plan.covered >= bytes)
+    }
+
     pub(crate) fn can_defer_output(
         &self,
         stage_ordinal: usize,
@@ -1326,7 +1367,7 @@ impl ResidentProgram {
         let mut uploads = vec![Vec::new(); chips];
         let mut clears = vec![Vec::new(); chips];
         let mut task_clears = vec![Vec::new(); chips];
-        let mut occupied = BTreeSet::new();
+        let mut occupied = Vec::new();
         // Host writes since each read-only input's last call, observed for
         // the whole call at once.
         let watched = inputs
@@ -1344,26 +1385,65 @@ impl ResidentProgram {
                 )
             })
             .collect::<Vec<_>>();
-        let written = match &self.watch {
-            Some(watch) => watch.take_written_many(
-                &watched.iter().map(|(_, range)| *range).collect::<Vec<_>>(),
-            ),
-            None => vec![true; watched.len()],
+        let ranges =
+            watched.iter().map(|(_, range)| *range).collect::<Vec<_>>();
+        // A range this stage's last call met unwritten stays unwritten
+        // while no run the watch stamped since reaches its pages: the call
+        // takes the ranges such a run reached and the ranges the last call
+        // met written.
+        let runs = match (&self.watch, &stage.quiet) {
+            (Some(watch), Some(quiet)) if quiet.ranges == ranges => {
+                watch.runs_since(quiet.epoch, QUIET_RUNS)
+            }
+            _ => None,
         };
-        let written = watched
-            .iter()
-            .map(|(ordinal, _)| *ordinal)
-            .zip(written)
-            .collect::<BTreeMap<_, _>>();
+        let written = match (&self.watch, runs, &stage.quiet) {
+            (Some(watch), Some((runs, _)), Some(quiet)) => {
+                let taken = (0..ranges.len())
+                    .filter(|&index| {
+                        quiet.written[index]
+                            || WriteWatch::reaches(&runs, ranges[index])
+                    })
+                    .collect::<Vec<_>>();
+                let mut written = vec![false; ranges.len()];
+                if !taken.is_empty() {
+                    let answers = watch.take_written_many(
+                        &taken
+                            .iter()
+                            .map(|&index| ranges[index])
+                            .collect::<Vec<_>>(),
+                    );
+                    for (&index, answer) in taken.iter().zip(answers) {
+                        written[index] = answer;
+                    }
+                }
+                written
+            }
+            (Some(watch), ..) => watch.take_written_many(&ranges),
+            (None, ..) => vec![true; ranges.len()],
+        };
+        stage.quiet =
+            self.watch
+                .as_ref()
+                .and_then(WriteWatch::epoch)
+                .map(|epoch| Quiet {
+                    epoch,
+                    ranges: ranges.clone(),
+                    written: written.clone(),
+                });
+        let mut watched_written = vec![false; stage.compiled.inputs.len()];
+        for (&(ordinal, _), written) in watched.iter().zip(written) {
+            watched_written[ordinal] = written;
+        }
+        let written = watched_written;
         let mut cleared = Vec::new();
         let mut unchanged = vec![false; stage.compiled.inputs.len()];
+        let mut upload_marks = vec![0; chips];
         for input in inputs {
             let input_started = started.map(|_| Instant::now());
-            let upload_mark: u64 = uploads
-                .iter()
-                .flatten()
-                .map(|transfer: &DmaTransfer| transfer.len)
-                .sum();
+            for (mark, chip) in upload_marks.iter_mut().zip(&uploads) {
+                *mark = chip.len();
+            }
             let plan = &input_plans[input.ordinal];
             let mutable_prefix = input.zero_padded_prefix;
             let binding = &plan.binding;
@@ -1374,10 +1454,7 @@ impl ResidentProgram {
             // A read-only input whose host bytes were written since its last
             // call joins the host-updated comparison. Its first call uploads
             // it whole and keeps no host copy.
-            let residency = if written
-                .get(&input.ordinal)
-                .copied()
-                .unwrap_or(false)
+            let residency = if written[input.ordinal]
                 && self.tensors.get(&input.identity).is_some_and(|layouts| {
                     layouts.iter().any(|allocation| allocation.initialized)
                 }) {
@@ -1411,6 +1488,7 @@ impl ResidentProgram {
                                 .entry((stage_ordinal, input.ordinal))
                                 .or_default() += compared;
                         }
+                        self.compared_inputs.insert(input.identity);
                         let contents = self
                             .host_contents
                             .entry(input.identity)
@@ -1578,7 +1656,7 @@ impl ResidentProgram {
                 };
             for chip in 0..chips {
                 bind_block(&mut blocks[chip][block_index], buffers[chip])?;
-                occupied.insert((chip, buffers[chip].address));
+                occupied.push((chip, buffers[chip].address));
                 let initialize_padding = initialize && plan.padding[chip];
                 if (upload && mutable_prefix)
                     || clear_padding
@@ -1727,10 +1805,10 @@ impl ResidentProgram {
             }
             let moved: u64 = uploads
                 .iter()
-                .flatten()
+                .zip(&upload_marks)
+                .flat_map(|(chip, &mark)| &chip[mark..])
                 .map(|transfer: &DmaTransfer| transfer.len)
-                .sum::<u64>()
-                - upload_mark;
+                .sum();
             if input.residency == InputResidency::ReadOnly {
                 self.moved.read_only += moved;
             } else {
@@ -1751,7 +1829,7 @@ impl ResidentProgram {
                         input.bytes.as_ptr() as u64,
                         input.bytes.len(),
                         residency,
-                        written.get(&input.ordinal),
+                        written[input.ordinal],
                         moved,
                         self.generations
                             .get(&input.identity)
@@ -1783,6 +1861,8 @@ impl ResidentProgram {
                 allocation.output_padding = false;
             }
         }
+        occupied.sort_unstable();
+        occupied.dedup();
         for output in outputs.iter_mut() {
             let plan = &output_plans[output.ordinal];
             let binding = &plan.binding;
@@ -1814,7 +1894,9 @@ impl ResidentProgram {
                     .filter(|buffers| {
                         buffers.iter().enumerate().all(|(chip, buffer)| {
                             buffer.size >= layout.size
-                                && !occupied.contains(&(chip, buffer.address))
+                                && occupied
+                                    .binary_search(&(chip, buffer.address))
+                                    .is_err()
                         })
                     })
                     .max_by_key(|buffers| buffers[0].size)
@@ -1842,7 +1924,9 @@ impl ResidentProgram {
                     .enumerate()
                     .filter(|(_, buffers)| {
                         buffers.iter().enumerate().all(|(chip, buffer)| {
-                            !occupied.contains(&(chip, buffer.address))
+                            occupied
+                                .binary_search(&(chip, buffer.address))
+                                .is_err()
                         })
                     })
                     .max_by_key(|(_, buffers)| buffers[0].size)
@@ -1958,16 +2042,45 @@ impl ResidentProgram {
         > {
             let mut session = sessions[chip].lock().unwrap();
             let begin = prepared_at.map(|_| Instant::now());
-            let input_result = session
-                .copy_hbm_many(&clears[chip])
-                .map_err(|error| error.to_string())
-                .and_then(|_| {
-                    submit_transfers(
-                        &mut session,
-                        DmaDirection::HostToDevice,
-                        &uploads[chip],
-                    )
-                });
+            // The spilled arguments of the chip's tasks join its input
+            // transfers.
+            let mut argv_words = Vec::new();
+            let argv_uploads = tasks
+                .iter()
+                .filter(|task| task.chip == chip)
+                .map(|task| {
+                    let mut words = Vec::new();
+                    let transfer = session.argv_transfer(
+                        task.group,
+                        task.task_id,
+                        &argv[chip],
+                        &mut words,
+                    );
+                    argv_words.push(words);
+                    transfer
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|error| error.to_string());
+            let input_result = argv_uploads.and_then(|argv_uploads| {
+                session
+                    .copy_hbm_many(&clears[chip])
+                    .map_err(|error| error.to_string())?;
+                let joined = uploads[chip]
+                    .iter()
+                    .copied()
+                    .chain(argv_uploads.into_iter().flatten())
+                    .collect::<Vec<_>>();
+                submit_transfers(
+                    &mut session,
+                    DmaDirection::HostToDevice,
+                    &joined,
+                )?;
+                for task in tasks.iter().filter(|task| task.chip == chip) {
+                    session.hold_argv(task.group, task.task_id, &argv[chip]);
+                }
+                Ok(())
+            });
+            drop(argv_words);
             if input_result.is_err() {
                 input_failed.store(true, Ordering::Release);
             }
@@ -2077,7 +2190,7 @@ impl ResidentProgram {
                 .map(|transfer| transfer.len)
                 .sum::<u64>();
             timing.written_inputs +=
-                written.values().filter(|&&written| written).count() as u64;
+                written.iter().filter(|&&written| written).count() as u64;
             timing.tasks += elapsed.1;
             timing.outputs += elapsed.2;
             timing.total += started.elapsed();
@@ -2338,7 +2451,9 @@ impl ResidentProgram {
             .get(stage_ordinal)
             .ok_or("resident result stage ordinal")?;
         for output in outputs.iter() {
-            if output.identity == 0 {
+            if output.identity == 0
+                || !self.compared_inputs.contains(&output.identity)
+            {
                 continue;
             }
             let contents =
@@ -2494,11 +2609,19 @@ fn resident_port(
     compiled: &DeviceStage,
     port: &PublicPort,
     input: bool,
+    known: &mut Vec<TensorLayout>,
 ) -> Result<ResidentPort, String> {
     let binding = port_binding(compiled, port)?.clone();
     let block = usize::try_from(binding.block_index)
         .map_err(|error| error.to_string())?;
     let layout = tensor_layout(compiled, port, input)?;
+    let layout = match known.iter().find(|other| **other == layout) {
+        Some(other) => other.clone(),
+        None => {
+            known.push(layout.clone());
+            layout
+        }
+    };
     let reusable = standalone(compiled, port, block)?;
     let padding = if input {
         (0..compiled.chip_count)
@@ -2529,6 +2652,19 @@ fn resident_port(
             })
         })
         .collect();
+    let mut spans = downloads
+        .iter()
+        .flatten()
+        .map(|&(host, _, length)| (host, host.saturating_add(length)))
+        .collect::<Vec<_>>();
+    spans.sort_unstable();
+    let mut covered = 0;
+    for (start, end) in spans {
+        if start > covered {
+            break;
+        }
+        covered = covered.max(end);
+    }
     Ok(ResidentPort {
         binding,
         layout,
@@ -2538,6 +2674,7 @@ fn resident_port(
         downloads,
         ordered_downloads,
         disjoint_downloads,
+        covered,
     })
 }
 

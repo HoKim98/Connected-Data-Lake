@@ -174,7 +174,7 @@ endmodule
         }
         Mapping::Logic => "synth -top sigbpf_relation -flatten\n",
         Mapping::Xilinx7 => {
-            "synth_xilinx -family xc7 -top sigbpf_relation -flatten -noiopad -noclkbuf\ntechmap -autoproc -map +/xilinx/cells_sim.v\nflatten\nproc\nmemory_map\nopt -full\n"
+            "synth_xilinx -family xc7 -top sigbpf_relation -flatten -noiopad -noclkbuf\ntechmap -autoproc -map +/xilinx/cells_sim.v\nflatten\nproc\nmemory_map\nopt -full\ntechmap\nopt -full\nabc -g simple\nopt -full\n"
         }
     };
     let prefix = format!(

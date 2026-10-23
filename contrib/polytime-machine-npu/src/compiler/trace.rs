@@ -1181,6 +1181,9 @@ pub(crate) struct Tracer {
     reads: BTreeMap<u32, Vec<bool>>,
     /// Program indices of the loads at a fixed place past their base.
     fields: BTreeMap<u32, BTreeSet<u32>>,
+    /// Program indices of the loads at a fixed place past one base and
+    /// element steps: a field of one element of an array of structures.
+    indexed: BTreeMap<u32, BTreeSet<u32>>,
     skips: BTreeMap<(u32, u32), Skip>,
     /// Statements inside each record's own loops.
     #[cfg_attr(
@@ -1247,6 +1250,7 @@ impl Tracer {
             })
             .collect();
         let mut fields = BTreeMap::new();
+        let mut indexed = BTreeMap::new();
         let mut skips = BTreeMap::new();
         let mut work = BTreeMap::new();
         let mut looped = BTreeMap::new();
@@ -1254,6 +1258,7 @@ impl Tracer {
         for (&record, region) in &regions {
             let mut evolution = Evolution::new(region);
             let mut fixed = BTreeSet::new();
+            let mut counted = BTreeSet::new();
             let mut called = BTreeSet::new();
             region.walk(|statement, _| match &statement.kind {
                 Kind::Load { address, .. } => {
@@ -1270,6 +1275,20 @@ impl Tracer {
                         && bases <= 1
                     {
                         fixed.insert(statement.at);
+                    } else if form
+                        .terms
+                        .iter()
+                        .filter(|&(term, &scale)| {
+                            matches!(term, Term::Value(_)) && scale == 1
+                        })
+                        .count()
+                        == 1
+                        && form.terms.values().all(|&scale| {
+                            scale == 1
+                                || scale.unsigned_abs() >= STRUCTURE_STRIDE
+                        })
+                    {
+                        counted.insert(statement.at);
                     }
                 }
                 Kind::Call {
@@ -1281,6 +1300,7 @@ impl Tracer {
                 _ => {}
             });
             fields.insert(record, fixed);
+            indexed.insert(record, counted);
             callees.insert(record, called);
             let answered = raise::answers(program, record);
             let raised = raise::raise(region, &effects, &parameters, &answered);
@@ -1334,6 +1354,7 @@ impl Tracer {
             allocators,
             reads,
             fields,
+            indexed,
             skips,
             looped,
             contractions,
@@ -6318,6 +6339,22 @@ impl<'t> Walker<'t> {
                         .fields
                         .get(&region.record)
                         .is_some_and(|fixed| fixed.contains(&statement.at));
+                    // A floating load of one element of an array of
+                    // structures, in bytes the call reads alone, reads as
+                    // that element's field.
+                    let direct = direct
+                        || !matches!(
+                            mem.element,
+                            ir::Element::Signed | ir::Element::Unsigned
+                        ) && Self::word_of(lane).is_some()
+                            && self.shadow.written(at, span as u64) == 0
+                            && self
+                                .tracer
+                                .indexed
+                                .get(&region.record)
+                                .is_some_and(|counted| {
+                                    counted.contains(&statement.at)
+                                });
                     // A scalar load from copied structure bytes reads the
                     // original field, even when the copy passed through a
                     // fresh vector. Its shape controls the same bucket key
@@ -9286,8 +9323,8 @@ use crate::consts::compiler::trace::{
 use crate::consts::compiler::trace::{
     ARRAY, DATA_ROUNDS, DEPTH, EXPLAIN_DEPTH, FRAME_CONSTANT_BYTES, FRESH,
     FRESH_BELOW_STACK, LIVE_LIMIT, LOGGED_VALUE_WORDS, NONE, ORIGIN_BYTES,
-    PAGE, RANGE_PARTS, STACK, STACK_TOP, TRACE_STATEMENTS, TRIP_COPIES,
-    TRIP_LIMIT,
+    PAGE, RANGE_PARTS, STACK, STACK_TOP, STRUCTURE_STRIDE, TRACE_STATEMENTS,
+    TRIP_COPIES, TRIP_LIMIT,
 };
 
 /// Guest bytes the guest read from one file through a host call, and where

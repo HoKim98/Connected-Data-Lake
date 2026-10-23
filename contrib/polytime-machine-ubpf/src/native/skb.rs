@@ -1,0 +1,295 @@
+//! Owned linear Ethernet frames and VLAN metadata for traffic-control BPF.
+
+use super::{NativeHelper, PacketBounds, PacketGeometry};
+use core::{ffi::c_void, ptr};
+use std::string::String;
+
+#[derive(Clone, Copy)]
+pub struct SkbBuffer {
+    context: *mut u8,
+    lower: usize,
+    upper: usize,
+}
+
+impl SkbBuffer {
+    /// # Safety
+    /// Context owns 192 initialized writable UAPI bytes. Lower through upper
+    /// is a disjoint initialized packet allocation. Both remain live and
+    /// exclusively owned through synchronous helper calls and native access.
+    /// The initial packet starts at its Ethernet header, with its network
+    /// header at byte 14. Packet storage stays disjoint from maps and code.
+    pub unsafe fn new(
+        context: *mut u8,
+        lower: *mut u8,
+        upper: *mut u8,
+    ) -> Result<Self, String> {
+        let context_end = (context as usize)
+            .checked_add(192)
+            .ok_or("skb context extent")?;
+        let (lower, upper) = (lower as usize, upper as usize);
+        if context.is_null()
+            || lower > upper
+            || upper > u32::MAX as usize
+            || (context as usize) < upper && lower < context_end
+        {
+            return Err("skb storage ownership".into());
+        }
+        let buffer = Self {
+            context,
+            lower,
+            upper,
+        };
+        unsafe { buffer.positions() }.ok_or("skb initial geometry")?;
+        Ok(buffer)
+    }
+
+    unsafe fn read(&self, offset: usize) -> u32 {
+        unsafe { ptr::read_unaligned(self.context.add(offset).cast::<u32>()) }
+    }
+
+    unsafe fn write(&self, offset: usize, value: u32) {
+        unsafe {
+            ptr::write_unaligned(self.context.add(offset).cast::<u32>(), value);
+        }
+    }
+
+    /// # Safety
+    /// The constructor's ownership and admission requirements hold.
+    pub unsafe fn positions(&self) -> Option<(usize, usize)> {
+        let (data, end) =
+            unsafe { (self.read(76) as usize, self.read(80) as usize) };
+        if self.lower <= data
+            && data.checked_add(14).is_some_and(|n| n <= end)
+            && end <= self.upper
+        {
+            Some((data, end))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn context(&self) -> u64 {
+        self.context as u64
+    }
+
+    /// # Safety
+    /// The constructor's ownership and admission requirements hold.
+    pub unsafe fn bounds(&self) -> Option<PacketBounds> {
+        let (data, end) = unsafe { self.positions() }?;
+        let base = self.context as usize;
+        Some(PacketBounds {
+            start: data.checked_sub(base)?,
+            data: data.checked_sub(base)?,
+            network: data.checked_add(14)?.checked_sub(base)?,
+            link: Some(data.checked_sub(base)?),
+            end: end.checked_sub(base)?,
+        })
+    }
+
+    unsafe fn moved(&self, data: usize, end: usize) {
+        unsafe {
+            self.write(0, (end - data) as u32);
+            self.write(76, data as u32);
+            self.write(140, data as u32);
+        }
+    }
+
+    unsafe fn remove(
+        &mut self,
+        data: usize,
+        end: usize,
+    ) -> Result<(usize, u16), u64> {
+        if end - data < 18 {
+            return Err((-libc::ENOMEM as i64) as u64);
+        }
+        let protocol =
+            unsafe { ptr::read_unaligned((data + 16) as *const u16) };
+        let tci = u16::from_be(unsafe {
+            ptr::read_unaligned((data + 14) as *const u16)
+        });
+        let protocol = if u16::from_be(protocol) >= 1536 {
+            protocol
+        } else if end - data < 20 {
+            return Err(u64::MAX);
+        } else if unsafe { ptr::read_unaligned((data + 18) as *const u16) }
+            == u16::MAX
+        {
+            1u16.to_be()
+        } else {
+            4u16.to_be()
+        };
+        unsafe {
+            ptr::copy(data as *const u8, (data + 4) as *mut u8, 12);
+            self.write(16, protocol as u32);
+            self.moved(data + 4, end);
+        }
+        Ok((data + 4, tci))
+    }
+
+    unsafe fn vlan(
+        &mut self,
+        ordinal: u32,
+        arguments: &[u64],
+    ) -> Result<u64, ()> {
+        let (mut data, end) = unsafe { self.positions() }.ok_or(())?;
+        let vlan = |p: u32| matches!(u16::from_be(p as u16), 0x8100 | 0x88a8);
+        if ordinal == 18 {
+            if unsafe { self.read(20) } != 0 {
+                let Some(next) =
+                    data.checked_sub(4).filter(|&n| n >= self.lower)
+                else {
+                    return Err(());
+                };
+                unsafe {
+                    ptr::copy(data as *const u8, next as *mut u8, 12);
+                    ptr::write_unaligned(
+                        (next + 12) as *mut u16,
+                        self.read(28) as u16,
+                    );
+                    ptr::write_unaligned(
+                        (next + 14) as *mut u16,
+                        (self.read(24) as u16).to_be(),
+                    );
+                    self.write(16, self.read(28));
+                    self.moved(next, end);
+                }
+            }
+            let protocol = arguments[1] as u16;
+            let protocol = if vlan(protocol as u32) {
+                protocol
+            } else {
+                0x8100u16.to_be()
+            };
+            unsafe {
+                self.write(20, 1);
+                self.write(24, arguments[2] as u16 as u32);
+                self.write(28, protocol as u32);
+            }
+        } else if ordinal == 19 {
+            if unsafe { self.read(20) } != 0 {
+                unsafe {
+                    self.write(20, 0);
+                    self.write(24, 0);
+                    self.write(28, 0);
+                }
+            } else if vlan(unsafe { self.read(16) }) {
+                match unsafe { self.remove(data, end) } {
+                    Ok((next, _)) => data = next,
+                    Err(u64::MAX) => return Err(()),
+                    Err(errno) => return Ok(errno),
+                }
+            } else {
+                return Ok(0);
+            }
+            let protocol = unsafe { self.read(16) };
+            if vlan(protocol) {
+                match unsafe { self.remove(data, end) } {
+                    Ok((_, tci)) => unsafe {
+                        self.write(20, 1);
+                        self.write(24, tci as u32);
+                        self.write(28, protocol);
+                    },
+                    Err(u64::MAX) => return Err(()),
+                    Err(errno) => return Ok(errno),
+                }
+            }
+        } else {
+            return Err(());
+        }
+        Ok(0)
+    }
+}
+
+pub struct SkbContext {
+    buffer: SkbBuffer,
+    geometry: *mut PacketGeometry,
+    helper: Option<NativeHelper>,
+    owner: *mut c_void,
+}
+
+impl SkbContext {
+    /// # Safety
+    /// Buffer retains its ownership requirements; geometry is a live exclusive
+    /// invocation object, disjoint from guest storage, kept at a stable
+    /// address. Helper and owner meet NativeHelper's requirements.
+    pub unsafe fn new(
+        buffer: SkbBuffer,
+        geometry: *mut PacketGeometry,
+        helper: Option<NativeHelper>,
+        owner: *mut c_void,
+    ) -> Result<Self, String> {
+        if geometry.is_null() {
+            return Err("skb packet geometry owner".into());
+        }
+        let bounds = unsafe { buffer.bounds() }.ok_or("skb packet geometry")?;
+        unsafe { (*geometry).update(Some(bounds)) }?;
+        Ok(Self {
+            buffer,
+            geometry,
+            helper,
+            owner,
+        })
+    }
+}
+
+/// # Safety
+/// Owner names a live exclusively borrowed SkbContext. Arguments holds five
+/// words and status names writable storage for this synchronous invocation.
+pub unsafe extern "C" fn skb_helper(
+    owner: *mut c_void,
+    ordinal: u32,
+    arguments: *const u64,
+    status: *mut u32,
+) -> u64 {
+    if owner.is_null() {
+        unsafe {
+            *status = 4;
+        }
+        return 0;
+    }
+    let owner = unsafe { &mut *owner.cast::<SkbContext>() };
+    if !matches!(ordinal, 18 | 19) {
+        return match owner.helper {
+            Some(helper) => unsafe {
+                helper(owner.owner, ordinal, arguments, status)
+            },
+            None => {
+                unsafe {
+                    *status = 4;
+                }
+                0
+            }
+        };
+    }
+    let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+    if args[0] != owner.buffer.context() {
+        unsafe {
+            *status = 5;
+        }
+        return 0;
+    }
+    let outcome = unsafe { owner.buffer.vlan(ordinal, args) };
+    let Some(bounds) = (unsafe { owner.buffer.bounds() }) else {
+        unsafe {
+            *status = 5;
+        }
+        return 0;
+    };
+    if unsafe { (*owner.geometry).update(Some(bounds)) }.is_err() {
+        unsafe {
+            *status = 5;
+        }
+        return 0;
+    }
+    match outcome {
+        Ok(value) => value,
+        Err(()) => {
+            unsafe {
+                *status = 4;
+            }
+            0
+        }
+    }
+}
+
+const _: NativeHelper = skb_helper;

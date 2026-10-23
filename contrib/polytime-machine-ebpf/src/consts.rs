@@ -268,6 +268,8 @@ pub const OP_JSGT: u8 = 0x60;
 /// The transfer operation `jsle`, a signed comparison.
 pub const OP_JSLE: u8 = 0xd0;
 
+pub const OP_JCOND: u8 = 0xe0;
+
 /// The transfer operation `jslt`, a signed comparison.
 pub const OP_JSLT: u8 = 0xc0;
 

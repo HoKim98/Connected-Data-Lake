@@ -225,6 +225,9 @@ pub(crate) struct Command {
 pub(crate) struct Schedule {
     pub(crate) blocks: Vec<Block>,
     pub(crate) commands: Vec<Command>,
+    /// [`ZERO_BYTES`] zero bytes of the stage's linear constants the zero
+    /// fills read, or `None` for a zero block of the schedule's own.
+    pub(crate) zero: Option<Address>,
 }
 
 impl Sink for Schedule {
@@ -310,12 +313,18 @@ impl Transfer {
     }
 
     /// Axes 0 and 1: `bytes` of zeros from a stride-0 source of
-    /// [`ZERO_BYTES`] zeros, in the widest fragments that divide the run.
+    /// [`ZERO_BYTES`] zeros: one fragment for a run of at most
+    /// [`ZERO_BYTES`], else the widest fragments that divide the run.
     fn zeros(self, bytes: u64) -> Self {
-        let width = [ZERO_BYTES, 4096, 2048, 1024, 512, 256, 128, 64, 32]
-            .into_iter()
-            .find(|width| bytes.is_multiple_of(*width))
-            .unwrap_or(32);
+        let width =
+            [bytes, ZERO_BYTES, 4096, 2048, 1024, 512, 256, 128, 64, 32]
+                .into_iter()
+                .find(|width| {
+                    (32..=ZERO_BYTES).contains(width)
+                        && width.is_multiple_of(32)
+                        && bytes.is_multiple_of(*width)
+                })
+                .unwrap_or(32);
         self.axis(0, 1, width, width)
             .axis(1, bytes / width, 0, width)
     }
@@ -2117,7 +2126,56 @@ pub(crate) fn groups(
     product: &Product,
     pes: usize,
 ) -> Result<(), String> {
-    check(product)?;
+    groups_of(schedule, std::slice::from_ref(product), pes)
+}
+
+/// [`groups`] over `parts`, products of one input, K and element whose
+/// panels share one pass: part p's channels follow part p − 1's
+/// on the panel list, and each panel takes its weights, bias and Y from its
+/// own part. Two parts take the kept path of one panel a part, as the
+/// supplied mid task runs its projections of one input as passes of one
+/// task.
+pub(crate) fn groups_of(
+    schedule: &mut Schedule,
+    parts: &[Product],
+    pes: usize,
+) -> Result<(), String> {
+    let Some(product) = parts.first() else {
+        return Ok(());
+    };
+    for part in parts {
+        check(part)?;
+    }
+    // Each part's lone channel bias.
+    let part_bias = parts
+        .iter()
+        .map(|part| {
+            match part.post.iter().flatten().copied().collect::<Vec<_>>()[..] {
+                [step @ Post::Add(Run::Channels { .. })] => Some(step),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let wide_of = |bias: &Option<Post>| match bias {
+        Some(Post::Add(Run::Channels { wide, .. })) => Some(*wide),
+        _ => None,
+    };
+    if parts.len() > 1
+        && parts.iter().zip(&part_bias).any(|(part, bias)| {
+            part.rows != product.rows
+                || part.columns != product.columns
+                || part.input != product.input
+                || part.element != product.element
+                || part.weights.stride != product.weights.stride
+                || part.weights.align != product.weights.align
+                || part.output.stride != product.output.stride
+                || part.post.iter().flatten().count()
+                    != usize::from(bias.is_some())
+                || wide_of(bias) != wide_of(&part_bias[0])
+        })
+    {
+        return Err(String::from("K-group parts off one pass"));
+    }
     let (chunks, entries) = group_plan(product, pes).ok_or_else(|| {
         format!(
             "K-group walk stops at K {} with {} channels",
@@ -2218,8 +2276,17 @@ pub(crate) fn groups(
     };
     let mut shared = BTreeMap::new();
     let table = schedule.place(&sram_page_table(), 256);
-    let zero = schedule.place(&[0_u8; ZERO_BYTES as usize], 256);
-    let zero_at = |pe: usize| Address::descriptor(zero, pe);
+    // The zero fills read linear memory where the stage gives its zeros:
+    // every fused PE's engine then reads HBM at its own rate, where a block
+    // of the text serves the four engines from the lead PE's memory.
+    let zeros: [Address; MAX_PES] = match schedule.zero {
+        Some(at) => [at; MAX_PES],
+        None => {
+            let zero = schedule.place(&[0_u8; ZERO_BYTES as usize], 256);
+            std::array::from_fn(|pe| Address::descriptor(zero, pe))
+        }
+    };
+    let zero_at = |pe: usize| zeros[pe];
     let trf = [
         stationary::trf_image(shape)?,
         stationary::trf_image_at(shape, stationary::WEIGHTS_B)?,
@@ -2272,23 +2339,35 @@ pub(crate) fn groups(
     // Short slices that carry columns; the zero fill covers every short
     // slice.
     let data = chunks.data;
-    // Panels: (first channel, channels per PE, channel groups per PE).
+    // Panels: (first channel, channels per PE, channel groups per PE), the
+    // parts' channels in turn.
     let mut panels = Vec::new();
-    let mut base = 0;
-    while base < product.channels {
-        if split_rows {
-            panels.push((
-                0,
-                product.channels,
-                product.channels / slice_channels,
-            ));
-            break;
+    let mut offsets = Vec::with_capacity(parts.len());
+    let mut offset = 0;
+    for part in parts {
+        offsets.push(offset);
+        let mut base = 0;
+        while base < part.channels {
+            if split_rows {
+                panels.push((
+                    offset,
+                    part.channels,
+                    part.channels / slice_channels,
+                ));
+                break;
+            }
+            let per = ((part.channels - base) / pes64)
+                .min(slice_channels * groups_per_pe);
+            panels.push((offset + base, per, per / slice_channels));
+            base += per * pes64;
         }
-        let per = ((product.channels - base) / pes64)
-            .min(slice_channels * groups_per_pe);
-        panels.push((base, per, per / slice_channels));
-        base += per * pes64;
+        offset += part.channels;
     }
+    // The part that holds panel channel `first`, and the channel in it.
+    let part_of = |first: u64| {
+        let part = offsets.partition_point(|&at| at <= first) - 1;
+        (part, first - offsets[part])
+    };
     // The channel and row offsets of PE `pe`'s share.
     let channel_of =
         |pe: usize, per: u64| if split_rows { 0 } else { pe as u64 * per };
@@ -2305,11 +2384,12 @@ pub(crate) fn groups(
         let mut whole = [None; MAX_PES];
         let mut part = [None; MAX_PES];
         let mut fill = [None; MAX_PES];
+        let (owner, local) = part_of(first);
         for pe in 0..pes {
-            let source = product
+            let source = parts[owner]
                 .weights
                 .at
-                .offset(((first + channel_of(pe, per)) * ws) as i64);
+                .offset(((local + channel_of(pe, per)) * ws) as i64);
             let transfer =
                 Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
                     .fragments(whole_w, row)
@@ -2406,6 +2486,21 @@ pub(crate) fn groups(
         .step_by(span as usize)
         .map(|row0| (row0, (product.rows - row0).min(block_rows)))
         .collect::<Vec<_>>();
+    // Two parts take the kept path of one panel a part, each panel's
+    // channels whole in its part.
+    if parts.len() > 1
+        && (split_rows
+            || staged
+            || panels.iter().any(|&(first, per, pgroups)| {
+                let (owner, local) = part_of(first);
+                per != pgroups * slice_channels
+                    || local + per * pes64 > parts[owner].channels
+            })
+            || panels.len() != 2
+            || parts.len() != 2)
+    {
+        return Err(String::from("K-group parts off one shared pass"));
+    }
     // Rows of PE `pe` in the block at `row0`, and their first row.
     let share = |pe: usize, row0: u64, rows: u64| -> (u64, u64) {
         if !split_rows {
@@ -2498,8 +2593,9 @@ pub(crate) fn groups(
                     per: u64,
                     pgroups: u64|
      -> Result<(), String> {
+        let (owner, local) = part_of(first);
         let (Some(Post::Add(Run::Channels { at, wide })), Some(_)) =
-            (biased, bias_fill)
+            (part_bias[owner], bias_fill)
         else {
             return Ok(());
         };
@@ -2507,7 +2603,7 @@ pub(crate) fn groups(
         let run = slice_channels * bytes;
         let mut slots = [None; MAX_PES];
         for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
-            let channel = first + channel_of(pe, per);
+            let channel = local + channel_of(pe, per);
             let transfer = Transfer::new(
                 at.offset((channel * bytes) as i64),
                 Address::zero(SLICE_WINDOW + EPILOGUE_RUN),
@@ -2541,22 +2637,21 @@ pub(crate) fn groups(
         }
         Ok(())
     };
-    let bias = |schedule: &mut Schedule,
-                shared: &mut BTreeMap<Vec<u8>, BlockId>,
-                first: u64,
-                per: u64,
-                pgroups: u64|
-     -> Result<(), String> {
-        bias_run(schedule, shared, first, per, pgroups)?;
-        bias_load(schedule)
-    };
     // One panel without vector steps keeps its weights in SRAM and its
     // channel rows in the TRF over every row block; block b + 1's rows
     // enter once block b's DPE pass leaves the input buffer, and block b's
     // gather and rows run beside that pass on tags of their own.
     let resident = panels.len() == 1 && !staged;
     if resident {
+        // The panel's bias run and the first block's inputs ride the engine
+        // ahead of the weights.
         schedule.preamble(table)?;
+        if let Some(&(first, per, pgroups)) = panels.first() {
+            bias_run(schedule, &mut shared, first, per, pgroups)?;
+        }
+        if let Some(&first_block) = blocks.first() {
+            input(schedule, &mut shared, first_block, false)?;
+        }
         let transfers = weights(schedule, &mut shared, 0, 0)?;
         post(schedule, transfers)?;
         let tag = cross_slice::WEIGHT_TAG;
@@ -2569,9 +2664,6 @@ pub(crate) fn groups(
         }
         schedule.load_trf(trf[0])?;
         schedule.exec(true, 0x141);
-        if let Some(&first_block) = blocks.first() {
-            input(schedule, &mut shared, first_block, false)?;
-        }
     }
     // One block of fewer rows than a K group's slices over three panels or
     // more streams its weights through a ring of SRAM slots: every slot's
@@ -2647,7 +2739,12 @@ pub(crate) fn groups(
             }
             Ok(())
         };
+        // The first panel's bias run rides the engine ahead of the zero
+        // fills, the inputs and the ring weights.
         schedule.preamble(table)?;
+        if let Some(&(first, per, pgroups)) = panels.first() {
+            bias_run(schedule, &mut shared, first, per, pgroups)?;
+        }
         // The short slices' zero columns: once per slot, before any chunk
         // lands over them.
         if zero_chunks {
@@ -2761,7 +2858,7 @@ pub(crate) fn groups(
                     schedule.wait_dma(2);
                 }
             }
-            bias(schedule, &mut shared, first, per, pgroups)?;
+            bias_load(schedule)?;
             schedule.load_main(main)?;
             if deferred {
                 schedule.set_sfr(
@@ -2771,6 +2868,11 @@ pub(crate) fn groups(
                 )?;
             }
             schedule.exec(false, 0x2f);
+            // The next panel's bias run rides the engine behind this panel's
+            // DPE pass.
+            if let Some(&(first, per, pgroups)) = panels.get(index + 1) {
+                bias_run(schedule, &mut shared, first, per, pgroups)?;
+            }
             if deferred {
                 continue;
             }
@@ -2991,20 +3093,18 @@ pub(crate) fn groups(
             (entries * flits_per_entry * padded) as u32,
         )?;
         let main = schedule.place(main.bytes(), 256);
-        // The block's first panel weights, then its inputs with the second
-        // panel's weights.
+        // The first panel's bias run and the block's inputs, then the first
+        // panel's weights with the second panel's weights.
         schedule.preamble(table)?;
-        if !resident && !filled {
-            let transfers = weights(schedule, &mut shared, 0, 0)?;
-            post(schedule, transfers)?;
-        }
-        // The first panel's bias run rides the engine ahead of the inputs
-        // and the second panel's weights.
         if !resident && let Some(&(first, per, pgroups)) = panels.first() {
             bias_run(schedule, &mut shared, first, per, pgroups)?;
         }
         if !resident {
             input(schedule, &mut shared, (row0, rows), false)?;
+        }
+        if !resident && !filled {
+            let transfers = weights(schedule, &mut shared, 0, 0)?;
+            post(schedule, transfers)?;
         }
         let mut posted = if panels.len() > 1 && !filled {
             let transfers = weights(schedule, &mut shared, 1, 1)?;
@@ -3043,10 +3143,7 @@ pub(crate) fn groups(
             if zero_chunks {
                 schedule.wait_dma(2);
             }
-            if resident && block == 0 {
-                bias(schedule, &mut shared, first, per, pgroups)?;
-            }
-            if !resident {
+            if !resident || block == 0 {
                 bias_load(schedule)?;
             }
             schedule.load_main(main)?;
@@ -3101,13 +3198,14 @@ pub(crate) fn groups(
                 .axis(3, group, SLICE_STRIDE, SLICE_STRIDE);
                 gathers[pe] =
                     Some(schedule.descriptor(&gather, pe, &mut shared)?);
-                let channel = first + channel_of(pe, per);
-                let destination = product
-                    .output
+                let (owner, local) = part_of(first);
+                let output = parts[owner].output;
+                let channel = local + channel_of(pe, per);
+                let destination = output
                     .at
                     .offset((row0 * ys + channel * out_element) as i64);
                 let frag = run_fragment(
-                    product.output.bits(row0) | ys | (channel * out_element),
+                    output.bits(row0) | ys | (channel * out_element),
                     out_row,
                 )?;
                 let transfer = Transfer::new(
@@ -3619,6 +3717,30 @@ pub(crate) fn dequantize_mxfp4(
     Ok(())
 }
 
+/// How a fused MXFP4 product takes its exponent spans and code rows.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Staging {
+    /// The product posts its own; with `Some` it posts the next product's
+    /// behind its own dequantization, on tags from `G_EARLY_TAG`.
+    Own(Option<Next>),
+    /// The product before it posted them on tags from `G_EARLY_TAG`; with
+    /// `Some` it posts the next product's past its own passes.
+    Posted(Option<Next>),
+    /// The product's spans and rows alone, posted on tags from
+    /// `G_EARLY_TAG`.
+    Stage,
+}
+
+/// The weights of the next fused MXFP4 product: code rows, exponent spans,
+/// channels and columns.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Next {
+    pub(crate) codes: Matrix,
+    pub(crate) scales: Matrix,
+    pub(crate) channels: u64,
+    pub(crate) columns: u64,
+}
+
 /// The fused MXFP4 product of `rows` BF16 input rows (at most
 /// `GEMV_MAX_ROWS`) with `channels` MXFP4 weight rows of `columns` codes:
 /// the FP32 sum of channel n against input row m lands as the first word of
@@ -3641,6 +3763,7 @@ pub(crate) fn dequantize_mxfp4(
 /// table into the vector table registers (its DMA into every slice and the
 /// TAB); without it the registers hold the table from an earlier product,
 /// as the supplied mid task's one TAB serves its dequantization Mains.
+/// `staging` names whose transfers bring the spans and rows ([`Staging`]).
 #[allow(
     clippy::too_many_arguments,
     reason = "each argument is one independent input of this step, and a \
@@ -3657,12 +3780,18 @@ pub(crate) fn mxfp4_gemv(
     cells: Address,
     pes: usize,
     table: bool,
+    staging: Staging,
 ) -> Result<(), String> {
     use crate::compiler::native_mxfp4 as fp4;
     use crate::consts::compiler::native_mxfp4::{
-        G_BLOCK_TRF, G_COMMIT_BYTES, G_COMMIT_SRAM, G_INPUT_SRAM, G_PAIRS,
-        G_SRAM_END, GEMV_MAX_ROWS, SLICES,
+        G_BLOCK_TRF, G_COMMIT_BYTES, G_COMMIT_SRAM, G_EARLY_PASSES,
+        G_EARLY_TAG, G_INPUT_SRAM, G_PAIRS, G_SPAN_ALIGN, G_SRAM_END,
+        G_STAGED_PASSES, GEMV_MAX_ROWS, SLICES,
     };
+    let (stage, ready) = (
+        matches!(staging, Staging::Stage),
+        matches!(staging, Staging::Posted(_)),
+    );
     let (m, n, k) = (rows, channels, columns);
     let pes64 = pes as u64;
     if m == 0
@@ -3728,27 +3857,133 @@ pub(crate) fn mxfp4_gemv(
     if rmax < 4 {
         return Err(String::from("MXFP4 rows exceed one pass"));
     }
-    let page = schedule.place(&sram_page_table(), 256);
-    let pair = schedule.place(&fp4::pair_table(), 256);
-    let gemv = schedule.place(&block, 256);
     let mut shared = BTreeMap::new();
-    let vrf_slices = (4_u64 << 32) | (u64::from((SLICES * pes64).ilog2()) << 8);
-    let mut table_slots = [None; MAX_PES];
-    for (pe, slot) in table_slots.iter_mut().enumerate().take(pes) {
-        let transfer = Transfer::new(
-            Address::descriptor(pair, pe),
-            Address::zero(SLICE_WINDOW + fp4::TABLE_SRAM),
-        )
-        .axis(0, 1, 8, 8)
-        .axis(1, SLICES, 8, SLICE_STRIDE);
-        *slot = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
-    }
     // Dequantization passes: rows r0.. of every slice into ROW_SRAM + r0·2K.
+    let mut passes = Vec::new();
     let mut first_row = 0;
     while first_row < slice_rows {
         let pass_rows = (slice_rows - first_row).min(rmax);
-        let span = (((pass_rows - 1) * pitch + 1) * blocks).next_multiple_of(8);
+        passes.push((first_row, pass_rows));
+        first_row += pass_rows;
+    }
+    let span_of = |pass_rows: u64| {
+        (((pass_rows - 1) * pitch + 1) * blocks).next_multiple_of(8)
+    };
+    // Every pass's exponent span and code rows take places of their own
+    // where all of them fit: their transfers start together behind the pair
+    // table with the first input row, as the supplied mid task posts its
+    // expert exponents and codes ahead of its exponent Mains, and each pass
+    // waits on its own tags (exponents 1 + 2p, codes 2 + 2p).
+    let places = passes
+        .iter()
+        .scan(0, |at, &(_, pass_rows)| {
+            let place = *at;
+            *at += span_of(pass_rows).next_multiple_of(G_SPAN_ALIGN);
+            Some(place)
+        })
+        .collect::<Vec<_>>();
+    let staged = passes.len() <= G_STAGED_PASSES
+        && slice_rows * row_codes <= fp4::CODE_BYTES
+        && passes.iter().zip(&places).all(|(&(_, pass_rows), &place)| {
+            place + span_of(pass_rows) <= fp4::SCALE_BYTES
+        });
+    if (stage || ready) && (!staged || passes.len() > G_EARLY_PASSES) {
+        return Err(String::from(
+            "fused MXFP4 spans and rows off the early passes",
+        ));
+    }
+    // The exponent tag of pass p, its code tag past it.
+    let pass_tag = |index: usize| {
+        if stage || ready {
+            G_EARLY_TAG + 2 * index as u64
+        } else {
+            1 + 2 * index as u64
+        }
+    };
+    let input_tag = 1 + 2 * passes.len() as u64;
+    // The input row `row` into every slice.
+    let feed = |schedule: &mut Schedule,
+                shared: &mut BTreeMap<Vec<u8>, BlockId>,
+                row: u64|
+     -> Result<Slots, String> {
+        let mut slots = [None; MAX_PES];
+        for (pe, slot) in slots.iter_mut().enumerate().take(pes) {
+            let feed = Transfer::new(
+                input.at.offset((row * input.stride) as i64),
+                Address::zero(SLICE_WINDOW + G_INPUT_SRAM),
+            )
+            .axis(0, 1, 2 * k, 2 * k)
+            .axis(1, slices, 0, SLICE_STRIDE);
+            *slot = Some(schedule.descriptor(&feed, pe, shared)?);
+        }
+        Ok(slots)
+    };
+    let mut built = Vec::with_capacity(passes.len());
+    let mut posts = Vec::with_capacity(passes.len());
+    for (index, &(first_row, pass_rows)) in passes.iter().enumerate() {
+        let span = span_of(pass_rows);
+        let (scale_at, code_at) = if staged {
+            (
+                fp4::SCALE_SRAM + places[index],
+                fp4::CODE_SRAM + first_row * row_codes,
+            )
+        } else {
+            (fp4::SCALE_SRAM, fp4::CODE_SRAM)
+        };
+        let (mut code_slots, mut scale_slots) =
+            ([None; MAX_PES], [None; MAX_PES]);
+        for pe in 0..pes {
+            let first = pe as u64 * per_pe + first_row;
+            // Code rows of consecutive channels run dense on both sides:
+            // fragments of the most rows that divide the pass.
+            let run = if codes.stride == row_codes {
+                (1..=pass_rows)
+                    .rev()
+                    .find(|&rows| {
+                        pass_rows.is_multiple_of(rows)
+                            && rows * row_codes <= fp4::FRAGMENT_BYTES
+                    })
+                    .unwrap_or(1)
+            } else {
+                1
+            };
+            let code = Transfer::new(
+                codes.at.offset((first * codes.stride) as i64),
+                Address::zero(SLICE_WINDOW + code_at),
+            )
+            .axis(0, 1, run * row_codes, run * row_codes)
+            .axis(1, pass_rows / run, run * codes.stride, run * row_codes)
+            .axis(
+                2,
+                slices,
+                slice_rows * codes.stride,
+                SLICE_STRIDE,
+            );
+            code_slots[pe] =
+                Some(schedule.descriptor(&code, pe, &mut shared)?);
+            let exponents = Transfer::new(
+                scales.at.offset((first * scales.stride) as i64),
+                Address::zero(SLICE_WINDOW + scale_at),
+            )
+            .axis(0, 1, span, span)
+            .axis(
+                1,
+                slices,
+                slice_rows * scales.stride,
+                SLICE_STRIDE,
+            );
+            scale_slots[pe] =
+                Some(schedule.descriptor(&exponents, pe, &mut shared)?);
+        }
+        if stage {
+            posts.push((code_slots, scale_slots));
+            continue;
+        }
         let mut scale = fp4::scale_main()?;
+        scale.set_u32(
+            0x18,
+            u32::try_from(scale_at).map_err(|_| "MXFP4 exponent area")?,
+        )?;
         let flits =
             u16::try_from(span / 8).map_err(|_| "MXFP4 exponent span")?;
         scale.set_u16(0x20, flits)?;
@@ -3781,46 +4016,83 @@ pub(crate) fn mxfp4_gemv(
             u32::try_from(fp4::ROW_SRAM + first_row * 2 * k)
                 .map_err(|_| "MXFP4 row area")?,
         )?;
+        dequant.set_u32(
+            0x18,
+            u32::try_from(code_at).map_err(|_| "MXFP4 code area")?,
+        )?;
         let (scale, shift, dequant) = (
             schedule.place(scale.bytes(), 256),
             schedule.place(shift.bytes(), 256),
             schedule.place(dequant.bytes(), 256),
         );
-        let (mut code_slots, mut scale_slots) =
-            ([None; MAX_PES], [None; MAX_PES]);
-        for pe in 0..pes {
-            let first = pe as u64 * per_pe + first_row;
-            let code = Transfer::new(
-                codes.at.offset((first * codes.stride) as i64),
-                Address::zero(SLICE_WINDOW + fp4::CODE_SRAM),
-            )
-            .axis(0, 1, row_codes, row_codes)
-            .axis(1, pass_rows, codes.stride, row_codes)
-            .axis(
-                2,
-                slices,
-                slice_rows * codes.stride,
-                SLICE_STRIDE,
-            );
-            code_slots[pe] =
-                Some(schedule.descriptor(&code, pe, &mut shared)?);
-            let exponents = Transfer::new(
-                scales.at.offset((first * scales.stride) as i64),
-                Address::zero(SLICE_WINDOW + fp4::SCALE_SRAM),
-            )
-            .axis(0, 1, span, span)
-            .axis(
-                1,
-                slices,
-                slice_rows * scales.stride,
-                SLICE_STRIDE,
-            );
-            scale_slots[pe] =
-                Some(schedule.descriptor(&exponents, pe, &mut shared)?);
+        built.push((units, scale, shift, dequant, code_slots, scale_slots));
+    }
+    // The spans and rows alone ride the engines on their own tags.
+    if stage {
+        for (index, (code_slots, scale_slots)) in posts.iter().enumerate() {
+            schedule.dma(*scale_slots, pass_tag(index))?;
+            schedule.dma(*code_slots, pass_tag(index) + 1)?;
         }
+        return Ok(());
+    }
+    let page = schedule.place(&sram_page_table(), 256);
+    let pair = schedule.place(&fp4::pair_table(), 256);
+    let gemv = schedule.place(&block, 256);
+    let vrf_slices = (4_u64 << 32) | (u64::from((SLICES * pes64).ilog2()) << 8);
+    let mut table_slots = [None; MAX_PES];
+    for (pe, slot) in table_slots.iter_mut().enumerate().take(pes) {
+        let transfer = Transfer::new(
+            Address::descriptor(pair, pe),
+            Address::zero(SLICE_WINDOW + fp4::TABLE_SRAM),
+        )
+        .axis(0, 1, 8, 8)
+        .axis(1, SLICES, 8, SLICE_STRIDE);
+        *slot = Some(schedule.descriptor(&transfer, pe, &mut shared)?);
+    }
+    if staged {
         schedule.preamble(page)?;
-        if table && first_row == 0 {
+        if table {
             schedule.dma(table_slots, 0)?;
+        }
+        if !ready {
+            for (index, (.., code_slots, scale_slots)) in
+                built.iter().enumerate()
+            {
+                schedule.dma(*scale_slots, pass_tag(index))?;
+                schedule.dma(*code_slots, pass_tag(index) + 1)?;
+            }
+        }
+        let slots = feed(schedule, &mut shared, 0)?;
+        schedule.dma(slots, input_tag)?;
+    }
+    // The passes turn the Main contexts as the supplied tasks do: pass p's
+    // exponent and dequantization Mains take context 1 − p mod 2 and its
+    // shift Main the other, and each image after the first loads while the
+    // EXEC before it runs, its WAIT right before the next EXEC.
+    let wait = TucCommand::wait(false, 0, 0);
+    let mut posted = false;
+    let mut last = 1;
+    for (index, (units, scale, shift, dequant, code_slots, scale_slots)) in
+        built.into_iter().enumerate()
+    {
+        let tags = pass_tag(index);
+        let (own, other) = if index % 2 == 0 { (1, 0) } else { (0, 1) };
+        if index > 0 {
+            // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent
+            // ranges.
+            schedule.load_main_into(own, scale)?;
+            schedule.set_sfr(0xff_1230 + (own << 11), 8, 0x201)?;
+        }
+        if std::mem::take(&mut posted) {
+            schedule.push(wait, Vec::new());
+        }
+        if !staged || index > 0 {
+            schedule.preamble(page)?;
+        }
+        if table && index == 0 {
+            if !staged {
+                schedule.dma(table_slots, 0)?;
+            }
             schedule.wait_dma(0);
             schedule.push(
                 TucCommand::registers(11, [0, 1, 0, 0], false)?,
@@ -3830,18 +4102,30 @@ pub(crate) fn mxfp4_gemv(
                 ],
             );
         }
-        schedule.dma(code_slots, 0)?;
-        schedule.wait_dma(0);
-        schedule.dma(scale_slots, 0)?;
-        schedule.wait_dma(0);
-        // The exponent and dequantization Mains take Main1, as the supplied
-        // mid_tokenwise_moe passes do (EXEC 0x2001002b).
-        schedule.load_main_into(1, scale)?;
-        // Furiosa mxfp4.py:717,753: PE SETSFR selects signed exponent ranges.
-        schedule.set_sfr(0xff_1a30, 8, 0x201)?;
-        schedule.exec_main(1, 0x2b);
-        schedule.load_main(shift)?;
-        schedule.exec(false, 0x2b);
+        if staged {
+            schedule.wait_dma(tags);
+        } else {
+            schedule.dma(code_slots, 0)?;
+            schedule.wait_dma(0);
+            schedule.dma(scale_slots, 0)?;
+            schedule.wait_dma(0);
+        }
+        // The exponent and dequantization Mains of the first pass take
+        // Main1, as the supplied mid_tokenwise_moe passes do (EXEC
+        // 0x2001002b).
+        if index == 0 {
+            schedule.load_main_into(own, scale)?;
+            schedule.set_sfr(0xff_1230 + (own << 11), 8, 0x201)?;
+        }
+        schedule.push(TucCommand::execute(false, own as u8, 0x2b), Vec::new());
+        schedule.load_main_into(other, shift)?;
+        schedule.push(wait, Vec::new());
+        schedule
+            .push(TucCommand::execute(false, other as u8, 0x2b), Vec::new());
+        schedule.load_main_into(own, dequant)?;
+        // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
+        schedule.set_sfr(0xff_1230 + (own << 11), 8, 0x2111)?;
+        schedule.push(wait, Vec::new());
         schedule.push(
             TucCommand::registers(13, [0, 1, 2, 3], false)?,
             vec![
@@ -3852,52 +4136,81 @@ pub(crate) fn mxfp4_gemv(
             ],
         );
         schedule.push(TucCommand::wait(true, 0, 0), Vec::new());
-        schedule.load_main_into(1, dequant)?;
-        // EDF PE 0x96ac..0x96d4: SETSFR 0x2111 supplies zero/sign tags to VAU.
-        schedule.set_sfr(0xff_1a30, 8, 0x2111)?;
-        schedule.exec_main(1, 0x2b);
-        first_row += pass_rows;
+        if staged {
+            schedule.wait_dma(tags + 1);
+        }
+        schedule.push(TucCommand::execute(false, own as u8, 0x2b), Vec::new());
+        posted = true;
+        last = own;
     }
-    // The GEMV Main in both Main contexts and its TRF image.
+    // The GEMV Main in both Main contexts, the one the last dequantization
+    // Main leaves first, and its TRF image.
+    let first = 1 - last;
+    schedule.load_sfr(0xff_1000 + (first << 11), gemv, 0, MAIN_BYTES as u64)?;
+    // The next product's spans and rows, posted once the first GEMV EXEC
+    // has run: the dequantization then stands done and has left the
+    // exponent and code areas, and the spans and rows ride the engines
+    // beside the GEMV, as the supplied mid task posts the next product's
+    // codes beside the current dequantization.
+    let mut early = match staging {
+        Staging::Own(next) | Staging::Posted(next) => next,
+        Staging::Stage => None,
+    };
+    let stage_next = |schedule: &mut Schedule, next: Next| {
+        mxfp4_gemv(
+            schedule,
+            input,
+            &next.codes,
+            &next.scales,
+            rows,
+            next.channels,
+            next.columns,
+            cells,
+            pes,
+            false,
+            Staging::Stage,
+        )
+    };
+    if std::mem::take(&mut posted) {
+        schedule.push(wait, Vec::new());
+    }
     schedule.preamble(page)?;
-    schedule.load_sfr(0xff_1000, gemv, 0, MAIN_BYTES as u64)?;
-    schedule.load_sfr(0xff_1800, gemv, 0, MAIN_BYTES as u64)?;
+    schedule.load_sfr(0xff_1000 + (last << 11), gemv, 0, MAIN_BYTES as u64)?;
     schedule.load_trf_at(gemv, G_BLOCK_TRF)?;
     // Each input row: the row into every slice, the TRF load, the EXEC pairs
-    // over the slice's rows, the cells out.
+    // over the slice's rows from the context the GEMV image loaded first,
+    // each pair's fields set while the pair before it runs, the cells out.
     let wide = slice_rows > 2 * G_PAIRS;
     for row in 0..m {
-        let (mut input_slots, mut gather_slots) =
-            ([None; MAX_PES], [None; MAX_PES]);
-        for pe in 0..pes {
-            let feed = Transfer::new(
-                input.at.offset((row * input.stride) as i64),
-                Address::zero(SLICE_WINDOW + G_INPUT_SRAM),
-            )
-            .axis(0, 1, 2 * k, 2 * k)
-            .axis(1, slices, 0, SLICE_STRIDE);
-            input_slots[pe] =
-                Some(schedule.descriptor(&feed, pe, &mut shared)?);
+        let mut gather_slots = [None; MAX_PES];
+        for (pe, slot) in gather_slots.iter_mut().enumerate().take(pes) {
             let gather = Transfer::new(
                 Address::zero(SLICE_WINDOW + G_COMMIT_SRAM),
                 cells.offset(((row * n + pe as u64 * per_pe) * 8) as i64),
             )
             .axis(0, 1, 8 * slice_rows, 8 * slice_rows)
             .axis(1, slices, SLICE_STRIDE, 8 * slice_rows);
-            gather_slots[pe] =
-                Some(schedule.descriptor(&gather, pe, &mut shared)?);
+            *slot = Some(schedule.descriptor(&gather, pe, &mut shared)?);
         }
         schedule.preamble(page)?;
-        schedule.dma(input_slots, 0)?;
-        schedule.wait_dma(0);
+        if staged && row == 0 {
+            schedule.wait_dma(input_tag);
+        } else {
+            let input_slots = feed(schedule, &mut shared, row)?;
+            schedule.dma(input_slots, 0)?;
+            schedule.wait_dma(0);
+        }
         schedule.exec(true, 0x141);
         let mut block_row = 0;
         while block_row < slice_rows {
             if wide {
+                if std::mem::take(&mut posted) {
+                    schedule.push(wait, Vec::new());
+                }
                 schedule.preamble(page)?;
             }
             for group in 0..G_PAIRS {
-                let context = group % 2;
+                let context = (first + group) % 2;
                 let pair = block_row + 2 * group;
                 // The pairs end with the slice's rows.
                 if pair >= slice_rows {
@@ -3914,9 +4227,25 @@ pub(crate) fn mxfp4_gemv(
                     G_COMMIT_SRAM + pair * 8,
                 )?;
                 // Every supplied task waits on EXEC ID 0 after both Mains.
-                schedule.exec_main(context as u8, 0x27);
+                if std::mem::take(&mut posted) {
+                    schedule.push(wait, Vec::new());
+                    if let Some(next) = early.take() {
+                        stage_next(schedule, next)?;
+                    }
+                }
+                schedule.push(
+                    TucCommand::execute(false, context as u8, 0x27),
+                    Vec::new(),
+                );
+                posted = true;
             }
             block_row += 2 * G_PAIRS;
+        }
+        if std::mem::take(&mut posted) {
+            schedule.push(wait, Vec::new());
+        }
+        if let Some(next) = early.take() {
+            stage_next(schedule, next)?;
         }
         schedule.dma(gather_slots, 0)?;
         schedule.wait_dma(0);

@@ -21,26 +21,26 @@
 //! TUC opcode(isa.rs): LOADSFR 4, EXEC 16, WAIT 17, DMA_W 22. EXEC 단어는
 //! 16<<25 | context<<24 | Main<<16 | unit mask다(EXEC_FIELDS.md). 프로그램의
 //! 명령열: stage는 두 fused cluster의 8 PE에 걸치고, decode에서 cluster마다
-//! projection의 N과 KV head를, cluster 0이 Normalize·q rope 행을, cluster
-//! 1이 k rope·K·V 기록을 맡고 나머지 vector 행은 N을 나누며, 의존하는 행 사이를
-//! Barrier step이 잇는다. dpe gemm = X·W panel DMA_W → Main·TRF image
-//! LOADSFR → EXEC TRF 0x21000141 → EXEC DPE 0x20000027(route 9 stationary,
-//! K ≤ 1024) 또는 0x2000002f(route 11 K group 누산, VRU 0x0143) → WAIT이고,
-//! decode 잔차는 route 11 pass가 group 누산 뒤에 더하고(VRU 0x3145,
-//! register file module 0x10 연산 0x26의 Clip Add 0xf0000000010003, FP32→
-//! BF16 commit), prefill 잔차는 FP32 pass 뒤 교대 run Main(EXEC
-//! 0x2000002b, register file module 0x10의 Clip Add 0x88000000020023)이
-//! 더한다. dpe
-//! attend = DPE Q·Kᵀ(scale은 그 pass의 VRD Mul, EXEC 0x2000002f) → mask
-//! run → softmax Main(EXEC 0x2000020b 행 max·exp 합, 0x2000002b ÷) → DPE
-//! 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다 Main image
-//! 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행 max·합과
-//! 0x2000002b exp·÷. vector-normalize = 통계 Main(EXEC 0x2000002b, VRU
-//! 0x1543, 8 byte SRAM cell) → 역수 Main(EXEC 0x2000020b, FP route
-//! 0x200060, FPU √·Div 1/x) → 곱 Main(0x2000002b, Mul0 역수, Mul1 gain).
-//! dma = 256 B tensor DMA_W descriptor(Gather·Scatter·Convert·Fill)와
-//! WAIT다. EXEC 단어는 Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과
-//! Main1(0x2001xxxx)을 번갈아 쓴다.
+//! projection의 N과 KV head를, cluster 0이 Normalize·q rope 행을, cluster 1이 V
+//! 기록과 셋째 층부터의 k rope·K 기록을 맡고(첫 두 층의 k rope·K 기록은 cluster
+//! 0, gather·층 Normalize·q와 k의 FP32 변환·첫 곱은 두 cluster가 같이) 나머지
+//! vector 행은 N을 나누며, 의존하는 행 사이를 Barrier step이 잇는다. dpe gemm =
+//! X·W panel DMA_W → Main·TRF image LOADSFR → EXEC TRF 0x21000141 → EXEC DPE
+//! 0x20000027(route 9 stationary, K ≤ 1024) 또는 0x2000002f(route 11 K group
+//! 누산, VRU 0x0143) → WAIT이고, decode 잔차는 route 11 pass가 group 누산 뒤에
+//! 더하고(VRU 0x3145, register file module 0x10 연산 0x26의 Clip Add
+//! 0xf0000000010003, FP32→BF16 commit), prefill 잔차는 FP32 pass 뒤 교대 run
+//! Main(EXEC 0x2000002b, register file module 0x10의 Clip Add
+//! 0x88000000020023)이 더한다. dpe attend = DPE Q·Kᵀ(scale은 그 pass의 VRD Mul,
+//! EXEC 0x2000002f) → mask run → softmax Main(EXEC 0x2000020b 행 max·exp 합,
+//! 0x2000002b ÷) → DPE 항등곱 Vᵀ → DPE P·V. vector-maps·vector chain = 행마다
+//! Main image 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행
+//! max·합과 0x2000002b exp·÷. vector-normalize = 통계 Main(EXEC 0x2000002b, VRU
+//! 0x1543, 8 byte SRAM cell) → 역수 Main(EXEC 0x2000020b, FP route 0x200060,
+//! FPU √·Div 1/x) → 곱 Main(0x2000002b, Mul0 역수, Mul1 gain). dma = 256 B
+//! tensor DMA_W descriptor(Gather·Scatter·Convert·Fill)와 WAIT다. EXEC 단어는
+//! Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과 Main1(0x2001xxxx)을
+//! 번갈아 쓴다.
 
 //! 공식 명령: furiosa-ai/Llama-3.1-8B-Instruct-v2026.3 binary_bundle.zip
 //! (artifact 3.0, compiler b4e5762f15, PAGED_ATTENTION, npu:0:0-7)의 EDF PE
@@ -60,11 +60,11 @@
 //! 12 TRF 적재가 그 앞뒤를 잇는다.
 //! 우리 stage는 Main image를 공식과 같은 엄격한 Main0·Main1 교대로 cluster마다
 //! 싣고 mask 0x141·0x241·0x27·0x2f·0x2b·0x20b를 요청 형상 그대로 쓴다(decode
-//! stage-00019: cluster 0·1의 807·800 step, 1220·1091 batch, 29431·27372
-//! 명령, cluster마다 Barrier step 256개와 entry index scatter 64개;
-//! benchmarks/serving-notes-stages-*의 node batch plan-llama.txt, token 4
-//! 요청 4개, cluster 0 EXEC 0x27×48·0x10027×48, 0x2b×258·0x1002b×256, 0x2f×512·
-//! 0x1002f×513, 0x20b×64·0x1020b×65, TRF 0x141×1121). 공식 decode MID와
+//! stage-00019: cluster 0·1의 815·859 step, 1190·1186 batch, 29885·29898 명령,
+//! cluster마다 Barrier step 192개와 entry index scatter 64개;
+//! benchmarks/serving-notes-plans-*의 local plan results-llama-*.txt, cluster 0
+//! EXEC 0x27×47·0x10027×49, 0x2b×290·0x1002b×294, 0x2f×516·0x1002f×509,
+//! 0x20b×64·0x1020b×65, TRF 0x141×1121). 공식 decode MID와
 //! unit 필드가 같은 Main: SiLU Main(184), RMS 역수 Main(101·403), RMS γ
 //! FMA Main(115·417)과 같은 SiLU × up pair Main(공식 SiLU × up 263과는
 //! branch 필드만 다름). prefill 잔차 교대 run Main은 공식 run(83)의 필드에
@@ -80,14 +80,14 @@
 //! SFR 필드 값과 route, tensor 프로그램(tile·누산), DMA_W descriptor 구조,
 //! 순서)이 stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째
 //! 주석 줄은 stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은 같은
-//! model.rs와 같은 형상의 llama-3.1-8b-instruct crate node batch(prompt 8,
-//! token 4, benchmarks/serving-notes-stages-*)의 LlamaModel::forward 전체
-//! stage(prefill stage-00018 8행, cluster 0·1의 1671·1312 step, 39753·34288
-//! 명령; decode stage-00019..21 807·800 step, 29431·27372 명령),
-//! compute_logits stage-00022(cluster마다 V/2, 962·956 명령)와
+//! model.rs와 같은 형상의 llama-3.1-8b-instruct crate local plan(prompt 8,
+//! token 4, benchmarks/serving-notes-plans-*)의 LlamaModel::forward 전체
+//! stage(prefill stage-00018 8행, cluster 0·1의 1741·1533 step, 40552·39489
+//! 명령; decode stage-00019..21 815·859 step, 29885·29898 명령, Main
+//! 1834·1819개), compute_logits stage-00022(cluster마다 V/2, 962·956 명령)와
 //! fp8::Linear·Linear::forward 호출 bucket의 stage(stage-00000..17)다. K
-//! 4096·14336의 dpe gemm은 K group walk(DPE 0x2000002f)이고 decode 잔차는
-//! 그 pass의 commit이 더한다. prefill
+//! 4096·14336의 dpe gemm은 K group walk(DPE 0x2000002f)이고 decode 잔차는 그
+//! pass의 commit이 더한다. prefill
 //! attention은 dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax →
 //! vector 곱·합의 P·V 행 사슬이고 K 배치는 dma Fill·Convert다. 노드 실행
 //! (benchmarks/serving-notes-tokens-*/llama-v2026-3-alone.json,

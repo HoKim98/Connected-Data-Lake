@@ -267,7 +267,9 @@ pub(crate) struct RngdSession {
     batch: Vec<(u32, u16)>,
     batch_group: usize,
     /// Per (group, task): the HBM words of an argument list past one frame.
-    argv_buffers: BTreeMap<(usize, u32), DeviceBuffer>,
+    /// Per task: the HBM buffer of its spilled arguments and the words it
+    /// holds.
+    argv_buffers: BTreeMap<(usize, u32), (DeviceBuffer, Vec<u64>)>,
     in_flight: Option<InFlight>,
     /// Declared last: the held group releases the PCI function after every
     /// file above closes.
@@ -1271,24 +1273,81 @@ impl RngdSession {
         if argv.len() > wire::ARGV_LIMIT {
             return Err(invalid("argument words past the PE argument area"));
         }
-        let buffer = match self.argv_buffers.get(&(group, task)) {
-            Some(&buffer) => buffer,
+        let (buffer, held) = match self.argv_buffers.get(&(group, task)) {
+            Some((buffer, words)) => (*buffer, words.as_slice() == argv),
             None => {
                 let buffer =
                     self.allocate((wire::ARGV_LIMIT * 8) as u64, 256)?;
-                self.argv_buffers.insert((group, task), buffer);
+                self.argv_buffers
+                    .insert((group, task), (buffer, Vec::new()));
+                (buffer, false)
+            }
+        };
+        let bytes = (argv.len() * 8) as u64;
+        // The buffer keeps the words of the task's last upload.
+        if !held {
+            let words = argv
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>();
+            if let Some((_, held)) = self.argv_buffers.get_mut(&(group, task)) {
+                held.clear();
+            }
+            self.upload(buffer.address, &words)?;
+            if let Some((_, held)) = self.argv_buffers.get_mut(&(group, task)) {
+                held.extend_from_slice(argv);
+            }
+        }
+        Ok(Some((
+            vec![wire::ARGV_MARKER, argv.len() as u64],
+            (buffer.address, wire::ARGV_AREA, bytes),
+        )))
+    }
+
+    /// The upload of task `task`'s spilled arguments as one host-to-device
+    /// transfer from `words`, which the caller joins to a batch of its own
+    /// and holds until that batch completes; `None` when the arguments fit
+    /// one frame or the task's buffer holds them already.
+    pub(crate) fn argv_transfer(
+        &mut self,
+        group: usize,
+        task: u32,
+        argv: &[u64],
+        words: &mut Vec<u8>,
+    ) -> io::Result<Option<DmaTransfer>> {
+        if argv.len() <= wire::FRAME_ARGV || argv.len() > wire::ARGV_LIMIT {
+            return Ok(None);
+        }
+        let buffer = match self.argv_buffers.get_mut(&(group, task)) {
+            Some((_, held)) if held.as_slice() == argv => return Ok(None),
+            Some((buffer, held)) => {
+                held.clear();
+                *buffer
+            }
+            None => {
+                let buffer =
+                    self.allocate((wire::ARGV_LIMIT * 8) as u64, 256)?;
+                self.argv_buffers
+                    .insert((group, task), (buffer, Vec::new()));
                 buffer
             }
         };
-        let bytes = argv
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect::<Vec<_>>();
-        self.upload(buffer.address, &bytes)?;
-        Ok(Some((
-            vec![wire::ARGV_MARKER, argv.len() as u64],
-            (buffer.address, wire::ARGV_AREA, bytes.len() as u64),
-        )))
+        words.clear();
+        words.extend(argv.iter().flat_map(|word| word.to_le_bytes()));
+        Ok(Some(DmaTransfer {
+            src: words.as_ptr() as u64,
+            dst: self.dma_address(buffer.address, words.len() as u64)?,
+            len: words.len() as u64,
+        }))
+    }
+
+    /// Task `task`'s argument buffer holds `argv` once the batch that
+    /// carried its [`Self::argv_transfer`] completed.
+    pub(crate) fn hold_argv(&mut self, group: usize, task: u32, argv: &[u64]) {
+        if let Some((_, held)) = self.argv_buffers.get_mut(&(group, task)) {
+            held.clear();
+            held.extend_from_slice(argv);
+        }
     }
 
     pub(crate) fn run_tasks_with_copies(

@@ -574,6 +574,7 @@ pub(crate) struct ModuleOpening<'a> {
     pub record: Option<u32>,
     pub registers: u32,
     pub stack_top: u64,
+    pub call_depth: usize,
 }
 
 pub(crate) fn module_open(
@@ -585,6 +586,7 @@ pub(crate) fn module_open(
         record,
         registers,
         stack_top,
+        call_depth,
     } = opening;
     sink.text("module ")?;
     match record {
@@ -594,7 +596,7 @@ pub(crate) fn module_open(
             sink.text("_top")?;
         }
     }
-    parameters(sink, options, registers, stack_top)?;
+    parameters(sink, options, registers, stack_top, call_depth)?;
     if record.is_none() {
         sink.text("    input wire [ALEN-1:0] record,\n")?;
         sink.text("    input wire [REGISTERS*XLEN-1:0] arguments,\n")?;
@@ -766,6 +768,7 @@ fn parameters(
     options: &VerilogMachineOptions,
     registers: u32,
     stack_top: u64,
+    call_depth: usize,
 ) -> Result<()> {
     let board = options.board()?;
     sink.text(" #(\n")?;
@@ -775,7 +778,7 @@ fn parameters(
         ("ALEN", u64::from(options.address_bits)),
         (
             "CALL_DEPTH",
-            u64::try_from(crate::consts::CALL_DEPTH).map_err(|_| {
+            u64::try_from(call_depth).map_err(|_| {
                 error!(
                     InvalidInput,
                     "the call depth exceeds what Verilog holds"

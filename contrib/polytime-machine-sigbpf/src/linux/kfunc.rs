@@ -1,0 +1,810 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::{
+    Arc, Decision, HelperAccess, Instruction, KernelOwner, KernelPointer,
+    KernelType, KernelTypes, MapInfo, Number, Profile, State, Value, btf,
+    reject, ring, unsupported,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct KernelFunction {
+    pub id: i32,
+    pub offset: i16,
+    pub target: KernelType,
+    pub flags: u32,
+    pub program_type: u32,
+    /// Runtime registration filters require a caller-resolved policy result.
+    pub allowed: Option<bool>,
+    /// The loader selects ordinary prototype-driven calls here. Functions
+    /// with callbacks, implicit arguments, locking, or specialized state use
+    /// their corresponding effect implementation.
+    pub ordinary: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KernelEnvironment<'a> {
+    pub types: &'a Arc<KernelTypes>,
+    pub functions: &'a [KernelFunction],
+    pub map_object_types: &'a [(u32, KernelType)],
+    pub attachment: Option<KernelAttachment>,
+    pub context_arguments: Option<&'a [KernelContextArgument]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KernelContextArgument {
+    pub offset: u32,
+    pub supported: bool,
+    pub target: KernelType,
+    pub nullable: bool,
+    pub trusted: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KernelAttachment {
+    pub target: KernelType,
+    pub tracepoint_template: Option<KernelType>,
+    pub tracepoint_argument_mask: Option<u64>,
+    pub program_descriptor: u32,
+    /// Eligibility from registration, address, and deny-list metadata.
+    pub available: Option<bool>,
+    pub sleepable: Option<bool>,
+    pub boolean_return: bool,
+    pub trusted_arguments: Option<bool>,
+    pub path_allowed: Option<bool>,
+}
+
+pub(super) fn arena_function(
+    instruction: Instruction,
+    kernel: Option<&KernelEnvironment<'_>>,
+) -> bool {
+    let Some(kernel) = kernel else { return false };
+    kernel.functions.iter().any(|function| {
+        function.id == instruction.imm
+            && function.offset == instruction.off
+            && function.target.object == 0
+            && kernel.types.type_name(function.target).is_ok_and(|name| {
+                matches!(
+                    name,
+                    b"bpf_arena_alloc_pages"
+                        | b"bpf_arena_free_pages"
+                        | b"bpf_arena_reserve_pages"
+                )
+            })
+    })
+}
+
+pub(super) fn mutates_packet(
+    instruction: Instruction,
+    kernel: Option<&KernelEnvironment<'_>>,
+) -> bool {
+    instruction.code == 0x85
+        && instruction.src == 2
+        && kernel.is_some_and(|kernel| {
+            kernel.functions.iter().any(|function| {
+                function.id == instruction.imm
+                    && function.offset == instruction.off
+                    && function.target.object == 0
+                    && kernel
+                        .types
+                        .type_name(function.target)
+                        .is_ok_and(|name| name == b"bpf_xdp_pull_data")
+            })
+        })
+}
+
+pub(super) fn critical_section_call(
+    pc: usize,
+    instruction: Instruction,
+    kernel: Option<&KernelEnvironment<'_>>,
+) -> Result<bool, Decision> {
+    if instruction.off != 0 {
+        return Ok(false);
+    }
+    if arena_function(instruction, kernel)
+        || super::iterator::spin_allowed(instruction, kernel)
+        || super::irq::spin_allowed(instruction, kernel)
+    {
+        return Ok(true);
+    }
+    let kernel =
+        kernel.ok_or_else(|| unsupported(pc, "locked call registration"))?;
+    let function = kernel
+        .functions
+        .iter()
+        .find(|function| {
+            function.id == instruction.imm && function.offset == instruction.off
+        })
+        .ok_or_else(|| unsupported(pc, "locked call registration"))?;
+    if function.target.object != 0 {
+        return Ok(false);
+    }
+    let name = kernel
+        .types
+        .type_name(function.target)
+        .map_err(|error| btf::type_error(pc, error))?;
+    Ok(matches!(
+        name,
+        b"bpf_list_push_front_impl"
+            | b"bpf_list_push_back_impl"
+            | b"bpf_list_pop_front"
+            | b"bpf_list_pop_back"
+            | b"bpf_list_front"
+            | b"bpf_list_back"
+            | b"bpf_rbtree_add_impl"
+            | b"bpf_rbtree_remove"
+            | b"bpf_rbtree_first"
+            | b"bpf_rbtree_root"
+            | b"bpf_rbtree_left"
+            | b"bpf_rbtree_right"
+            | b"bpf_refcount_acquire_impl"
+            | b"bpf_stream_vprintk"
+            | b"bpf_stream_print_stack"
+    ))
+}
+
+pub(super) fn call(
+    state: &mut State,
+    instruction: Instruction,
+    profile: Profile,
+    attach: u32,
+    access: HelperAccess,
+    maps: &[MapInfo],
+    program_btf: Option<super::ProgramBtf<'_>>,
+    kernel: Option<&KernelEnvironment<'_>>,
+    depths: &mut [usize],
+    identity: usize,
+) -> Result<Option<State>, Decision> {
+    let pc = state.pc;
+    match access.gpl_compatible {
+        Some(true) => {}
+        Some(false) => return Err(reject(pc, "kernel function license")),
+        None => return Err(unsupported(pc, "kernel function license")),
+    }
+    let kernel = kernel
+        .ok_or_else(|| unsupported(pc, "kernel function registration"))?;
+    let function = kernel
+        .functions
+        .iter()
+        .find(|function| {
+            function.id == instruction.imm
+                && function.offset == instruction.off
+                && function.program_type == profile.program_type
+        })
+        .ok_or_else(|| unsupported(pc, "kernel function registration"))?;
+    if function.allowed == Some(false) {
+        return Err(reject(pc, "kernel function registration policy"));
+    }
+    let types = kernel.types;
+    let prototype = types
+        .prototype(function.target)
+        .map_err(|error| btf::type_error(pc, error))?;
+    if prototype.parameters.len() > 5 {
+        return Err(unsupported(pc, "kernel function argument registers"));
+    }
+    if function.flags & (1 << 5) != 0 && profile.flags & 16 == 0 {
+        return Err(reject(pc, "sleepable kernel function"));
+    }
+    if function.flags & (1 << 5) != 0 && state.irq_disabled() {
+        return Err(reject(pc, "sleepable kernel function in IRQ region"));
+    }
+    if function.target.object == 0 {
+        let name = types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?;
+        if matches!(name, b"bpf_session_is_return" | b"bpf_session_cookie") {
+            if function.allowed.is_none() || function.flags != 0 {
+                return Err(unsupported(pc, "session function registration"));
+            }
+            if !(profile.program_type == 2 && matches!(attach, 56 | 57)
+                || profile.program_type == 26 && attach == 58)
+            {
+                return Err(reject(pc, "session function attachment"));
+            }
+            if state.regs[1] != Value::Context(0) {
+                return Err(reject(pc, "session function context"));
+            }
+            state.regs[1..6].fill(Value::Unset);
+            state.regs[0] = if name == b"bpf_session_cookie" {
+                Value::Memory(super::memory::Region {
+                    bounds: super::Allocation {
+                        identity,
+                        nullable: false,
+                        size: 8,
+                        fixed: 0,
+                        offset: Number::constant(0),
+                    },
+                    read_only: false,
+                    untrusted: false,
+                    fixed_only: false,
+                    reference: None,
+                    dynptr: None,
+                    local_type: None,
+                })
+            } else {
+                Value::numeric(Number::unknown(), identity << 4)
+            };
+            return Ok(None);
+        }
+        if matches!(
+            name,
+            b"bpf_dynptr_from_xdp"
+                | b"bpf_dynptr_from_skb"
+                | b"bpf_dynptr_slice"
+                | b"bpf_dynptr_slice_rdwr"
+                | b"bpf_dynptr_clone"
+        ) {
+            return super::dynptr::kfunc(
+                state, name, function, profile, maps, kernel, depths, identity,
+            )
+            .map(|()| None);
+        }
+        if matches!(name, b"bpf_obj_new_impl" | b"bpf_obj_drop_impl") {
+            let allocate = name == b"bpf_obj_new_impl";
+            if function.allowed.is_none()
+                || function.flags != if allocate { 5 } else { 2 }
+            {
+                return Err(unsupported(
+                    pc,
+                    "allocated object registration effects",
+                ));
+            }
+            let returned = if allocate {
+                let type_id = state.regs[1]
+                    .number()
+                    .and_then(Number::exact)
+                    .filter(|&id| id <= u32::MAX as u64)
+                    .ok_or_else(|| {
+                        reject(pc, "allocated object constant type identifier")
+                    })? as u32;
+                let size = program_btf
+                    .ok_or_else(|| reject(pc, "allocated object program BTF"))?
+                    .allocation_size(type_id)?;
+                state.references.insert(identity);
+                Value::Memory(super::memory::Region {
+                    bounds: super::Allocation {
+                        identity,
+                        nullable: true,
+                        size,
+                        fixed: 0,
+                        offset: Number::constant(0),
+                    },
+                    read_only: false,
+                    untrusted: false,
+                    fixed_only: false,
+                    reference: Some(identity),
+                    dynptr: None,
+                    local_type: Some(type_id),
+                })
+            } else {
+                let Value::Memory(region) = state.regs[1] else {
+                    return Err(reject(
+                        pc,
+                        "allocated object release argument",
+                    ));
+                };
+                if region.local_type.is_none()
+                    || region.bounds.nullable
+                    || region.bounds.fixed != 0
+                    || region.bounds.offset.exact() != Some(0)
+                {
+                    return Err(reject(
+                        pc,
+                        "allocated object release identity",
+                    ));
+                }
+                let reference = region
+                    .reference
+                    .filter(|reference| state.references.remove(reference))
+                    .ok_or_else(|| reject(pc, "allocated object ownership"))?;
+                btf::release(state, reference, profile.privileged);
+                Value::Unset
+            };
+            state.regs[..6].fill(Value::Unset);
+            state.regs[0] = returned;
+            return Ok(None);
+        }
+        if matches!(
+            name,
+            b"bpf_res_spin_lock"
+                | b"bpf_res_spin_unlock"
+                | b"bpf_res_spin_lock_irqsave"
+                | b"bpf_res_spin_unlock_irqrestore"
+        ) {
+            return super::irq::resource_lock(
+                state, name, function, profile, maps, depths, identity,
+            );
+        }
+    }
+    if function.target.object == 0
+        && types
+            .type_name(function.target)
+            .is_ok_and(|name| matches!(name, b"bpf_wq_init" | b"bpf_wq_start"))
+    {
+        if function.allowed.is_none() || function.flags != 0 {
+            return Err(unsupported(pc, "workqueue registration effects"));
+        }
+        let (map, fixed, offset) = state.regs[1]
+            .map_address()
+            .ok_or_else(|| reject(pc, "workqueue map value argument"))?;
+        if offset.exact() != Some(0)
+            || fixed < 0
+            || btf::opaque_offset(&maps[map], btf::Opaque::WorkQueue)?
+                != Some(fixed as u64)
+        {
+            return Err(reject(pc, "workqueue map field identity"));
+        }
+        let initialize = types
+            .type_name(function.target)
+            .is_ok_and(|name| name == b"bpf_wq_init");
+        if initialize && state.regs[2] != Value::Map(map) {
+            return Err(reject(pc, "workqueue map identity"));
+        }
+        if initialize && maps[map].fd < 0 {
+            return Err(unsupported(pc, "workqueue inner map object identity"));
+        }
+        if state.regs[if initialize { 3 } else { 2 }]
+            .scalar()
+            .is_none()
+        {
+            return Err(reject(pc, "workqueue scalar argument"));
+        }
+        state.regs[1..6].fill(Value::Unset);
+        state.regs[0] = Value::numeric(Number::unknown(), identity << 4);
+        return Ok(None);
+    }
+    if function.flags & super::iterator::FLAGS != 0 {
+        return super::iterator::call(
+            state, function, &prototype, profile, maps, kernel, depths,
+            identity,
+        );
+    }
+    if !function.ordinary && function.target.object == 0 {
+        let name = types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?;
+        if name == b"__bpf_trap" {
+            return Err(reject(pc, "reachable kernel trap"));
+        }
+        if name == b"bpf_throw" {
+            return Err(match access.jit_exceptions {
+                Some(false) => reject(pc, "target JIT exception capability"),
+                _ => unsupported(pc, "kernel exception unwinding"),
+            });
+        }
+        if name == b"bpf_xdp_pull_data" {
+            if function.allowed.is_none() || function.flags != 0 {
+                return Err(unsupported(
+                    pc,
+                    "packet pull registration effects",
+                ));
+            }
+            if profile.program_type != 6
+                || state.regs[1] != Value::Context(0)
+                || state.regs[2].scalar().is_none()
+            {
+                return Err(reject(pc, "packet pull arguments"));
+            }
+            super::memory::invalidate_packet(state, profile, identity);
+            return Ok(None);
+        }
+        if matches!(name, b"bpf_local_irq_save" | b"bpf_local_irq_restore") {
+            if function.allowed.is_none() {
+                return Err(unsupported(
+                    pc,
+                    "IRQ function registration filter",
+                ));
+            }
+            return super::irq::call(
+                state,
+                name == b"bpf_local_irq_save",
+                profile,
+                maps,
+                depths,
+            )
+            .map(|()| None);
+        }
+    }
+    let context_cast = !function.ordinary
+        && function.target.object == 0
+        && types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?
+            == b"bpf_cast_to_kern_ctx";
+    let readonly_cast = !function.ordinary
+        && function.target.object == 0
+        && types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?
+            == b"bpf_rdonly_cast";
+    let arena_call = arena_function(instruction, Some(kernel));
+    let mut released = None;
+    let mut modified = alloc::vec::Vec::new();
+    let mut constant = false;
+    for (index, parameter) in prototype.parameters.iter().enumerate() {
+        if parameter.name.ends_with(b"__ign") {
+            continue;
+        }
+        let value = state.regs[index + 1];
+        if value == Value::Unset {
+            return Err(reject(pc, "uninitialized kernel function argument"));
+        }
+        let (parameter_type, kind, size) = types
+            .kind(parameter.target)
+            .map_err(|error| btf::type_error(pc, error))?;
+        if matches!(kind, 1 | 6 | 19) {
+            if value.scalar().is_none() {
+                return Err(reject(pc, "kernel function scalar argument"));
+            }
+            if parameter.name.ends_with(b"__k")
+                || parameter.name.ends_with(b"__szk")
+            {
+                if constant || value.number().and_then(Number::exact).is_none()
+                {
+                    return Err(reject(
+                        pc,
+                        "kernel function constant argument",
+                    ));
+                }
+                constant = true;
+            }
+            continue;
+        }
+        if kind != 2 {
+            return Err(reject(pc, "kernel function argument type"));
+        }
+        let nullable = parameter.name.ends_with(b"__nullable");
+        if nullable && value == Value::Scalar(Some(0)) {
+            continue;
+        }
+        if value == Value::Scalar(Some(0))
+            || matches!(value, Value::Kernel(pointer) if pointer.nullable)
+            || matches!(
+                value,
+                Value::MapValueOrNull { .. }
+                    | Value::Socket { nullable: true, .. }
+            )
+        {
+            return Err(reject(pc, "nullable kernel function argument"));
+        }
+        let pointee = KernelType {
+            object: parameter_type.object,
+            id: size,
+        };
+        let (pointee, pointee_kind, _) = types
+            .kind(pointee)
+            .map_err(|error| btf::type_error(pc, error))?;
+        let name = if pointee.id == 0 {
+            &[][..]
+        } else {
+            types
+                .type_name(pointee)
+                .map_err(|error| btf::type_error(pc, error))?
+        };
+        if name == b"bpf_dynptr" {
+            if parameter.name.ends_with(b"__uninit") {
+                return Err(unsupported(
+                    pc,
+                    "dynamic pointer constructor effects",
+                ));
+            }
+            super::dynptr::get(state, value, false, depths)?;
+            continue;
+        }
+        if name == b"bpf_timer" {
+            match access.timers {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(reject(pc, "timer kernel configuration"));
+                }
+                None => {
+                    return Err(unsupported(pc, "timer kernel configuration"));
+                }
+            }
+            let (map, fixed, offset) = value
+                .map_address()
+                .ok_or_else(|| reject(pc, "timer map value argument"))?;
+            let address = offset
+                .displaced(fixed)
+                .exact()
+                .ok_or_else(|| reject(pc, "timer variable offset"))?;
+            if btf::timer_offset(&maps[map])? != Some(address) {
+                return Err(reject(pc, "timer field offset"));
+            }
+            if maps[map].fd < 0 {
+                return Err(unsupported(pc, "inner map timer object identity"));
+            }
+            continue;
+        }
+        let context = context_cast
+            || match profile.program_type {
+                1 | 3 | 4 | 8 | 10 | 11 | 12 | 14 | 19 => name == b"__sk_buff",
+                6 => name == b"xdp_md",
+                _ => false,
+            };
+        if context && (context_cast || !matches!(value, Value::Kernel(_))) {
+            if value != Value::Context(0) {
+                return Err(reject(pc, "kernel function context argument"));
+            }
+            continue;
+        }
+        let pointee = if parameter.name.ends_with(b"__map") {
+            if matches!(value, Value::Map(_)) {
+                continue;
+            }
+            types
+                .resolve_struct(b"bpf_map")
+                .map_err(|error| btf::type_error(pc, error))?
+        } else {
+            pointee
+        };
+        if let Value::Kernel(pointer) = value {
+            if pointer.untrusted {
+                return Err(reject(pc, "untrusted kernel function object"));
+            }
+            if pointee_kind != 4 && !parameter.name.ends_with(b"__map") {
+                return Err(reject(pc, "kernel function object argument"));
+            }
+            if pointer.variable.exact() != Some(0)
+                || function.flags & 2 != 0 && pointer.offset != 0
+            {
+                return Err(reject(pc, "kernel function object offset"));
+            }
+            let origin = pointer.owner.catalog(pc, maps, Some(kernel))?;
+            if !Arc::ptr_eq(origin, types) {
+                return Err(unsupported(pc, "cross-catalog kernel argument"));
+            }
+            let object_name = types
+                .type_name(pointer.target)
+                .map_err(|error| btf::type_error(pc, error))?;
+            let projection = pointer.offset == 0
+                && matches!(
+                    (name, object_name),
+                    (b"__sk_buff", b"sk_buff") | (b"xdp_md", b"xdp_buff")
+                );
+            if !projection
+                && !types
+                    .matches_at(
+                        pointer.target,
+                        pointer.offset,
+                        pointee,
+                        function.flags & 2 != 0,
+                    )
+                    .map_err(|error| btf::type_error(pc, error))?
+            {
+                return Err(reject(pc, "kernel function object identity"));
+            }
+            if pointer.reference.is_none() {
+                match pointer.trusted {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(reject(
+                            pc,
+                            "untrusted kernel function object",
+                        ));
+                    }
+                    None => {
+                        return Err(unsupported(
+                            pc,
+                            "borrowed kernel function argument trust",
+                        ));
+                    }
+                }
+            }
+            if function.flags & 2 != 0 {
+                if released.is_some() {
+                    return Err(reject(
+                        pc,
+                        "multiple kernel release arguments",
+                    ));
+                }
+                released = pointer.reference;
+            }
+            continue;
+        }
+        if parameter.name.windows(2).any(|part| part == b"__")
+            && !parameter.name.ends_with(b"__nullable")
+        {
+            return Err(unsupported(
+                pc,
+                "kernel function annotated memory argument",
+            ));
+        }
+        let scalar_size = types
+            .scalar_size(pointee)
+            .map_err(|error| btf::type_error(pc, error))?;
+        let length = prototype.parameters.get(index + 1).filter(|next| {
+            next.name.ends_with(b"__sz") || next.name.ends_with(b"__szk")
+        });
+        let size = if length.is_some() {
+            if scalar_size.is_none() && pointee_kind != 0 {
+                return Err(reject(pc, "kernel function buffer element type"));
+            }
+            let number = state.regs[index + 2].number().ok_or_else(|| {
+                reject(pc, "kernel function buffer length type")
+            })?;
+            if number.signed_bounds().0 < 0 || number.hi >= 1 << 29 {
+                return Err(reject(pc, "kernel function buffer length bounds"));
+            }
+            number.hi as usize
+        } else {
+            scalar_size.ok_or_else(|| {
+                reject(pc, "kernel function scalar aggregate argument")
+            })? as usize
+        };
+        ring::read_memory(state, value, size, profile, maps, depths)?;
+        if let Some((map, fixed, offset)) = value.map_address() {
+            let mut byte_profile = profile;
+            byte_profile.flags &= !1;
+            super::map_range_access(
+                pc,
+                &maps[map],
+                fixed,
+                offset,
+                size,
+                true,
+                byte_profile,
+                None,
+            )?;
+        }
+        modified.push((value, size));
+    }
+    if function.allowed.is_none() {
+        return Err(unsupported(pc, "kernel function registration filter"));
+    }
+    if !function.ordinary && !context_cast && !readonly_cast && !arena_call
+        || function.flags
+            & !((1 << 0)
+                | (1 << 1)
+                | (1 << 2)
+                | (1 << 5)
+                | (1 << 7)
+                | (1 << 12)
+                | if arena_call {
+                    (1 << 13) | (1 << 14) | (1 << 15)
+                } else {
+                    0
+                })
+            != 0
+    {
+        return Err(unsupported(pc, "specialized kernel function effects"));
+    }
+    if function.flags & 2 != 0 && released.is_none() {
+        return Err(reject(pc, "kernel release ownership"));
+    }
+    for (value, size) in modified {
+        if let Some((frame, fixed, offset)) = value.stack_address() {
+            let (lo, hi) = offset.displaced(fixed).signed_bounds();
+            let start = (512 + lo) as usize;
+            let end = (512 + hi) as usize + size;
+            super::dynptr::overwrite(
+                state,
+                frame,
+                start,
+                end,
+                profile.privileged,
+            )?;
+            let frame = &mut state.frames[frame];
+            frame.stack[start..end].fill(256);
+            frame.zero_bytes[start..end].fill(false);
+            frame.spills.retain(|&at, _| at + 8 <= start || at >= end);
+            frame
+                .scalar_slots
+                .retain(|&at, _| at + 8 <= start || at >= end);
+        }
+    }
+    if let Some(reference) = released {
+        if !state.references.remove(&reference) {
+            return Err(reject(pc, "released kernel reference"));
+        }
+        btf::release(state, reference, profile.privileged);
+    }
+    let (target, kind, size) = types
+        .kind(prototype.result)
+        .map_err(|error| btf::type_error(pc, error))?;
+    let result = if readonly_cast {
+        let id = state.regs[2]
+            .number()
+            .and_then(Number::exact)
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| reject(pc, "read-only cast type ID"))?;
+        let (target, kind, _) = types
+            .kind(KernelType { object: 0, id })
+            .map_err(|error| btf::type_error(pc, error))?;
+        if matches!(kind, 4 | 5) {
+            Value::Kernel(KernelPointer {
+                owner: KernelOwner::Program,
+                target,
+                offset: 0,
+                variable: Number::constant(0),
+                nullable: false,
+                borrowed: true,
+                trusted: Some(false),
+                untrusted: true,
+                reference: None,
+                null_releases: false,
+                identity,
+            })
+        } else if kind == 0 {
+            Value::Memory(super::memory::Region {
+                bounds: super::Allocation {
+                    identity,
+                    nullable: false,
+                    size: 0,
+                    fixed: 0,
+                    offset: Number::constant(0),
+                },
+                read_only: true,
+                untrusted: true,
+                fixed_only: true,
+                reference: None,
+                dynptr: None,
+                local_type: None,
+            })
+        } else {
+            return Err(reject(pc, "read-only cast target type"));
+        }
+    } else if context_cast {
+        let target = types
+            .context_type(profile.program_type)
+            .map_err(|error| btf::type_error(pc, error))?;
+        Value::Kernel(KernelPointer {
+            owner: KernelOwner::Program,
+            target,
+            offset: 0,
+            variable: Number::constant(0),
+            nullable: false,
+            borrowed: true,
+            trusted: Some(true),
+            untrusted: false,
+            reference: None,
+            null_releases: false,
+            identity,
+        })
+    } else {
+        match kind {
+            0 => Value::Unset,
+            1 | 6 | 19 => Value::numeric(Number::unknown(), identity << 4),
+            2 => {
+                let (target, kind, _) = types
+                    .kind(KernelType {
+                        object: target.object,
+                        id: size,
+                    })
+                    .map_err(|error| btf::type_error(pc, error))?;
+                if kind == 0 && function.flags & 1 == 0 {
+                    state.regs[1..6].fill(Value::Unset);
+                    state.regs[0] =
+                        Value::numeric(Number::unknown(), identity << 4);
+                    return Ok(None);
+                }
+                if !matches!(kind, 4 | 5) {
+                    return Err(unsupported(
+                        pc,
+                        "kernel function return pointer effects",
+                    ));
+                }
+                let acquired = function.flags & 1 != 0;
+                if acquired {
+                    state.references.insert(identity);
+                }
+                Value::Kernel(KernelPointer {
+                    owner: KernelOwner::Program,
+                    target,
+                    offset: 0,
+                    variable: Number::constant(0),
+                    nullable: function.flags & 4 != 0,
+                    borrowed: !acquired,
+                    trusted: Some(true),
+                    untrusted: false,
+                    reference: acquired.then_some(identity),
+                    null_releases: acquired,
+                    identity,
+                })
+            }
+            _ => return Err(unsupported(pc, "kernel function return type")),
+        }
+    };
+    state.regs[1..6].fill(Value::Unset);
+    state.regs[0] = result;
+    Ok(None)
+}

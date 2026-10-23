@@ -501,6 +501,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         if self.emitted_records.is_empty() {
             bail!(InvalidInput, "no record is emitted")
         }
+        let call_depth = self.emitted_call_depth();
         let fragments = self.object[..self.emitted].to_vec();
         let mut sink = Sink::new(self.object);
         emit::module_open(
@@ -510,6 +511,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 record: None,
                 registers: register_width::<REGISTERS>(),
                 stack_top: linear_length(self.linear)?,
+                call_depth,
             },
         )?;
         for record in &self.emitted_records {
@@ -525,6 +527,70 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         self.emitted = sink.written();
         self.assembled = true;
         Ok(self.emitted)
+    }
+
+    fn emitted_call_depth(&self) -> usize {
+        use ::polyasm_format::executable::instructions;
+
+        let mut edges = BTreeMap::<u32, BTreeSet<u32>>::new();
+        for record in &self.emitted_records {
+            let Some(body) = self.bodies.get(record.record as usize) else {
+                return CALL_DEPTH;
+            };
+            let Some(code) = self.code.get(
+                body.offset as usize
+                    ..body.offset as usize + body.length as usize,
+            ) else {
+                return CALL_DEPTH;
+            };
+            let Ok(stream) = instructions(code, body.code_size) else {
+                return CALL_DEPTH;
+            };
+            let calls = edges.entry(record.record).or_default();
+            for instruction in stream {
+                match instruction.opcode() {
+                    Opcode::CallIndirect => return CALL_DEPTH,
+                    Opcode::Call
+                    | Opcode::Call1
+                    | Opcode::Call2
+                    | Opcode::Call3
+                    | Opcode::Call4
+                    | ::polyasm_format::operator_rows!() => {
+                        let Some(bytes) =
+                            instruction.operands().last_chunk::<4>()
+                        else {
+                            return CALL_DEPTH;
+                        };
+                        calls.insert(u32::from_le_bytes(*bytes));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut depths = BTreeMap::<u32, usize>::new();
+        while depths.len() < edges.len() {
+            let before = depths.len();
+            for (&record, calls) in &edges {
+                if depths.contains_key(&record) {
+                    continue;
+                }
+                let mut depth = 0;
+                for target in calls {
+                    let Some(&child) = depths.get(target) else {
+                        depth = CALL_DEPTH;
+                        break;
+                    };
+                    depth = depth.max(child.saturating_add(1));
+                }
+                if depth < CALL_DEPTH {
+                    depths.insert(record, depth);
+                }
+            }
+            if depths.len() == before {
+                return CALL_DEPTH;
+            }
+        }
+        depths.values().copied().max().unwrap_or(0).max(1)
     }
 
     /// Writes one arm of the record being emitted.
@@ -4864,6 +4930,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 record: Some(record),
                 registers: register_width::<REGISTERS>(),
                 stack_top,
+                call_depth: CALL_DEPTH,
             },
         )?;
         let written = sink.written();

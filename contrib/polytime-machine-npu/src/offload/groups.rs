@@ -218,6 +218,10 @@ impl ResidentExecution for Groups {
         self.programs[self.current].can_defer_output(stage, port)
     }
 
+    fn downloads_cover(&self, stage: usize, port: usize, bytes: u64) -> bool {
+        self.programs[self.current].downloads_cover(stage, port, bytes)
+    }
+
     fn can_reuse_mutable_input(
         &self,
         stage: usize,

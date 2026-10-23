@@ -4,6 +4,8 @@
 //! keeping the submitted instruction bytes intact. The caller supplies the
 //! context's scalar fields and the packet and metadata starting offsets.
 
+use super::skb::SkbBuffer;
+use super::xdp::{XdpBuffer, XdpLayout};
 use core::{ffi::c_void, ptr::NonNull};
 use polytime_machine_ebpf::Insn;
 use std::{format, string::String, vec::Vec};
@@ -19,7 +21,10 @@ pub struct NetworkMemory {
     length: usize,
     packet: usize,
     packet_length: usize,
+    data_offset: usize,
     tail: usize,
+    xdp: Option<XdpBuffer>,
+    skb: Option<SkbBuffer>,
 }
 
 /// One map value inside the owned mapping's tail storage.
@@ -28,6 +33,12 @@ pub struct MapRegion {
     pub fd: i32,
     pub offset: usize,
     pub length: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MapHandle {
+    pub fd: i32,
+    pub handle: u64,
 }
 
 impl NetworkMemory {
@@ -51,6 +62,66 @@ impl NetworkMemory {
         metadata_offset: usize,
         tail: &[u8],
     ) -> Result<Self, String> {
+        Self::allocate(
+            kind,
+            fields,
+            packet,
+            data_offset,
+            metadata_offset,
+            tail,
+            None,
+            None,
+        )
+    }
+
+    pub fn with_xdp_frame(
+        fields: &[u8],
+        packet: &[u8],
+        data_offset: usize,
+        metadata_offset: usize,
+        tail: &[u8],
+        layout: XdpLayout,
+    ) -> Result<Self, String> {
+        Self::allocate(
+            NetworkContext::Xdp,
+            fields,
+            packet,
+            data_offset,
+            metadata_offset,
+            tail,
+            Some(layout),
+            None,
+        )
+    }
+
+    pub fn with_skb_frame(
+        fields: &[u8],
+        packet: &[u8],
+        tail: &[u8],
+        headroom: usize,
+    ) -> Result<Self, String> {
+        Self::allocate(
+            NetworkContext::Skb,
+            fields,
+            packet,
+            0,
+            0,
+            tail,
+            None,
+            Some(headroom),
+        )
+    }
+
+    fn allocate(
+        kind: NetworkContext,
+        fields: &[u8],
+        packet: &[u8],
+        data_offset: usize,
+        metadata_offset: usize,
+        tail: &[u8],
+        layout: Option<XdpLayout>,
+        skb_headroom: Option<usize>,
+    ) -> Result<Self, String> {
         let context_bytes = match kind {
             NetworkContext::Skb => 192,
             NetworkContext::Xdp => 24,
@@ -64,11 +135,47 @@ impl NetworkMemory {
                 fields.len()
             ));
         }
-        let packet_offset = 258usize;
+        let hard_start = 66usize;
+        let packet_offset = if let Some(layout) = layout {
+            hard_start
+                .checked_add(
+                    layout
+                        .headroom
+                        .checked_sub(data_offset)
+                        .ok_or("XDP metadata headroom")?,
+                )
+                .ok_or("XDP headroom extent")?
+        } else {
+            258usize
+                .checked_add(skb_headroom.unwrap_or(0))
+                .ok_or("skb headroom extent")?
+        };
         let packet_end = packet_offset
             .checked_add(packet.len())
             .ok_or_else(|| format!("network packet extent"))?;
-        let tail_offset = packet_end
+        let frame = if let Some(layout) = layout {
+            let end = hard_start
+                .checked_add(layout.frame_bytes)
+                .ok_or("XDP frame extent")?;
+            let upper = end
+                .checked_sub(layout.reserved_tail_bytes)
+                .ok_or("XDP reserved tail extent")?;
+            let lower = hard_start
+                .checked_add(layout.frame_prefix_bytes)
+                .ok_or("XDP prefix extent")?;
+            if lower > packet_offset + metadata_offset
+                || packet_end > upper
+                || data_offset - metadata_offset > layout.metadata_limit
+                || (data_offset - metadata_offset) % 4 != 0
+            {
+                return Err("XDP frame geometry".into());
+            }
+            Some((lower, upper, end))
+        } else {
+            None
+        };
+        let tail_offset = frame
+            .map_or(packet_end, |(_, _, end)| end)
             .checked_add(7)
             .map(|n| n & !7)
             .ok_or_else(|| format!("network tail alignment"))?;
@@ -109,7 +216,10 @@ impl NetworkMemory {
             length,
             packet: packet_offset,
             packet_length: packet.len(),
+            data_offset,
             tail: tail_offset,
+            xdp: None,
+            skb: None,
         };
         let start = address.as_ptr() as usize + packet_offset;
         let data = (start + data_offset) as u32;
@@ -126,7 +236,58 @@ impl NetworkMemory {
         for (offset, value) in offsets.into_iter().zip([data, end, metadata]) {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
+        if let (Some(layout), Some((lower, upper, _))) = (layout, frame) {
+            // SAFETY: The private mapping owns the context and disjoint
+            // initialized packet extent until this owner is dropped.
+            memory.xdp = Some(unsafe {
+                XdpBuffer::new(
+                    address.as_ptr().cast(),
+                    address.as_ptr().cast::<u8>().add(lower),
+                    address.as_ptr().cast::<u8>().add(upper),
+                    layout.metadata_limit,
+                )
+            }?);
+        }
+        if skb_headroom.is_some() {
+            memory.skb = Some(unsafe {
+                SkbBuffer::new(
+                    address.as_ptr().cast(),
+                    address.as_ptr().cast::<u8>().add(258),
+                    address.as_ptr().cast::<u8>().add(packet_end),
+                )
+            }?);
+        }
         Ok(memory)
+    }
+
+    pub fn xdp_buffer(&self) -> Option<XdpBuffer> {
+        self.xdp
+    }
+
+    pub fn skb_buffer(&self) -> Option<SkbBuffer> {
+        self.skb
+    }
+
+    pub fn skb_output(&self) -> Result<&[u8], String> {
+        let buffer = self.skb.ok_or("skb frame owner")?;
+        // SAFETY: Immutable access retains this owner's initialized allocation.
+        let (data, end) =
+            unsafe { buffer.positions() }.ok_or("skb output geometry")?;
+        Ok(unsafe {
+            core::slice::from_raw_parts(data as *const u8, end - data)
+        })
+    }
+
+    pub fn xdp_output(&self) -> Result<&[u8], String> {
+        let buffer = self.xdp.ok_or("XDP frame owner")?;
+        // SAFETY: This owner retains the complete allocation and immutable
+        // access excludes a concurrent native invocation through memory_mut.
+        let (data, end, metadata) =
+            unsafe { buffer.positions() }.ok_or("XDP output geometry")?;
+        let start = metadata.min(data);
+        Ok(unsafe {
+            core::slice::from_raw_parts(start as *const u8, end - start)
+        })
     }
 
     /// Resolves pseudo-map-value operands into this owner's live allocation.
@@ -136,6 +297,16 @@ impl NetworkMemory {
         &self,
         image: &[Insn],
         regions: &[MapRegion],
+    ) -> Result<Vec<Insn>, String> {
+        self.map_image_with_handles(image, regions, &[])
+    }
+
+    /// Resolves both map descriptors and direct map value operands.
+    pub fn map_image_with_handles(
+        &self,
+        image: &[Insn],
+        regions: &[MapRegion],
+        handles: &[MapHandle],
     ) -> Result<Vec<Insn>, String> {
         let mut words = image.to_vec();
         let mut pc = 0;
@@ -149,7 +320,26 @@ impl NetworkMemory {
                 return Err(format!("map image continuation"));
             }
             let source = word.registers >> 4;
-            if source == 0 {
+            if matches!(source, 0 | 4) {
+                pc += 2;
+                continue;
+            }
+            if source == 1 {
+                if words[pc + 1].immediate != 0 {
+                    return Err(format!("native map handle continuation"));
+                }
+                let mut matches =
+                    handles.iter().filter(|m| m.fd == word.immediate);
+                let handle = matches
+                    .next()
+                    .ok_or_else(|| format!("native map handle"))?
+                    .handle;
+                if handle == 0 || matches.next().is_some() {
+                    return Err(format!("native map handle ambiguity"));
+                }
+                words[pc].registers &= 15;
+                words[pc].immediate = handle as i32;
+                words[pc + 1].immediate = (handle >> 32) as i32;
                 pc += 2;
                 continue;
             }
@@ -193,6 +383,29 @@ impl NetworkMemory {
                 self.length - self.tail,
             )
         }
+    }
+
+    pub fn tail_offset(&self) -> usize {
+        self.tail
+    }
+
+    pub fn packet_bounds(
+        &self,
+        network_offset: usize,
+        link_offset: Option<usize>,
+    ) -> Result<super::PacketBounds, String> {
+        if network_offset > self.packet_length
+            || link_offset.is_some_and(|offset| offset > self.packet_length)
+        {
+            return Err("packet header extent".into());
+        }
+        Ok(super::PacketBounds {
+            start: self.packet,
+            data: self.packet + self.data_offset,
+            network: self.packet + network_offset,
+            link: link_offset.map(|offset| self.packet + offset),
+            end: self.packet + self.packet_length,
+        })
     }
 
     pub fn memory_mut(&mut self) -> &mut [u8] {

@@ -70,10 +70,11 @@ use crate::consts::offload::TRACED_STEPS;
 use crate::consts::offload::{
     ADMITTING, ALLOCATOR_HEADER, ANSWERED_CALLS, CALL_DATA_FAMILIES,
     CALL_DATA_WORDS, CHANGED_PAGES_BYTES, CPU_ONLY, DEPLOYING, DEVICE_CALLABLE,
-    ENCLOSED_STOPS, FILE_PROBE_BYTES, FILE_WORDS, GUEST_READ_SPAN, HOT_PAGES,
-    OBSERVE_WORKS, OBSERVING, OPENED_SLOTS, OUTCOME_REASON, OWN_PAGES_BYTES,
-    PLANNING, PROFILING, SEAL_LOG, SERVED_RECORD_ANSWERS, SERVING,
-    SHARED_CAPTURE, STABLE_INPUT_BYTES, WATCH_RENEW_BYTES,
+    DIRECT_OUTPUT_BYTES, ENCLOSED_STOPS, FILE_PROBE_BYTES, FILE_WORDS,
+    GUEST_READ_SPAN, HOT_PAGES, OBSERVE_WORKS, OBSERVING, OPENED_SLOTS,
+    OUTCOME_REASON, OWN_PAGES_BYTES, PLANNING, PROFILING, SEAL_LOG,
+    SERVED_RECORD_ANSWERS, SERVING, SHARED_CAPTURE, STABLE_INPUT_BYTES,
+    WATCH_RENEW_BYTES,
 };
 use crate::machine::Settings;
 use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
@@ -744,6 +745,10 @@ impl ResidentExecution for ResidentProgram {
         self.can_defer_output(stage, port)
     }
 
+    fn downloads_cover(&self, stage: usize, port: usize, bytes: u64) -> bool {
+        self.downloads_cover(stage, port, bytes)
+    }
+
     fn can_reuse_mutable_input(
         &self,
         stage: usize,
@@ -991,6 +996,16 @@ pub(crate) trait ResidentExecution: Send {
     /// Stage `stage` writes every byte of output port `port`.
     fn mark_whole_output(&mut self, _stage: usize, _port: usize) {}
     fn can_defer_output(&self, _stage: usize, _port: usize) -> bool {
+        false
+    }
+    /// The downloads of output `port` of `stage` write every byte of its
+    /// first `bytes` host bytes.
+    fn downloads_cover(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _bytes: u64,
+    ) -> bool {
         false
     }
     fn can_reuse_mutable_input(
@@ -5660,16 +5675,67 @@ unsafe fn execute_with(
     let (mutables, output_storage) = scratch.entry(ordinal).or_default();
     mutables.resize_with(inputs.len(), Vec::new);
     output_storage.resize_with(outputs.len(), Vec::new);
-    for ((storage, port), &device) in mutables
+    // A wide output apart from every other port of a call that holds no
+    // device bytes back, downloaded whole, takes its bytes in place. A wide
+    // mutable input apart from every other port takes the rows the device
+    // writes back into its guest bytes in place, and its other bytes stand
+    // as the call read them. One sweep over the ports in address order
+    // finds the ports that meet another.
+    let mut direct = outputs
+        .iter()
+        .enumerate()
+        .map(|(index, port)| {
+            !execution.lazy
+                && port.bytes.to_u64() >= DIRECT_OUTPUT_BYTES
+                && resident.downloads_cover(ordinal, index, port.bytes.to_u64())
+        })
+        .collect::<Vec<_>>();
+    let mut in_place = inputs
+        .iter()
+        .zip(&device_inputs)
+        .map(|(port, &device)| {
+            !execution.lazy
+                && !device
+                && port.device_writable
+                && port.bytes.to_u64() >= DIRECT_OUTPUT_BYTES
+        })
+        .collect::<Vec<_>>();
+    if direct.iter().chain(&in_place).any(|&direct| direct) {
+        let mut spans = inputs
+            .iter()
+            .chain(&outputs)
+            .enumerate()
+            .map(|(index, port)| (port.address, port.bytes.to_u64(), index))
+            .filter(|&(_, bytes, _)| bytes != 0)
+            .collect::<Vec<_>>();
+        spans.sort_unstable();
+        let mut reach = 0;
+        for (at, &(address, bytes, index)) in spans.iter().enumerate() {
+            let met = reach > address
+                || spans
+                    .get(at + 1)
+                    .is_some_and(|next| next.0 < address + bytes);
+            reach = reach.max(address + bytes);
+            if met {
+                match index.checked_sub(inputs.len()) {
+                    Some(output) => direct[output] = false,
+                    None => in_place[index] = false,
+                }
+            }
+        }
+    }
+    for (((storage, port), &device), &in_place) in mutables
         .iter_mut()
         .zip(&inputs)
         .zip(&device_inputs)
-        .filter(|((_, port), _)| port.device_writable)
+        .zip(&in_place)
+        .filter(|(((_, port), _), _)| port.device_writable)
     {
         storage.clear();
         // A device-resident mutable input keeps its rows in its device
-        // allocation; its host bytes stay unread.
-        if !device {
+        // allocation, and one in place takes them into its guest bytes;
+        // either leaves its host bytes uncopied.
+        if !device && !in_place {
             storage.extend_from_slice(host(port));
         }
     }
@@ -5722,7 +5788,20 @@ unsafe fn execute_with(
                 Some(_) => port.address,
                 None => port.address,
             },
-            bytes: &mut bytes[..port.bytes],
+            // SAFETY: a direct output's guest bytes stand apart from every
+            // other port of the call, and the guest waits for the call.
+            bytes: if direct[index] {
+                unsafe {
+                    std::slice::from_raw_parts_mut(
+                        core::ptr::with_exposed_provenance_mut(
+                            port.address.to_usize_or_max(),
+                        ),
+                        port.bytes,
+                    )
+                }
+            } else {
+                &mut bytes[..port.bytes]
+            },
         })
         .collect::<Vec<_>>();
     let mut mutable_spans = inputs
@@ -5730,7 +5809,25 @@ unsafe fn execute_with(
         .zip(mutables.iter_mut())
         .enumerate()
         .filter(|(_, (port, _))| port.device_writable)
-        .map(|(index, (_, bytes))| (index, bytes.as_mut_slice()))
+        .map(|(index, (port, bytes))| {
+            let bytes = if in_place[index] {
+                // SAFETY: an in-place mutable input's guest bytes stand
+                // apart from every other port of the call, the call reads
+                // them before the device writes its rows back, and the guest
+                // waits for the call.
+                unsafe {
+                    std::slice::from_raw_parts_mut(
+                        core::ptr::with_exposed_provenance_mut(
+                            port.address.to_usize_or_max(),
+                        ),
+                        port.bytes,
+                    )
+                }
+            } else {
+                bytes.as_mut_slice()
+            };
+            (index, bytes)
+        })
         .collect::<Vec<_>>();
     let mut deferred = vec![false; outputs.len()];
     let mut deferred_inputs = vec![false; inputs.len()];
@@ -6043,10 +6140,13 @@ unsafe fn execute_with(
     drop(input_spans);
     drop(output_spans);
     drop(mutable_spans);
-    for ((port, bytes), &deferred) in
-        inputs.iter().zip(mutables.iter()).zip(&deferred_inputs)
+    for (((port, bytes), &deferred), &in_place) in inputs
+        .iter()
+        .zip(mutables.iter())
+        .zip(&deferred_inputs)
+        .zip(&in_place)
     {
-        if port.device_writable && !deferred {
+        if port.device_writable && !deferred && !in_place {
             if execution.lazy {
                 execution.open_span(
                     port.address,
@@ -6066,10 +6166,13 @@ unsafe fn execute_with(
             .copy_from_slice(bytes);
         }
     }
-    for ((port, bytes), &deferred) in
-        outputs.iter().zip(output_storage.iter()).zip(&deferred)
+    for (((port, bytes), &deferred), &direct) in outputs
+        .iter()
+        .zip(output_storage.iter())
+        .zip(&deferred)
+        .zip(&direct)
     {
-        if deferred {
+        if deferred || direct {
             continue;
         }
         if execution.lazy {

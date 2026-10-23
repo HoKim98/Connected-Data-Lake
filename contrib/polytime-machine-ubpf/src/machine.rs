@@ -999,6 +999,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     if !matches!(
                         terminal,
                         Shape::Leave
+                            | Shape::IndirectTransfer
                             | Shape::TableLanding
                             | Shape::Transfer {
                                 operation: OP_JA,
@@ -1063,6 +1064,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if !matches!(
             terminal,
             Shape::Leave
+                | Shape::IndirectTransfer
                 | Shape::TableLanding
                 | Shape::Transfer {
                     operation: OP_JA,
@@ -1908,6 +1910,36 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         offset: i16,
         width: u32,
     ) -> Result<()> {
+        if matches!(atomic, Atomic::LoadAcquire | Atomic::StoreRelease) {
+            let load = atomic == Atomic::LoadAcquire;
+            let pointer = if load { source } else { base };
+            let address = if let Some(safe) = &self.safe {
+                Some(safe.access(
+                    pointer.index(),
+                    self.read(pointer)?,
+                    offset,
+                    width,
+                    (if load {
+                        crate::profile::READ
+                    } else {
+                        crate::profile::WRITE
+                    }) | crate::profile::ATOMIC,
+                )?)
+            } else {
+                None
+            };
+            if load {
+                let value = self.peek(pointer, offset, width)?;
+                self.write(base, value)?;
+            } else {
+                if let (Some(safe), Some(address)) = (&mut self.safe, address) {
+                    safe.invalidate(address, width);
+                }
+                let value = self.read(source)?;
+                self.poke(base, offset, width, value)?;
+            }
+            return Ok(());
+        }
         let wide = width == u64::BITS / u8::BITS;
         let safe_address = if let Some(safe) = &self.safe {
             Some(safe.access(
@@ -1928,6 +1960,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         let held = self.peek(base, offset, width)?;
         let operand = self.read(source)?;
         match atomic {
+            Atomic::LoadAcquire | Atomic::StoreRelease => unreachable!(),
             Atomic::CompareAndSwap => {
                 let expected = self.read(BpfRegister::R0)?;
                 if narrowed(held, wide) == narrowed(expected, wide) {
@@ -2196,6 +2229,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 .map_or(self.linear.len(), |stack| stack.bytes.len()),
         })?;
         let mut depth = 0_usize;
+        let mut break_count = 8 * 1024 * 1024u32;
+        let mut break_counts = [0u32; DEPTH];
         self.pointer = self
             .stack
             .as_ref()
@@ -2262,6 +2297,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         | Shape::StoreImmediate { .. }
                         | Shape::Swap { .. }
                         | Shape::Transfer { .. }
+                        | Shape::IndirectTransfer
                         | Shape::Wide
                 )
             {
@@ -2271,6 +2307,58 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 )
             }
             match decoded {
+                Shape::IndirectTransfer => {
+                    let target = usize::try_from(self.read(destination)?)
+                        .map_err(|_| {
+                            error!(InvalidData, "indirect destination range")
+                        })?;
+                    let words = self.instructions();
+                    let mut first = 0;
+                    let mut end = words.len();
+                    let mut at = 0;
+                    while at < words.len() {
+                        let word = words[at];
+                        if word.opcode == 0x85 && word.source() == CALL_PSEUDO {
+                            let entry = (at as i64)
+                                .checked_add(word.immediate as i64)
+                                .and_then(|value| value.checked_add(1))
+                                .and_then(|value| usize::try_from(value).ok())
+                                .ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "indirect function entry"
+                                    )
+                                })?;
+                            if entry <= slot {
+                                first = first.max(entry);
+                            } else {
+                                end = end.min(entry);
+                            }
+                        }
+                        if at == target && shape(word)? == Shape::Continuation {
+                            bail!(InvalidData, "indirect wide continuation");
+                        }
+                        if word.opcode == 0x18 {
+                            if target == at + 1 {
+                                bail!(
+                                    InvalidData,
+                                    "indirect wide continuation"
+                                );
+                            }
+                            at += 2;
+                        } else {
+                            at += 1;
+                        }
+                    }
+                    if target < first || target >= end {
+                        bail!(
+                            InvalidData,
+                            "indirect destination outside function"
+                        );
+                    }
+                    slot = target;
+                    continue;
+                }
                 Shape::XLoad8U32O32 => {
                     let address = u64::from(self.read(source)? as u32)
                         .checked_add_signed(i64::from(insn.immediate))
@@ -5274,6 +5362,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             self.provenance[BpfRegister::R9.index()],
                         ],
                     };
+                    break_counts[depth] = break_count;
+                    break_count = 8 * 1024 * 1024;
                     depth += 1;
                     if let Some(safe) = &mut self.safe {
                         safe.call();
@@ -5338,6 +5428,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         return Ok(low(self.read(BpfRegister::R0)?));
                     }
                     depth -= 1;
+                    break_count = break_counts[depth];
                     let frame =
                         self.returns.get(depth).copied().ok_or_else(|| {
                             error!(
@@ -5541,13 +5632,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     register,
                     wide,
                 } => {
-                    let left = self.read(destination)?;
-                    let right = if register {
-                        self.read(source)?
+                    let branch = if operation
+                        == ::polytime_machine_ebpf::consts::OP_JCOND
+                    {
+                        let exhausted = break_count == 0;
+                        break_count = break_count.saturating_sub(1);
+                        exhausted
                     } else {
-                        immediate
+                        let left = self.read(destination)?;
+                        let right = if register {
+                            self.read(source)?
+                        } else {
+                            immediate
+                        };
+                        taken(operation, wide, left, right)?
                     };
-                    if taken(operation, wide, left, right)? {
+                    if branch {
                         let displacement = match distance {
                             TransferDistance::Offset => i64::from(insn.offset),
                             TransferDistance::Immediate => {

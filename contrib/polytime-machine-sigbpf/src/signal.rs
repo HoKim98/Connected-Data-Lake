@@ -162,6 +162,18 @@ struct State {
     pc: u32,
     path: u32,
     registers: [Word; 11],
+    depth: u8,
+    calls: [CallFrame; 8],
+    stacks: [StackFrame; 8],
+}
+#[derive(Clone, Copy)]
+struct CallFrame {
+    pc: u32,
+    function: u32,
+    preserved: [Word; 4],
+}
+#[derive(Clone, Copy)]
+struct StackFrame {
     stack: [[u32; 8]; 512],
     initialized: [u8; 512],
     pointer_kind: [u8; 64],
@@ -178,6 +190,10 @@ unsafe impl Zero for Frame {}
 unsafe impl Zero for Word {}
 // SAFETY: Each structure contains only integers or arrays of integers.
 unsafe impl Zero for State {}
+// SAFETY: Each field contains only integers or arrays of integers.
+unsafe impl Zero for CallFrame {}
+// SAFETY: Each field contains only integers or arrays of integers.
+unsafe impl Zero for StackFrame {}
 
 impl Word {
     fn literal(value: u64) -> Self {
@@ -545,30 +561,35 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             return true;
         }
-        if base.kind != STACK || offset < -512 || offset + width as i64 > 0 {
+        if base.kind < STACK
+            || base.kind > STACK + state.depth
+            || offset < -512
+            || offset + width as i64 > 0
+        {
             self.fail(2);
             return false;
         }
+        let frame = &mut state.stacks[(base.kind - STACK) as usize];
         let at = (offset + 512) as usize;
         if class == 1 {
-            if state.initialized[at..at + width].contains(&0) {
+            if frame.initialized[at..at + width].contains(&0) {
                 self.fail(2);
                 return false;
             }
             let output = &mut state.registers[dst];
             *output = Word::literal(0);
-            if width == 8 && at % 8 == 0 && state.pointer_kind[at / 8] != 0 {
-                output.kind = state.pointer_kind[at / 8];
-                output.offset = state.pointer_offset[at / 8];
+            if width == 8 && at % 8 == 0 && frame.pointer_kind[at / 8] != 0 {
+                output.kind = frame.pointer_kind[at / 8];
+                output.offset = frame.pointer_offset[at / 8];
                 return true;
             }
             for i in 0..width {
-                if state.pointer_kind[(at + i) / 8] != 0 {
+                if frame.pointer_kind[(at + i) / 8] != 0 {
                     self.fail(2);
                     return false;
                 }
                 output.bits[i * 8..i * 8 + 8]
-                    .copy_from_slice(&state.stack[at + i]);
+                    .copy_from_slice(&frame.stack[at + i]);
             }
         } else {
             let value = if class == 2 {
@@ -584,19 +605,19 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             for i in 0..width {
                 let cell = (at + i) / 8;
-                if state.pointer_kind[cell] != 0 {
-                    state.initialized[cell * 8..cell * 8 + 8].fill(0);
-                    state.pointer_kind[cell] = 0;
+                if frame.pointer_kind[cell] != 0 {
+                    frame.initialized[cell * 8..cell * 8 + 8].fill(0);
+                    frame.pointer_kind[cell] = 0;
                 }
             }
             for i in 0..width {
-                state.initialized[at + i] = 1;
-                state.stack[at + i]
+                frame.initialized[at + i] = 1;
+                frame.stack[at + i]
                     .copy_from_slice(&value.bits[i * 8..i * 8 + 8]);
             }
             if value.kind != SCALAR {
-                state.pointer_kind[at / 8] = value.kind;
-                state.pointer_offset[at / 8] = value.offset;
+                frame.pointer_kind[at / 8] = value.kind;
+                frame.pointer_offset[at / 8] = value.offset;
             }
         }
         true
@@ -651,7 +672,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 } else {
                     imm as i64
                 };
-            if (a.kind != CONTEXT && a.kind != STACK)
+            if (a.kind != CONTEXT && !(STACK..STACK + 8).contains(&a.kind))
                 || width != 64
                 || code & 8 != 0
                 || (operation != 0 && operation != 0x10)
@@ -868,7 +889,64 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     }
                     state.pc += 1;
                 } else if class == 5 || class == 6 {
+                    if code == 0x85 && src == 1 && dst == 0 && offset == 0 {
+                        let target = pc as i64 + 1 + immediate as i64;
+                        let depth = state.depth as usize;
+                        if depth == 7
+                            || target <= 0
+                            || target >= count as i64
+                            || self.landings[target as usize] == 0
+                            || state.calls[..depth]
+                                .iter()
+                                .any(|call| call.function == target as u32)
+                        {
+                            self.fail(2);
+                            break;
+                        }
+                        state.calls[depth].pc = state.pc + 1;
+                        state.calls[depth].function = target as u32;
+                        state.calls[depth]
+                            .preserved
+                            .copy_from_slice(&state.registers[6..10]);
+                        state.depth += 1;
+                        let frame = &mut state.stacks[depth + 1];
+                        frame.initialized.fill(0);
+                        frame.pointer_kind.fill(0);
+                        state.registers[0].kind = 0;
+                        state.registers[10].kind = STACK + state.depth;
+                        state.registers[10].offset = 0;
+                        state.pc = target as u32;
+                        continue;
+                    }
                     if code == 0x95 {
+                        if dst != 0 || src != 0 || offset != 0 || immediate != 0
+                        {
+                            self.fail(2);
+                            break;
+                        }
+                        if state.depth != 0 {
+                            let depth = state.depth as usize;
+                            let expired = STACK + state.depth;
+                            if state.registers[0].kind == expired
+                                || state.stacks[..depth].iter().any(|frame| {
+                                    frame.pointer_kind.contains(&expired)
+                                })
+                            {
+                                self.fail(2);
+                                break;
+                            }
+                            let saved = &state.calls[depth - 1];
+                            state.pc = saved.pc;
+                            state.registers[6..10]
+                                .copy_from_slice(&saved.preserved);
+                            for register in &mut state.registers[1..6] {
+                                register.kind = 0;
+                            }
+                            state.depth -= 1;
+                            state.registers[10].kind = STACK + state.depth;
+                            state.registers[10].offset = 0;
+                            continue;
+                        }
                         self.finish(state, rules);
                         break;
                     }

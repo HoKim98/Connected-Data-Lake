@@ -21,10 +21,10 @@ use ::polytime_machine_ebpf::{
         ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
         JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM, MODE_MEM, MODE_MEMSX,
         OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA,
-        OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSET, OP_JSGE,
-        OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG,
-        OP_OR, OP_RSH, OP_SUB, OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W,
-        SOURCE_REGISTER, ST, STX,
+        OP_JCOND, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSET,
+        OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL,
+        OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H,
+        SIZE_W, SOURCE_REGISTER, ST, STX,
     },
 };
 use ::wasm_direct_core::{
@@ -96,6 +96,7 @@ pub enum TransferDistance {
 /// times over.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
+    IndirectTransfer,
     /// Native fixed `XLoad8U32O32` with 32-bit guest base and signed
     /// displacement.
     XLoad8U32O32,
@@ -868,7 +869,9 @@ pub fn shape(insn: Insn) -> Result<Shape> {
             width: width(size)?,
         },
         STX if insn.opcode & MODE == MODE_ATOMIC => {
-            if !matches!(size, SIZE_W | SIZE_DW) {
+            if !matches!(size, SIZE_W | SIZE_DW)
+                && !matches!(insn.immediate, 0x100 | 0x110)
+            {
                 bail!(
                     InvalidData,
                     "eBPF reads and writes four or eight bytes indivisibly, \
@@ -910,6 +913,7 @@ pub fn shape(insn: Insn) -> Result<Shape> {
              names the narrow comparison class for it",
             insn.opcode
         ),
+        JMP if operation == OP_JA && register => Shape::IndirectTransfer,
         JMP | JMP32 if matches!(operation, OP_JA | OP_EXIT) && register => {
             bail!(
                 InvalidData,
@@ -968,6 +972,12 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
     let valid = match named {
+        Shape::IndirectTransfer => {
+            destination <= 10
+                && source == 0
+                && insn.offset == 0
+                && insn.immediate == 0
+        }
         Shape::XLoad8U32O32 => destination < 10 && source < 10,
         Shape::XLoad8S32O32 => destination < 10 && source < 10,
         Shape::XLoad16LeU32O32 => destination < 10 && source < 10,
@@ -1352,7 +1362,15 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
         Shape::LinuxLoad32BeInd => {
             destination == 0 && insn.offset == 0 && source <= 10
         }
-        Shape::Atomic { .. } => true,
+        Shape::Atomic { .. } => match atomic(insn.immediate) {
+            Ok(Atomic::LoadAcquire) => destination < 10,
+            Ok(Atomic::StoreRelease | Atomic::CompareAndSwap) => true,
+            Ok(Atomic::Exchange | Atomic::Operate { fetch: true, .. }) => {
+                source < 10
+            }
+            Ok(Atomic::Operate { fetch: false, .. }) => true,
+            Err(_) => false,
+        },
         Shape::Call => {
             destination == 0 && source == CALL_PSEUDO && insn.offset == 0
         }
@@ -1396,6 +1414,15 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
         }
         Shape::StoreImmediate { .. } => source == 0,
         Shape::Swap { .. } => source == 0 && insn.offset == 0,
+        Shape::Transfer {
+            operation: OP_JCOND,
+            ..
+        } => {
+            insn.opcode == JMP | OP_JCOND
+                && destination == 0
+                && source == 0
+                && insn.immediate == 0
+        }
         Shape::Transfer {
             distance,
             operation,
@@ -1624,6 +1651,8 @@ pub fn swapped(value: u64, bits: u32, order: Order) -> Result<u64> {
 /// named here rather than composed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Atomic {
+    LoadAcquire,
+    StoreRelease,
     /// A store of the source where the cell still holds what `r0` holds.
     ///
     /// The old value is always answered, and always into `r0`, which is why
@@ -1651,6 +1680,12 @@ pub enum Atomic {
 /// means the emitter and the runtime have drifted, so it ends with an error
 /// rather than running as whichever operation the nibble collides with.
 pub fn atomic(immediate: i32) -> Result<Atomic> {
+    if immediate == 0x100 {
+        return Ok(Atomic::LoadAcquire);
+    }
+    if immediate == 0x110 {
+        return Ok(Atomic::StoreRelease);
+    }
     if immediate == ATOMIC_XCHG {
         return Ok(Atomic::Exchange);
     }

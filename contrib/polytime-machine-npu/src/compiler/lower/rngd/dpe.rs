@@ -36,6 +36,7 @@ use crate::consts::compiler::lower::rngd::dpe::{
     STATIONARY_K, TAIL_KEYS, TRANSPOSE_ELEMENTS, TRANSPOSE_PRODUCTS,
 };
 use crate::consts::compiler::lower::rngd::replay::{BINARY_ADD, BINARY_MUL};
+use crate::consts::compiler::native_matmul::schedule::ZERO_BYTES;
 
 pub(crate) fn convolve_program(
     form: &RowForm,
@@ -80,7 +81,60 @@ pub(crate) fn gemm_program(
     }
     // The last program a `Gemm` meets: its reason names the form's stop.
     let pes = usize::from(unit.pes());
-    let plan = gemm(form, pes, &mut |bytes| unit.scratch(bytes))?;
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let plan = gemm(form, pes, Some(zero), &mut |bytes| unit.scratch(bytes))?;
+    plan.schedule.write_into(unit)?;
+    Ok(true)
+}
+
+/// A `Gemm` and the `Gemm` row of `rows` over the same A, each a K-group
+/// product of one panel on one fused PE count, as one pass
+/// ([`schedule::groups_of`]): the input rows move once, the two products'
+/// weights take the two SRAM buffers, and each product's bias and Y stay
+/// its own, as the supplied mid task runs its K and V projections as passes
+/// of one task. Answers `Ok(false)` for any other rows, with nothing
+/// written into `unit`.
+pub(crate) fn paired_program(
+    form: &RowForm,
+    rows: &[RowForm],
+    unit: &mut rows::Unit,
+) -> Result<bool, String> {
+    if rows.len() != 1
+        || std::iter::once(form)
+            .chain(rows)
+            .any(|row| row.row != Opcode::Gemm || exponents(row).is_some())
+    {
+        return Ok(false);
+    }
+    let pes = usize::from(unit.pes());
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let mut grouped = Vec::new();
+    for form in std::iter::once(form).chain(rows) {
+        let Ok(plan) =
+            gemm(form, pes, Some(zero), &mut |bytes| unit.scratch(bytes))
+        else {
+            return Ok(false);
+        };
+        let ([walk], [held]) = (&plan.walks[..], &plan.grouped[..]) else {
+            return Ok(false);
+        };
+        if !walk.starts_with("groups") {
+            return Ok(false);
+        }
+        grouped.push(*held);
+    }
+    let Some(&(_, pes)) = grouped.first() else {
+        return Ok(false);
+    };
+    if grouped.iter().any(|&(_, held)| held != pes) {
+        return Ok(false);
+    }
+    let parts = grouped.iter().map(|&(part, _)| part).collect::<Vec<_>>();
+    let mut plan = Plan::default();
+    plan.schedule.zero = Some(zero);
+    if schedule::groups_of(&mut plan.schedule, &parts, pes).is_err() {
+        return Ok(false);
+    }
     plan.schedule.write_into(unit)?;
     Ok(true)
 }
@@ -188,9 +242,12 @@ pub(crate) fn activated_program(
     let mut fused = form.clone();
     fused.operands[2] = Some(*out);
     let pes = usize::from(unit.pes());
-    let Ok(plan) = gemm_with(&fused, Some(Post::Silu), pes, &mut |bytes| {
-        unit.scratch(bytes)
-    }) else {
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let Ok(plan) =
+        gemm_with(&fused, Some(Post::Silu), pes, Some(zero), &mut |bytes| {
+            unit.scratch(bytes)
+        })
+    else {
         return Ok(false);
     };
     plan.schedule.write_into(unit)?;
@@ -220,6 +277,30 @@ pub(crate) fn summed_program(
         return Ok(false);
     }
     fused_mxfp4(form, rows, unit)
+}
+
+/// The code rows, exponent spans, channels and columns of a fused MXFP4
+/// `Gemm` ([`fused_mxfp4`]): `None` for any other form.
+fn next_weights(form: &RowForm) -> Option<schedule::Next> {
+    let (a, b, y) = (form.operand(0)?, form.operand(1)?, form.operand(2)?);
+    let scales = exponents(form)?;
+    let rank = y.rank;
+    (form.row == Opcode::Gemm
+        && b.encoding == Encoding::E2m1
+        && a.encoding == Encoding::Bf16
+        && rank >= 2
+        && a.rank == rank
+        && b.rank == rank
+        && scales.rank == rank
+        && b.strides[rank - 1] > 0
+        && b.strides[rank - 1] % 2 == 0
+        && scales.strides[rank - 1] > 0)
+        .then(|| schedule::Next {
+            codes: Matrix::of(b.at, (b.strides[rank - 1] / 2) as u64),
+            scales: Matrix::of(scales.at, scales.strides[rank - 1] as u64),
+            channels: y.extents[rank - 1],
+            columns: a.extents[rank - 1],
+        })
 }
 
 /// A `Gemm` of at most `GEMV_MAX_ROWS` BF16 rows A against MXFP4 codes B
@@ -458,6 +539,30 @@ fn fused_mxfp4(
         (output, then)
     };
     let table = !unit.tabled();
+    // The spans and rows: posted by the product before it, else its own
+    // with the next product's behind its dequantization where that product
+    // stages them.
+    let next = unit.early().and_then(next_weights).filter(|next| {
+        schedule::mxfp4_gemv(
+            &mut schedule::Schedule::default(),
+            &input,
+            &next.codes,
+            &next.scales,
+            m,
+            next.channels,
+            next.columns,
+            probe,
+            pes,
+            false,
+            schedule::Staging::Stage,
+        )
+        .is_ok()
+    });
+    let staging = if unit.posted() {
+        schedule::Staging::Posted(next)
+    } else {
+        schedule::Staging::Own(next)
+    };
     if schedule::mxfp4_gemv(
         &mut schedule::Schedule::default(),
         &input,
@@ -469,6 +574,7 @@ fn fused_mxfp4(
         probe,
         pes,
         table,
+        staging,
     )
     .is_err()
         || !admits(output, then)
@@ -488,9 +594,16 @@ fn fused_mxfp4(
         cells,
         pes,
         table,
+        staging,
     )?;
     product.write_into(unit)?;
     unit.table();
+    if unit.posted() {
+        unit.consume();
+    }
+    if next.is_some() {
+        unit.stage();
+    }
     let Some(row) = epilogue(cells, output) else {
         return Err(String::from("fused MXFP4 vector row"));
     };
@@ -521,11 +634,13 @@ pub(crate) fn attend_program(
 }
 
 /// The static command schedule of one operator row and the walks it takes,
-/// one label per product (`walk MxNxK`).
+/// one label per product (`walk MxNxK`), with the products the K-group walk
+/// took and their fused PEs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
     pub(crate) schedule: Schedule,
     pub(crate) walks: Vec<String>,
+    pub(crate) grouped: Vec<(Product, usize)>,
 }
 
 fn identity() -> Vec<u8> {
@@ -641,7 +756,9 @@ fn walk(product: &Product, pes: usize) -> Option<Walk> {
 }
 
 /// The products of one batch point: the walk that takes it, appended to
-/// `plan`.
+/// `plan`. Channels short of the fused PEs' tiles take the most fused PEs
+/// (halving from `pes`) whose tiles they fill; the PEs past them keep empty
+/// DMA slots.
 fn product(
     plan: &mut Plan,
     product: &Product,
@@ -649,7 +766,12 @@ fn product(
 ) -> Result<(), String> {
     let label =
         format!("{}x{}x{}", product.rows, product.channels, product.columns);
-    match walk(product, pes) {
+    let (pes, walk) = std::iter::successors(Some(pes), |&held| {
+        (held > 1).then_some(held / 2)
+    })
+    .find_map(|held| walk(product, held).map(|walk| (held, walk)))
+    .map_or((pes, None), |(held, walk)| (held, Some(walk)));
+    match walk {
         Some(Walk::Stationary) => {
             schedule::stationary(&mut plan.schedule, product, pes)?;
             plan.walks.push(format!("stationary {label}"));
@@ -657,6 +779,7 @@ fn product(
         Some(Walk::Groups) => {
             schedule::groups(&mut plan.schedule, product, pes)?;
             plan.walks.push(format!("groups {label}"));
+            plan.grouped.push((*product, pes));
         }
         Some(Walk::Quads) => {
             schedule::quads(&mut plan.schedule, product, pes)?;
@@ -764,13 +887,15 @@ fn k_parts(
 /// that B broadcasts and A and Y walk as a continuation of M join M; every
 /// other batch point is its own product. Rows, bases and strides on 32-byte
 /// boundaries. `scratch` answers the address of a span of linear memory of
-/// the bytes asked.
+/// the bytes asked. `zero` names [`ZERO_BYTES`] zero bytes of linear memory
+/// the zero fills read, or `None` for a zero block of the plan's own.
 pub(crate) fn gemm(
     form: &RowForm,
     pes: usize,
+    zero: Option<Address>,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
-    gemm_with(form, None, pes, scratch)
+    gemm_with(form, None, pes, zero, scratch)
 }
 
 /// [`gemm`] whose sums take `activation` as their last step.
@@ -778,6 +903,7 @@ fn gemm_with(
     form: &RowForm,
     activation: Option<Post>,
     pes: usize,
+    zero: Option<Address>,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
     if form.row != Opcode::Gemm {
@@ -941,6 +1067,7 @@ fn gemm_with(
             },
     );
     let mut plan = Plan::default();
+    plan.schedule.zero = zero;
     let identity_block = if transposed {
         Some(plan.schedule.place(&identity(), 256))
     } else {
@@ -1683,7 +1810,7 @@ pub(crate) fn convolve(
                 attributes: vec![0, 0],
             };
             let mut at_scratch = |_bytes: u64| base;
-            let inner = gemm(&gemm_form, pes, &mut at_scratch)?;
+            let inner = gemm(&gemm_form, pes, None, &mut at_scratch)?;
             plan.schedule.append(&inner.schedule)?;
             plan.walks.extend(inner.walks);
         } else if patched {
