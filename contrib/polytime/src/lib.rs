@@ -126,8 +126,6 @@ pub use ::polytime_backend_interpret as backend_interpret;
 #[cfg(feature = "backend-jit")]
 pub use ::polytime_backend_jit as backend_jit;
 pub use ::polytime_core as core;
-#[cfg(feature = "machine-sigbpf")]
-pub use ::polytime_machine_sigbpf as machine_sigbpf;
 #[cfg(feature = "frontend-c")]
 pub use ::polytime_frontend_c as frontend_c;
 #[cfg(feature = "frontend-cranelift")]
@@ -156,6 +154,8 @@ pub use ::polytime_machine_polyasm as machine_polyasm;
 pub use ::polytime_machine_qemu as machine_qemu;
 #[cfg(feature = "machine-shader")]
 pub use ::polytime_machine_shader as machine_shader;
+#[cfg(feature = "machine-sigbpf")]
+pub use ::polytime_machine_sigbpf as machine_sigbpf;
 #[cfg(feature = "machine-ubpf")]
 pub use ::polytime_machine_ubpf as machine_ubpf;
 #[cfg(feature = "machine-verilog")]
@@ -582,7 +582,7 @@ impl<F, G, M, L>
         F,
         G,
         ::polytime_backend_aot::AotBackend<
-            ::polytime_backend_aot::JitBackend<M, L>,
+            ::polytime_backend_jit::JitBackend<M, L>,
         >,
         L,
     >
@@ -603,8 +603,8 @@ where
         program: &F::Output,
     ) -> Result<::polytime_backend_jit::analysis::Bodies> {
         match program.encoded() {
-            Some(encoded) => self.backend.jit().shape(encoded),
-            None => self.backend.jit().shape_ir(program),
+            Some(encoded) => self.backend.jit.shape(encoded),
+            None => self.backend.jit.shape_ir(program),
         }
     }
 
@@ -713,11 +713,10 @@ impl Runtime<::polytime_frontend_polyasm::PolyasmFrontend> {
     #[inline]
     pub const fn polyasm(heap_end: Option<u64>) -> Self {
         Self::new(
-            ::polytime_frontend_polyasm::PolyasmFrontend::new(
-                ::polytime_frontend_polyasm::PolyasmFrontendOptions {
-                    heap_end,
-                },
-            ),
+            ::polytime_frontend_polyasm::PolyasmFrontend {
+                heap_end,
+                width: None,
+            },
             (),
             (),
             (),
@@ -811,7 +810,9 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
             #[cfg(feature = "runtime-interpreter")]
             lane: lane(
                 &image,
-                ::polytime_backend_interpret::InterpretOptions::default(),
+                ::polytime_backend_interpret::InterpretBackend::from(
+                    ::polylogy_graph::placement::Stepping,
+                ),
             )?,
             image,
         })
@@ -826,18 +827,16 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
     #[cfg(feature = "runtime-interpreter")]
     pub fn decode_shaped(
         bytes: &[u8],
-        shape: ::polytime_backend_interpret::analysis::ShapeOptions,
+        shape: ::polytime_backend_jit::analysis::ShapeOptions,
     ) -> PortableResult<Self> {
         let image = Self::opened(bytes, true)?;
+        let mut backend = ::polytime_backend_interpret::InterpretBackend::from(
+            ::polylogy_graph::placement::Stepping,
+        );
+        backend.shape = shape;
         Ok(Self {
             host: ::polytime_machine_host::UnsupportedPortableHost,
-            lane: lane(
-                &image,
-                ::polytime_backend_interpret::InterpretOptions {
-                    shape,
-                    ..::polytime_backend_interpret::InterpretOptions::default()
-                },
-            )?,
+            lane: lane(&image, backend)?,
             image,
         })
     }
@@ -973,14 +972,15 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
 #[track_caller]
 fn lane(
     image: &Image,
-    options: ::polytime_backend_interpret::InterpretOptions,
+    backend: ::polytime_backend_interpret::InterpretBackend<
+        ::polylogy_graph::placement::Stepping,
+    >,
 ) -> PortableResult<::alloc::sync::Arc<Lane>> {
     let origin = ::core::panic::Location::caller();
     let lane = Runtime::new(
         ::polytime_frontend_polyasm::PolyasmFrontend::default(),
         ::polytime_plugin_admission::AdmissionPlugin::default(),
-        ::polytime_backend_interpret::InterpretBackend::new(options)
-            .placed_by::<::polylogy_graph::placement::Stepping>(),
+        backend,
         ::polylogy_graph::placement::Stepping,
     );
     lane.compile(image, &mut ()).map_err(|_| {
@@ -1218,7 +1218,7 @@ where
 #[cfg(feature = "runtime-interpreter")]
 fn capturing(lane: &Lane, image: &Image) -> ::alloc::sync::Arc<Lane> {
     ::alloc::sync::Arc::new(lane.clone().with_plugin(
-        ::polytime_plugin_admission::AdmissionPlugin::denying(
+        ::polytime_plugin_admission::AdmissionPlugin::from(
             ::polylogy_graph::placement::Stepping.left(image, &[]),
         ),
     ))
@@ -1236,7 +1236,9 @@ impl RuntimeRecordCapture<::polytime_machine_host::UnsupportedPortableHost> {
         let floor = (ceiling / 4).max(image.memory_bytes());
         let prepared = lane(
             &image,
-            ::polytime_backend_interpret::InterpretOptions::default(),
+            ::polytime_backend_interpret::InterpretBackend::from(
+                ::polylogy_graph::placement::Stepping,
+            ),
         )?;
         let instance = RuntimeInstance::new_from_parts(Parts {
             host: ::polytime_machine_host::UnsupportedPortableHost,

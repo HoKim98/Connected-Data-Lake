@@ -5,6 +5,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod compute;
+mod consts;
 #[cfg(all(feature = "kernel", target_os = "linux"))]
 pub mod kernel;
 #[cfg(all(feature = "qemu", target_os = "linux"))]
@@ -13,6 +14,8 @@ pub mod slm;
 #[cfg(all(feature = "subring", target_os = "linux"))]
 pub mod subring;
 pub mod wire;
+
+use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
 /// Namespace storage supplied by the owning PCI or sub-ring endpoint.
 /// The returned slice borrows the endpoint's existing memory allocation.
@@ -39,11 +42,12 @@ pub trait Memory {
     ) -> Option<()> {
         if source == destination {
             let left = start.min(target);
-            let right = start.max(target).checked_add(length as u64)?;
+            let right = start.max(target).checked_add(length.to_u64())?;
             self.bytes(source, left, usize::try_from(right - left).ok()?)?
                 .copy_within(
-                    (start - left) as usize..(start - left) as usize + length,
-                    (target - left) as usize,
+                    (start - left).to_usize_or_max()
+                        ..(start - left).to_usize_or_max() + length,
+                    (target - left).to_usize_or_max(),
                 );
         } else {
             let mut buffer = [0u8; 4096];
@@ -52,12 +56,12 @@ pub trait Memory {
                 let count = (length - offset).min(buffer.len());
                 buffer[..count].copy_from_slice(self.bytes(
                     source,
-                    start.checked_add(offset as u64)?,
+                    start.checked_add(offset.to_u64())?,
                     count,
                 )?);
                 self.bytes(
                     destination,
-                    target.checked_add(offset as u64)?,
+                    target.checked_add(offset.to_u64())?,
                     count,
                 )?
                 .copy_from_slice(&buffer[..count]);

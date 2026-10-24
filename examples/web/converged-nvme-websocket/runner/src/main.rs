@@ -22,6 +22,7 @@ use wasm_direct_core::{
         wasmtime::WasmtimeEngineBuilder,
     },
     error::bail,
+    primitive::{Primitive, ShortPrimitive},
     result::Result,
     runtime::{WorkId, spawn_local},
 };
@@ -240,7 +241,7 @@ fn serve(args: Args) -> Result<()> {
         bail!(InvalidInput, "direct stripes use 64 KiB or 1 MiB");
     }
     if args.read_stream_bytes > 0
-        && (!backend.direct() || args.read_stream_bytes % 4096 != 0)
+        && (!backend.direct() || !args.read_stream_bytes.is_multiple_of(4096))
     {
         bail!(
             InvalidInput,
@@ -248,7 +249,7 @@ fn serve(args: Args) -> Result<()> {
         );
     }
     if args.write_stream_bytes > 0
-        && (!backend.direct() || args.write_stream_bytes % 4096 != 0)
+        && (!backend.direct() || !args.write_stream_bytes.is_multiple_of(4096))
     {
         bail!(
             InvalidInput,
@@ -280,7 +281,9 @@ fn serve(args: Args) -> Result<()> {
                 libc::SOL_SOCKET,
                 libc::SO_RCVBUF,
                 (&raw const receive_bytes).cast(),
-                std::mem::size_of_val(&receive_bytes) as libc::socklen_t,
+                libc::socklen_t::from_usize_or_max(std::mem::size_of_val(
+                    &receive_bytes,
+                )),
             )
         } != 0
         {
@@ -296,12 +299,12 @@ fn serve(args: Args) -> Result<()> {
     };
     let mut workers = Vec::new();
     let mut senders = Vec::new();
-    let mut worker_cpus = Vec::with_capacity(worker_count as usize);
+    let mut worker_cpus = Vec::with_capacity(worker_count.to_usize());
     for index in 0..worker_count {
         let cpu = if args.worker_cpus.is_empty() {
             None
         } else {
-            Some(args.worker_cpus[index as usize % args.worker_cpus.len()])
+            Some(args.worker_cpus[index.to_usize() % args.worker_cpus.len()])
         };
         worker_cpus.push(cpu);
         let runtime = args.runtime.clone();
@@ -339,33 +342,40 @@ fn serve(args: Args) -> Result<()> {
                         runtime,
                         bytes,
                         backend,
-                        incoming,
-                        notified,
-                        slots,
-                        ready,
-                        index,
-                        request_depth,
-                        socket_bytes,
-                        receive_socket_bytes,
-                        guest_huge_pages,
-                        incremental_mask,
-                        receive_span_bytes,
-                        ready_replies,
-                        reuse_write_packet,
-                        read_stream_bytes,
-                        read_stream_ranges,
-                        write_stream_bytes,
-                        write_stream_ranges,
-                        stripe_bytes,
+                        Worker {
+                            incoming,
+                            notified,
+                            slots,
+                            ready,
+                            index,
+                        },
+                        Sockets {
+                            socket_bytes,
+                            receive_socket_bytes,
+                            guest_huge_pages,
+                        },
+                        backend::GuestSettings {
+                            request_depth,
+                            incremental_mask,
+                            ready_replies,
+                            reuse_write_packet,
+                            receive_span_bytes,
+                            read_stream_bytes,
+                            read_stream_ranges,
+                            write_stream_bytes,
+                            write_stream_ranges,
+                            stripe_bytes,
+                        },
                     )
                 })?,
         );
     }
     drop(ready);
-    let mut available = vec![0u32; worker_count as usize];
+    let mut available = vec![0u32; worker_count.to_usize()];
     let total_slots = u64::from(capacity);
     for _ in 0..total_slots {
-        available[started.recv().map_err(std::io::Error::other)? as usize] += 1;
+        available[started.recv().map_err(std::io::Error::other)?.to_usize()] +=
+            1;
     }
     let worker_limits = available.clone();
     let record = ::wasm_direct_example_web::json::json!({
@@ -428,7 +438,9 @@ fn serve(args: Args) -> Result<()> {
                     libc::SOL_SOCKET,
                     libc::SO_MAX_PACING_RATE,
                     (&raw const rate).cast(),
-                    std::mem::size_of_val(&rate) as libc::socklen_t,
+                    libc::socklen_t::from_usize_or_max(std::mem::size_of_val(
+                        &rate,
+                    )),
                 )
             };
             if result != 0 {
@@ -436,21 +448,23 @@ fn serve(args: Args) -> Result<()> {
             }
         }
         for worker in started.try_iter() {
-            available[worker as usize] += 1;
+            available[worker.to_usize()] += 1;
         }
         if available.iter().map(|slots| u64::from(*slots)).sum::<u64>()
             <= total_slots - u64::from(capacity)
         {
             available
-                [started.recv().map_err(std::io::Error::other)? as usize] += 1;
+                [started.recv().map_err(std::io::Error::other)?.to_usize()] +=
+                1;
             for worker in started.try_iter() {
-                available[worker as usize] += 1;
+                available[worker.to_usize()] += 1;
             }
         }
         let mut receive_cpu = -1i32;
         if args.receive_local_workers {
-            let mut size =
-                std::mem::size_of_val(&receive_cpu) as libc::socklen_t;
+            let mut size = libc::socklen_t::from_usize_or_max(
+                std::mem::size_of_val(&receive_cpu),
+            );
             let result = unsafe {
                 libc::getsockopt(
                     stream.as_raw_fd(),
@@ -486,7 +500,7 @@ fn serve(args: Args) -> Result<()> {
             .unwrap();
         available[worker] -= 1;
         if args.receive_local_workers {
-            println!(
+            ::wasm_direct_core::tracing::info!(
                 "{}",
                 ::wasm_direct_example_web::json::json!({
                     "event": "connection-placement",
@@ -511,30 +525,45 @@ fn serve(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// The channels and slots one connection worker owns.
+struct Worker {
+    incoming: mpsc::Receiver<(TcpStream, u32)>,
+    notified: UnixStream,
+    slots: u32,
+    ready: mpsc::Sender<u32>,
+    index: u32,
+}
+
+/// The socket buffer sizes and page advice of one worker's connections.
+#[derive(Copy, Clone)]
+struct Sockets {
+    socket_bytes: u32,
+    receive_socket_bytes: u32,
+    guest_huge_pages: bool,
+}
+
 /// Polls admitted connections on one thread-local runtime and module.
 fn connection_worker(
     runtime: RuntimeBuilder,
     bytes: Arc<Vec<u8>>,
     backend: Arc<backend::Backend>,
-    incoming: mpsc::Receiver<(TcpStream, u32)>,
-    notified: UnixStream,
-    slots: u32,
-    ready: mpsc::Sender<u32>,
-    worker_index: u32,
-    request_depth: u32,
-    socket_bytes: u32,
-    receive_socket_bytes: u32,
-    guest_huge_pages: bool,
-    incremental_mask: bool,
-    receive_span_bytes: u32,
-    ready_replies: bool,
-    reuse_write_packet: bool,
-    read_stream_bytes: u32,
-    read_stream_ranges: u32,
-    write_stream_bytes: u32,
-    write_stream_ranges: u32,
-    stripe_bytes: u64,
+    worker: Worker,
+    sockets: Sockets,
+    guest: backend::GuestSettings,
 ) -> Result<()> {
+    let Worker {
+        incoming,
+        notified,
+        slots,
+        ready,
+        index: worker_index,
+    } = worker;
+    let Sockets {
+        socket_bytes,
+        receive_socket_bytes,
+        guest_huge_pages,
+    } = sockets;
+    let request_depth = guest.request_depth;
     runtime.try_block_on(async move {
         let engine = WasmtimeEngineBuilder::default().build()?;
         let module = engine.load_bytes::<u32>(&bytes)?;
@@ -594,7 +623,7 @@ fn connection_worker(
                             stream.as_raw_fd(),
                             libc::SOL_SOCKET,
                             option,
-                            (&bytes as *const i32).cast(),
+                            core::ptr::from_ref(&bytes).cast(),
                             4,
                         )
                     } != 0
@@ -609,19 +638,7 @@ fn connection_worker(
             guest_side.set_write_timeout(Some(Duration::from_secs(15)))?;
             host_side.set_write_timeout(Some(Duration::from_secs(15)))?;
             let worker = if backend.direct() {
-                backend.send_geometry(
-                    &mut host_side,
-                    request_depth,
-                    incremental_mask,
-                    ready_replies,
-                    reuse_write_packet,
-                    receive_span_bytes,
-                    read_stream_bytes,
-                    read_stream_ranges,
-                    write_stream_bytes,
-                    write_stream_ranges,
-                    stripe_bytes,
-                )?;
+                backend.send_geometry(&mut host_side, guest)?;
                 None
             } else {
                 let owned = backend.clone();
@@ -632,59 +649,67 @@ fn connection_worker(
             // receive even after a trap.
             let outcome = async {
                 if guest_huge_pages {
-                    #[cfg(target_os = "linux")]
-                    {
-                        const HUGE: u32 = 2 * 1024 * 1024;
-                        let bytes = request_depth * (1024 * 1024 + 4096);
-                        let length = bytes.div_ceil(HUGE) * HUGE;
-                        let mut guest: TypedGuestWork<
-                            (i32, i32, u32, u32, u32),
-                            u32,
-                            _,
-                        > = arena_template.instantiate()?.typed()?;
-                        let (base, pointer) =
-                            guest.alloc_raw(length + HUGE, 4096)?;
-                        let aligned = (pointer as usize)
-                            .div_ceil(HUGE as usize)
-                            * HUGE as usize;
-                        let displacement = (aligned - pointer as usize) as u32;
-                        // Prepare physical backing before the guest submits
-                        // socket or device I/O. Its virtual address stays fixed
-                        // throughout the connection.
-                        for advice in [
-                            libc::MADV_HUGEPAGE,
-                            libc::MADV_POPULATE_WRITE,
-                            libc::MADV_COLLAPSE,
-                        ] {
-                            if unsafe {
-                                libc::madvise(
-                                    aligned as *mut libc::c_void,
-                                    length as usize,
-                                    advice,
-                                )
-                            } != 0
-                            {
-                                return Err(std::io::Error::last_os_error().into());
+                    cfg_select! {
+                        target_os = "linux" => {
+                            use crate::consts::connection::HUGE;
+                            let bytes = request_depth * (1024 * 1024 + 4096);
+                            let length = bytes.div_ceil(HUGE) * HUGE;
+                            let mut guest: TypedGuestWork<
+                                (i32, i32, u32, u32, u32),
+                                u32,
+                                _,
+                            > = arena_template.instantiate()?.typed()?;
+                            let (base, pointer) =
+                                guest.alloc_raw(length + HUGE, 4096)?;
+                            let aligned = pointer
+                                .expose_provenance()
+                                .div_ceil(HUGE.to_usize())
+                                * HUGE.to_usize();
+                            let displacement =
+                                u32::from_usize_or_max(aligned - pointer.addr());
+                            // Prepare physical backing before the guest
+                            // submits socket or device I/O. Its virtual
+                            // address stays fixed throughout the connection.
+                            for advice in [
+                                libc::MADV_HUGEPAGE,
+                                libc::MADV_POPULATE_WRITE,
+                                libc::MADV_COLLAPSE,
+                            ] {
+                                if unsafe {
+                                    libc::madvise(
+                                        core::ptr::with_exposed_provenance_mut::<
+                                            libc::c_void,
+                                        >(aligned),
+                                        length.to_usize(),
+                                        advice,
+                                    )
+                                } != 0
+                                {
+                                    return Err(
+                                        std::io::Error::last_os_error().into(),
+                                    );
+                                }
                             }
+                            return guest(
+                                stream.as_raw_fd(),
+                                guest_side.as_raw_fd(),
+                                conn,
+                                base + displacement,
+                                length,
+                            )
+                            .await;
                         }
-                        return guest(
-                            stream.as_raw_fd(),
-                            guest_side.as_raw_fd(),
-                            conn,
-                            base + displacement,
-                            length,
-                        )
-                        .await;
+                        _ => {
+                            bail!(
+                                Unsupported,
+                                "guest huge-page advice requires Linux"
+                            );
+                        }
                     }
-                    #[cfg(not(target_os = "linux"))]
-                    bail!(Unsupported, "guest huge-page advice requires Linux");
                 }
                 let mut guest: TypedGuestWork<(i32, i32, u32), u32, _> =
                     template.instantiate()?.typed()?;
-                let result =
-                    guest(stream.as_raw_fd(), guest_side.as_raw_fd(), conn)
-                        .await;
-                result
+                guest(stream.as_raw_fd(), guest_side.as_raw_fd(), conn).await
             }
             .await;
             let _ = guest_side.shutdown(Shutdown::Both);

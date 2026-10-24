@@ -47,10 +47,10 @@ pub struct Launched<'a, E, R: ?Sized> {
     output: Option<Output>,
 }
 
-impl<'a, E, R: ?Sized> Launched<'a, E, R> {
+impl<'a, E, R: ?Sized> From<Launching<'a, E, R>> for Launched<'a, E, R> {
     /// Opens the environment over one engine and one request.
     #[inline]
-    pub fn open(launching: Launching<'a, E, R>) -> Self {
+    fn from(launching: Launching<'a, E, R>) -> Self {
         let Launching {
             engine,
             request,
@@ -66,12 +66,6 @@ impl<'a, E, R: ?Sized> Launched<'a, E, R> {
             registers: vec![0],
             output: None,
         }
-    }
-
-    /// Answers everything the last run answered.
-    #[inline]
-    pub const fn output(&self) -> Option<&Output> {
-        self.output.as_ref()
     }
 }
 

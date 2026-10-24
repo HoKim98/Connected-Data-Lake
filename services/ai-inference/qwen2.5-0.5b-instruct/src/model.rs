@@ -35,16 +35,16 @@
 //! apart); at decode the gate and up passes take the quads walk (EXEC
 //! 0x2000002f route 11 group 2: the GATE · SiLU fields of MID 0x10078, the UP
 //! fields of MID 0xf4e8); at prefill the gate commits FP32 (route 9) and the
-//! SiLU runs as its own vector Main (0x2b) into slice SRAM; `dpe attend` =
-//! the DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier (route
-//! 11, VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main 0x9f00), the
-//! additive mask run and the softmax Mains (EXEC 0x2000020b row max and
-//! exp-sum, 0x2000002b divide), the DPE identity product for Vᵀ and DPE
-//! P·V (EXEC 0x20000027); `vector-maps` and `vector chain` = one Main image
+//! SiLU runs as its own vector Main (0x2b) into slice SRAM; `dpe attend` = the
+//! DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier and a BF16
+//! commit into slice SRAM (route 11, VRU 0x0104, VRD Mul 0x45000, EXEC
+//! 0x2000002f, Main 0x9f00), the softmax pass there (mask run, EXEC 0x2000020b
+//! max and exp-sum, 0x2000002b divide, Vᵀ on the transpose engine 0x20010033)
+//! and DPE P·V (0x20000027); `vector-maps` and `vector chain` = one Main image
 //! a row, EXEC 0x2000002b; `vector-normalize` = the statistic Main (EXEC
-//! 0x2000002b, VRU 0x1543 group 4, Mul0 square, Div ÷ W, Clip Add ε/G,
-//! 8-byte SRAM cells), the inverse Main (EXEC 0x2000020b, FP route
-//! 0x200060, FPU √ 0xf0000102, Div 1/x into the register file), the
+//! 0x2000002b, VRU 0x1543 group 4, Mul0 square, Div ÷ W, Clip Add ε/G, 8-byte
+//! SRAM cells), the inverse Main (EXEC 0x2000020b, FP route 0x200060, FPU √
+//! 0xf0000102, Div 1/x into the register file), the
 //! product Main (EXEC 0x2000002b, Mul0 by the inverse, Mul1 by the gain,
 //! BF16 cast 0x16); `dma` = 256 B tensor DMA_W descriptors (Gather,
 //! Scatter, Convert, Fill; an index side takes mode 1 or 2) and WAIT. Each
@@ -55,31 +55,31 @@
 //! place in device linear memory and takes zero commands.
 //!
 //! The official tasks run every operator in the tokenwise T = 128 and the
-//! attention B = 128 buckets on PE 0-3 with Main0 and Main1 images and the
-//! EXEC masks 0x23 (fetch and commit), 0x33 (tensor unit) and 0x3f beside
-//! 0x27, 0x2b, 0x2f, 0x20b, 0x141 and 0x241 (MID: EXEC 0x23×12·0x10023×19,
-//! 0x27×2, 0x2b×4·0x1002b×4, 0x2f×5·0x1002f×4, 0x33×9·0x10033×4,
-//! 0x20b·0x1020b, TRF 0x141×4·0x241×4; ATT_EDF decode: 0x23×4·0x10023×4,
-//! 0x2b×4·0x1002b×6, 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2,
-//! 0x0b·0x1000b, TRF 0x141×2); the stage steps here turn their Main images in
-//! the same strict Main0/Main1 alternation (decode stage-00016, cluster 0: EXEC
-//! 0x27×47·0x10027×25, 0x2b×175·0x1002b×217, 0x2f×119·0x1002f×98,
-//! 0x20b×48·0x1020b×49, TRF 0x141×289·0x241×169; cluster 1: 0x27×47·0x10027×25,
-//! 0x2b×169·0x1002b×209, 0x2f×119·0x1002f×98, 0x20b×47·0x1020b×49, TRF
-//! 0x141×289·0x241×168) and take the masks 0x141, 0x241, 0x27, 0x2f, 0x2b and
-//! 0x20b at the request's own extents on PE 0-7. The RMS statistic, inverse and
-//! product Mains hold the unit fields of the MID RMS Mains (MID 413 and 433),
-//! the softmax max, exp-sum and divide Mains those of the prefill ATT_EDF (the
+//! attention B = 128 buckets on PE 0-3 with Main0 and Main1 images and the EXEC
+//! masks 0x23 (fetch and commit), 0x33 (tensor unit) and 0x3f beside 0x27,
+//! 0x2b, 0x2f, 0x20b, 0x141 and 0x241 (MID: EXEC 0x23×12·0x10023×19, 0x27×2,
+//! 0x2b×4·0x1002b×4, 0x2f×5·0x1002f×4, 0x33×9·0x10033×4, 0x20b·0x1020b, TRF
+//! 0x141×4·0x241×4; ATT_EDF decode: 0x23×4·0x10023×4, 0x2b×4·0x1002b×6,
+//! 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2, 0x0b·0x1000b, TRF
+//! 0x141×2); the stage steps here turn their Main images in the same strict
+//! Main0/Main1 alternation (decode stage-00018, cluster 0: EXEC
+//! 0x27×23·0x10027, 0x2b×151·0x1002b×193, 0x2f×118·0x1002f×75, 0x33·0x10033×23,
+//! 0x20b×48·0x1020b×49, TRF 0x141×217·0x241×169; cluster 1:
+//! 0x2b×145·0x1002b×185, 0x20b×47 and TRF 0x241×168, the other words as cluster
+//! 0) and take the masks 0x141, 0x241, 0x27, 0x2f, 0x2b, 0x33 and 0x20b at the
+//! request's own extents on PE 0-7. The RMS statistic, inverse and product
+//! Mains hold the unit fields of the MID RMS Mains (MID 413 and 433), the
+//! softmax max, exp-sum and divide Mains those of the prefill ATT_EDF (the
 //! decode ATT_EDF reduces max and exp-sum through VRU 0x1543), the SiLU × up
 //! pair Main that of MID and LAST, the prefill down pass that of MID 0xbc70,
 //! the decode quads passes those of MID 0x10078 and 0xf4e8. The stages:
-//! Qwen2Model::forward whole (prefill stage-00015: 752 and 677 steps, 15347 and
-//! 14933 commands on the two clusters at 128 rows; decode stage-00016..30: 637
-//! and 621 steps, 12957 and 12850 commands; both clusters run the gathers, the
-//! layer Normalize rows and the k and v products, clusters.rs copies),
-//! compute_logits (stage-00031, 371 and 365 commands), the Linear, rotary and
-//! apply_rotary_emb calls of their own buckets (stage-00000..14, -00032..35;
-//! repeat_kv rides the Attend row), benchmarks/serving-notes-plans-*.
+//! Qwen2ForCausalLM::forward whole (prefill stage-00020: 853 and 773 steps,
+//! 15034 and 14418 commands at 128 rows; decode stage-00021..35: 738 and 717
+//! steps, 11366-11504 and 11178-11322 commands; the position Fill, mask compare
+//! and Select rows lead, both clusters run the gathers, the layer Normalize
+//! rows and the k and v products, clusters.rs copies, and the head rows end the
+//! stage), the bound calls of their own buckets (stage-00000..00019; repeat_kv
+//! rides the Attend row), benchmarks/serving-notes-plans-*.
 //! "Function identical" marks a call whose official command composition (units,
 //! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the
@@ -346,7 +346,7 @@ impl Qwen2Attention {
         // CPU: allocation; arena place inside a stage.
         let mut scores = Tensor::empty(code::F32, &scores_shape);
         // ATT:93 query @ key.transpose(-2, -1) · HF:173 torch.matmul(…)
-        // RNGD dpe attend: Q·Kᵀ pass with the scale (0x2f); ATT_EDF 0x9f00.
+        // RNGD dpe attend: Q·Kᵀ pass with the scale (0x2f) = ATT_EDF 0x9f00.
         op::matmul(
             // ATT:93 attn_score (FP32 sums) · HF:173 attn_weights
             // CPU: the output view.
@@ -363,13 +363,13 @@ impl Qwen2Attention {
         // CPU: allocation; arena place inside a stage.
         let mut scaled = Tensor::empty(code::BF16, &scores_shape);
         // ATT:93 attn_score = query @ key.T * scale · HF:173 * scaling
-        // RNGD dpe attend: VRD Mul 0.125 in Q·Kᵀ = ATT_EDF 0x9f00; FP32 commit.
+        // RNGD dpe attend: VRD Mul 0.125 in Q·Kᵀ = ATT_EDF 0x9f00; BF16 commit.
         op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
         // ATT:95 masked_attn_score = _apply_attention_mask(...) · HF:176
         // CPU: allocation; arena place inside a stage.
         let mut masked = Tensor::empty(code::BF16, &scores_shape);
         // ATT:95 _apply_attention_mask(attn_mask, ...) · HF:176 + causal_mask
-        // RNGD dpe attend: additive mask run (0x2b); ATT_EDF select 0x8340.
+        // RNGD dpe attend: mask Add in softmax pass (0x1002b); ATT_EDF 0x8340.
         op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
         // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:178
         // CPU: allocation; arena place inside a stage.
@@ -382,7 +382,7 @@ impl Qwen2Attention {
             // CPU: allocation; arena place inside a stage.
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
         // ATT:118 return attn_weight @ value · HF:180 torch.matmul(…)
-        // RNGD dpe attend: identity Vᵀ and P·V (EXEC 0x27); ATT_EDF 0xbfe0.
+        // RNGD dpe attend: Vᵀ on transpose (0x33), P·V (0x27); ATT_EDF 0xbfe0.
         op::matmul(attended.out(), attn_weights.view(), value_states.view())
             // ATT:118 attn_weight @ value · HF:180
             // CPU: the call's answer.
@@ -569,6 +569,11 @@ impl Qwen2Model {
         end: usize,
         attention_mask: View,
     ) -> Option<Tensor> {
+        // Q2:457-462 if len(kv_caches) != len(self.layers): raise
+        // CPU: the layer count compare, a constant inside the stage.
+        if kv_caches.len() != self.layers.len() {
+            return None;
+        }
         // Q2:455 hidden_states = self.get_input_embeddings(…) · HF:373
         // RNGD dma Gather, indirect DMA_W mode 1: a table row per id; FIRST.
         let mut hidden_states = self.embed_tokens.forward(input_ids)?;
@@ -683,46 +688,37 @@ impl Model for Qwen2ForCausalLM {
             .collect()
     }
 
-    /// `Qwen2ForCausalLM.forward` over `input_ids` at the cache positions
-    /// `past..past + input_ids.len()` under the full causal mask: the logits
-    /// of the last position.
+    /// `Qwen2ForCausalLM.forward` over the I64 `input_ids` `[1, tokens]` at
+    /// the cache positions `past..past + tokens` under the full causal mask:
+    /// the logits of the last position.
     fn forward(
         &self,
-        input_ids: &[usize],
+        input_ids: View,
         cache: &mut Vec<Cache>,
         past: usize,
     ) -> Option<Tensor> {
         // Q2:568 input_ids: torch.Tensor  (its length) · HF:447
-        // CPU: an integer of the request.
-        let positions = input_ids.len();
+        // CPU: an extent of the ids view.
+        let positions = *input_ids.sizes().get(1)?;
         // BACKEND:321 num_blocks * block_size < q_len · HF:381
         // CPU: an integer of the request.
         let end = past.checked_add(positions)?;
         // BACKEND:317 key_cache.shape[0]  (the cache capacity) · HF:379
         // CPU: an extent of the cache view.
         let capacity = *cache.first()?.keys.sizes().get(2)?;
-        if positions == 0
-            || end > capacity
-            // Q2:417 self.embed_tokens(input_ids) (rows below vocab_size)
-            // CPU: one comparison per id.
-            || input_ids.iter().any(|&id| id >= self.config.vocab_size)
-        {
+        if positions == 0 || end > capacity {
             // BACKEND:322 raise ValueError("KV cache too small: ...")
             // CPU: one log record of the request's extents.
             wasm_direct_core::tracing::warn!(
                 past,
                 positions,
                 capacity,
-                vocabulary = self.config.vocab_size,
                 "Qwen decode input or cache extent is outside the model bounds"
             );
             return None;
         }
-        // Q2:568 input_ids: torch.Tensor · HF:447
-        // CPU: the step's ids as one I64 tensor (official input_ids i32).
-        let input_ids = layer::input_ids(input_ids)?;
         // Q2:569 position_ids (past..past + positions) · HF:380 arange
-        // CPU: Arange row of the positions (official position_ids i32).
+        // RNGD dma Fill row of the stage (official position_ids i32).
         let cache_position = layer::cache_position(past, positions)?;
         // Q2:569 position_ids  ([1, positions]) · HF:385 unsqueeze(0)
         // CPU: view metadata.
@@ -730,14 +726,14 @@ impl Model for Qwen2ForCausalLM {
         // Q2:572 attention_masks: Optional[LLMAttentionMasks] · HF:400
         let attention_mask =
             // Q2:572 FullAttentionMask over the step's positions · HF:400
-            // CPU: Arange and compare rows of the Bool8 mask.
+            // RNGD dma Fill, vector-maps le and Select rows of the stage.
             layer::attention_mask(cache_position.view(), end, None)?;
         // Q2:591 model_output = self.model(input_ids, …) · HF:475
-        // RNGD: one stage of the whole forward per exact bucket.
+        // RNGD: the Qwen2Model rows inside the Qwen2ForCausalLM stage.
         let model_output = self.model.forward(
             // Q2:592 input_ids · HF:476
             // CPU: a view of the ids.
-            input_ids.view(),
+            input_ids,
             position_ids,
             cache,
             // Q2:595 attention_metadata  (the cache positions) · HF:482
@@ -749,7 +745,7 @@ impl Model for Qwen2ForCausalLM {
             attention_mask.view(),
         )?;
         // Q2:600 return self.compute_logits(model_output) · HF:488-489
-        // RNGD: the head's stage, notes in compute_logits.
+        // RNGD: the head rows ending the same stage, notes in compute_logits.
         self.compute_logits(model_output.view().slice(
             1,
             positions - 1,

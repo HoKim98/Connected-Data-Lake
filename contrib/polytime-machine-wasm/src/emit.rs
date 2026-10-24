@@ -45,6 +45,7 @@
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
 //! `tracing` feature of `wasm-direct-core` switches on.
 
+use ::std::string::String;
 use polyasm_format::ir::Program;
 use polyasm_format::{operands::OpCode, register::Register, spill::Slot};
 use polytime_core::{
@@ -150,7 +151,7 @@ pub(crate) enum Bank {
     /// The one bank whose globals a module declares on a condition: an
     /// engine without the simd proposal fails a module carrying a `v128`
     /// global whole, so whether these exist is
-    /// [`WasmMachineOptions::simd`]'s answer and every reader of a vector
+    /// [`WasmMachine::simd`]'s answer and every reader of a vector
     /// global asks it first.
     Vector,
 }
@@ -254,31 +255,131 @@ impl Opened {
 /// open, and `STEPS` bounds the landings, transfers, and distinct
 /// private slot identities one record carries. A private identity consumes
 /// one value local and one validity local, independently of its numeric ID.
-#[derive(Clone, Debug)]
+///
+/// The fields a caller reads and sets are the policy one emission is asked
+/// for. [`Default`] reads the machine under the default policy, a `wasm32`
+/// module, and [`From`] that policy reads the same machine in heap storage.
+#[derive(Clone, Debug, ::clap::Parser)]
+#[command(next_help_heading = "Polytime WebAssembly machine")]
 pub struct WasmMachine<
     const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
     const CODE: usize = { crate::consts::OFFER_CODE },
     const RECORDS: usize = { crate::consts::OFFER_RECORDS },
     const STEPS: usize = { crate::consts::OFFER_STEPS },
 > {
-    options: WasmMachineOptions,
+    /// How wide an address the module is written against.
+    ///
+    /// Thirty-two is `wasm32` and sixty-four is `wasm64`. Nothing else is a
+    /// WebAssembly architecture, so any other answer ends with an error and
+    /// stays unrounded.
+    #[arg(
+        long = "machine-wasm-address-bits",
+        env = "POLYTIME_MACHINE_WASM_ADDRESS_BITS",
+        default_value_t = crate::consts::ADDRESS_BITS
+    )]
+    pub address_bits: u32,
+
+    /// Whether every record is exported under its ordinal.
+    ///
+    /// The runtime that instantiates this module has to reach the record a
+    /// run begins at, and an export is the only handle a module offers.
+    #[arg(
+        long = "machine-wasm-export-records",
+        env = "POLYTIME_MACHINE_WASM_EXPORT_RECORDS",
+        default_value = "true",
+        action = ::clap::ArgAction::Set
+    )]
+    pub export_records: bool,
+
+    /// Bytes of linear memory the module declares.
+    ///
+    /// Rounded up to whole pages when the memory is declared, because
+    /// [`PAGE_BYTES`] is the only granularity the format has.
+    #[arg(
+        long = "machine-wasm-linear-bytes",
+        env = "POLYTIME_MACHINE_WASM_LINEAR_BYTES",
+        default_value_t = crate::consts::LINEAR_BYTES
+    )]
+    pub linear_bytes: u64,
+
+    /// Whether the module declares a vector file and spells vector steps.
+    ///
+    /// On by default. `simd128` is part of the language rather than a
+    /// proposal and every engine in general use carries it, and
+    /// PolyASM's own vector instruction set is one this target spells
+    /// one-for-one: a splat, a byte compare, an and, an or, a bitmask, a
+    /// swizzle, three shifts and a shuffle are twelve steps and twelve
+    /// instructions.
+    ///
+    /// Turning it off writes a different module rather than a different
+    /// policy. The vector file is `v128` globals, and an engine without the
+    /// proposal fails to load a module declaring one *whole*, so a body free
+    /// of vector steps fails to load beside one that holds them. That is why
+    /// the option exists at all rather than the machine simply spelling what
+    /// the format has.
+    #[arg(
+        long = "machine-wasm-simd",
+        env = "POLYTIME_MACHINE_WASM_SIMD",
+        default_value = "true",
+        action = ::clap::ArgAction::Set
+    )]
+    pub simd: bool,
+
+    /// Lowest address the guest stack pointer names.
+    #[arg(
+        long = "machine-wasm-stack-base",
+        env = "POLYTIME_MACHINE_WASM_STACK_BASE",
+        default_value_t = crate::consts::STACK_BASE
+    )]
+    pub stack_base: u64,
+
+    /// Bytes of stack above that base.
+    ///
+    /// The guest stack lives in the same linear memory as everything else,
+    /// because WebAssembly gives a module no second address space to put it
+    /// in: the value stack is the engine's and holds no guest data.
+    #[arg(
+        long = "machine-wasm-stack-bytes",
+        env = "POLYTIME_MACHINE_WASM_STACK_BYTES",
+        default_value_t = crate::consts::STACK_BYTES
+    )]
+    pub stack_bytes: u64,
+
+    #[arg(skip = [0; CODE])]
     code: [u8; CODE],
+    #[arg(skip)]
     written: usize,
+    #[arg(skip = [Opened::EMPTY; RECORDS])]
     opened: [Opened; RECORDS],
+    #[arg(skip)]
     opened_count: usize,
+    #[arg(skip = [0; STEPS])]
     segments: [u32; STEPS],
+    #[arg(skip)]
     segment_count: usize,
+    #[arg(skip = [Fixup::EMPTY; STEPS])]
     fixups: [Fixup; STEPS],
+    #[arg(skip)]
     fixup_count: usize,
+    #[arg(skip)]
     open: Option<u32>,
+    #[arg(skip)]
     body: usize,
+    #[arg(skip)]
     landed: bool,
+    #[arg(skip)]
     indirect: bool,
+    #[arg(skip)]
     records: u32,
+    #[arg(skip)]
     frame_bytes: u32,
+    #[arg(skip = [Slot { index: 0 }; STEPS])]
     private_slots: [Slot; STEPS],
+    #[arg(skip)]
     private_count: usize,
+    #[arg(skip)]
     linear: [u8; 0],
+    #[arg(skip = [0; REGISTERS])]
     registers: [u64; REGISTERS],
 }
 
@@ -291,63 +392,70 @@ impl<
 {
     #[inline]
     fn default() -> Self {
-        Self::new(WasmMachineOptions::default())
+        Self::new()
     }
 }
 
+#[cfg(feature = "std")]
 impl<
     const REGISTERS: usize,
     const CODE: usize,
     const RECORDS: usize,
     const STEPS: usize,
-> WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
+    const SETTING_REGISTERS: usize,
+    const SETTING_CODE: usize,
+    const SETTING_RECORDS: usize,
+    const SETTING_STEPS: usize,
+>
+    From<
+        &WasmMachine<
+            SETTING_REGISTERS,
+            SETTING_CODE,
+            SETTING_RECORDS,
+            SETTING_STEPS,
+        >,
+    > for ::std::boxed::Box<WasmMachine<REGISTERS, CODE, RECORDS, STEPS>>
 {
-    /// Reads a machine that writes what `options` asks for.
-    #[inline]
-    pub(crate) const fn new(options: WasmMachineOptions) -> Self {
-        Self {
-            options,
-            code: [0; CODE],
-            written: 0,
-            opened: [Opened::EMPTY; RECORDS],
-            opened_count: 0,
-            segments: [0; STEPS],
-            segment_count: 0,
-            fixups: [Fixup::EMPTY; STEPS],
-            fixup_count: 0,
-            open: None,
-            body: 0,
-            landed: false,
-            indirect: false,
-            records: 0,
-            frame_bytes: 0,
-            private_slots: [Slot { index: 0 }; STEPS],
-            private_count: 0,
-            linear: [],
-            registers: [0; REGISTERS],
-        }
-    }
-
-    /// Reads a machine directly into heap storage.
+    /// Reads a machine directly into heap storage, under the policy
+    /// `settings` holds.
     ///
     /// A build-time compiler ordinarily gives this machine arenas measured in
     /// mebibytes, unlike the small arrays an embedded caller keeps on its
-    /// stack. Constructing `Self` and only then moving it into a box would
-    /// therefore make the compiler process reserve the whole arena on its
-    /// stack first. Every field is written in its final allocation here,
+    /// stack. Constructing the machine and only then moving it into a box
+    /// would therefore make the compiler process reserve the whole arena on
+    /// its stack first. Every field is written in its final allocation here,
     /// including the two arrays whose element types hold a nonzero
     /// representation.
-    #[cfg(feature = "std")]
-    pub fn boxed(options: WasmMachineOptions) -> ::std::boxed::Box<Self> {
-        let mut machine = ::std::boxed::Box::<Self>::new_uninit();
+    fn from(
+        settings: &WasmMachine<
+            SETTING_REGISTERS,
+            SETTING_CODE,
+            SETTING_RECORDS,
+            SETTING_STEPS,
+        >,
+    ) -> Self {
+        let mut machine = ::std::boxed::Box::<
+            WasmMachine<REGISTERS, CODE, RECORDS, STEPS>,
+        >::new_uninit();
         let pointer = machine.as_mut_ptr();
-        // SAFETY: `pointer` owns one properly aligned allocation for `Self`.
-        // Every field is initialised exactly once below without first making a
-        // reference to its uninitialised value. The resulting value is the
-        // same value [`Self::new`] constructs, and no panic-capable operation
-        // occurs between the first write and `assume_init`.
+        // SAFETY: `pointer` owns one properly aligned allocation for the
+        // machine. Every field is initialised exactly once below without
+        // first making a reference to its uninitialised value. The resulting
+        // value is the same value [`Default`] constructs with the policy of
+        // `settings`, and no panic-capable operation occurs between the first
+        // write and `assume_init`.
         unsafe {
-            ::core::ptr::addr_of_mut!((*pointer).options).write(options);
+            ::core::ptr::addr_of_mut!((*pointer).address_bits)
+                .write(settings.address_bits);
+            ::core::ptr::addr_of_mut!((*pointer).export_records)
+                .write(settings.export_records);
+            ::core::ptr::addr_of_mut!((*pointer).linear_bytes)
+                .write(settings.linear_bytes);
+            ::core::ptr::addr_of_mut!((*pointer).simd).write(settings.simd);
+            ::core::ptr::addr_of_mut!((*pointer).stack_base)
+                .write(settings.stack_base);
+            ::core::ptr::addr_of_mut!((*pointer).stack_bytes)
+                .write(settings.stack_bytes);
             ::core::ptr::addr_of_mut!((*pointer).code)
                 .cast::<u8>()
                 .write_bytes(0, CODE);
@@ -383,6 +491,45 @@ impl<
                 .cast::<u64>()
                 .write_bytes(0, REGISTERS);
             machine.assume_init()
+        }
+    }
+}
+
+impl<
+    const REGISTERS: usize,
+    const CODE: usize,
+    const RECORDS: usize,
+    const STEPS: usize,
+> WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
+{
+    /// Reads a machine under the default policy, a `wasm32` module.
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            address_bits: crate::consts::ADDRESS_BITS,
+            export_records: true,
+            linear_bytes: crate::consts::LINEAR_BYTES,
+            simd: true,
+            stack_base: crate::consts::STACK_BASE,
+            stack_bytes: crate::consts::STACK_BYTES,
+            code: [0; CODE],
+            written: 0,
+            opened: [Opened::EMPTY; RECORDS],
+            opened_count: 0,
+            segments: [0; STEPS],
+            segment_count: 0,
+            fixups: [Fixup::EMPTY; STEPS],
+            fixup_count: 0,
+            open: None,
+            body: 0,
+            landed: false,
+            indirect: false,
+            records: 0,
+            frame_bytes: 0,
+            private_slots: [Slot { index: 0 }; STEPS],
+            private_count: 0,
+            linear: [],
+            registers: [0; REGISTERS],
         }
     }
 
@@ -427,10 +574,17 @@ impl<
         self.indirect
     }
 
-    /// Answers the policy this machine writes by.
+    /// Answers the policy this machine writes by, lent from its fields.
     #[inline]
-    pub(crate) const fn options(&self) -> &WasmMachineOptions {
-        &self.options
+    pub(crate) const fn options(&self) -> WasmMachineOptions {
+        WasmMachineOptions {
+            address_bits: self.address_bits,
+            export_records: self.export_records,
+            linear_bytes: self.linear_bytes,
+            simd: self.simd,
+            stack_base: self.stack_base,
+            stack_bytes: self.stack_bytes,
+        }
     }
 
     /// Forgets everything written, keeping the policy it is built with.
@@ -461,8 +615,8 @@ impl<
         &mut self,
         act: impl FnOnce(&mut Assembler<'_>) -> Result<T>,
     ) -> Result<T> {
+        let options = &self.options();
         let Self {
-            options,
             code,
             written,
             segments,
@@ -516,7 +670,7 @@ impl<
     /// Answers what WebAssembly is, rather than what would be convenient.
     ///
     /// The vector answers are the module's rather than the language's. This
-    /// machine writes `simd128` when [`WasmMachineOptions::simd`] says to, and
+    /// machine writes `simd128` when [`WasmMachine::simd`] says to, and
     /// then a hundred-and-twenty-eight-bit step and a lane mask are each one
     /// instruction, which is what
     /// [`Instructions::VECTOR128`] and [`Instructions::VECTOR_BITMASK`] state.
@@ -598,7 +752,7 @@ impl<
             instructions: Instructions::FOLD_IMMEDIATE
                 .union(Instructions::INTEGER_DIVIDE)
                 .union(Instructions::FLOATING)
-                .union(if self.options.simd {
+                .union(if self.simd {
                     Instructions::VECTOR128.union(Instructions::VECTOR_BITMASK)
                 } else {
                     Instructions::empty()
@@ -607,7 +761,7 @@ impl<
             held_registers: None,
             banks: Banks {
                 floating: file,
-                vector: if self.options.simd { file } else { None },
+                vector: if self.simd { file } else { None },
                 vector_over_floating: None,
             },
             timing: None,
@@ -615,17 +769,17 @@ impl<
             requires: &[],
             design: None,
             windows: Windows {
-                linear_bytes: self.options.pages() * u64::from(PAGE_BYTES),
-                stack_base: self.options.stack_base,
-                stack_bytes: self.options.stack_bytes,
+                linear_bytes: self.options().pages() * u64::from(PAGE_BYTES),
+                stack_base: self.stack_base,
+                stack_bytes: self.stack_bytes,
                 read_only_bytes: 0,
-                max_access_bytes: if self.options.simd {
+                max_access_bytes: if self.simd {
                     VECTOR_BYTES
                 } else {
                     REGISTER_BYTES
                 },
             },
-            ..if self.options.wide() {
+            ..if self.options().wide() {
                 Capabilities::WASM64
             } else {
                 Capabilities::WASM32
@@ -1107,7 +1261,7 @@ impl<
                 Selected::Fstore64LeG32(*operands)
             }
             OpCode::VLoad128O32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad128O32 names the vector file, and this module declares none"
@@ -1116,7 +1270,7 @@ impl<
                 Selected::VLoad128O32(*operands)
             }
             OpCode::Vstore128LeO32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "Vstore128LeO32 names the vector file, and this module declares none"
@@ -1125,7 +1279,7 @@ impl<
                 Selected::Vstore128LeO32(*operands)
             }
             OpCode::VLoad128Z(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad128Z names the vector file, and this module declares none"
@@ -1134,7 +1288,7 @@ impl<
                 Selected::VLoad128Z(*operands)
             }
             OpCode::Vstore128LeZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "Vstore128LeZ names the vector file, and this module declares none"
@@ -1143,7 +1297,7 @@ impl<
                 Selected::Vstore128LeZ(*operands)
             }
             OpCode::VLoad128G32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad128G32 names the vector file, and this module declares none"
@@ -1152,7 +1306,7 @@ impl<
                 Selected::VLoad128G32(*operands)
             }
             OpCode::Vstore128LeG32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "Vstore128LeG32 names the vector file, and this module declares none"
@@ -1162,7 +1316,7 @@ impl<
             }
             OpCode::Fmov(operands) => Selected::Fmov(*operands),
             OpCode::Vmov(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "Vmov names the vector file, and this module declares none"
@@ -1297,7 +1451,7 @@ impl<
             OpCode::Fneg64(operands) => Selected::Fneg64(*operands),
             OpCode::Fabs64(operands) => Selected::Fabs64(*operands),
             OpCode::Vconst128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "Vconst128 names the vector file, and this module declares none"
@@ -1306,7 +1460,7 @@ impl<
                 Selected::Vconst128(*operands)
             }
             OpCode::VLoad8x8SZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad8x8SZ names the vector file, and this module declares none"
@@ -1315,7 +1469,7 @@ impl<
                 Selected::VLoad8x8SZ(*operands)
             }
             OpCode::VLoad8x8UZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad8x8UZ names the vector file, and this module declares none"
@@ -1324,7 +1478,7 @@ impl<
                 Selected::VLoad8x8UZ(*operands)
             }
             OpCode::VLoad16x4LeSZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad16x4LeSZ names the vector file, and this module declares none"
@@ -1333,7 +1487,7 @@ impl<
                 Selected::VLoad16x4LeSZ(*operands)
             }
             OpCode::VLoad16x4LeUZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad16x4LeUZ names the vector file, and this module declares none"
@@ -1342,7 +1496,7 @@ impl<
                 Selected::VLoad16x4LeUZ(*operands)
             }
             OpCode::VLoad32x2LeSZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad32x2LeSZ names the vector file, and this module declares none"
@@ -1351,7 +1505,7 @@ impl<
                 Selected::VLoad32x2LeSZ(*operands)
             }
             OpCode::VLoad32x2LeUZ(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VLoad32x2LeUZ names the vector file, and this module declares none"
@@ -1360,7 +1514,7 @@ impl<
                 Selected::VLoad32x2LeUZ(*operands)
             }
             OpCode::XExtractV8x16(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "XExtractV8x16 names the vector file, and this module declares none"
@@ -1369,7 +1523,7 @@ impl<
                 Selected::XExtractV8x16(*operands)
             }
             OpCode::XExtractV16x8(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "XExtractV16x8 names the vector file, and this module declares none"
@@ -1378,7 +1532,7 @@ impl<
                 Selected::XExtractV16x8(*operands)
             }
             OpCode::XExtractV32x4(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "XExtractV32x4 names the vector file, and this module declares none"
@@ -1387,7 +1541,7 @@ impl<
                 Selected::XExtractV32x4(*operands)
             }
             OpCode::XExtractV64x2(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "XExtractV64x2 names the vector file, and this module declares none"
@@ -1396,7 +1550,7 @@ impl<
                 Selected::XExtractV64x2(*operands)
             }
             OpCode::FExtractV32x4(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "FExtractV32x4 names the vector file, and this module declares none"
@@ -1405,7 +1559,7 @@ impl<
                 Selected::FExtractV32x4(*operands)
             }
             OpCode::FExtractV64x2(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "FExtractV64x2 names the vector file, and this module declares none"
@@ -1414,7 +1568,7 @@ impl<
                 Selected::FExtractV64x2(*operands)
             }
             OpCode::VInsertX8(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertX8 names the vector file, and this module declares none"
@@ -1423,7 +1577,7 @@ impl<
                 Selected::VInsertX8(*operands)
             }
             OpCode::VInsertX16(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertX16 names the vector file, and this module declares none"
@@ -1432,7 +1586,7 @@ impl<
                 Selected::VInsertX16(*operands)
             }
             OpCode::VInsertX32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertX32 names the vector file, and this module declares none"
@@ -1441,7 +1595,7 @@ impl<
                 Selected::VInsertX32(*operands)
             }
             OpCode::VInsertX64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertX64 names the vector file, and this module declares none"
@@ -1450,7 +1604,7 @@ impl<
                 Selected::VInsertX64(*operands)
             }
             OpCode::VInsertF32(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertF32 names the vector file, and this module declares none"
@@ -1459,7 +1613,7 @@ impl<
                 Selected::VInsertF32(*operands)
             }
             OpCode::VInsertF64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VInsertF64 names the vector file, and this module declares none"
@@ -1468,7 +1622,7 @@ impl<
                 Selected::VInsertF64(*operands)
             }
             OpCode::VShuffle(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VShuffle names the vector file, and this module declares none"
@@ -1762,7 +1916,7 @@ impl<
             }
             OpCode::AtomicFence(operands) => Selected::AtomicFence(*operands),
             OpCode::VectorSplat8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSplat8X128 names the vector file, and this module declares none"
@@ -1771,7 +1925,7 @@ impl<
                 Selected::VectorSplat8X128(*operands)
             }
             OpCode::VectorLoadX128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX128 names the vector file, and this module declares none"
@@ -1780,7 +1934,7 @@ impl<
                 Selected::VectorLoadX128(*operands)
             }
             OpCode::VectorStoreX128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX128 names the vector file, and this module declares none"
@@ -1789,7 +1943,7 @@ impl<
                 Selected::VectorStoreX128(*operands)
             }
             OpCode::VectorCompareEq8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareEq8X128 names the vector file, and this module declares none"
@@ -1798,7 +1952,7 @@ impl<
                 Selected::VectorCompareEq8X128(*operands)
             }
             OpCode::VectorAndX128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorAndX128 names the vector file, and this module declares none"
@@ -1807,7 +1961,7 @@ impl<
                 Selected::VectorAndX128(*operands)
             }
             OpCode::VectorOrX128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorOrX128 names the vector file, and this module declares none"
@@ -1816,7 +1970,7 @@ impl<
                 Selected::VectorOrX128(*operands)
             }
             OpCode::VectorBitmask8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorBitmask8X128 names the vector file, and this module declares none"
@@ -1825,7 +1979,7 @@ impl<
                 Selected::VectorBitmask8X128(*operands)
             }
             OpCode::VectorSwizzle8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSwizzle8X128 names the vector file, and this module declares none"
@@ -1834,7 +1988,7 @@ impl<
                 Selected::VectorSwizzle8X128(*operands)
             }
             OpCode::VectorShiftLeft8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftLeft8X128 names the vector file, and this module declares none"
@@ -1843,7 +1997,7 @@ impl<
                 Selected::VectorShiftLeft8X128(*operands)
             }
             OpCode::VectorShiftRightUnsigned8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightUnsigned8X128 names the vector file, and this module declares none"
@@ -1852,7 +2006,7 @@ impl<
                 Selected::VectorShiftRightUnsigned8X128(*operands)
             }
             OpCode::VectorShiftRightSigned8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightSigned8X128 names the vector file, and this module declares none"
@@ -1861,7 +2015,7 @@ impl<
                 Selected::VectorShiftRightSigned8X128(*operands)
             }
             OpCode::VectorShuffle8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShuffle8X128 names the vector file, and this module declares none"
@@ -1870,7 +2024,7 @@ impl<
                 Selected::VectorShuffle8X128(*operands)
             }
             OpCode::VectorCompareSlt8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareSlt8X128 names the vector file, and this module declares none"
@@ -1879,7 +2033,7 @@ impl<
                 Selected::VectorCompareSlt8X128(*operands)
             }
             OpCode::VectorCompareSlteq8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareSlteq8X128 names the vector file, and this module declares none"
@@ -1888,7 +2042,7 @@ impl<
                 Selected::VectorCompareSlteq8X128(*operands)
             }
             OpCode::VectorCompareUlt8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareUlt8X128 names the vector file, and this module declares none"
@@ -1897,7 +2051,7 @@ impl<
                 Selected::VectorCompareUlt8X128(*operands)
             }
             OpCode::VectorCompareUlteq8X128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareUlteq8X128 names the vector file, and this module declares none"
@@ -1906,7 +2060,7 @@ impl<
                 Selected::VectorCompareUlteq8X128(*operands)
             }
             OpCode::VectorSplat8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSplat8X256 names the vector file, and this module declares none"
@@ -1915,7 +2069,7 @@ impl<
                 Selected::VectorSplat8X256(*operands)
             }
             OpCode::VectorLoadX256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX256 names the vector file, and this module declares none"
@@ -1924,7 +2078,7 @@ impl<
                 Selected::VectorLoadX256(*operands)
             }
             OpCode::VectorStoreX256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX256 names the vector file, and this module declares none"
@@ -1933,7 +2087,7 @@ impl<
                 Selected::VectorStoreX256(*operands)
             }
             OpCode::VectorCompareEq8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareEq8X256 names the vector file, and this module declares none"
@@ -1942,7 +2096,7 @@ impl<
                 Selected::VectorCompareEq8X256(*operands)
             }
             OpCode::VectorAndX256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorAndX256 names the vector file, and this module declares none"
@@ -1951,7 +2105,7 @@ impl<
                 Selected::VectorAndX256(*operands)
             }
             OpCode::VectorOrX256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorOrX256 names the vector file, and this module declares none"
@@ -1960,7 +2114,7 @@ impl<
                 Selected::VectorOrX256(*operands)
             }
             OpCode::VectorBitmask8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorBitmask8X256 names the vector file, and this module declares none"
@@ -1969,7 +2123,7 @@ impl<
                 Selected::VectorBitmask8X256(*operands)
             }
             OpCode::VectorSwizzle8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSwizzle8X256 names the vector file, and this module declares none"
@@ -1978,7 +2132,7 @@ impl<
                 Selected::VectorSwizzle8X256(*operands)
             }
             OpCode::VectorShiftLeft8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftLeft8X256 names the vector file, and this module declares none"
@@ -1987,7 +2141,7 @@ impl<
                 Selected::VectorShiftLeft8X256(*operands)
             }
             OpCode::VectorShiftRightUnsigned8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightUnsigned8X256 names the vector file, and this module declares none"
@@ -1996,7 +2150,7 @@ impl<
                 Selected::VectorShiftRightUnsigned8X256(*operands)
             }
             OpCode::VectorShiftRightSigned8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightSigned8X256 names the vector file, and this module declares none"
@@ -2005,7 +2159,7 @@ impl<
                 Selected::VectorShiftRightSigned8X256(*operands)
             }
             OpCode::VectorShuffle8X256(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShuffle8X256 names the vector file, and this module declares none"
@@ -2014,7 +2168,7 @@ impl<
                 Selected::VectorShuffle8X256(*operands)
             }
             OpCode::VectorSplat8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSplat8X512 names the vector file, and this module declares none"
@@ -2023,7 +2177,7 @@ impl<
                 Selected::VectorSplat8X512(*operands)
             }
             OpCode::VectorLoadX512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX512 names the vector file, and this module declares none"
@@ -2032,7 +2186,7 @@ impl<
                 Selected::VectorLoadX512(*operands)
             }
             OpCode::VectorStoreX512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX512 names the vector file, and this module declares none"
@@ -2041,7 +2195,7 @@ impl<
                 Selected::VectorStoreX512(*operands)
             }
             OpCode::VectorCompareEq8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorCompareEq8X512 names the vector file, and this module declares none"
@@ -2050,7 +2204,7 @@ impl<
                 Selected::VectorCompareEq8X512(*operands)
             }
             OpCode::VectorAndX512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorAndX512 names the vector file, and this module declares none"
@@ -2059,7 +2213,7 @@ impl<
                 Selected::VectorAndX512(*operands)
             }
             OpCode::VectorOrX512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorOrX512 names the vector file, and this module declares none"
@@ -2068,7 +2222,7 @@ impl<
                 Selected::VectorOrX512(*operands)
             }
             OpCode::VectorBitmask8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorBitmask8X512 names the vector file, and this module declares none"
@@ -2077,7 +2231,7 @@ impl<
                 Selected::VectorBitmask8X512(*operands)
             }
             OpCode::VectorSwizzle8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorSwizzle8X512 names the vector file, and this module declares none"
@@ -2086,7 +2240,7 @@ impl<
                 Selected::VectorSwizzle8X512(*operands)
             }
             OpCode::VectorShiftLeft8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftLeft8X512 names the vector file, and this module declares none"
@@ -2095,7 +2249,7 @@ impl<
                 Selected::VectorShiftLeft8X512(*operands)
             }
             OpCode::VectorShiftRightUnsigned8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightUnsigned8X512 names the vector file, and this module declares none"
@@ -2104,7 +2258,7 @@ impl<
                 Selected::VectorShiftRightUnsigned8X512(*operands)
             }
             OpCode::VectorShiftRightSigned8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShiftRightSigned8X512 names the vector file, and this module declares none"
@@ -2113,7 +2267,7 @@ impl<
                 Selected::VectorShiftRightSigned8X512(*operands)
             }
             OpCode::VectorShuffle8X512(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorShuffle8X512 names the vector file, and this module declares none"
@@ -2122,7 +2276,7 @@ impl<
                 Selected::VectorShuffle8X512(*operands)
             }
             OpCode::VectorLoadX128O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX128O64 names the vector file, and this module declares none"
@@ -2131,7 +2285,7 @@ impl<
                 Selected::VectorLoadX128O64(*operands)
             }
             OpCode::VectorStoreX128O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX128O64 names the vector file, and this module declares none"
@@ -2140,7 +2294,7 @@ impl<
                 Selected::VectorStoreX128O64(*operands)
             }
             OpCode::VectorLoadX256O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX256O64 names the vector file, and this module declares none"
@@ -2149,7 +2303,7 @@ impl<
                 Selected::VectorLoadX256O64(*operands)
             }
             OpCode::VectorStoreX256O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX256O64 names the vector file, and this module declares none"
@@ -2158,7 +2312,7 @@ impl<
                 Selected::VectorStoreX256O64(*operands)
             }
             OpCode::VectorLoadX512O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorLoadX512O64 names the vector file, and this module declares none"
@@ -2167,7 +2321,7 @@ impl<
                 Selected::VectorLoadX512O64(*operands)
             }
             OpCode::VectorStoreX512O64(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorStoreX512O64 names the vector file, and this module declares none"
@@ -2237,7 +2391,7 @@ impl<
                 Selected::XLoad32BeS64O32(*operands)
             }
             OpCode::VectorXorX128(operands) => {
-                if !self.options.simd {
+                if !self.simd {
                     bail!(
                         Unsupported,
                         "VectorXorX128 names the vector file, and this module declares none"
@@ -10325,7 +10479,7 @@ impl<
             base,
             displacement,
         } = *operands;
-        if !self.options.wide() {
+        if !self.options().wide() {
             bail!(Unsupported, "a 64-bit float address requires memory64")
         }
         self.assemble(|assembler| {
@@ -10347,7 +10501,7 @@ impl<
             base,
             displacement,
         } = *operands;
-        if !self.options.wide() {
+        if !self.options().wide() {
             bail!(Unsupported, "a 64-bit float address requires memory64")
         }
         self.assemble(|assembler| {
@@ -10369,7 +10523,7 @@ impl<
             base,
             displacement,
         } = *operands;
-        if !self.options.wide() {
+        if !self.options().wide() {
             bail!(Unsupported, "a 64-bit float address requires memory64")
         }
         self.assemble(|assembler| {
@@ -10391,7 +10545,7 @@ impl<
             base,
             displacement,
         } = *operands;
-        if !self.options.wide() {
+        if !self.options().wide() {
             bail!(Unsupported, "a 64-bit float address requires memory64")
         }
         self.assemble(|assembler| {

@@ -76,6 +76,7 @@ machine-wasm = ["dep:polytime-machine-wasm"]
 # module over the host machine's stepped environment.
 runtime-interpreter = [
     "backend-interpret",
+    "backend-jit",
     "plugin-admission",
     "runtime-portable",
 ]

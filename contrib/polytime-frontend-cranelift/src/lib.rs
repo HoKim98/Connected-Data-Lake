@@ -36,9 +36,12 @@
 //! the target: [`target`] lowers every record into one Cranelift function,
 //! compiles each one on every thread the host offers, and Cranelift's own
 //! module and object writer answer one object, which the container carries
-//! as one target section beside its PolyASM IR. The ahead-of-time or
-//! just-in-time form that code takes is the backend's, and the machine a
-//! runtime composes this frontend with is the target itself.
+//! as one target section beside its PolyASM IR. A Pulley target, `pulley32`
+//! or `pulley64`, carries every record through Cranelift's Pulley ISA into
+//! Pulley bytecode instead, which the container carries as its one Pulley
+//! section. The ahead-of-time, just-in-time or Pulley form that code takes is
+//! the backend's, and the machine a runtime composes this frontend with is
+//! the target itself.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`,
 //! and the interchange link states its stops as the messages the compiler
@@ -80,6 +83,10 @@ mod target;
 #[cfg(feature = "polysrc")]
 mod translate;
 
+#[cfg(all(feature = "polysrc", not(feature = "hosted")))]
+use ::alloc::format;
+#[cfg(feature = "polysrc")]
+use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::syscall::PointerWidth;
 use ::polytime_core::{
     Result,
@@ -88,7 +95,7 @@ use ::polytime_core::{
 };
 
 #[cfg(feature = "polysrc")]
-use self::options::{CraneliftFrontendOptions, TargetOptions};
+use self::options::CraneliftFrontendOptions;
 use crate::consts::LANGUAGE;
 
 /// The Cranelift implementation of the source-to-target boundary.
@@ -121,10 +128,45 @@ pub struct CraneliftFrontend {
     #[cfg_attr(not(feature = "hosted"), command(flatten))]
     options: CraneliftFrontendOptions,
 
-    /// How PolyASM IR is carried on through Cranelift into target code.
+    /// The target PolyASM IR is carried to, as Cranelift names an ISA or a
+    /// triple; absent, the frontend answers PolyASM IR alone.
     #[cfg(feature = "polysrc")]
-    #[cfg_attr(not(feature = "hosted"), command(flatten))]
-    target: TargetOptions,
+    #[cfg_attr(
+        not(feature = "hosted"),
+        arg(
+            id = "cranelift-target",
+            long = "cranelift-target",
+            env = "POLYTIME_CRANELIFT_TARGET"
+        )
+    )]
+    pub target: Option<String>,
+
+    /// The Cranelift optimization level target code is compiled at.
+    #[cfg(feature = "polysrc")]
+    #[cfg_attr(
+        not(feature = "hosted"),
+        arg(
+            id = "cranelift-target-opt-level",
+            long = "cranelift-target-opt-level",
+            env = "POLYTIME_CRANELIFT_TARGET_OPT_LEVEL",
+            default_value = crate::consts::target::OPT_LEVEL
+        )
+    )]
+    pub target_opt_level: String,
+
+    /// The ISA flags target code is compiled with, each `name=value`.
+    #[cfg(feature = "polysrc")]
+    #[cfg_attr(
+        not(feature = "hosted"),
+        arg(
+            id = "cranelift-target-flags",
+            long = "cranelift-target-flags",
+            env = "POLYTIME_CRANELIFT_TARGET_FLAGS",
+            value_delimiter = ',',
+            default_values = crate::consts::target::ISA_FLAGS
+        )
+    )]
+    pub target_flags: Vec<String>,
 
     /// The extent the heap boundary records are placed against when the
     /// linked image is read back, and `None` where the loader states it.
@@ -220,7 +262,7 @@ impl Frontend for CraneliftFrontend {
             }
         };
         #[cfg(feature = "polysrc")]
-        let bytes = match &self.target.target {
+        let bytes = match &self.target {
             Some(target) => self.targeted(bytes, target)?,
             None => bytes,
         };

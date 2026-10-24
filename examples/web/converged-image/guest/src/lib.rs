@@ -7,7 +7,7 @@ use std::io::Cursor;
 use wasm_direct_core::{
     builtins::{clock, socket},
     error::{ErrorKind, bail},
-    primitive::U64Primitive,
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
@@ -63,10 +63,18 @@ fn coordinate(
     source: usize,
     target: usize,
 ) -> (usize, usize, f32) {
-    let value = ((index as f32 + 0.5) * source as f32 / target as f32 - 0.5)
-        .clamp(0.0, (source - 1) as f32);
-    let lower = value.floor() as usize;
-    (lower, (lower + 1).min(source - 1), value - lower as f32)
+    let value = ((index.to_f32_rounded() + 0.5) * source.to_f32_rounded()
+        / target.to_f32_rounded()
+        - 0.5)
+        .clamp(0.0, (source - 1).to_f32_rounded());
+    // SAFETY: `value` is finite and lies in `[0, source - 1]`, so its floor
+    // fits `usize`.
+    let lower = unsafe { value.floor().to_int_unchecked::<usize>() };
+    (
+        lower,
+        (lower + 1).min(source - 1),
+        value - lower.to_f32_rounded(),
+    )
 }
 
 /// Produces RGB preview bytes followed by normalized CHW float32 values.
@@ -83,7 +91,9 @@ fn image(pixels: &Pixels, width: usize, height: usize, output: &mut Vec<u8>) {
                 let lower = pixels.component(x0, y1, channel) * (1.0 - fx)
                     + pixels.component(x1, y1, channel) * fx;
                 let value = (upper * (1.0 - fy) + lower * fy).clamp(0.0, 255.0);
-                output.push(value.round() as u8);
+                // SAFETY: `value` is finite and lies in `[0, 255]`, so its
+                // rounding fits `u8`.
+                output.push(unsafe { value.round().to_int_unchecked::<u8>() });
                 tensor[channel * count + y * width + x] = value / 255.0;
             }
         }
@@ -151,7 +161,7 @@ async fn client_frame(fd: i32, opcode: u8, bytes: &[u8]) -> Result<()> {
     }
     let mut frame = [0; 131];
     frame[0] = 0x80 | opcode;
-    frame[1] = 0x80 | bytes.len() as u8;
+    frame[1] = 0x80 | u8::from_usize_or_max(bytes.len());
     clock::fill_random(&mut frame[2..6]).await?;
     for (index, byte) in bytes.iter().enumerate() {
         frame[6 + index] = byte ^ frame[2 + index % 4];
@@ -204,7 +214,7 @@ async fn completion(
                 bail!(InvalidData, "WebSocket control frame is invalid");
             }
             let mut control = [0; 125];
-            let control = &mut control[..length as usize];
+            let control = &mut control[..length.to_usize_or_max()];
             receive(fd, control).await?;
             match opcode {
                 9 => client_frame(fd, 10, control).await?,
@@ -291,10 +301,13 @@ async fn read_png(
         request[8..12].copy_from_slice(&id.to_le_bytes());
         request[12..16].copy_from_slice(&nsid.to_le_bytes());
         request[16..24].copy_from_slice(&offset.to_le_bytes());
-        request[24..28]
-            .copy_from_slice(&((chunk.len() / 4096) as u32).to_le_bytes());
+        request[24..28].copy_from_slice(
+            &u32::from_usize_or_max(chunk.len() / 4096).to_le_bytes(),
+        );
         client_frame(fd, 2, &request).await?;
-        request[28..32].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+        request[28..32].copy_from_slice(
+            &u32::from_usize_or_max(chunk.len()).to_le_bytes(),
+        );
         completion(fd, &request, chunk).await?;
         last_id = id;
     }
@@ -312,7 +325,9 @@ pub async fn preprocess_socket(
 ) -> Result<u32> {
     // SAFETY: The enclosing runner allocates this complete metadata array in
     // this guest and retains the instance through every socket completion.
-    let source = unsafe { *(source as *const [u64; 8]) };
+    let source = unsafe {
+        *core::ptr::with_exposed_provenance::<[u64; 8]>(source.to_usize())
+    };
     let [
         lba,
         blocks,
@@ -351,7 +366,7 @@ pub async fn preprocess_socket(
             "image source range or output dimensions exceed supported bounds"
         );
     }
-    let mut input = vec![0; length as usize];
+    let mut input = vec![0; length.to_usize()];
     let last_id =
         read_png(namespace_fd, nsid, lba, first_id, &mut input).await?;
     let mut ready = [0; 20];
@@ -360,11 +375,11 @@ pub async fn preprocess_socket(
     ready[8..16].copy_from_slice(&u64::from(length).to_le_bytes());
     ready[16..20].copy_from_slice(&last_id.to_le_bytes());
     send(result_fd, &ready).await?;
-    let pixels = decode(&input[..input_bytes as usize])?;
+    let pixels = decode(&input[..input_bytes.to_usize()])?;
     let mut output = b"CIMG".to_vec();
     for value in [
-        pixels.width as u32,
-        pixels.height as u32,
+        u32::try_from(pixels.width).map_err(|_| ErrorKind::InvalidData)?,
+        u32::try_from(pixels.height).map_err(|_| ErrorKind::InvalidData)?,
         width,
         height,
         mode,
@@ -372,9 +387,9 @@ pub async fn preprocess_socket(
         output.extend_from_slice(&value.to_le_bytes());
     }
     if mode == 0 {
-        image(&pixels, width as usize, height as usize, &mut output);
+        image(&pixels, width.to_usize(), height.to_usize(), &mut output);
     } else {
-        mask(&pixels, width as usize, height as usize, &mut output);
+        mask(&pixels, width.to_usize(), height.to_usize(), &mut output);
     }
     send(result_fd, &output).await?;
     u32::try_from(output.len()).map_err(|_| ErrorKind::InvalidData.into())

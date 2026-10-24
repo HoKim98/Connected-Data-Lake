@@ -175,7 +175,9 @@ impl EngineSet {
         let answer = rt.block_on(async move { instance().await })?;
         if size_of::<R>() != 0 {
             let Symbol { namespace, name } = symbol;
-            println!("{namespace}/{name}: {answer:?}");
+            ::wasm_direct_core::tracing::info!(
+                "{namespace}/{name}: {answer:?}"
+            );
         }
         Ok(())
     }

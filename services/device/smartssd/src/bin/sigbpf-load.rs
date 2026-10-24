@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Command-line admission and invocation of scalar sigBPF images.
 
+use wasm_direct_core::primitive::{SignedPrimitive, SplitPrimitive};
 use wasm_direct_service_device_smartssd::kernel::attach;
 
 use std::{
@@ -104,7 +105,9 @@ fn main() -> ExitCode {
                 status
                     .code()
                     .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-                    as u8,
+                    .to_unsigned()
+                    .low_half()
+                    .low_half(),
             ),
             Err(error) => {
                 eprintln!("signal command: {error}");

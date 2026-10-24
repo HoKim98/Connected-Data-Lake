@@ -9,6 +9,7 @@ use super::Arena;
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::{cell::Cell, mem, ptr};
 use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, rc::Rc};
+use wasm_direct_core::primitive::{U64Primitive, UnsignedPrimitive};
 
 fn geometry() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "shared RAM page geometry")
@@ -16,10 +17,10 @@ fn geometry() -> io::Error {
 
 fn page_size() -> io::Result<usize> {
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if size <= 0 || !(size as usize).is_power_of_two() {
-        return Err(geometry());
+    match usize::try_from(size) {
+        Ok(size) if size.is_power_of_two() => Ok(size),
+        _ => Err(geometry()),
     }
-    Ok(size as usize)
 }
 
 struct Region {
@@ -29,7 +30,7 @@ struct Region {
 
 impl Region {
     fn reserve(bytes: usize, protection: i32) -> io::Result<Self> {
-        if bytes == 0 || bytes > isize::MAX as usize {
+        if bytes == 0 || bytes > isize::MAX.unsigned_abs() {
             return Err(geometry());
         }
         // SAFETY: The kernel chooses an unused virtual interval owned here.
@@ -83,7 +84,7 @@ pub struct PinnedPages {
 impl PinnedPages {
     pub fn allocate(bytes: usize) -> io::Result<Self> {
         let page_bytes = page_size()?;
-        if bytes == 0 || bytes % page_bytes != 0 {
+        if bytes == 0 || !bytes.is_multiple_of(page_bytes) {
             return Err(geometry());
         }
         let region =
@@ -109,11 +110,11 @@ impl PinnedPages {
             arena_id: Cell::new(None),
         };
         let pagemap = File::open("/proc/self/pagemap")?;
-        let first = owner.pointer() as u64 / page_bytes as u64;
+        let first = owner.pointer().addr().to_u64() / page_bytes.to_u64();
         for index in 0..bytes / page_bytes {
             let mut entry = [0; 8];
             let offset = first
-                .checked_add(index as u64)
+                .checked_add(index.to_u64())
                 .and_then(|page| page.checked_mul(8))
                 .ok_or_else(geometry)?;
             pagemap.read_exact_at(&mut entry, offset)?;
@@ -126,7 +127,9 @@ impl PinnedPages {
                 ));
             }
             owner.offsets.push(
-                frame.checked_mul(page_bytes as u64).ok_or_else(geometry)?,
+                frame
+                    .checked_mul(page_bytes.to_u64())
+                    .ok_or_else(geometry)?,
             );
         }
         Ok(owner)
@@ -193,12 +196,12 @@ impl PinnedPages {
 
 impl Drop for PinnedPages {
     fn drop(&mut self) {
-        if let Some(ring) = self.ring.take() {
-            if ring.submitter().unregister_buffers().is_err() {
-                // Preserve both owners if the kernel still retains a pin.
-                mem::forget(ring);
-                mem::forget(self.region.take());
-            }
+        if let Some(ring) = self.ring.take()
+            && ring.submitter().unregister_buffers().is_err()
+        {
+            // Preserve both owners if the kernel still retains a pin.
+            mem::forget(ring);
+            mem::forget(self.region.take());
         }
     }
 }
@@ -232,10 +235,10 @@ impl MappedPages {
         let extent = file.metadata()?.len();
         let mut unique = BTreeSet::new();
         for &offset in offsets {
-            if offset % page_bytes as u64 != 0
-                || offset > i64::MAX as u64
+            if offset % page_bytes.to_u64() != 0
+                || offset > i64::MAX.unsigned_abs()
                 || offset
-                    .checked_add(page_bytes as u64)
+                    .checked_add(page_bytes.to_u64())
                     .is_none_or(|end| end > extent)
                 || !unique.insert(offset)
             {
@@ -254,7 +257,7 @@ impl MappedPages {
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED | libc::MAP_FIXED,
                     file.as_raw_fd(),
-                    offset as libc::off_t,
+                    offset.to_signed(),
                 )
             };
             if mapped == libc::MAP_FAILED {

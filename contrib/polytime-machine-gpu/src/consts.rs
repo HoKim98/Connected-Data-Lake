@@ -20,7 +20,7 @@ pub(crate) const STACK_POINTER: polyasm_format::register::Register =
 /// True, and it has to be: nothing in a PolyASM step says whether the lanes
 /// agree, so the machine must assume the form that is correct either way. It
 /// is the default of
-/// [`crate::options::GpuMachineOptions::divergent_branches`], which a caller
+/// [`crate::GpuMachine::divergent_branches`], which a caller
 /// turns off only where it has proved uniformity itself.
 pub const DIVERGENT_BRANCHES: bool = true;
 

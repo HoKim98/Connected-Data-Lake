@@ -56,6 +56,21 @@ fn main() -> io::Result<()> {
             .arg(target)
             .arg("-j4")
             .env("RUSTC_BOOTSTRAP", "1");
+        for name in ["LLVM", "PAHOLE", "BINDGEN"] {
+            if let Some(value) = env::var_os(name) {
+                let mut option = std::ffi::OsString::from(format!("{name}="));
+                option.push(value);
+                command.arg(option);
+            }
+        }
+        if !headers.join("Module.symvers").is_file()
+            && headers.join("vmlinux.symvers").is_file()
+        {
+            command.arg(format!(
+                "KBUILD_EXTRA_SYMBOLS={}",
+                headers.join("vmlinux.symvers").display()
+            ));
+        }
         command
     };
     let mut log = run(&mut make("sigbpf.o"))?;
@@ -107,6 +122,7 @@ fn main() -> io::Result<()> {
     let module = output.join("kernel/sigbpf.ko");
     log.push_str(&run(Command::new("llvm-objcopy")
         .arg("--remove-section=.BTF")
+        .arg("--remove-section=.BTF.base")
         .arg(format!("--add-section=.BTF={}", btf.display()))
         .arg(&module))?);
     fs::write(output.join("build.log"), log)?;

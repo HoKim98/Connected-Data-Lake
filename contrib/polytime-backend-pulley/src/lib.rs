@@ -9,6 +9,14 @@
 //! dependencies: the difference between this crate and the compiling
 //! backends is the whole of the interpret-versus-compile axis.
 //!
+//! The form is Pulley bytecode. A frontend that carries PolyASM IR through
+//! Cranelift's Pulley ISA writes the container's Pulley section, and a reach
+//! that enters a record steps that record's bytecode on Pulley's own
+//! interpreter, over the environment of the machine it is handed: the
+//! machine's linear memory is the guest memory, its registers are the
+//! register file every function reads and writes, and a host call reaches
+//! the machine's environment.
+//!
 //! What a body is shaped into before it is admitted belongs to
 //! [`::polytime_backend_jit::analysis`], which every backend shares: the step
 //! form and the passes are machine-neutral. Stepping a body is
@@ -36,9 +44,12 @@
 #![feature(macro_attr)]
 #![no_std]
 
+extern crate alloc;
 extern crate std;
 
 mod backend;
+mod consts;
 mod global;
+mod step;
 
 pub use self::backend::PulleyBackend;

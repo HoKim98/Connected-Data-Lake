@@ -13,6 +13,9 @@ use std::{
     path::Path,
     vec::Vec,
 };
+use wasm_direct_core::primitive::{
+    Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
+};
 
 /// An open descriptor belonging to the registered sigBPF miscellaneous device.
 pub struct Device(File);
@@ -31,7 +34,7 @@ pub fn invoke_memory(
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     let mut request = MemoryRequest {
-        address: rows.as_mut_ptr() as u64,
+        address: rows.as_mut_ptr().expose_provenance().to_u64(),
         count,
         stride,
         member,
@@ -43,7 +46,7 @@ pub fn invoke_memory(
     if unsafe {
         libc::ioctl(
             device.0.as_raw_fd(),
-            MEMORY_IOCTL as libc::c_ulong,
+            libc::c_ulong::from(MEMORY_IOCTL),
             &mut request,
         )
     } != 0
@@ -156,7 +159,9 @@ impl Btf {
         // libbpf.
         let error = unsafe { libbpf_get_error(pointer) };
         if error < 0 {
-            return Err(io::Error::from_raw_os_error(-error as i32));
+            return Err(io::Error::from_raw_os_error(
+                i32::try_from(-error).unwrap_or(libc::EINVAL),
+            ));
         }
         NonNull::new(pointer)
             .map(Self)
@@ -171,7 +176,7 @@ impl Btf {
         // SAFETY: Both the owned BTF and NUL-terminated name are live for the
         // call.
         checked(unsafe { btf__find_by_name_kind(self.raw(), name.as_ptr(), 4) })
-            .map(|id| id as u32)
+            .map(|id| id.to_unsigned())
     }
 }
 
@@ -226,17 +231,17 @@ fn module(base: &Btf) -> io::Result<(Btf, OwnedFd)> {
             data: 0,
             size: 0,
             id: 0,
-            name: name.as_mut_ptr() as u64,
-            name_length: name.len() as u32,
+            name: name.as_mut_ptr().expose_provenance().to_u64(),
+            name_length: u32::from_usize_or_max(name.len()),
             kernel: 0,
         };
-        let mut length = core::mem::size_of_val(&info) as u32;
+        let mut length = u32::from_usize_or_max(core::mem::size_of_val(&info));
         // SAFETY: info, length, and its named output buffer remain live and
         // writable.
         let status = unsafe {
             bpf_obj_get_info_by_fd(
                 fd.as_raw_fd(),
-                (&mut info as *mut BtfInfo).cast(),
+                core::ptr::from_mut(&mut info).cast(),
                 &mut length,
             )
         };
@@ -323,11 +328,11 @@ pub fn attach(
     log: &mut [u8],
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
-        || image.len() % 8 != 0
+        || !image.len().is_multiple_of(8)
         || image.len() > 65536 * 8
         || member > 1
         || channel > 65535
-        || log.len() > u32::MAX as usize
+        || log.len() > u32::MAX.to_usize()
     {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
@@ -344,23 +349,30 @@ pub fn attach(
     let value_id = btf.structure(c"bpf_struct_ops_sigbpf_ops")?;
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, 27); // BPF_PROG_TYPE_STRUCT_OPS
-    attributes.word(4, (image.len() / 8) as u32);
-    attributes.wide(8, image.as_ptr() as u64);
-    attributes.wide(16, c"GPL".as_ptr() as u64);
+    attributes.word(4, u32::from_usize_or_max(image.len() / 8));
+    attributes.wide(8, image.as_ptr().expose_provenance().to_u64());
+    attributes.wide(16, c"GPL".as_ptr().expose_provenance().to_u64());
     attributes.word(24, u32::from(!log.is_empty()));
-    attributes.word(28, log.len() as u32);
-    attributes.wide(32, log.as_mut_ptr() as u64);
+    attributes.word(28, u32::from_usize_or_max(log.len()));
+    attributes.wide(
+        32,
+        if log.is_empty() {
+            0
+        } else {
+            log.as_mut_ptr().expose_provenance().to_u64()
+        },
+    );
     attributes.0[48..59].copy_from_slice(b"sigbpf_step");
     attributes.word(68, member);
     attributes.word(108, type_id);
-    attributes.word(112, module_fd as u32);
+    attributes.word(112, module_fd.to_unsigned());
     let loaded = descriptor(attributes.call(5)); // BPF_PROG_LOAD
     let program = match loaded {
         Err(error)
             if error.raw_os_error() == Some(libc::ENOSPC)
                 && !log.is_empty() =>
         {
-            // A full diagnostic buffer can mask admission's final result.
+            // A full diagnostic buffer masks admission's final result.
             // Repeat the complete kernel admission with logging disabled;
             // the program, attachment, and signal checks stay identical.
             attributes.word(24, 0);
@@ -383,15 +395,15 @@ pub fn attach(
     }
     let mut value = Vec::new();
     value
-        .try_reserve_exact(record.size as usize)
+        .try_reserve_exact(record.size.to_usize())
         .map_err(|_| io::Error::from_raw_os_error(libc::ENOMEM))?;
-    value.resize(record.size as usize, 0);
+    value.resize(record.size.to_usize(), 0);
     let mut data_offset = None;
     // SAFETY: BTF_KIND_STRUCT records contain exactly vlen trailing members.
     let members = unsafe {
         core::slice::from_raw_parts(
             pointer.as_ptr().add(1).cast::<BtfMember>(),
-            (record.info & 65535) as usize,
+            (record.info & 65535).to_usize(),
         )
     };
     for field in members {
@@ -410,16 +422,17 @@ pub fn attach(
         } else {
             field.offset & 0x00ffffff
         };
-        if offset % 8 != 0 || offset as usize / 8 + 24 > value.len() {
+        if offset % 8 != 0 || offset.to_usize() / 8 + 24 > value.len() {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        data_offset = Some(offset as usize / 8);
+        data_offset = Some(offset.to_usize() / 8);
     }
     let data = data_offset
         .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let at = data + member as usize * 8;
-    value[at..at + 8]
-        .copy_from_slice(&(program.as_raw_fd() as u64).to_ne_bytes());
+    let at = data + member.to_usize() * 8;
+    value[at..at + 8].copy_from_slice(
+        &u64::from(program.as_raw_fd().unsigned_abs()).to_ne_bytes(),
+    );
     value[data + 16..data + 20].copy_from_slice(&channel.to_ne_bytes());
     let interface = interface()?;
     let mut attributes = Attributes([0; 144]);
@@ -429,15 +442,18 @@ pub fn attach(
     attributes.word(12, 1);
     attributes.word(16, if split.is_some() { 1 << 15 } else { 0 });
     // SAFETY: The loaded interface BTF owns its kernel fd for this scope.
-    attributes.word(48, checked(unsafe { btf__fd(interface.raw()) })? as u32);
+    attributes.word(
+        48,
+        checked(unsafe { btf__fd(interface.raw()) })?.to_unsigned(),
+    );
     attributes.word(60, value_id);
-    attributes.word(72, module_fd as u32);
+    attributes.word(72, module_fd.to_unsigned());
     let map = descriptor(attributes.call(0))?; // BPF_MAP_CREATE
     let key = 0u32;
     let mut attributes = Attributes([0; 144]);
-    attributes.word(0, map.as_raw_fd() as u32);
-    attributes.wide(8, &key as *const u32 as u64);
-    attributes.wide(16, value.as_ptr() as u64);
+    attributes.word(0, map.as_raw_fd().to_unsigned());
+    attributes.wide(8, core::ptr::from_ref(&key).expose_provenance().to_u64());
+    attributes.wide(16, value.as_ptr().expose_provenance().to_u64());
     if attributes.call(2) != 0 {
         return Err(io::Error::last_os_error());
     } // BPF_MAP_UPDATE_ELEM
@@ -447,20 +463,27 @@ pub fn attach(
 /// Loads an ordinary Linux syscall program for the scalar comparison path.
 pub fn load_scalar(image: &[u8], log: &mut [u8]) -> io::Result<OwnedFd> {
     if image.is_empty()
-        || image.len() % 8 != 0
+        || !image.len().is_multiple_of(8)
         || image.len() > 65536 * 8
-        || log.len() > u32::MAX as usize
+        || log.len() > u32::MAX.to_usize()
     {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, 31); // BPF_PROG_TYPE_SYSCALL
-    attributes.word(4, (image.len() / 8) as u32);
-    attributes.wide(8, image.as_ptr() as u64);
-    attributes.wide(16, c"GPL".as_ptr() as u64);
+    attributes.word(4, u32::from_usize_or_max(image.len() / 8));
+    attributes.wide(8, image.as_ptr().expose_provenance().to_u64());
+    attributes.wide(16, c"GPL".as_ptr().expose_provenance().to_u64());
     attributes.word(24, u32::from(!log.is_empty()));
-    attributes.word(28, log.len() as u32);
-    attributes.wide(32, log.as_mut_ptr() as u64);
+    attributes.word(28, u32::from_usize_or_max(log.len()));
+    attributes.wide(
+        32,
+        if log.is_empty() {
+            0
+        } else {
+            log.as_mut_ptr().expose_provenance().to_u64()
+        },
+    );
     attributes.word(44, 1 << 4); // BPF_F_SLEEPABLE
     attributes.0[48..61].copy_from_slice(b"signal_scalar");
     descriptor(attributes.call(5))
@@ -472,9 +495,12 @@ pub fn invoke_scalar(
     arguments: [u64; 5],
 ) -> io::Result<u32> {
     let mut attributes = Attributes([0; 144]);
-    attributes.word(0, program.as_raw_fd() as u32);
-    attributes.word(40, core::mem::size_of_val(&arguments) as u32);
-    attributes.wide(48, arguments.as_ptr() as u64);
+    attributes.word(0, program.as_raw_fd().to_unsigned());
+    attributes.word(
+        40,
+        u32::from_usize_or_max(core::mem::size_of_val(&arguments)),
+    );
+    attributes.wide(48, arguments.as_ptr().expose_provenance().to_u64());
     // This command writes the return field in the attribute buffer.
     // SAFETY: The initialized UAPI buffer and input context are live for the
     // syscall; the kernel receives exclusive access to the result storage.
@@ -497,8 +523,8 @@ pub fn invoke_scalar(
 pub fn detach(descriptor: BorrowedFd<'_>) -> io::Result<()> {
     let key = 0u32;
     let mut attributes = Attributes([0; 144]);
-    attributes.word(0, descriptor.as_raw_fd() as u32);
-    attributes.wide(8, &key as *const u32 as u64);
+    attributes.word(0, descriptor.as_raw_fd().to_unsigned());
+    attributes.wide(8, core::ptr::from_ref(&key).expose_provenance().to_u64());
     if attributes.call(3) == 0 {
         Ok(())
     } else {
@@ -529,7 +555,7 @@ pub fn invoke(
         channel,
     };
     let command = (3u32 << 30)
-        | ((core::mem::size_of::<Request>() as u32) << 16)
+        | (u32::from_usize_or_max(core::mem::size_of::<Request>()) << 16)
         | (u32::from(b'S') << 8)
         | 1;
     // SAFETY: Device retains an fd for the registered sigBPF driver. This
@@ -537,7 +563,7 @@ pub fn invoke(
     if unsafe {
         libc::ioctl(
             device.0.as_raw_fd(),
-            command as libc::c_ulong,
+            libc::c_ulong::from(command),
             &mut request,
         )
     } == 0

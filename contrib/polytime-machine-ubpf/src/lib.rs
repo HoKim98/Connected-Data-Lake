@@ -52,30 +52,45 @@ mod elf;
 mod frame;
 mod machine;
 #[cfg(all(feature = "native", target_arch = "x86_64", target_os = "linux"))]
-pub mod native;
+pub(crate) mod native;
 mod options;
 mod packet;
 mod private;
 mod product;
-pub mod profile;
+pub(crate) mod profile;
 mod run;
 mod selection;
 
 // `wasm-direct`'s machine route allocates registers against this machine's
 // register map and lends it the stack, the packets and the data symbols a
 // run reads: it names these here.
-pub use self::{
-    admission::{AdmissionError, AdmissionReason},
-    assembly::{AssemblyError, assemble},
-    consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS},
-    elf::{DataSymbol as ElfDataSymbol, Elf, ElfError, HelperSymbol},
-    machine::{
-        DataSymbol, DataSymbols, Helper, HelperCalling, Stack, TraceCalling,
-        Tracer, UbpfMachine,
-    },
-    options::UbpfMachineOptions,
-    packet::Packets,
-    profile::{
-        ExecutionProfile, RegionKind, ResultKind, SafeHelper, SafeRegion,
-    },
+pub use self::assembly::assemble;
+pub use self::consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS};
+pub use self::elf::{DataSymbol as ElfDataSymbol, Elf, ElfError, HelperSymbol};
+pub use self::machine::{
+    DataSymbol, DataSymbols, Helper, HelperCalling, Stack, TraceCalling,
+    Tracer, UbpfMachine,
+};
+pub use self::options::UbpfMachineOptions;
+pub use self::packet::Packets;
+pub use self::profile::{
+    ExecutionProfile, RegionKind, ResultKind, SafeHelper, SafeRegion,
+};
+
+#[cfg(all(
+    feature = "native",
+    target_arch = "x86_64",
+    target_os = "linux"
+))]
+pub use self::native::{
+    Executable, InstructionImage, MAX_INSTRUCTIONS, NativeHelper, NativeImage,
+    NativeOptions, NativeOutcome, PacketBounds, PacketGeometry,
+};
+#[cfg(all(
+    feature = "native",
+    target_arch = "x86_64",
+    target_os = "linux"
+))]
+pub use self::native::{
+    dynptr, linux, maps, network, objects, perf, ring, skb, xdp,
 };

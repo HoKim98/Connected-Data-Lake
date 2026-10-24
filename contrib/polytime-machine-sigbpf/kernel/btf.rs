@@ -8,7 +8,7 @@
 
 mod abi;
 use std::{
-    ffi::{c_char, c_int, c_long, c_void, CStr, CString},
+    ffi::{CStr, CString, c_char, c_int, c_long, c_void},
     mem::{offset_of, size_of},
     ptr::NonNull,
 };

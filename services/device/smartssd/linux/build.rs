@@ -70,7 +70,10 @@ fn main() -> io::Result<()> {
         fs::write(make, content)?;
     }
     let config = host.join("sigbpf-cbindgen.toml");
-    fs::write(&config, "language = \"C\"\nno_includes = true\ndocumentation = false\ninclude_guard = \"SIGBPF_NVME_EXPORTS_H\"\n[export]\nitem_types = [\"functions\"]\n[export.rename]\nrequest = \"struct request\"\niov_iter = \"struct iov_iter\"\n")?;
+    fs::write(
+        &config,
+        "language = \"C\"\nno_includes = true\ndocumentation = false\ninclude_guard = \"SIGBPF_NVME_EXPORTS_H\"\n[export]\nitem_types = [\"functions\"]\n[export.rename]\nrequest = \"struct request\"\niov_iter = \"struct iov_iter\"\n",
+    )?;
     let mut log = run(Command::new(&args[4])
         .arg(host.join("sigbpf_programs.rs"))
         .arg("--config")

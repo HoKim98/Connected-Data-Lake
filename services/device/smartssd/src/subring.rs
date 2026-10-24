@@ -14,6 +14,9 @@ use std::{
     io,
     os::fd::{AsRawFd, OwnedFd},
 };
+use wasm_direct_core::primitive::{
+    SignedPrimitive, SplitPrimitive, U64Primitive, UnsignedPrimitive,
+};
 pub use wasm_direct_core::subring::{
     Arena, Lease, LeaseTransfer, RingError, SubRing, Transfer,
 };
@@ -21,11 +24,8 @@ use wasm_direct_core::subring::{DeviceBuffer, Entry};
 
 pub mod pages;
 
-const HEADER: usize = 64;
-const CANCEL: u64 = 1 << 63;
-// Linux UAPI: report whether a SEND_ZC notification released copied data.
-const REPORT_USAGE: u16 = 1 << 3;
-const USAGE_COPIED: u32 = 1 << 31;
+use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
+
 type IoRing =
     io_uring::IoUring<io_uring::squeue::Entry128, io_uring::cqueue::Entry32>;
 
@@ -90,7 +90,7 @@ impl Frame {
         // bytes.
         let bytes =
             unsafe { slice::from_raw_parts_mut(self.buffer.pointer(), HEADER) };
-        for (word, bytes) in command.iter().zip(bytes.chunks_exact_mut(4)) {
+        for (word, bytes) in command.iter().zip(bytes.as_chunks_mut::<4>().0) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
     }
@@ -153,7 +153,7 @@ impl Client {
         let frame = unsafe { receive(&self.arena, entry)? };
         Ok(Some(Reply {
             request: entry.request,
-            status: entry.command as i64 as i32,
+            status: entry.command.low_half().to_signed(),
             result: entry.arguments[2],
             frame,
         }))
@@ -196,7 +196,8 @@ impl Client {
 }
 
 unsafe fn receive(arena: &Arena, entry: Entry) -> Result<Frame, RingError> {
-    if entry.arguments[3] != arena.id() || entry.arguments[1] < HEADER as u64 {
+    if entry.arguments[3] != arena.id() || entry.arguments[1] < HEADER.to_u64()
+    {
         return Err(RingError::Format);
     }
     // SAFETY: The endpoint constructor establishes one exclusive reference
@@ -216,7 +217,7 @@ struct Pending {
     cancel_requested: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Completion {
     Nvme,
     Receive,
@@ -233,7 +234,7 @@ struct Ready {
     result: u64,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Activity {
     pub submitted: u64,
     pub completed: u64,
@@ -250,7 +251,7 @@ pub struct Activity {
 }
 
 /// Ownership released after a producer and completion consumer have detached.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Retirement {
     pub activity: Activity,
     pub unsubmitted: usize,
@@ -348,7 +349,7 @@ impl Driver {
     fn join_native(&mut self) -> io::Result<()> {
         while !self.pending.is_empty() || self.cancelling != 0 {
             let mut deferred = false;
-            // Network receives may wait for remote input indefinitely. Cancel
+            // Network receives wait for remote input indefinitely. Cancel
             // each owned network request, then join its own completion and any
             // outstanding send release notification before recycling a frame.
             for (id, pending) in &mut self.pending {
@@ -370,8 +371,8 @@ impl Driver {
                 self.cancelling += 1;
                 self.activity.cancellations += 1;
             }
-            // Flush a full SQ before waiting so a deferred cancellation can
-            // reach a receive whose remote peer holds the connection open.
+            // Flush a full SQ before waiting so a deferred cancellation
+            // reaches a receive whose remote peer holds the connection open.
             match self.io.submit_and_wait(usize::from(!deferred)) {
                 Ok(_) => self.collect(),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -385,7 +386,7 @@ impl Driver {
 
     /// Retire this endpoint while keeping every native payload owner until CQE.
     /// Queued requests stay unsubmitted; completed and queued references return
-    /// to the allocator. A dedicated arena owner may then reclaim references
+    /// to the allocator. A dedicated arena owner then reclaims references
     /// stranded in the terminated producer's local variables.
     ///
     /// # Safety
@@ -408,7 +409,7 @@ impl Driver {
             let frame = unsafe { receive(&self.arena, entry) }
                 .map_err(|_| io::ErrorKind::InvalidData)?;
             retired.completed += 1;
-            retired.failed += usize::from(entry.command as i64 as i32 != 0);
+            retired.failed += usize::from(entry.command.low_half() != 0);
             drop(frame);
         }
         while let Some(entry) = self.ring.take_submission() {
@@ -439,7 +440,7 @@ impl Driver {
         let file = match target {
             Target::Nvme(file) => file,
             Target::Socket(socket) => {
-                if length > i32::MAX as u32
+                if length > i32::MAX.unsigned_abs()
                     || words[2..].iter().any(|word| *word != 0)
                 {
                     return Err(-22);
@@ -474,11 +475,13 @@ impl Driver {
             }
         };
         let mut bytes = [0u8; 80];
-        bytes[0] = words[0] as u8;
+        bytes[0] = words[0].low_half().low_half();
         for i in 1..4 {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_ne_bytes());
         }
-        let address = unsafe { frame.buffer.pointer().add(HEADER) } as u64;
+        let address = unsafe { frame.buffer.pointer().add(HEADER) }
+            .expose_provenance()
+            .to_u64();
         bytes[24..32].copy_from_slice(&address.to_ne_bytes());
         bytes[36..40].copy_from_slice(&length.to_ne_bytes());
         for i in 10..16 {
@@ -509,7 +512,7 @@ impl Driver {
                 if result < 0 {
                     (result, 0)
                 } else {
-                    (0, result as u64)
+                    (0, u64::from(result.unsigned_abs()))
                 }
             };
             let outcome = match &mut pending.completion {
@@ -523,7 +526,7 @@ impl Driver {
                     if io_uring::cqueue::notif(cqe.flags()) {
                         *notified = true;
                         self.activity.send_notifications += 1;
-                        if cqe.result() as u32 & USAGE_COPIED != 0 {
+                        if cqe.result().to_unsigned() & USAGE_COPIED != 0 {
                             self.activity.send_copied += 1;
                         } else if cqe.result() == 0 {
                             self.activity.send_direct += 1;
@@ -564,7 +567,7 @@ impl Driver {
                 completion,
                 cancel_requested,
             } = pending;
-            entry.command = status as i64 as u64;
+            entry.command = i64::from(status).to_unsigned();
             entry.arguments[2] = result;
             let (index, length) = frame.buffer.into_transfer();
             if self.ring.complete(entry).is_ok() {
@@ -612,7 +615,8 @@ impl Driver {
                 .ok_or(io::ErrorKind::Other)?;
             match self.command(&frame, entry) {
                 Ok((command, completion)) => {
-                    self.activity.payload_bytes += frame.payload().len() as u64;
+                    self.activity.payload_bytes +=
+                        frame.payload().len().to_u64();
                     // SAFETY: The pending frame and descriptor remain owned
                     // until the CQE. The SQ capacity was checked above.
                     unsafe { self.io.submission().push(&command) }.unwrap();

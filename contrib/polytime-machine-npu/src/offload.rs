@@ -5230,6 +5230,11 @@ unsafe fn execute_with(
         ) = (port.residency, identity)
         {
             port.identity = *identity;
+            // A replay reads a live constant at its live guest bytes, and
+            // the replica leaves its region untouched.
+            if port.residency == InputResidency::ReadOnly {
+                port.address = *identity;
+            }
         }
     }
     let mut outputs = plan

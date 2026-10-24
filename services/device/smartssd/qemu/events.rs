@@ -4,7 +4,7 @@
 //! QEMU serializes these callbacks under its device context. The native AER
 //! request array and Notice mask remain shared with the other event types.
 
-use crate::{ffi, NAMESPACES};
+use crate::{NAMESPACES, ffi};
 use ffi::{NvmeCtrl, NvmeNamespace};
 use std::{ffi::c_void, ptr, sync::Mutex};
 
@@ -13,7 +13,7 @@ const NAMESPACE: u32 = 1 << 8;
 const ASSOCIATION: u32 = 1 << 17;
 const GROUP: u32 = 1 << 18;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 struct Notice {
     info: u8,
     log: u8,

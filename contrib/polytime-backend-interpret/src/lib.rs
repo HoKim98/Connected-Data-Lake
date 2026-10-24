@@ -70,11 +70,14 @@ mod prepared;
 mod step;
 mod vector;
 
-use ::alloc::vec;
+use ::alloc::{
+    string::{String, ToString},
+    vec,
+};
 use ::core::marker::PhantomData;
 
 use ::polyasm_format::ir::Program;
-use ::polytime_backend_jit::{Settling, settle};
+use ::polytime_backend_jit::{Settling, analysis::ShapeOptions, settle};
 use ::polytime_core::{
     backend::{Backend, Compiling, Directing, Extending, Extent, Reacher},
     machine::Machine,
@@ -82,11 +85,10 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::{error::bail, primitive::ShortPrimitive};
 
-// `polytime::RuntimeWorkModule` names the shape policy through this path and
-// fills `InterpretOptions`, and `polytime-machine-npu` steps a reference call
-// through `Prepared` over these `polytime-core` names: both callers read them
-// here.
-pub use ::polytime_backend_jit::analysis;
+use self::consts::{HOST_ARGUMENTS, NAME};
+
+// `polytime-machine-npu` steps a reference call through `Prepared` over these
+// `polytime-core` names: it reads them here.
 pub use ::polytime_core::{
     Result,
     backend::Reach,
@@ -95,7 +97,8 @@ pub use ::polytime_core::{
     plugin::Guard,
 };
 
-pub use self::{options::InterpretOptions, prepared::Prepared};
+use self::options::InterpretOptions;
+pub use self::prepared::Prepared;
 
 /// The backend that steps a record where it stands.
 ///
@@ -104,14 +107,45 @@ pub use self::{options::InterpretOptions, prepared::Prepared};
 /// it places on any other machine belongs to that machine, and entering one
 /// stops the run. `L` defaults to `()`, which places every record on the
 /// default machine, so a backend with the default placement steps every record.
+///
+/// The fields a caller reads and sets are the policy one interpreted run is
+/// asked for. [`Default`] reads the backend under the default policy placing
+/// every record on the default machine, and [`From`] a placement reads the
+/// backend under the default policy placed by it.
 #[derive(Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Args))]
 pub struct InterpretBackend<L = ()> {
-    options: InterpretOptions,
+    /// What the passes are asked to decide before anything is stepped.
+    #[cfg_attr(feature = "clap", command(flatten))]
+    pub shape: ShapeOptions,
+
+    /// Names how this backend reaches a body.
+    #[cfg_attr(feature = "clap", arg(
+        long = "polytime-interpret-name",
+        env = "POLYTIME_INTERPRET_NAME",
+        default_value = NAME
+    ))]
+    pub name: String,
+
+    /// How many registers one host call is handed.
+    ///
+    /// The PolyASM calling convention passes integer arguments in the lowest
+    /// registers, so a host call reads this many of them and writes its
+    /// answers back over the same ones.
+    #[cfg_attr(feature = "clap", arg(
+        long = "polytime-interpret-host-arguments",
+        env = "POLYTIME_INTERPRET_HOST_ARGUMENTS",
+        default_value_t = HOST_ARGUMENTS
+    ))]
+    pub host_arguments: u32,
+
+    #[cfg_attr(feature = "clap", arg(skip))]
     placement: PhantomData<L>,
     /// The program [`Backend::compile`] last prepared, with where each of its
     /// records goes.
     ///
     /// Held behind a lock, so one backend steps runs on many threads at once.
+    #[cfg_attr(feature = "clap", arg(skip))]
     prepared: ::spin::RwLock<Option<Prepared>>,
 }
 
@@ -124,7 +158,9 @@ impl<L> Clone for InterpretBackend<L> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            options: self.options.clone(),
+            shape: self.shape,
+            name: self.name.clone(),
+            host_arguments: self.host_arguments,
             placement: PhantomData,
             prepared: ::spin::RwLock::new(self.prepared.read().clone()),
         }
@@ -136,33 +172,33 @@ impl Default for InterpretBackend {
     /// default machine.
     #[inline]
     fn default() -> Self {
-        Self::new(InterpretOptions::default())
-    }
-}
-
-impl InterpretBackend {
-    /// Reads a backend that steps the way `options` asks.
-    #[inline]
-    pub const fn new(options: InterpretOptions) -> Self {
         Self {
-            options,
+            shape: ShapeOptions::default(),
+            name: NAME.to_string(),
+            host_arguments: HOST_ARGUMENTS,
             placement: PhantomData,
             prepared: ::spin::RwLock::new(None),
         }
     }
+}
 
-    /// Answers the same backend placing its records by `T`.
+impl<L> From<L> for InterpretBackend<L> {
+    /// Reads the policy from its defaults and places every record by
+    /// `placement`'s policy.
     #[inline]
-    pub fn placed_by<T>(self) -> InterpretBackend<T> {
-        let Self {
-            options,
-            placement: _,
-            prepared,
-        } = self;
-        InterpretBackend {
-            options,
+    fn from(_placement: L) -> Self {
+        let InterpretBackend {
+            shape,
+            name,
+            host_arguments,
+            ..
+        } = InterpretBackend::default();
+        Self {
+            shape,
+            name,
+            host_arguments,
             placement: PhantomData,
-            prepared,
+            prepared: ::spin::RwLock::new(None),
         }
     }
 }
@@ -173,7 +209,16 @@ impl<L> InterpretBackend<L> {
         &self,
         program: &(impl Program + ?Sized),
     ) -> Result<Prepared> {
-        Prepared::new(program, self.options.clone())
+        Prepared::new(program, self.options())
+    }
+
+    /// Answers the policy a prepared program keeps from these fields.
+    #[inline]
+    fn options(&self) -> InterpretOptions {
+        InterpretOptions {
+            shape: self.shape,
+            host_arguments: self.host_arguments,
+        }
     }
 
     /// Steps `reach` through the program [`Backend::compile`] prepared, or
@@ -226,7 +271,7 @@ impl<L> Reacher for InterpretBackend<L> {
     /// Names how this backend reaches a body.
     #[inline]
     fn name(&self) -> &str {
-        &self.options.name
+        &self.name
     }
 
     /// Answers zero, because a run opens zero records and directs zero steps.
@@ -272,7 +317,7 @@ impl<L> Reacher for InterpretBackend<L> {
             machine,
         } = directing;
         self.stepped(Stepping {
-            prepared: &|| Prepared::encoded(program, self.options.clone()),
+            prepared: &|| Prepared::encoded(program, self.options()),
             reach,
             plugin,
             machine,

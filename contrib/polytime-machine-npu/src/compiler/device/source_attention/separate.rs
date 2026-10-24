@@ -3319,79 +3319,16 @@ fn probability_rows(a: &mut RngdAssembler) -> Result<(), String> {
 /// block of four rows by 16 BF16 columns into 16 entries of four (8-byte
 /// commits), and entry (column c, row group g) lands at
 /// `TRANSPOSE_OUT + c·2K' + 8g`, the row-major `Vᵀ` of [`values_transpose`]
-/// (fields of `native_stream`'s RMSNorm transposition).
+/// ([`crate::compiler::native_softmax::transpose_images`]).
 fn transpose_main(
     width: u64,
 ) -> Result<crate::compiler::isa::MainSfrImage, String> {
-    let small = |value: u64| {
-        u16::try_from(value).map_err(|_| "transpose field exceeds u16")
-    };
-    let blocks = small(TRANSPOSE_ROW / 32)?;
-    let groups = small(width / 4)?;
-    let mut main = crate::compiler::isa::MainSfrImage::zeroed();
-    for offset in 0x10..0x18 {
-        main.set_u8(offset, 0xff)?;
-    }
-    for offset in 0x140..0x160 {
-        main.set_u8(offset, 0xff)?;
-    }
-    for axis in 0..8 {
-        main.set_u16(0x20 + 2 * axis, 1)?;
-        main.set_u16(0x110 + 2 * axis, 1)?;
-        main.set_u16(0x3c0 + 2 * axis, 1)?;
-    }
-    main.set_u8(0x59, 8)?;
-    main.set_u8(0x5c, 1)?;
-    main.set_u32(0x0c, 0x80)?;
-    main.set_u32(0x18, TRANSPOSE_IN)?;
-    main.set_u8(0x1c, 16)?;
-    // [16-byte access, 2 per block row, 4 rows, column blocks, row groups].
-    for (axis, limit) in [(1, 2), (2, 4), (3, blocks), (4, groups)] {
-        main.set_u16(0x20 + 2 * axis, limit)?;
-    }
-    for (axis, stride) in [
-        (0, 16),
-        (1, 16),
-        (2, TRANSPOSE_ROW as i32),
-        (3, 32),
-        (4, 4 * TRANSPOSE_ROW as i32),
-    ] {
-        main.set_i32(0x30 + 4 * axis, stride)?;
-    }
-    main.set_u32(
-        0x50,
-        u32::try_from(width * TRANSPOSE_ROW / 16).map_err(|e| e.to_string())?,
-    )?;
-    main.set_u16(0x54, 2)?;
-    main.set_u8(0x80, 12)?;
-    for (offset, value) in
-        [(0xf8, 0x10), (0xf9, 0x04), (0xfa, 0x10), (0xfb, 0x02)]
-    {
-        main.set_u8(offset, value)?;
-    }
-    main.set_u32(0x108, TRANSPOSE_OUT)?;
-    main.set_u8(0x10c, 8)?;
-    main.set_u8(0x10d, 8)?;
-    main.set_u16(0x110, 16)?;
-    main.set_u16(0x112, blocks)?;
-    main.set_u16(0x114, groups)?;
-    let pitch = i32::try_from(2 * width).map_err(|e| e.to_string())?;
-    for (axis, stride) in [(0, pitch), (1, 16 * pitch), (2, 8)] {
-        main.set_i32(0x120 + 4 * axis, stride)?;
-    }
-    main.set_u16(0x160, 0x1005)?;
-    main.set_u8(0x164, 0xff)?;
-    main.set_u32(0x1c8, 0x0005_0000)?;
-    main.set_u32(0x250, 0x0060_0000)?;
-    main.set_u32(0x2d0, 0x0005_0000)?;
-    main.set_u32(0x338, 0x0020_0060)?;
-    main.set_u32(0x360, 0xf000_0102)?;
-    main.set_u32(0x3d8, 0xf000_0121)?;
-    main.set_u32(0x3e0, 0x3f80_0000)?;
-    main.set_u8(0x3f2, 1)?;
-    main.set_u8(0x3f3, 1)?;
-    main.set_u32(0x3f8, 0x4000)?;
-    Ok(main)
+    crate::compiler::native_softmax::transpose_images(
+        width,
+        TRANSPOSE_ROW,
+        TRANSPOSE_IN,
+        TRANSPOSE_OUT,
+    )
 }
 
 /// The value rows of [`tensor_values`], made ready while the score pass's

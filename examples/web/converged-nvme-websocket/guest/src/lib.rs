@@ -12,7 +12,7 @@ use sha1::{Digest, Sha1};
 use wasm_direct_core::{
     builtins::socket,
     error::{ErrorKind, bail},
-    primitive::{Primitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
@@ -187,37 +187,38 @@ fn trace(conn: u32, id: u32, stage: &str) {
 
 /// Applies the frame mask in the same packet region supplied to eDMA.
 fn unmask(data: &mut [u8], mask: [u8; 4]) {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let tail = {
-        use core::arch::wasm32::{
-            i32x4_splat, v128, v128_load, v128_store, v128_xor,
-        };
-        let vector = i32x4_splat(i32::from_le_bytes(mask));
-        let mut chunks = data.chunks_exact_mut(16);
-        for chunk in &mut chunks {
-            // SAFETY: Each chunk holds sixteen readable and writable
-            // bytes. The vector operations accept unaligned pointers.
-            unsafe {
-                let value = v128_load(chunk.as_ptr().cast::<v128>());
-                v128_store(
-                    chunk.as_mut_ptr().cast::<v128>(),
-                    v128_xor(value, vector),
-                );
+    let tail = cfg_select! {
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            {
+                use core::arch::wasm32::{
+                    i32x4_splat, v128, v128_load, v128_store, v128_xor,
+                };
+                let vector = i32x4_splat(i32::from_le_bytes(mask));
+                let mut chunks = data.chunks_exact_mut(16);
+                for chunk in &mut chunks {
+                    // SAFETY: Each chunk holds sixteen readable and writable
+                    // bytes. The vector operations accept unaligned pointers.
+                    unsafe {
+                        let value = v128_load(chunk.as_ptr().cast::<v128>());
+                        v128_store(
+                            chunk.as_mut_ptr().cast::<v128>(),
+                            v128_xor(value, vector),
+                        );
+                    }
+                }
+                chunks.into_remainder()
             }
         }
-        chunks.into_remainder()
+        _ => &mut *data,
     };
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    let tail = &mut *data;
     let mask_word = u64::from_le_bytes([
         mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3],
     ]);
-    let mut chunks = tail.chunks_exact_mut(8);
-    for chunk in &mut chunks {
-        let value = u64::from_le_bytes(chunk.try_into().unwrap()) ^ mask_word;
-        chunk.copy_from_slice(&value.to_le_bytes());
+    let (chunks, remainder) = tail.as_chunks_mut::<8>();
+    for chunk in chunks {
+        *chunk = (u64::from_le_bytes(*chunk) ^ mask_word).to_le_bytes();
     }
-    for (i, b) in chunks.into_remainder().iter_mut().enumerate() {
+    for (i, b) in remainder.iter_mut().enumerate() {
         *b ^= mask[i % 4];
     }
 }
@@ -307,7 +308,7 @@ impl FrameReader {
                 return Ok(Incoming::Close(code));
             }
             if h[0] == 0x82
-                && h[1] == 0x80 | HEADER as u8
+                && h[1] == 0x80 | u8::from_usize_or_max(HEADER)
                 && self.fragments.is_none()
             {
                 let header = packet.request_header_mut();
@@ -416,7 +417,7 @@ impl FrameReader {
                     if current.len() + data.len() > MAX_MESSAGE {
                         return Ok(Incoming::Close(1009));
                     }
-                    current.extend_from_slice(&data);
+                    current.extend_from_slice(data);
                     if !fin {
                         self.fragments = Some(current);
                         continue;
@@ -472,17 +473,17 @@ async fn serve_inner(
     let nsid = u32::from_le_bytes(geometry[12..16].try_into().unwrap());
     let readonly = geometry[16] != 0;
     let receive_span_bytes =
-        u32::from_le_bytes(geometry[24..28].try_into().unwrap()) as usize;
+        u32::from_le_bytes(geometry[24..28].try_into().unwrap()).to_usize();
     let ready_replies = geometry[19] & 2 != 0;
     let reuse_write_packet = geometry[19] & 4 != 0;
     let read_stream_bytes =
-        u32::from_le_bytes(geometry[28..32].try_into().unwrap()) as usize;
+        u32::from_le_bytes(geometry[28..32].try_into().unwrap()).to_usize();
     let read_stream_ranges =
-        u32::from_le_bytes(geometry[32..36].try_into().unwrap()) as usize;
+        u32::from_le_bytes(geometry[32..36].try_into().unwrap()).to_usize();
     let write_stream_bytes =
-        u32::from_le_bytes(geometry[36..40].try_into().unwrap()) as usize;
+        u32::from_le_bytes(geometry[36..40].try_into().unwrap()).to_usize();
     let write_stream_ranges =
-        u32::from_le_bytes(geometry[40..44].try_into().unwrap()) as usize;
+        u32::from_le_bytes(geometry[40..44].try_into().unwrap()).to_usize();
     let reader = FrameReader::new(
         geometry[19] & 1 != 0,
         receive_span_bytes,
@@ -495,12 +496,14 @@ async fn serve_inner(
     if !(2..=16).contains(&read_stream_ranges) {
         bail!(InvalidData, "READ streaming requires two to sixteen ranges");
     }
-    if read_stream_bytes > MAX_DATA || read_stream_bytes % IO_ALIGNMENT != 0 {
+    if read_stream_bytes > MAX_DATA
+        || !read_stream_bytes.is_multiple_of(IO_ALIGNMENT)
+    {
         bail!(InvalidData, "READ streaming requires aligned guest spans");
     }
     if !(2..=16).contains(&write_stream_ranges)
         || write_stream_bytes > MAX_DATA
-        || write_stream_bytes % IO_ALIGNMENT != 0
+        || !write_stream_bytes.is_multiple_of(IO_ALIGNMENT)
     {
         bail!(
             InvalidData,
@@ -513,8 +516,8 @@ async fn serve_inner(
         bail!(InvalidData, "request depth exceeds thirty-two packets");
     }
     let direct = if geometry[17] == 1 {
-        if geometry[18] as usize != DIRECT_DEVICE_COUNT
-            || block_size != IO_ALIGNMENT as u32
+        if usize::from(geometry[18]) != DIRECT_DEVICE_COUNT
+            || block_size != u32::from_usize_or_max(IO_ALIGNMENT)
         {
             bail!(InvalidData, "direct mode requires eight aligned namespaces");
         }
@@ -526,7 +529,7 @@ async fn serve_inner(
     };
     let request_depth = upgrade(fd, request_depth).await?;
     let mut packets = unsafe {
-        direct::Packet::pool(request_depth as usize, arena, arena_length)?
+        direct::Packet::pool(request_depth.to_usize(), arena, arena_length)?
     };
     if let Some(direct) = &direct
         && (request_depth > 1
@@ -538,17 +541,21 @@ async fn serve_inner(
             conn,
             direct,
             packets,
-            capacity,
-            block_size,
-            nsid,
-            readonly,
             reader,
-            ready_replies,
-            reuse_write_packet,
-            read_stream_bytes,
-            read_stream_ranges,
-            write_stream_bytes,
-            write_stream_ranges,
+            pipeline::Settings {
+                capacity,
+                block_size,
+                nsid,
+                readonly,
+                ready_replies,
+                reuse_write_packet,
+                streams: pipeline::Streams {
+                    read_bytes: read_stream_bytes,
+                    read_ranges: read_stream_ranges,
+                    write_bytes: write_stream_bytes,
+                    write_ranges: write_stream_ranges,
+                },
+            },
         )
         .await;
     }
@@ -627,7 +634,7 @@ async fn serve_inner(
                 let length = u32::try_from(data.len())
                     .map_err(|_| ErrorKind::InvalidData)?;
                 send(backend, &length.to_le_bytes()).await?;
-                send(backend, &data).await?;
+                send(backend, data).await?;
                 let mut size = [0; 4];
                 receive(backend, &mut size).await?;
                 let size = u32::from_le_bytes(size).to_usize_or_max();

@@ -12,9 +12,9 @@ use ::alloc::vec::Vec;
 
 use ::polytime::frontend_polyasm::PolyasmFrontend;
 use ::polytime_backend_aot::{
-    AheadOfTime, JitBackend, Keeping, Laid, Laying, Records, Trial,
+    AheadOfTime, Keeping, Laid, Laying, Records, Trial,
 };
-use ::polytime_backend_jit::options::JitOptions;
+use ::polytime_backend_jit::JitBackend;
 use ::polytime_core::{
     backend::Reach, capability::Capabilities, consts::DEFAULT_MACHINE,
     ir::Image, portable::link::DataPlacement,
@@ -30,8 +30,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        CRANELIFT_FRONTEND, CRANELIFT_TARGET_FLAG, LLVM_HOST_TARGET,
-        MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
+        LLVM_HOST_TARGET, MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE,
         MACHINE_HOST_CODE_BYTES_PER_RECORD,
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
     },
@@ -56,10 +55,7 @@ fn lowering(
     ::polytime::Runtime::polyasm(heap_end).with_backend(AheadOfTime {
         progress,
         ..AheadOfTime::from(JitBackend {
-            options: JitOptions {
-                shape: *shape,
-                ..JitOptions::default()
-            },
+            shape: *shape,
             ..JitBackend::default()
         })
     })
@@ -237,7 +233,7 @@ fn compile_through_llvm(
 ) -> ::wasm_direct_core::result::Result<()> {
     let bytes = ::std::fs::read(poly)?;
     let object = if crate::settings::settings().cranelift_target {
-        self::compiled(self::cranelift_frontend()?, &bytes)?
+        self::compiled(self::cranelift_frontend(), &bytes)?
     } else {
         self::compiled(self::host_frontend(), &bytes)?
     };
@@ -357,7 +353,7 @@ fn kept<J>(
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn load_through_llvm(bytes: &[u8]) -> Result<crate::image::Memory> {
     if crate::settings::settings().cranelift_target {
-        return self::loaded(self::cranelift_frontend()?, bytes);
+        return self::loaded(self::cranelift_frontend(), bytes);
     }
     self::loaded(self::host_frontend(), bytes)
 }
@@ -396,28 +392,14 @@ fn host_frontend() -> ::polytime::frontend_llvm::LlvmFrontend {
     frontend
 }
 
-/// The Cranelift frontend set to carry a container on into this host's code.
+/// The Cranelift frontend set to carry a container on into this host's code,
+/// every other setting at its default.
 #[cfg(target_arch = "x86_64")]
-fn cranelift_frontend()
--> Result<::polytime::frontend_cranelift::CraneliftFrontend> {
-    use ::clap::{Args, FromArgMatches};
-    use ::polytime::frontend_cranelift::CraneliftFrontend;
-
-    match CraneliftFrontend::augment_args(::clap::Command::new(
-        CRANELIFT_FRONTEND,
-    ))
-    .try_get_matches_from([
-        CRANELIFT_FRONTEND,
-        CRANELIFT_TARGET_FLAG,
-        LLVM_HOST_TARGET,
-    ])
-    .and_then(|matches| CraneliftFrontend::from_arg_matches(&matches))
-    {
-        Err(error) => {
-            bail!(InvalidInput, "the Cranelift frontend reads {error}")
-        }
-        Ok(frontend) => Ok(frontend),
-    }
+fn cranelift_frontend() -> ::polytime::frontend_cranelift::CraneliftFrontend {
+    let mut frontend =
+        ::polytime::frontend_cranelift::CraneliftFrontend::default();
+    frontend.target = Some(::alloc::string::String::from(LLVM_HOST_TARGET));
+    frontend
 }
 
 /// [`compile_shared_object`] with the resident call sites `offloads` names

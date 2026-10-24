@@ -1125,7 +1125,7 @@ pub fn cache_position(past: usize, tokens: usize) -> Option<Tensor> {
     // CPU: allocation of the positions.
     let mut position = Tensor::empty(code::I64, &[tokens]);
     // Q2:569 position_ids: torch.Tensor  (past..past + tokens)
-    // CPU: one Arange row on the host.
+    // RNGD dma Fill row of the caller's stage (a CPU body: the host).
     op::arange(position.out(), f64::from(u32::try_from(past).ok()?), 1.0)
         // Q2:569 position_ids
         // CPU: the call's answer.
@@ -1147,7 +1147,7 @@ pub fn attention_mask(
     // CPU: allocation of the key indices.
     let mut kv_idx = Tensor::empty(code::I64, &[end]);
     // MASK:203 torch.ones((L, S), dtype=torch.bool).tril(diagonal=0)
-    // CPU: one Arange row of the key indices on the host.
+    // RNGD dma Fill row of the caller's stage (a CPU body: the host).
     op::arange(kv_idx.out(), 0.0, 1.0).ok()?;
     // MASK:205 tril(diagonal=0)  (query positions as rows)
     // CPU: view metadata.
@@ -1159,7 +1159,7 @@ pub fn attention_mask(
     // CPU: allocation of the Bool8 mask.
     let mut allowed = Tensor::empty(code::BOOL8, &[positions, end]);
     // MASK:205 causal_mask = ... .tril(diagonal=0)
-    // CPU: one compare row on the host.
+    // RNGD vector-maps MapBinary le row (EXEC 0x2b) of the stage.
     op::le(allowed.out(), kv, q_idx).ok()?;
     // MASK:189 window_size  (a sliding window of the mask)
     // CPU: a branch of the configuration.
@@ -1168,7 +1168,7 @@ pub fn attention_mask(
         // CPU: allocation of the window floor.
         let mut floor = Tensor::empty(code::I64, &[positions, 1]);
         // MASK:194 _generate_sliding_window_mask(L, S, window_size, ...)
-        // CPU: one subtract row on the host.
+        // RNGD vector-maps MapBinary sub row (EXEC 0x2b) of the stage.
         op::sub_scalar(
             // MASK:194 sw_mask  (the floor of each query)
             // CPU: the output view.
@@ -1186,13 +1186,13 @@ pub fn attention_mask(
         // CPU: allocation of the Bool8 window mask.
         let mut recent = Tensor::empty(code::BOOL8, &[positions, end]);
         // MASK:194 sw_mask = _generate_sliding_window_mask(L, S, ...)
-        // CPU: one compare row on the host.
+        // RNGD vector-maps MapBinary gt row (EXEC 0x2b) of the stage.
         op::gt(recent.out(), kv, floor.view()).ok()?;
         // MASK:195 attn_bias.masked_fill(~sw_mask, mask_value)
         // CPU: allocation of the joined Bool8 mask.
         let mut both = Tensor::empty(code::BOOL8, &[positions, end]);
         // MASK:195 causal and window masks together
-        // CPU: one and row on the host.
+        // RNGD vector-maps MapBinary and row (EXEC 0x2b) of the stage.
         op::bitwise_and(both.out(), allowed.view(), recent.view()).ok()?;
         allowed = both;
     }
@@ -1200,7 +1200,7 @@ pub fn attention_mask(
     // CPU: allocation of the BF16 bias.
     let mut mask = Tensor::empty(code::BF16, &[1, 1, positions, end]);
     // MASK:209 attn_bias.masked_fill(~causal_mask, mask_val)
-    // CPU: one select row on the host.
+    // RNGD vector-maps Select row (EXEC 0x2b) of the stage.
     op::where_scalars(
         // MASK:209 attn_bias  (BF16 zeros and mask_value)
         // CPU: the output view.

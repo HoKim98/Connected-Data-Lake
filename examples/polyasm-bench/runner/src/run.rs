@@ -342,6 +342,9 @@ fn bench(
     if let Some(mode) = lane.mode() {
         command.args(["--polytime-mode", mode]);
     }
+    if let Some(frontend) = lane.frontend() {
+        command.args(frontend);
+    }
     command
         .args(&args.forwarded)
         .arg(layout.artifact(lane.artifact(), stem))

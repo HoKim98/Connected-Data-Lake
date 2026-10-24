@@ -5,7 +5,7 @@
 //! commands queue behind that borrow. BQL serializes submission, cancellation,
 //! completion, and the pending-command list; block workers access raw RAM only.
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
+use crate::{Endpoint, INVALID_FIELD, dispatch, ffi};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
@@ -266,7 +266,9 @@ pub(crate) unsafe fn pending(
 
 pub(crate) unsafe fn wake(pending: usize) {
     // SAFETY: The owning gate transfers a live pending request to its BH.
-    unsafe { ffi::qemu_bh_schedule((pending as *mut Pending).as_ref().unwrap().bh) }
+    unsafe {
+        ffi::qemu_bh_schedule((pending as *mut Pending).as_ref().unwrap().bh)
+    }
 }
 
 unsafe fn release(n: *mut NvmeCtrl) {
@@ -327,7 +329,7 @@ impl Drop for Owner {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Range {
     namespace: *mut NvmeNamespace,
     data: *mut u8,
@@ -587,8 +589,9 @@ unsafe fn prepare(
         let size = if format == 3 { 40 } else { 32 };
         let length = dispatch::payload_limit(n, (count * size) as u64)?;
         let payload = dispatch::Payload::map(n, req, length, false)?;
-        // Descriptors are snapshotted before DMA starts; guest changes cannot
-        // redirect an already-admitted I/O or shorten its backing-memory owner.
+        // Descriptors are snapshotted before DMA starts; an already-admitted
+        // I/O keeps its route and its backing-memory owner through guest
+        // changes.
         let descriptors =
             std::slice::from_raw_parts(payload.data, length).to_vec();
         drop(payload);
@@ -657,7 +660,8 @@ unsafe fn prepare(
                     return Err(LIMIT);
                 }
                 // Byte ranges form one continuous output stream. A descriptor
-                // boundary may occur inside a destination logical block.
+                // boundary falls anywhere, inside a destination logical block
+                // too.
                 let base = bounds(ns, start, 0)? as u64;
                 let offset =
                     i64::try_from(base.checked_add(total).ok_or(ADDRESS)?)

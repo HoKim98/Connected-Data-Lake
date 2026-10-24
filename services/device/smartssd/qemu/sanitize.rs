@@ -6,10 +6,10 @@
 //! An operator-selected state directory retains command state across process
 //! restarts; an interrupted operation starts again before data is accessible.
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
+use crate::{Endpoint, INVALID_FIELD, NAMESPACES, dispatch, ffi};
 use ffi::{NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
-    ffi::{c_void, CStr},
+    ffi::{CStr, c_void},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     mem,
@@ -37,7 +37,7 @@ extern "C" {
     fn nvme_exit_native(device: *mut ffi::PCIDevice);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct State {
     status: u16,
     progress: u16,
@@ -483,11 +483,7 @@ unsafe fn launch(n: *mut NvmeCtrl, state: State, command: *mut NvmeRequest) {
     unsafe {
         let passes = if state.command & 7 == 3 {
             let value = (state.command >> 4) & 15;
-            if value == 0 {
-                16
-            } else {
-                value as u16
-            }
+            if value == 0 { 16 } else { value as u16 }
         } else {
             1
         };
@@ -748,7 +744,7 @@ unsafe fn changed(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> bool {
     }
 }
 
-/// Retain the data-erased transition before a command can modify media.
+/// Retain the data-erased transition before a command modifies media.
 /// Completed admission errors restore it; interrupted writes retain the
 /// conservative dirty state across a restart.
 pub(crate) unsafe fn begin_write(
@@ -799,7 +795,7 @@ pub unsafe extern "C" fn nvme_enqueue_req_completion(
                     record.writers.swap_remove(index);
                     // These statuses precede payload execution in each
                     // supported command path. Transfer and runtime failures
-                    // may follow partial writes and retain the dirty state.
+                    // that follow partial writes retain the dirty state.
                     if !matches!(
                         (*req).status & 0x7ff,
                         1 | 2 | 0xb | 0x80 | 0x196 | 0x198

@@ -1,8 +1,76 @@
 //! Integer bit knowledge and signed/unsigned bounds at both BPF widths.
 
 use super::Instruction;
+use ::wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
+};
+use alloc::vec::Vec;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Thresholds {
+    unsigned: Vec<u64>,
+    signed: Vec<i64>,
+    low_unsigned: Vec<u32>,
+    low_signed: Vec<i32>,
+}
+
+impl Thresholds {
+    pub fn new(values: impl Iterator<Item = u64>) -> Self {
+        fn ordered<T: Ord>(mut values: Vec<T>) -> Vec<T> {
+            values.sort_unstable();
+            values.dedup();
+            values
+        }
+        let unsigned = ordered(values.collect());
+        Self {
+            signed: ordered(
+                unsigned.iter().map(|&value| value.cast_signed()).collect(),
+            ),
+            low_unsigned: ordered(
+                unsigned
+                    .iter()
+                    .filter_map(|&value| u32::try_from(value).ok())
+                    .collect(),
+            ),
+            low_signed: ordered(
+                unsigned
+                    .iter()
+                    .filter_map(|&value| {
+                        i32::try_from(value.cast_signed()).ok()
+                    })
+                    .collect(),
+            ),
+            unsigned,
+        }
+    }
+}
+
+fn lower<T: Copy + Ord>(
+    current: T,
+    previous: T,
+    minimum: T,
+    values: &[T],
+) -> T {
+    if current >= previous {
+        return previous;
+    }
+    let index = values.partition_point(|&value| value <= current);
+    index.checked_sub(1).map_or(minimum, |index| values[index])
+}
+
+fn upper<T: Copy + Ord>(
+    current: T,
+    previous: T,
+    maximum: T,
+    values: &[T],
+) -> T {
+    if current <= previous {
+        return previous;
+    }
+    let index = values.partition_point(|&value| value < current);
+    values.get(index).copied().unwrap_or(maximum)
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Number {
     pub value: u64,
     pub mask: u64,
@@ -57,17 +125,30 @@ impl Number {
             mask: 0,
             lo: value,
             hi: value,
-            slo: value as i64,
-            shi: value as i64,
-            lo32: value as u32,
-            hi32: value as u32,
-            slo32: value as i32,
-            shi32: value as i32,
+            slo: value.cast_signed(),
+            shi: value.cast_signed(),
+            lo32: value.low_half(),
+            hi32: value.low_half(),
+            slo32: value.low_half().cast_signed(),
+            shi32: value.low_half().cast_signed(),
         }
     }
 
     pub fn exact(self) -> Option<u64> {
         (self.mask == 0).then_some(self.value)
+    }
+
+    pub fn contains(self, other: Self) -> bool {
+        other.mask & !self.mask == 0
+            && other.value & !self.mask == self.value
+            && self.lo <= other.lo
+            && other.hi <= self.hi
+            && self.slo <= other.slo
+            && other.shi <= self.shi
+            && self.lo32 <= other.lo32
+            && other.hi32 <= self.hi32
+            && self.slo32 <= other.slo32
+            && other.shi32 <= self.shi32
     }
 
     pub fn signed_range(minimum: i32, maximum: i32) -> Self {
@@ -82,51 +163,34 @@ impl Number {
         .unwrap()
     }
 
-    pub fn widened(self, previous: Self) -> Self {
+    pub fn widened(self, previous: Self, thresholds: &Thresholds) -> Self {
         let mask = self.mask | previous.mask | (self.value ^ previous.value);
         Self {
             value: self.value & !mask,
             mask,
-            lo: if self.lo < previous.lo {
-                0
-            } else {
-                previous.lo
-            },
-            hi: if self.hi > previous.hi {
-                u64::MAX
-            } else {
-                previous.hi
-            },
-            slo: if self.slo < previous.slo {
-                i64::MIN
-            } else {
-                previous.slo
-            },
-            shi: if self.shi > previous.shi {
-                i64::MAX
-            } else {
-                previous.shi
-            },
-            lo32: if self.lo32 < previous.lo32 {
-                0
-            } else {
-                previous.lo32
-            },
-            hi32: if self.hi32 > previous.hi32 {
-                u32::MAX
-            } else {
-                previous.hi32
-            },
-            slo32: if self.slo32 < previous.slo32 {
-                i32::MIN
-            } else {
-                previous.slo32
-            },
-            shi32: if self.shi32 > previous.shi32 {
-                i32::MAX
-            } else {
-                previous.shi32
-            },
+            lo: lower(self.lo, previous.lo, 0, &thresholds.unsigned),
+            hi: upper(self.hi, previous.hi, u64::MAX, &thresholds.unsigned),
+            slo: lower(self.slo, previous.slo, i64::MIN, &thresholds.signed),
+            shi: upper(self.shi, previous.shi, i64::MAX, &thresholds.signed),
+            lo32: lower(self.lo32, previous.lo32, 0, &thresholds.low_unsigned),
+            hi32: upper(
+                self.hi32,
+                previous.hi32,
+                u32::MAX,
+                &thresholds.low_unsigned,
+            ),
+            slo32: lower(
+                self.slo32,
+                previous.slo32,
+                i32::MIN,
+                &thresholds.low_signed,
+            ),
+            shi32: upper(
+                self.shi32,
+                previous.shi32,
+                i32::MAX,
+                &thresholds.low_signed,
+            ),
         }
         .normalize()
         .unwrap_or_else(Self::unknown)
@@ -135,7 +199,7 @@ impl Number {
     pub fn intersect(mut self, other: Self, low_only: bool) -> Option<Self> {
         if low_only {
             self.intersect_bits(
-                other.value as u32 as u64,
+                u64::from(other.value.low_half()),
                 other.mask | (!0u64 << 32),
             )?;
         } else {
@@ -163,7 +227,7 @@ impl Number {
     pub fn displaced(self, offset: i64) -> Self {
         Self::arithmetic(
             self,
-            Self::constant(offset as u64),
+            Self::constant(offset.cast_unsigned()),
             Instruction {
                 code: 0x07,
                 dst: 0,
@@ -210,55 +274,59 @@ impl Number {
             let old = self;
             self.lo = self.lo.max(self.value);
             self.hi = self.hi.min(self.value | self.mask);
-            self.lo32 = self.lo32.max(self.value as u32);
-            self.hi32 = self.hi32.min((self.value | self.mask) as u32);
-            self.slo =
-                self.slo.max((self.value | (self.mask & (1 << 63))) as i64);
-            self.shi =
-                self.shi.min((self.value | (self.mask & !(1 << 63))) as i64);
+            self.lo32 = self.lo32.max(self.value.low_half());
+            self.hi32 = self.hi32.min((self.value | self.mask).low_half());
+            self.slo = self
+                .slo
+                .max((self.value | (self.mask & (1 << 63))).cast_signed());
+            self.shi = self
+                .shi
+                .min((self.value | (self.mask & !(1 << 63))).cast_signed());
             self.slo32 = self.slo32.max(
-                (self.value as u32 | (self.mask as u32 & (1 << 31))) as i32,
+                (self.value.low_half() | (self.mask.low_half() & (1 << 31)))
+                    .cast_signed(),
             );
             self.shi32 = self.shi32.min(
-                (self.value as u32 | (self.mask as u32 & !(1 << 31))) as i32,
+                (self.value.low_half() | (self.mask.low_half() & !(1 << 31)))
+                    .cast_signed(),
             );
             if self.slo >= 0 || self.shi < 0 {
-                self.lo = self.lo.max(self.slo as u64);
-                self.hi = self.hi.min(self.shi as u64);
+                self.lo = self.lo.max(self.slo.cast_unsigned());
+                self.hi = self.hi.min(self.shi.cast_unsigned());
             }
             if self.lo >= 1 << 63 || self.hi < 1 << 63 {
-                self.slo = self.slo.max(self.lo as i64);
-                self.shi = self.shi.min(self.hi as i64);
+                self.slo = self.slo.max(self.lo.cast_signed());
+                self.shi = self.shi.min(self.hi.cast_signed());
             }
             if self.slo32 >= 0 || self.shi32 < 0 {
-                self.lo32 = self.lo32.max(self.slo32 as u32);
-                self.hi32 = self.hi32.min(self.shi32 as u32);
+                self.lo32 = self.lo32.max(self.slo32.cast_unsigned());
+                self.hi32 = self.hi32.min(self.shi32.cast_unsigned());
             }
             if self.lo32 >= 1 << 31 || self.hi32 < 1 << 31 {
-                self.slo32 = self.slo32.max(self.lo32 as i32);
-                self.shi32 = self.shi32.min(self.hi32 as i32);
+                self.slo32 = self.slo32.max(self.lo32.cast_signed());
+                self.shi32 = self.shi32.min(self.hi32.cast_signed());
             }
             if self.slo < 0 && self.shi >= 0 {
-                if self.hi < self.slo as u64 {
+                if self.hi < self.slo.cast_unsigned() {
                     self.slo = 0;
                 }
-                if self.lo > self.shi as u64 {
+                if self.lo > self.shi.cast_unsigned() {
                     self.shi = -1;
                 }
             }
             if self.slo32 < 0 && self.shi32 >= 0 {
-                if self.hi32 < self.slo32 as u32 {
+                if self.hi32 < self.slo32.cast_unsigned() {
                     self.slo32 = 0;
                 }
-                if self.lo32 > self.shi32 as u32 {
+                if self.lo32 > self.shi32.cast_unsigned() {
                     self.shi32 = -1;
                 }
             }
             if self.lo >> 32 == self.hi >> 32 {
-                self.lo32 = self.lo32.max(self.lo as u32);
-                self.hi32 = self.hi32.min(self.hi as u32);
-                self.lo = (self.lo & !0xffff_ffff) | self.lo32 as u64;
-                self.hi = (self.hi & !0xffff_ffff) | self.hi32 as u64;
+                self.lo32 = self.lo32.max(self.lo.low_half());
+                self.hi32 = self.hi32.min(self.hi.low_half());
+                self.lo = (self.lo & !0xffff_ffff) | u64::from(self.lo32);
+                self.hi = (self.hi & !0xffff_ffff) | u64::from(self.hi32);
             }
             if self.lo > self.hi
                 || self.lo32 > self.hi32
@@ -270,7 +338,7 @@ impl Number {
             let (v, m) = Self::interval_bits(self.lo, self.hi);
             self.intersect_bits(v, m)?;
             let (v, m) =
-                Self::interval_bits(self.lo32 as u64, self.hi32 as u64);
+                Self::interval_bits(u64::from(self.lo32), u64::from(self.hi32));
             self.intersect_bits(v, m | !0xffff_ffff)?;
             if self == old {
                 break;
@@ -280,10 +348,12 @@ impl Number {
     }
 
     pub fn narrow(self) -> Self {
-        let mut result =
-            Self::bits(self.value as u32 as u64, self.mask as u32 as u64);
-        result.lo = self.lo32 as u64;
-        result.hi = self.hi32 as u64;
+        let mut result = Self::bits(
+            u64::from(self.value.low_half()),
+            u64::from(self.mask.low_half()),
+        );
+        result.lo = u64::from(self.lo32);
+        result.hi = u64::from(self.hi32);
         result.slo32 = self.slo32;
         result.shi32 = self.shi32;
         result.normalize().unwrap()
@@ -308,19 +378,20 @@ impl Number {
         if signed {
             let sign = 1u64 << (bits - 1);
             let (lo, hi) = if result.hi < sign {
-                (result.lo as i64, result.hi as i64)
+                (result.lo.cast_signed(), result.hi.cast_signed())
             } else if result.lo >= sign {
                 (
-                    result.lo as i64 - (1i64 << bits),
-                    result.hi as i64 - (1i64 << bits),
+                    result.lo.cast_signed() - (1i64 << bits),
+                    result.hi.cast_signed() - (1i64 << bits),
                 )
             } else {
-                (-(sign as i64), sign as i64 - 1)
+                (-sign.to_i64(), sign.cast_signed() - 1)
             };
             let shift = 64 - bits;
             result = Self::bits(
-                ((result.value << shift) as i64 >> shift) as u64,
-                ((result.mask << shift) as i64 >> shift) as u64,
+                ((result.value << shift).cast_signed() >> shift)
+                    .cast_unsigned(),
+                ((result.mask << shift).cast_signed() >> shift).cast_unsigned(),
             );
             result.slo = lo;
             result.shi = hi;
@@ -331,7 +402,7 @@ impl Number {
     pub fn moved(self, i: Instruction) -> Self {
         let mut result = self;
         if i.off != 0 {
-            result = self.resized(i.off as usize / 8, true);
+            result = self.resized(i.off.to_usize() / 8, true);
         }
         if i.code & 7 == 4 {
             result.narrow()
@@ -426,7 +497,7 @@ impl Number {
             }
             0xa0 => Self::bits(a.value ^ b.value, a.mask | b.mask),
             0x60 | 0x70 | 0xc0 if b.exact().is_some() => {
-                let shift = b.value as u32 % if wide { 64 } else { 32 };
+                let shift = b.value.low_half() % if wide { 64 } else { 32 };
                 match op {
                     0x60 => {
                         let mut r =
@@ -464,8 +535,8 @@ impl Number {
                     }
                     _ if wide => {
                         let mut r = Self::bits(
-                            (a.value as i64 >> shift) as u64,
-                            (a.mask as i64 >> shift) as u64,
+                            (a.value.cast_signed() >> shift).cast_unsigned(),
+                            (a.mask.cast_signed() >> shift).cast_unsigned(),
                         );
                         r.slo = a.slo >> shift;
                         r.shi = a.shi >> shift;
@@ -473,8 +544,14 @@ impl Number {
                     }
                     _ => {
                         let mut r = Self::bits(
-                            (a.value as i32 >> shift) as u32 as u64,
-                            (a.mask as i32 >> shift) as u32 as u64,
+                            u64::from(
+                                (a.value.low_half().cast_signed() >> shift)
+                                    .cast_unsigned(),
+                            ),
+                            u64::from(
+                                (a.mask.low_half().cast_signed() >> shift)
+                                    .cast_unsigned(),
+                            ),
                         );
                         r.slo32 = a.slo32 >> shift;
                         r.shi32 = a.shi32 >> shift;
@@ -543,14 +620,13 @@ impl Number {
                 r
             }
             0x30 if i.off == 0 && b.exact().is_some() => {
-                if b.value == 0 {
-                    Self::constant(0)
-                } else {
-                    Self {
-                        lo: a.lo / b.value,
-                        hi: a.hi / b.value,
+                match (a.lo.checked_div(b.value), a.hi.checked_div(b.value)) {
+                    (Some(lo), Some(hi)) => Self {
+                        lo,
+                        hi,
                         ..Self::unknown()
-                    }
+                    },
+                    _ => Self::constant(0),
                 }
             }
             0x90 if i.off == 0 && b.exact().is_some() => {
@@ -565,13 +641,13 @@ impl Number {
             }
             0x30 | 0x90 if i.off == 1 && b.exact().is_some() => {
                 let (lo, hi, divisor, minimum) = if wide {
-                    (a.slo, a.shi, b.value as i64, i64::MIN)
+                    (a.slo, a.shi, b.value.cast_signed(), i64::MIN)
                 } else {
                     (
-                        a.slo32 as i64,
-                        a.shi32 as i64,
-                        b.value as i32 as i64,
-                        i32::MIN as i64,
+                        i64::from(a.slo32),
+                        i64::from(a.shi32),
+                        i64::from(b.value.low_half().cast_signed()),
+                        i64::from(i32::MIN),
                     )
                 };
                 if divisor == 0 {
@@ -590,7 +666,7 @@ impl Number {
                             Some((left.min(right), left.max(right)))
                         }
                     } else {
-                        let limit = (divisor.unsigned_abs() - 1) as i64;
+                        let limit = (divisor.unsigned_abs() - 1).cast_signed();
                         if lo >= -limit && hi <= limit {
                             Some((lo, hi))
                         } else if lo >= 0 {
@@ -607,8 +683,10 @@ impl Number {
                             r.slo = lo;
                             r.shi = hi;
                         } else {
-                            r.slo32 = lo as i32;
-                            r.shi32 = hi as i32;
+                            r.slo32 =
+                                lo.cast_unsigned().low_half().cast_signed();
+                            r.shi32 =
+                                hi.cast_unsigned().low_half().cast_signed();
                         }
                     }
                     r
@@ -635,7 +713,7 @@ impl Number {
         taken: bool,
     ) -> Option<(Self, Self)> {
         let wide = i.code & 7 == 5;
-        let bits = if wide { u64::MAX } else { u32::MAX as u64 };
+        let bits = if wide { u64::MAX } else { u64::from(u32::MAX) };
         let mut op = i.code & 0xf0;
         if op == 0x40 {
             if !taken {
@@ -716,7 +794,7 @@ impl Number {
         } else {
             let signed = matches!(op, 0x60 | 0x70 | 0xc0 | 0xd0);
             let reverse = matches!(op, 0x20 | 0x30 | 0x60 | 0x70);
-            let strict = matches!(op, 0x20 | 0x60 | 0xa0 | 0xc0) as i128;
+            let strict = i128::from(matches!(op, 0x20 | 0x60 | 0xa0 | 0xc0));
             if reverse {
                 core::mem::swap(&mut a, &mut b);
             }
@@ -741,23 +819,23 @@ impl Number {
             if self.hi == value {
                 self.hi = self.hi.checked_sub(1)?;
             }
-            if self.slo == value as i64 {
+            if self.slo == value.cast_signed() {
                 self.slo = self.slo.checked_add(1)?;
             }
-            if self.shi == value as i64 {
+            if self.shi == value.cast_signed() {
                 self.shi = self.shi.checked_sub(1)?;
             }
         } else {
-            if self.lo32 == value as u32 {
+            if self.lo32 == value.low_half() {
                 self.lo32 = self.lo32.checked_add(1)?;
             }
-            if self.hi32 == value as u32 {
+            if self.hi32 == value.low_half() {
                 self.hi32 = self.hi32.checked_sub(1)?;
             }
-            if self.slo32 == value as i32 {
+            if self.slo32 == value.low_half().cast_signed() {
                 self.slo32 = self.slo32.checked_add(1)?;
             }
-            if self.shi32 == value as i32 {
+            if self.shi32 == value.low_half().cast_signed() {
                 self.shi32 = self.shi32.checked_sub(1)?;
             }
         }
@@ -766,10 +844,10 @@ impl Number {
 
     fn bounds(self, wide: bool, signed: bool) -> (i128, i128) {
         match (wide, signed) {
-            (true, false) => (self.lo as i128, self.hi as i128),
-            (true, true) => (self.slo as i128, self.shi as i128),
-            (false, false) => (self.lo32 as i128, self.hi32 as i128),
-            (false, true) => (self.slo32 as i128, self.shi32 as i128),
+            (true, false) => (i128::from(self.lo), i128::from(self.hi)),
+            (true, true) => (i128::from(self.slo), i128::from(self.shi)),
+            (false, false) => (i128::from(self.lo32), i128::from(self.hi32)),
+            (false, true) => (i128::from(self.slo32), i128::from(self.shi32)),
         }
     }
 

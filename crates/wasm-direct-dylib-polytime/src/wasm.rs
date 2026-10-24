@@ -21,17 +21,16 @@ use ::polyasm_format::{
     executable::REGISTER_SET_WIDTH, limits::MAX_EXECUTABLE_FUNCTIONS,
     syscall::PointerWidth,
 };
-use ::polytime_backend_aot::{AheadOfTime, JitBackend, Laying, Records};
-use ::polytime_backend_jit::{
-    analysis::{Metrics, ShapeOptions, shape_ir},
-    options::JitOptions,
-};
+use ::polytime_backend_aot::{AheadOfTime, Laying, Records};
+use ::polytime_backend_jit::JitBackend;
+use ::polytime_backend_jit::analysis::{Metrics, ShapeOptions, shape_ir};
 use ::polytime_core::{consts::DEFAULT_MACHINE, ir::Image};
 use ::polytime_machine_wasm::{
-    LINEAR_BYTES, LinkedModule, PAGE_BYTES, WasmMachine, WasmMachineOptions,
+    LINEAR_BYTES, LinkedModule, PAGE_BYTES, WasmMachine,
 };
 use ::wasm_direct_core::{
     error::{ErrorKind, bail, error},
+    primitive::Primitive,
     result::Result,
 };
 
@@ -41,8 +40,8 @@ use crate::consts::wasm::{
 };
 use crate::emitter::{lifecycle, translated};
 
-/// The build-time machine, whose large arenas are constructed by
-/// [`WasmMachine::boxed`] without ever materialising on the compiler stack.
+/// The build-time machine, whose large arenas are constructed in heap
+/// storage through `From` without ever materialising on the compiler stack.
 type BuildMachine = WasmMachine<
     REGISTER_SET_WIDTH,
     CODE_BYTES,
@@ -90,8 +89,8 @@ pub(crate) fn compile(
         linked = translated(&bytes, Some(settled.stack_base))?;
     }
 
-    let options = options(linked.pointer_width(), settled);
-    let mut machine = BuildMachine::boxed(options);
+    let settings = settings(linked.pointer_width(), settled)?;
+    let mut machine = ::std::boxed::Box::<BuildMachine>::from(&settings);
     let mut metrics = Metrics::default();
     let bodies = shape_ir(linked.program(), shape, &mut metrics)?;
     // The ahead-of-time form lays every body into the one machine, and a
@@ -99,10 +98,7 @@ pub(crate) fn compile(
     AheadOfTime {
         strict: true,
         ..AheadOfTime::from(JitBackend {
-            options: JitOptions {
-                shape: *shape,
-                ..JitOptions::default()
-            },
+            shape: *shape,
             ..JitBackend::default()
         })
     }
@@ -187,23 +183,25 @@ fn geometry(initialized_bytes: u64, manifest_bytes: u64) -> Result<Geometry> {
     })
 }
 
-/// Spells the linked image's pointer width and settled memory as one policy.
-fn options(
+/// Spells the linked image's pointer width and settled memory as the policy
+/// of one machine.
+fn settings(
     pointer_width: PointerWidth,
     geometry: Geometry,
-) -> WasmMachineOptions {
+) -> Result<WasmMachine> {
     let Geometry {
         linear_bytes,
         stack_base,
     } = geometry;
-    let mut options = match pointer_width {
-        PointerWidth::Bits32 => WasmMachineOptions::wasm32(),
-        PointerWidth::Bits64 => WasmMachineOptions::wasm64(),
+    let Some(address_bytes) = u32::try_from_usize(pointer_width.bytes()) else {
+        bail!(InvalidData, "a pointer width outgrew an address width")
     };
-    options.linear_bytes = linear_bytes;
-    options.stack_base = stack_base;
-    options.stack_bytes = STACK_BYTES;
-    options
+    let mut settings = WasmMachine::default();
+    settings.address_bits = address_bytes * u8::BITS;
+    settings.linear_bytes = linear_bytes;
+    settings.stack_base = stack_base;
+    settings.stack_bytes = STACK_BYTES;
+    Ok(settings)
 }
 
 /// Writes the linked module into a growing in-memory arena.

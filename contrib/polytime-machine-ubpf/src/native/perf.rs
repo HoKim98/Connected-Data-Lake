@@ -95,8 +95,8 @@ impl PerfEvent {
         bytes: &[u8],
     ) -> Result<(), String> {
         if bytes.len() != self.bytes.len()
-            || consumer % 8 != 0
-            || producer % 8 != 0
+            || !consumer.is_multiple_of(8)
+            || !producer.is_multiple_of(8)
             || producer.wrapping_sub(consumer) >= bytes.len() as u64
         {
             return Err("performance event ring positions".into());
@@ -128,7 +128,7 @@ impl PerfEvent {
             let size =
                 u16::from_ne_bytes(header[6..8].try_into().unwrap()) as usize;
             if size < 8
-                || size % 8 != 0
+                || !size.is_multiple_of(8)
                 || size as u64 > self.producer.wrapping_sub(at)
             {
                 return Err("performance event record extent".into());
@@ -173,8 +173,13 @@ impl PerfEvent {
         }
     }
 
-    fn output(&mut self, data: &[u8], packet: &[u8]) -> Result<u64, ()> {
-        let raw_size = data.len().checked_add(packet.len()).ok_or(())?;
+    fn output<'a>(
+        &mut self,
+        data: &[u8],
+        packet_length: usize,
+        packet: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<u64, ()> {
+        let raw_size = data.len().checked_add(packet_length).ok_or(())?;
         let size = raw_size.checked_add(19).ok_or(())? & !7;
         // The native owner preserves an explicit coverage outcome for records
         // beyond the UAPI header size.
@@ -201,12 +206,25 @@ impl PerfEvent {
         self.put(&(size as u16).to_ne_bytes());
         self.put(&((size - 12) as u32).to_ne_bytes());
         self.put(data);
-        self.put(packet);
+        let mut remaining = packet_length;
+        for chunk in packet {
+            let length = chunk.len().min(remaining);
+            self.put(&chunk[..length]);
+            remaining -= length;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if remaining != 0 {
+            return Err(());
+        }
         self.producer =
             self.producer.wrapping_add((size - 12 - raw_size) as u64);
         Ok(0)
     }
 }
+
+pub use super::tunnel::PacketEffects;
 
 pub struct PerfContext<'a> {
     maps: &'a [PerfMap],
@@ -221,7 +239,9 @@ pub struct PerfContext<'a> {
     network_offset: usize,
     link_offset: Option<usize>,
     xdp: Option<super::xdp::XdpBuffer>,
+    xdp_object: Option<u64>,
     skb: Option<super::skb::SkbBuffer>,
+    effects: PacketEffects,
 }
 
 impl<'a> PerfContext<'a> {
@@ -268,8 +288,14 @@ impl<'a> PerfContext<'a> {
             network_offset: 0,
             link_offset: None,
             xdp: None,
+            xdp_object: None,
             skb: None,
+            effects: PacketEffects::default(),
         })
+    }
+
+    pub fn replace_effects(&mut self, effects: PacketEffects) -> PacketEffects {
+        core::mem::replace(&mut self.effects, effects)
     }
 
     pub fn set_packet_headers(
@@ -315,6 +341,10 @@ impl<'a> PerfContext<'a> {
         if let Some(pointer) = self.memory.address(address, length) {
             return Some(pointer);
         }
+        if let Some(buffer) = self.xdp {
+            return unsafe { buffer.address(address, length) }
+                .map(|pointer| pointer.cast_const());
+        }
         let (start, _, _, _, end) = self.packet_span()?;
         let address = usize::try_from(address).ok()?;
         (address >= start && address <= end && length <= end - address)
@@ -333,6 +363,23 @@ impl<'a> PerfContext<'a> {
         }
         unsafe { buffer.positions() }.ok_or("performance XDP geometry")?;
         self.xdp = Some(buffer);
+        Ok(())
+    }
+
+    /// # Safety
+    /// Object names the invocation's live kernel-layout XDP view. Buffer
+    /// retains the exclusive storage ownership required by set_xdp.
+    pub unsafe fn set_xdp_trace(
+        &mut self,
+        buffer: super::xdp::XdpBuffer,
+        object: u64,
+    ) -> Result<(), String> {
+        if !matches!(self.program, 26 | 29 | 31) || object == 0 {
+            return Err("performance XDP tracing identity".into());
+        }
+        unsafe { buffer.positions() }.ok_or("performance XDP geometry")?;
+        self.xdp = Some(buffer);
+        self.xdp_object = Some(object);
         Ok(())
     }
 
@@ -370,6 +417,219 @@ pub unsafe extern "C" fn perf_helper(
     }
     let owner = unsafe { &mut *owner.cast::<PerfContext<'_>>() };
     let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+    if ordinal == 23 && matches!(owner.program, 3 | 4) {
+        if args[1] & !1 != 0 {
+            return 2;
+        }
+        owner.effects.redirect = Some((args[0] as u32, args[1]));
+        return 7;
+    }
+    if matches!(ordinal, 20 | 21 | 29 | 30) {
+        if !matches!(owner.program, 3 | 4) || args[0] != owner.context {
+            unsafe { *status = 4 };
+            return 0;
+        }
+        let size = args[2] as u32 as usize;
+        let pointer = if matches!(ordinal, 21 | 30) {
+            owner
+                .read_address(args[1], size)
+                .map(|pointer| pointer.cast_mut())
+        } else {
+            owner.memory.address(args[1], size)
+        };
+        let Some(pointer) = pointer else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let result = match ordinal {
+            21 => super::tunnel::Tunnel::new(
+                unsafe { core::slice::from_raw_parts(pointer, size) },
+                args[3],
+            )
+            .map(|tunnel| {
+                owner.effects.tunnel = Some(tunnel);
+                0
+            }),
+            20 => {
+                let result = owner
+                    .effects
+                    .tunnel
+                    .as_ref()
+                    .ok_or(libc::EINVAL)
+                    .and_then(|tunnel| tunnel.key(size, args[3]));
+                match result {
+                    Ok(bytes) => {
+                        unsafe { ptr::copy(bytes.as_ptr(), pointer, size) };
+                        Ok(0)
+                    }
+                    Err(error) => {
+                        unsafe { ptr::write_bytes(pointer, 0, size) };
+                        Err(error)
+                    }
+                }
+            }
+            30 => owner
+                .effects
+                .tunnel
+                .as_mut()
+                .ok_or(libc::EINVAL)
+                .and_then(|tunnel| {
+                    tunnel.set_options(unsafe {
+                        core::slice::from_raw_parts(pointer, size)
+                    })
+                })
+                .map(|()| 0),
+            _ => {
+                let result = owner
+                    .effects
+                    .tunnel
+                    .as_ref()
+                    .ok_or(libc::ENOENT)
+                    .and_then(|tunnel| tunnel.options(size));
+                unsafe { ptr::write_bytes(pointer, 0, size) };
+                result.map(|bytes| {
+                    unsafe { ptr::copy(bytes.as_ptr(), pointer, bytes.len()) };
+                    bytes.len() as u64
+                })
+            }
+        };
+        return result.unwrap_or_else(|error| (-i64::from(error)) as u64);
+    }
+    if ordinal == 182 {
+        let result = unsafe {
+            super::linux::compare_strings(
+                args[0],
+                args[2],
+                args[1] as u32,
+                |address, size| {
+                    owner
+                        .read_address(address, size)
+                        .or_else(|| owner.memory.kernel_address(address, size))
+                },
+            )
+        };
+        if let Some(value) = result {
+            return value.cast_unsigned();
+        }
+        unsafe { *status = 5 };
+        return 0;
+    }
+    let skb = if matches!(owner.program, 1 | 3 | 4 | 8 | 11) {
+        owner.packet_span().map(|(_, data, _, _, end)| {
+            super::dynptr::LinearSkb {
+                context: owner.context,
+                data: data as *mut u8,
+                length: end - data,
+                readonly: !matches!(owner.program, 3 | 4),
+                checksum: &owner.effects.checksum,
+                metadata: if let Some(buffer) = owner.skb {
+                    unsafe { buffer.metadata() }
+                } else if matches!(owner.program, 3 | 4) {
+                    let metadata = unsafe {
+                        ptr::read_unaligned(
+                            (owner.context as *const u8).add(140).cast::<u32>(),
+                        )
+                    } as usize;
+                    (metadata == data).then_some((data as *mut u8, 0))
+                } else {
+                    None
+                },
+            }
+        })
+    } else {
+        None
+    };
+    if ordinal == 9 {
+        let Some(packet) =
+            skb.filter(|packet| packet.context == args[0] && !packet.readonly)
+        else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let length = args[3] as u32 as usize;
+        let Some(source) = owner.read_address(args[2], length) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        return match unsafe {
+            packet.store(args[1] as u32, source, length, args[4])
+        } {
+            Ok(value) => value,
+            Err(()) => {
+                unsafe { *status = 4 };
+                0
+            }
+        };
+    }
+    if let Some(result) = unsafe {
+        super::dynptr::dispatch(
+            ordinal,
+            args,
+            &owner.memory,
+            owner.xdp,
+            skb,
+            owner.program,
+            owner.context,
+        )
+    } {
+        return match result {
+            Ok(value) => value,
+            Err(()) => {
+                unsafe { *status = 4 };
+                0
+            }
+        };
+    }
+    if matches!(ordinal, 188..=190) {
+        let Some(buffer) = owner.xdp.filter(|buffer| {
+            if ordinal == 188 && owner.xdp_object.is_some() {
+                Some(args[0]) == owner.xdp_object
+            } else {
+                owner.program == 6 && args[0] == buffer.context()
+            }
+        }) else {
+            unsafe {
+                *status = 5;
+            }
+            return 0;
+        };
+        if ordinal == 188 {
+            return match unsafe { buffer.length() } {
+                Some(length) => length as u64,
+                None => {
+                    unsafe {
+                        *status = 5;
+                    }
+                    0
+                }
+            };
+        }
+        let length = args[3] as u32;
+        let external = if ordinal == 189 {
+            owner.memory.address(args[2], length as usize)
+        } else {
+            owner
+                .read_address(args[2], length as usize)
+                .map(|pointer| pointer.cast_mut())
+        };
+        let Some(external) = external else {
+            unsafe {
+                *status = 5;
+            }
+            return 0;
+        };
+        return match unsafe {
+            buffer.copy_bytes(args[1] as u32, external, length, ordinal == 190)
+        } {
+            Ok(value) => value,
+            Err(()) => {
+                unsafe {
+                    *status = 5;
+                }
+                0
+            }
+        };
+    }
     if ordinal == 28 {
         let mut buffers: [&[u8]; 2] = [&[], &[]];
         for (index, register) in [0, 2].into_iter().enumerate() {
@@ -439,7 +699,7 @@ pub unsafe extern "C" fn perf_helper(
         }
         return (-libc::EFAULT as i64) as u64;
     }
-    if ordinal != 25 {
+    if !matches!(ordinal, 25 | 121) {
         return unsafe {
             memory_helper(
                 (&mut owner.memory as *mut MemoryContext).cast(),
@@ -450,14 +710,18 @@ pub unsafe extern "C" fn perf_helper(
         };
     }
     let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
-    if args[0] != owner.context {
+    if if ordinal == 121 {
+        Some(args[0]) != owner.xdp_object
+    } else {
+        args[0] != owner.context
+    } {
         unsafe {
             *status = 5;
         }
         return 0;
     }
-    let packet_output =
-        matches!(owner.program, 1 | 3 | 4 | 6 | 8 | 10 | 11 | 12 | 14 | 19);
+    let packet_output = ordinal == 121
+        || matches!(owner.program, 1 | 3 | 4 | 6 | 8 | 10 | 11 | 12 | 14 | 19);
     let mask = if packet_output {
         (0xfffffu64 << 32) | u32::MAX as u64
     } else {
@@ -472,13 +736,19 @@ pub unsafe extern "C" fn perf_helper(
         0
     };
     let (packet, available) = if let Some(buffer) = owner.xdp {
-        let Some((data, end, _)) = (unsafe { buffer.positions() }) else {
+        let Some((data, _, _)) = (unsafe { buffer.positions() }) else {
             unsafe {
                 *status = 5;
             }
             return 0;
         };
-        (data as *const u8, end - data)
+        let Some(length) = (unsafe { buffer.length() }) else {
+            unsafe {
+                *status = 5;
+            }
+            return 0;
+        };
+        (data as *const u8, length)
     } else if let Some(buffer) = owner.skb {
         let Some((data, end)) = (unsafe { buffer.positions() }) else {
             unsafe {
@@ -533,12 +803,23 @@ pub unsafe extern "C" fn perf_helper(
         return 0;
     };
     let data = unsafe { core::slice::from_raw_parts(data, length) };
-    let packet = if packet_length == 0 {
-        &[]
+    let outcome = if let Some(buffer) = owner.xdp {
+        let Some(chunks) = (unsafe { buffer.packet_chunks() }) else {
+            unsafe {
+                *status = 5;
+            }
+            return 0;
+        };
+        event.output(data, packet_length, chunks)
     } else {
-        unsafe { core::slice::from_raw_parts(packet, packet_length) }
+        let packet = if packet_length == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(packet, packet_length) }
+        };
+        event.output(data, packet_length, core::iter::once(packet))
     };
-    match event.output(data, packet) {
+    match outcome {
         Ok(value) => value,
         Err(()) => {
             unsafe {

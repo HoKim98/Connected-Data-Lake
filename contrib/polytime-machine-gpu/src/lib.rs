@@ -71,4 +71,4 @@ mod consts;
 mod options;
 use arch::ptx::{emit, float, machine, select, sink};
 
-pub use self::{machine::GpuMachine, options::GpuMachineOptions};
+pub use self::machine::GpuMachine;

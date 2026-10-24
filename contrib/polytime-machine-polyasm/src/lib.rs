@@ -87,11 +87,9 @@ use ::polytime_core::Result;
 // `polytime-frontend-llvm` and `polytime-frontend-cranelift` write a record's
 // PolyASM body through these rows and frames, and `polytime-machine-npu`
 // outlines a region through the body: each reads them here.
-pub use ::polytime_core::machine::Emitter;
 
-pub use self::{
-    body::{Body, Emitted, FrameWord, PacketRow, RegisterRow, Retracted},
-    consts::{OPERAND_OFFSET, SCRATCH},
-    emit::PolyasmMachine,
-    options::PolyasmMachineOptions,
+pub use self::body::{
+    Body, Emitted, FrameWord, PacketRow, RegisterRow, Retracted,
 };
+pub use self::consts::{OPERAND_OFFSET, SCRATCH};
+pub use self::emit::PolyasmMachine;

@@ -52,8 +52,8 @@
 //! The deepest of them is the one none of those four is: **nothing in this
 //! trait says what is parallel.** A record is a sequence of steps, and a GPU
 //! is fast because one sequence is taken by thousands of lanes at once. The
-//! geometry that makes that true is named in
-//! [`crate::options::GpuMachineOptions`] and comes from a caller, because the
+//! geometry that makes that true is named in the fields of
+//! [`GpuMachine`] and comes from a caller, because the
 //! program holds none of it. A machine that answers "the optimal assembly for
 //! each instruction" leaves "these instructions are one instruction, executed
 //! many times over" unanswered.
@@ -62,6 +62,7 @@
 //! const-generic array. Frame constraints grow with the emitted control flow.
 
 use super::{frame::Frame, memory, stack};
+use ::alloc::string::String;
 use polyasm_format::ir::Program;
 use polytime_core::{
     Result,
@@ -107,37 +108,146 @@ pub struct Emitted {
 /// every emitted function. `RECORDS` is how many records the table holds,
 /// because the entry that dispatches between them is written once they have
 /// all been closed and has to know what they are.
+///
+/// The fields a caller reads and sets are the policy one emission is asked
+/// for. [`Default`] reads the machine under the default policy with zero
+/// bytes of room, and [`TryFrom`] over that policy and a lent buffer reads
+/// the machine that writes into the buffer.
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(
+    feature = "clap",
+    command(next_help_heading = "Polytime GPU machine")
+)]
 pub struct GpuMachine<
     'a,
     const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
     const RECORDS: usize = { crate::consts::OFFER_RECORDS },
 > {
+    /// Whether a branch is written as if the lanes of a warp disagree.
+    ///
+    /// A transfer every lane agrees on is `bra.uni` and costs one instruction;
+    /// one where they disagree is `bra` and costs a reconvergence. Nothing in
+    /// a PolyASM step says which it is (a step is written for one thread and
+    /// says nothing about the others), so a machine must assume the expensive
+    /// one. Turning this off writes the uniform form, which is correct only
+    /// where a caller has proved it, and that it must be a caller's claim is
+    /// the finding rather than the inconvenience.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-divergent-branches",
+        env = "POLYTIME_MACHINE_GPU_DIVERGENT_BRANCHES",
+        default_value_t = crate::consts::DIVERGENT_BRANCHES,
+        action = ::clap::ArgAction::Set
+    ))]
+    pub divergent_branches: bool,
+
+    /// How many bytes of per-thread frame one body reserves.
+    ///
+    /// A `.local` array is per-thread, so this is spent once for every
+    /// resident thread rather than once for the launch. A body that reserves
+    /// more than this ends with an error here, where the error says the
+    /// number.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-frame-bytes",
+        env = "POLYTIME_MACHINE_GPU_FRAME_BYTES",
+        default_value_t = crate::consts::FRAME_BYTES
+    ))]
+    pub frame_bytes: u32,
+
+    /// The name every emitted body and the entry that reaches them carries.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-module-prefix",
+        env = "POLYTIME_MACHINE_GPU_MODULE_PREFIX",
+        default_value = crate::consts::MODULE_PREFIX
+    ))]
+    pub module_prefix: String,
+
+    /// How far an atomic step's ordering reaches.
+    ///
+    /// PTX names a scope on every atomic and every fence (`cta`, `gpu` or
+    /// `sys`), and the difference between them is most of what an atomic
+    /// costs. [`::polytime_core::capability::Ordering`] says whether
+    /// fences are needed and leaves how far they reach unsaid, and a PolyASM
+    /// atomic carries no scope either, so this is a caller's answer to a
+    /// question the program leaves open.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-scope",
+        env = "POLYTIME_MACHINE_GPU_SCOPE",
+        default_value = crate::consts::SCOPE
+    ))]
+    pub scope: String,
+
+    /// The architecture the emitted image names.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-target",
+        env = "POLYTIME_MACHINE_GPU_TARGET",
+        default_value = crate::consts::TARGET
+    ))]
+    pub target: String,
+
+    /// How many threads one launched block holds.
+    ///
+    /// It reaches the emitted PTX as a `.maxntid` directive, which is what
+    /// lets the assembler budget registers. It comes from here because it
+    /// comes from nowhere else: a record carries none of it.
+    #[cfg_attr(feature = "clap", arg(
+        long = "machine-gpu-threads",
+        env = "POLYTIME_MACHINE_GPU_THREADS",
+        default_value_t = crate::consts::THREADS
+    ))]
+    pub threads: u32,
+
+    #[cfg_attr(feature = "clap", arg(skip))]
     emitted: usize,
+    #[cfg_attr(feature = "clap", arg(skip))]
     finalized: bool,
+    #[cfg_attr(feature = "clap", arg(skip = [None; RECORDS]))]
     called: [Option<u32>; RECORDS],
+    #[cfg_attr(feature = "clap", arg(skip))]
     selected_prefix: Option<&'a str>,
+    #[cfg_attr(feature = "clap", arg(skip))]
     temporary_labels: u64,
+    #[cfg_attr(feature = "clap", arg(skip = Frame::new(crate::consts::FRAME_BYTES)))]
     frame: Frame,
+    #[cfg_attr(feature = "clap", arg(skip))]
     linear: [u8; 0],
+    #[cfg_attr(feature = "clap", arg(skip))]
     object: &'a mut [u8],
+    #[cfg_attr(feature = "clap", arg(skip))]
     open: Option<u32>,
+    #[cfg_attr(feature = "clap", arg(skip = [Emitted::default(); RECORDS]))]
     opened: [Emitted; RECORDS],
+    #[cfg_attr(feature = "clap", arg(skip))]
     opened_at: usize,
+    #[cfg_attr(feature = "clap", arg(skip))]
     opened_count: usize,
-    options: GpuMachineOptions,
+    #[cfg_attr(feature = "clap", arg(skip = crate::consts::SCOPES.0))]
     atomic_scope: &'static str,
+    #[cfg_attr(feature = "clap", arg(skip = crate::consts::SCOPES.1))]
     fence_scope: &'static str,
+    #[cfg_attr(feature = "clap", arg(skip))]
     private_count: usize,
+    #[cfg_attr(feature = "clap", arg(skip = [::polyasm_format::spill::Slot { index: 0 }; 128]))]
     private_slots: [::polyasm_format::spill::Slot; 128],
+    #[cfg_attr(feature = "clap", arg(skip = [0; REGISTERS]))]
     registers: [u64; REGISTERS],
 }
 
 /// What [`GpuMachine::opened`] reads a machine from.
-struct Opening<'a> {
+struct Opening<'a, 'p> {
     /// The bytes the machine writes into.
     object: &'a mut [u8],
-    /// The policy it spells.
-    options: GpuMachineOptions,
+    /// Whether a branch is written as if the lanes of a warp disagree.
+    divergent_branches: bool,
+    /// How many bytes of per-thread frame one body reserves.
+    frame_bytes: u32,
+    /// The name every emitted body and the entry that reaches them carries.
+    module_prefix: &'p str,
+    /// How far an atomic step's ordering reaches.
+    scope: &'p str,
+    /// The architecture the emitted image names.
+    target: &'p str,
+    /// How many threads one launched block holds.
+    threads: u32,
     /// The PTX atomic and fence scopes the policy's scope names.
     scopes: (&'static str, &'static str),
 }
@@ -151,9 +261,103 @@ impl<const REGISTERS: usize, const RECORDS: usize> Default
     fn default() -> Self {
         Self::opened(Opening {
             object: &mut [],
-            options: GpuMachineOptions::default(),
+            divergent_branches: crate::consts::DIVERGENT_BRANCHES,
+            frame_bytes: crate::consts::FRAME_BYTES,
+            module_prefix: crate::consts::MODULE_PREFIX,
+            scope: crate::consts::SCOPE,
+            target: crate::consts::TARGET,
+            threads: crate::consts::THREADS,
             scopes: SCOPES,
         })
+    }
+}
+
+impl<'a, const REGISTERS: usize, const RECORDS: usize>
+    TryFrom<(&GpuMachine<'_, REGISTERS, RECORDS>, &'a mut [u8])>
+    for GpuMachine<'a, REGISTERS, RECORDS>
+{
+    type Error = ::wasm_direct_core::error::Error;
+
+    /// Reads a machine that writes into `object` and spells the policy
+    /// `settings` holds.
+    ///
+    /// The module header is written straight away, because every emitted
+    /// image opens with one and nothing a caller does changes it.
+    fn try_from(
+        (settings, object): (&GpuMachine<'_, REGISTERS, RECORDS>, &'a mut [u8]),
+    ) -> Result<Self> {
+        if REGISTERS == 0 {
+            bail!(InvalidInput, "the GPU return ABI needs register R0")
+        }
+        let Some((first, rest)) =
+            settings.module_prefix.as_bytes().split_first()
+        else {
+            bail!(InvalidInput, "the GPU module prefix is empty")
+        };
+        if !(*first == b'_' || first.is_ascii_alphabetic())
+            || !rest
+                .iter()
+                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+        {
+            bail!(
+                InvalidInput,
+                "the GPU module prefix lies outside the assembler identifiers"
+            )
+        }
+        let Some(target) = settings.target.strip_prefix("sm_") else {
+            bail!(InvalidInput, "the GPU target names an sm_ architecture")
+        };
+        if target.is_empty()
+            || !target.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            bail!(InvalidInput, "the GPU target names an sm_ architecture")
+        }
+        if !matches!(settings.scope.as_str(), "cta" | "gpu" | "sys") {
+            bail!(
+                InvalidInput,
+                "the GPU atomic scope is one of cta, gpu and sys"
+            )
+        }
+        if settings.threads == 0 || settings.threads > 1024 {
+            bail!(
+                InvalidInput,
+                "a GPU block must hold between one and 1024 threads"
+            )
+        }
+        if settings.frame_bytes == 0 {
+            bail!(InvalidInput, "a GPU local frame holds at least one byte")
+        }
+        let scopes = match settings.scope.as_str() {
+            "cta" => ("cta", "cta"),
+            "gpu" => SCOPES,
+            "sys" => ("sys", "sys"),
+            _ => bail!(
+                InvalidInput,
+                "the GPU atomic scope is one of cta, gpu and sys"
+            ),
+        };
+        let mut machine = Self::opened(Opening {
+            object,
+            divergent_branches: settings.divergent_branches,
+            frame_bytes: settings.frame_bytes,
+            module_prefix: &settings.module_prefix,
+            scope: &settings.scope,
+            target: &settings.target,
+            threads: settings.threads,
+            scopes,
+        });
+        let mut sink = Sink::new(&mut *machine.object);
+        emit::header(
+            &mut sink,
+            &GpuMachineOptions {
+                frame_bytes: machine.frame_bytes,
+                module_prefix: &machine.module_prefix,
+                target: &machine.target,
+                threads: machine.threads,
+            },
+        )?;
+        machine.emitted = sink.written();
+        Ok(machine)
     }
 }
 
@@ -363,97 +567,37 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         unsafe { u32::from_usize_unchecked(REGISTERS) }
     }
 
-    /// Reads a machine that writes into `object` and spells what `options`
-    /// asks for.
-    ///
-    /// The module header is written straight away, because every emitted
-    /// image opens with one and nothing a caller does changes it.
-    pub fn new(
-        object: &'a mut [u8],
-        options: GpuMachineOptions,
-    ) -> Result<Self> {
-        if REGISTERS == 0 {
-            bail!(InvalidInput, "the GPU return ABI needs register R0")
-        }
-        let Some((first, rest)) =
-            options.module_prefix.as_bytes().split_first()
-        else {
-            bail!(InvalidInput, "the GPU module prefix is empty")
-        };
-        if !(*first == b'_' || first.is_ascii_alphabetic())
-            || !rest
-                .iter()
-                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
-        {
-            bail!(
-                InvalidInput,
-                "the GPU module prefix lies outside the assembler identifiers"
-            )
-        }
-        let Some(target) = options.target.strip_prefix("sm_") else {
-            bail!(InvalidInput, "the GPU target names an sm_ architecture")
-        };
-        if target.is_empty()
-            || !target.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
-            bail!(InvalidInput, "the GPU target names an sm_ architecture")
-        }
-        if !matches!(options.scope.as_str(), "cta" | "gpu" | "sys") {
-            bail!(
-                InvalidInput,
-                "the GPU atomic scope is one of cta, gpu and sys"
-            )
-        }
-        if options.threads == 0 || options.threads > 1024 {
-            bail!(
-                InvalidInput,
-                "a GPU block must hold between one and 1024 threads"
-            )
-        }
-        if options.frame_bytes == 0 {
-            bail!(InvalidInput, "a GPU local frame holds at least one byte")
-        }
-        let scopes = match options.scope.as_str() {
-            "cta" => ("cta", "cta"),
-            "gpu" => SCOPES,
-            "sys" => ("sys", "sys"),
-            _ => bail!(
-                InvalidInput,
-                "the GPU atomic scope is one of cta, gpu and sys"
-            ),
-        };
-        let mut machine = Self::opened(Opening {
-            object,
-            options,
-            scopes,
-        });
-        let mut sink = Sink::new(&mut *machine.object);
-        emit::header(&mut sink, &machine.options)?;
-        machine.emitted = sink.written();
-        Ok(machine)
-    }
-
     /// Reads a machine over `object` that has written nothing yet.
-    fn opened(opening: Opening<'a>) -> Self {
+    fn opened(opening: Opening<'a, '_>) -> Self {
         let Opening {
             object,
-            options,
+            divergent_branches,
+            frame_bytes,
+            module_prefix,
+            scope,
+            target,
+            threads,
             scopes: (atomic_scope, fence_scope),
         } = opening;
         Self {
+            divergent_branches,
+            frame_bytes,
+            module_prefix: module_prefix.into(),
+            scope: scope.into(),
+            target: target.into(),
+            threads,
             emitted: 0,
             finalized: false,
             called: [None; RECORDS],
             selected_prefix: None,
             temporary_labels: 0,
-            frame: Frame::new(options.frame_bytes),
+            frame: Frame::new(frame_bytes),
             linear: [],
             object,
             open: None,
             opened: [Emitted::default(); RECORDS],
             opened_at: 0,
             opened_count: 0,
-            options,
             atomic_scope,
             fence_scope,
             private_count: 0,
@@ -505,10 +649,16 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             error!(StorageFull, "the object buffer is already full")
         })?;
         let records = &self.opened[..self.opened_count];
+        let options = GpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            target: &self.target,
+            threads: self.threads,
+        };
         let mut sink = Sink::new(rest);
-        emit::declarations(&mut sink, &self.options, records)?;
+        emit::declarations(&mut sink, &options, records)?;
         let declarations = sink.written();
-        emit::entry(&mut sink, &self.options, records, &self.registers)?;
+        emit::entry(&mut sink, &options, records, &self.registers)?;
         let written = sink.written();
         let after = before.checked_add(written).ok_or_else(|| {
             error!(StorageFull, "the object buffer wrapped its own length")
@@ -553,7 +703,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     ///
     /// `ordering` is relaxed, which says fences are needed. It leaves how far
     /// one must reach unsaid, and on this target that is most of the cost;
-    /// the scope is in [`crate::options::GpuMachineOptions`] instead.
+    /// the scope is in [`GpuMachine::scope`] instead.
     ///
     /// `linear_bytes` is zero because this machine emits and leaves running to
     /// the device:
@@ -579,7 +729,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             windows: Windows {
                 linear_bytes: 0,
                 stack_base: 0,
-                stack_bytes: u64::from(self.options.frame_bytes),
+                stack_bytes: u64::from(self.frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: REGISTER_BYTES,
             },
@@ -708,7 +858,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
         let mut sink = Sink::new(into);
-        let mut frame = Frame::new(self.options.frame_bytes);
+        let mut frame = Frame::new(self.frame_bytes);
         let mut temporary_labels = 0;
         let mut private_slots =
             [::polyasm_format::spill::Slot { index: 0 }; 128];
@@ -733,10 +883,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             select::reached(selected.opcode()?)?;
             let named = select::restored(selected)?;
             let mut body = GpuMachine::<REGISTERS, 1> {
+                divergent_branches: self.divergent_branches,
+                frame_bytes: self.frame_bytes,
+                // Scope is carried separately as checked static text.
+                // These unused policy strings allocate no body buffer.
+                module_prefix: ::alloc::string::String::new(),
+                scope: ::alloc::string::String::new(),
+                target: ::alloc::string::String::new(),
+                threads: self.threads,
                 emitted: 0,
                 finalized: false,
                 called: [None],
-                selected_prefix: Some(&self.options.module_prefix),
+                selected_prefix: Some(&self.module_prefix),
                 temporary_labels,
                 frame,
                 linear: [],
@@ -745,16 +903,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 opened: [Emitted::default()],
                 opened_at: 0,
                 opened_count: 0,
-                // Scope is carried separately as checked static text.
-                // These unused policy strings allocate no body buffer.
-                options: GpuMachineOptions {
-                    divergent_branches: self.options.divergent_branches,
-                    frame_bytes: self.options.frame_bytes,
-                    module_prefix: ::alloc::string::String::new(),
-                    scope: ::alloc::string::String::new(),
-                    target: ::alloc::string::String::new(),
-                    threads: self.options.threads,
-                },
                 atomic_scope: self.atomic_scope,
                 fence_scope: self.fence_scope,
                 private_count,
@@ -797,21 +945,34 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further record")
         }
         self.opened_at = self.emitted;
-        self.frame = Frame::new(self.options.frame_bytes);
+        self.frame = Frame::new(self.frame_bytes);
         self.temporary_labels = 0;
         self.private_count = 0;
         let held_registers = Self::held_registers();
         let Self {
             emitted,
             object,
-            options,
+            frame_bytes,
+            module_prefix,
+            target,
+            threads,
             ..
         } = self;
         let Some(rest) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is already full")
         };
         let mut sink = Sink::new(rest);
-        emit::open(&mut sink, options, record, held_registers)?;
+        emit::open(
+            &mut sink,
+            &GpuMachineOptions {
+                frame_bytes: *frame_bytes,
+                module_prefix,
+                target,
+                threads: *threads,
+            },
+            record,
+            held_registers,
+        )?;
         let Some(after) = emitted.checked_add(sink.written()) else {
             bail!(StorageFull, "the object buffer wrapped its own length")
         };
@@ -967,7 +1128,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )?);
         store_state::<REGISTERS>(&mut sink)?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
-        sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
+        sink.text(self.selected_prefix.unwrap_or(&self.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
@@ -1015,7 +1176,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(argument0.register)?;
         sink.text(";\n")?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
-        sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
+        sink.text(self.selected_prefix.unwrap_or(&self.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
@@ -1077,7 +1238,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(argument1.register)?;
         sink.text(";\n")?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
-        sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
+        sink.text(self.selected_prefix.unwrap_or(&self.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
@@ -1151,7 +1312,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(argument2.register)?;
         sink.text(";\n")?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
-        sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
+        sink.text(self.selected_prefix.unwrap_or(&self.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
@@ -1237,7 +1398,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(argument3.register)?;
         sink.text(";\n")?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
-        sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
+        sink.text(self.selected_prefix.unwrap_or(&self.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
@@ -1314,8 +1475,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("0")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1354,8 +1514,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("0")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1408,8 +1567,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1465,8 +1623,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1522,8 +1679,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1579,8 +1735,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1636,8 +1791,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1693,8 +1847,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("%shift")?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1741,8 +1894,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1792,8 +1944,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1843,8 +1994,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1894,8 +2044,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1945,8 +2094,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -1996,8 +2144,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.register(rhs.register)?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2042,8 +2189,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2088,8 +2234,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2134,8 +2279,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2180,8 +2324,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2226,8 +2369,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2272,8 +2414,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2318,8 +2459,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2364,8 +2504,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2410,8 +2549,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2456,8 +2594,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2502,8 +2639,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2548,8 +2684,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2594,8 +2729,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2640,8 +2774,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2686,8 +2819,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2732,8 +2864,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2778,8 +2909,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2824,8 +2954,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2870,8 +2999,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2916,8 +3044,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -2959,8 +3086,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3002,8 +3128,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3045,8 +3170,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3088,8 +3212,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3131,8 +3254,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3174,8 +3296,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3217,8 +3338,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3260,8 +3380,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3303,8 +3422,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3346,8 +3464,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3389,8 +3506,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3432,8 +3548,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs.cast_signed()))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3475,8 +3590,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3518,8 +3632,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3561,8 +3674,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3604,8 +3716,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3647,8 +3758,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3690,8 +3800,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3733,8 +3842,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3776,8 +3884,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.signed(i64::from(rhs))?;
         sink.text(";\n    @%p0")?;
         sink.text(
-            [" bra.uni ", " bra "]
-                [usize::from(self.options.divergent_branches)],
+            [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
         )?;
         sink.label(target)?;
         sink.text(";\n")?;
@@ -3829,8 +3936,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             sink.decimal(position)?;
             sink.text(";\n    @%p0")?;
             sink.text(
-                [" bra.uni ", " bra "]
-                    [usize::from(self.options.divergent_branches)],
+                [" bra.uni ", " bra "][usize::from(self.divergent_branches)],
             )?;
             sink.label(target)?;
             sink.text(";\n")?;

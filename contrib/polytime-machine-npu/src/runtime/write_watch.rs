@@ -117,6 +117,8 @@ struct State {
     stamps: Vec<(u64, u64, u64, bool)>,
     /// The oldest epoch whose runs all stand in `stamps`.
     stamps_from: u64,
+    /// Disjoint page intervals the watch leaves writable, start to end.
+    released: BTreeMap<u64, u64>,
 }
 
 pub(crate) struct WriteWatch {
@@ -176,6 +178,7 @@ impl WriteWatch {
                 observed: BTreeMap::new(),
                 stamps: Vec::new(),
                 stamps_from: 0,
+                released: BTreeMap::new(),
             }),
             notifier: None,
         })
@@ -230,6 +233,7 @@ impl WriteWatch {
                 observed: BTreeMap::new(),
                 stamps: Vec::new(),
                 stamps_from: 0,
+                released: BTreeMap::new(),
             }),
             notifier: Some(Notifier {
                 runs,
@@ -318,6 +322,11 @@ impl WriteWatch {
             if covering(&state.registered, start, end).is_none() {
                 state.observed.remove(&ranges[index]);
                 failed[index] = self.register(&mut state, start, end).is_err();
+            } else if self.protect_released(&mut state, start, end) {
+                // Pages the watch left writable meet their protection
+                // again; this call counts the range as written.
+                state.observed.remove(&ranges[index]);
+                failed[index] = true;
             }
         }
         if self.notifier.is_some() {
@@ -366,6 +375,92 @@ impl WriteWatch {
             }
         }
         answer(&mut state, ranges, &pages, &failed)
+    }
+
+    /// Leave the pages of `range` writable from here on: the caller
+    /// compares its bytes at every call instead. Pages another observed
+    /// range reaches keep their protection.
+    pub(crate) fn release(&self, range: (u64, u64)) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let (address, length) = range;
+        let (start, end) = (
+            address & !(PAGE - 1),
+            (address + length).next_multiple_of(PAGE),
+        );
+        state.observed.remove(&range);
+        if length == 0
+            || state.observed.keys().any(|&(other, bytes)| {
+                other & !(PAGE - 1) < end
+                    && start < (other + bytes).next_multiple_of(PAGE)
+            })
+        {
+            return;
+        }
+        let mut open = ProtectArgument {
+            start,
+            length: end - start,
+            mode: 0,
+        };
+        if unsafe {
+            libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_WRITEPROTECT, &mut open)
+        } != 0
+        {
+            return;
+        }
+        let (mut begin, mut stop) = (start, end);
+        let joined = state
+            .released
+            .range(..=end)
+            .filter(|entry| *entry.1 >= start)
+            .map(|(&first, &last)| (first, last))
+            .collect::<Vec<_>>();
+        for (first, last) in joined {
+            state.released.remove(&first);
+            begin = begin.min(first);
+            stop = stop.max(last);
+        }
+        state.released.insert(begin, stop);
+    }
+
+    /// Protect the released pages inside `start..end` again; whether any
+    /// lay there.
+    fn protect_released(
+        &self,
+        state: &mut State,
+        start: u64,
+        end: u64,
+    ) -> bool {
+        let held = state
+            .released
+            .range(..end)
+            .filter(|entry| *entry.1 > start)
+            .map(|(&first, &last)| (first, last))
+            .collect::<Vec<_>>();
+        for &(first, last) in &held {
+            state.released.remove(&first);
+            if first < start {
+                state.released.insert(first, start);
+            }
+            if last > end {
+                state.released.insert(end, last);
+            }
+            let (from, to) = (first.max(start), last.min(end));
+            let mut protect = ProtectArgument {
+                start: from,
+                length: to - from,
+                mode: UFFDIO_WRITEPROTECT_MODE_WP,
+            };
+            unsafe {
+                libc::ioctl(
+                    self.uffd.as_raw_fd(),
+                    UFFDIO_WRITEPROTECT,
+                    &mut protect,
+                );
+            }
+        }
+        !held.is_empty()
     }
 
     /// Watch the page range `start..end` whole, as it stands: the pages keep
@@ -603,6 +698,8 @@ impl WriteWatch {
         {
             return Err(io::Error::last_os_error());
         }
+        // Released pages inside the range take its protection below.
+        self.protect_released(state, start, end);
         // Pages written before registration carry no protection; the scan
         // stamps them before the whole range is protected. A notified watch
         // answers a range's first observation as written.
@@ -679,20 +776,23 @@ impl WriteWatch {
                 }
                 continue;
             }
-            let mut protect = ProtectArgument {
-                start,
-                length: end - start,
-                mode: UFFDIO_WRITEPROTECT_MODE_WP,
-            };
-            if unsafe {
-                libc::ioctl(
-                    self.uffd.as_raw_fd(),
-                    UFFDIO_WRITEPROTECT,
-                    &mut protect,
-                )
-            } != 0
-            {
-                open.push((start, end, left));
+            // Released pages stay writable.
+            for (from, to) in unreleased(&state.released, start, end) {
+                let mut protect = ProtectArgument {
+                    start: from,
+                    length: to - from,
+                    mode: UFFDIO_WRITEPROTECT_MODE_WP,
+                };
+                if unsafe {
+                    libc::ioctl(
+                        self.uffd.as_raw_fd(),
+                        UFFDIO_WRITEPROTECT,
+                        &mut protect,
+                    )
+                } != 0
+                {
+                    open.push((from, to, left));
+                }
             }
         }
         if state.stamps.len() > STAMPS {
@@ -905,6 +1005,29 @@ fn stamp(
         }
     }
     written.insert(start, (end, epoch));
+}
+
+/// The parts of `start..end` outside the intervals of `released`.
+fn unreleased(
+    released: &BTreeMap<u64, u64>,
+    start: u64,
+    end: u64,
+) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let mut cursor = start;
+    for (&first, &last) in released.range(..end) {
+        if last <= cursor {
+            continue;
+        }
+        if first > cursor {
+            parts.push((cursor, first));
+        }
+        cursor = cursor.max(last);
+    }
+    if cursor < end {
+        parts.push((cursor, end));
+    }
+    parts
 }
 
 /// The registered interval holding all of `start..end`.

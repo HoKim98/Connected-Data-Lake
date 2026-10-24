@@ -6,20 +6,17 @@ use polytime_core::Result;
 use polytime_machine_ebpf::Insn;
 use wasm_direct_core::error::{bail, error};
 
-pub const READ: u32 = 1;
-pub const WRITE: u32 = 2;
-pub const ATOMIC: u32 = 4;
-const INPUT: u32 = u32::MAX - 1;
-const STACK: u32 = u32::MAX;
+pub use crate::consts::profile::{ATOMIC, READ, WRITE};
+use crate::consts::profile::{INPUT, STACK};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionProfile {
     #[default]
     Legacy,
     Safe,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RegionKind {
     Pointer,
     Handle,
@@ -27,7 +24,7 @@ pub enum RegionKind {
 
 /// External host storage lent through `UbpfMachine::bind_safe_regions`.
 /// The unsafe binding carries the storage lifetime and exclusivity obligation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct SafeRegion {
     pub id: u32,
     pub address: u64,
@@ -51,7 +48,7 @@ impl SafeRegion {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ResultKind {
     #[default]
     Scalar,
@@ -59,7 +56,7 @@ pub enum ResultKind {
     Handle,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct SafeHelper {
     pub ordinal: u32,
     pub kind: ResultKind,
@@ -78,7 +75,7 @@ impl SafeHelper {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct Tag {
     kind: ResultKind,
     region: u32,

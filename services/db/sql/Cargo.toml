@@ -1,5 +1,6 @@
 [package]
 name = "wasm-direct-service-db-sql"
+
 authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
@@ -24,34 +25,34 @@ path = "src/bin/subring.rs"
 required-features = ["subring-native"]
 
 [features]
-default = ["guest", "unwind", "distributed"]
-guest = ["dep:cdl", "dep:futures", "dep:wasm-direct-http", "dep:wasm-direct-fs", "dep:spin"]
-distributed = ["guest", "dep:polylogy-graph", "dep:polylogy-control", "dep:wasm-direct-tls"]
+default = ["distributed", "guest", "unwind"]
+std = ["polylogy-control?/std", "polylogy-graph?/std", "serde/std", "serde-json/std", "wasm-direct-core/std", "wasm-direct-fs?/std", "wasm-direct-tls?/std"]
+distributed = ["dep:polylogy-control", "dep:polylogy-graph", "dep:wasm-direct-tls", "guest"]
+guest = ["dep:cdl", "dep:futures", "dep:spin", "dep:wasm-direct-fs", "dep:wasm-direct-http"]
+subring-native = ["dep:io-uring", "dep:libc", "std"]
+subring-polytime = ["dep:wasm-direct-dylib-polytime", "subring-native", "wasm-direct-core/builtins-epipe", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/edma-blocking"]
+subring-rdma = ["dep:cc", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:polylogy-graph", "dep:polylogy-probe", "polylogy-probe/std", "subring-native", "wasm-direct-core/edma-blocking"]
 unwind = ["wasm-direct-core/unwind"]
-std = ["serde/std", "serde-json/std", "polylogy-graph?/std", "polylogy-control?/std", "wasm-direct-core/std", "wasm-direct-fs?/std", "wasm-direct-tls?/std"]
-subring-native = ["std", "dep:libc", "dep:io-uring"]
-subring-rdma = ["subring-native", "dep:cc", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:polylogy-probe", "polylogy-probe/std", "dep:polylogy-graph", "wasm-direct-core/edma-blocking"]
-subring-polytime = ["subring-native", "dep:wasm-direct-dylib-polytime", "wasm-direct-core/edma-blocking", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-epipe"]
 
 [build-dependencies]
-cc = { version = "1.4", optional = true }
+cc = { workspace = true, optional = true }
 
 [dependencies]
-serde = { workspace = true, features = ["alloc", "derive", "rc"] }
-serde-json = { workspace = true, features = ["alloc", "arbitrary_precision"] }
 cdl = { workspace = true, optional = true }
+cranelift-codegen = { workspace = true, optional = true, features = ["host-arch", "std"] }
+cranelift-frontend = { workspace = true, optional = true, features = ["std"] }
 futures = { workspace = true, optional = true, features = ["alloc"] }
+io-uring = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+polylogy-control = { workspace = true, optional = true }
 polylogy-graph = { workspace = true, optional = true }
 polylogy-probe = { workspace = true, optional = true }
-polylogy-control = { workspace = true, optional = true }
-wasm-direct-core = { workspace = true, features = ["alloc", "macros", "builtins-pipe", "serde-json", "epipe"] }
 portable-atomic = { workspace = true }
-libc = { workspace = true, optional = true }
-io-uring = { workspace = true, optional = true }
-cranelift-codegen = { workspace = true, optional = true, features = ["std", "host-arch"] }
-cranelift-frontend = { workspace = true, optional = true, features = ["std"] }
-wasm-direct-dylib-polytime = { workspace = true, optional = true, features = ["std"] }
-wasm-direct-http = { workspace = true, optional = true, features = ["macros", "serde-json"] }
-wasm-direct-fs = { workspace = true, optional = true }
-wasm-direct-tls = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc", "derive", "rc"] }
+serde-json = { workspace = true, features = ["alloc", "arbitrary_precision"] }
 spin = { workspace = true, optional = true, features = ["mutex", "spin_mutex"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-pipe", "epipe", "macros", "serde-json"] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true, features = ["std"] }
+wasm-direct-fs = { workspace = true, optional = true }
+wasm-direct-http = { workspace = true, optional = true, features = ["macros", "serde-json"] }
+wasm-direct-tls = { workspace = true, optional = true }

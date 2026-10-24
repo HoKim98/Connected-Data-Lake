@@ -25,12 +25,12 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// released weights reach.
     fn cache(&self, capacity: usize) -> Option<Self::Cache>;
 
-    /// `forward` over `input_ids` at the cache positions `past..past +
-    /// input_ids.len()`: the BF16 logits of the last position, its last
-    /// axis the vocabulary.
+    /// `forward` over the I64 `input_ids` `[1, tokens]` at the cache
+    /// positions `past..past + tokens`: the BF16 logits of the last
+    /// position, its last axis the vocabulary.
     fn forward(
         &self,
-        input_ids: &[usize],
+        input_ids: View,
         cache: &mut Self::Cache,
         past: usize,
     ) -> Option<Tensor>;

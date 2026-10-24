@@ -17,7 +17,7 @@ use wasm_direct_core::{
         handle::{GuestWorkHandleExt, TypedGuestWork},
         wasmtime::WasmtimeEngineBuilder,
     },
-    primitive::U64Primitive,
+    primitive::{ShortPrimitive, U64Primitive},
 };
 use wasm_direct_example_web::{
     Client, Request,
@@ -186,7 +186,7 @@ fn read(source: &mut InputConnection, d: &Dataset) -> io::Result<Vec<u8>> {
         let reply = source.client.exchange(&expected)?;
         let payload_bytes = request.blocks * 4096;
         expected[28..32].copy_from_slice(&payload_bytes.to_le_bytes());
-        if reply.len() != HEADER + payload_bytes as usize
+        if reply.len() != HEADER + payload_bytes.to_usize()
             || reply[..HEADER] != expected
         {
             return Err(io::Error::other("CNV1 input differs from its range"));

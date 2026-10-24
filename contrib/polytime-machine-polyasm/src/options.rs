@@ -132,21 +132,4 @@ impl PolyasmMachineOptions {
             special_constants: true,
         }
     }
-
-    /// The policy that takes the spelling choices it is obliged to and no
-    /// others.
-    ///
-    /// Every constant is written wide and every reservation is written even
-    /// where it moves nothing, so what comes out is the longest spelling of
-    /// the same body and a caller comparing against it sees exactly what each
-    /// choice removed.
-    #[inline]
-    pub const fn plain() -> Self {
-        Self {
-            elide_empty_reservations: false,
-            narrow_constants: false,
-            special_constants: false,
-            ..Self::fixed()
-        }
-    }
 }

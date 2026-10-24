@@ -127,20 +127,20 @@ impl<T: Zero, M: Memory + ?Sized> Drop for Buffer<'_, T, M> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Node {
     low: u32,
     high: u32,
     variable: u32,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Cache {
     a: u32,
     b: u32,
     result: u32,
     operation: u32,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Frame {
     a: u32,
     b: u32,
@@ -150,13 +150,13 @@ struct Frame {
     low: u32,
     phase: u32,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Word {
     bits: [u32; 64],
     offset: i32,
     kind: u8,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct State {
     next: u32,
     pc: u32,
@@ -166,13 +166,13 @@ struct State {
     calls: [CallFrame; 8],
     stacks: [StackFrame; 8],
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct CallFrame {
     pc: u32,
     function: u32,
     preserved: [Word; 4],
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StackFrame {
     stack: [[u32; 8]; 512],
     initialized: [u8; 512],
@@ -196,6 +196,17 @@ unsafe impl Zero for CallFrame {}
 unsafe impl Zero for StackFrame {}
 
 impl Word {
+    fn constant(&self, width: usize) -> Option<u64> {
+        let mut value = 0;
+        for (index, &bit) in self.bits[..width].iter().enumerate() {
+            if bit > 1 {
+                return None;
+            }
+            value |= u64::from(bit) << index;
+        }
+        Some(value)
+    }
+
     fn literal(value: u64) -> Self {
         let mut word = Self {
             bits: [0; 64],
@@ -203,7 +214,7 @@ impl Word {
             kind: SCALAR,
         };
         for (index, bit) in word.bits.iter_mut().enumerate() {
-            *bit = ((value >> index) & 1) as u32;
+            *bit = u32::from((value >> index) & 1 != 0);
         }
         word
     }
@@ -225,9 +236,11 @@ struct Engine<'a, M: Memory + ?Sized> {
 }
 
 fn bucket(a: u32, b: u32, c: u32) -> usize {
-    (a.wrapping_mul(0x9e3779b1)
-        ^ b.wrapping_mul(0x85ebca6b)
-        ^ c.wrapping_mul(0xc2b2ae35)) as usize
+    wide(
+        a.wrapping_mul(0x9e3779b1)
+            ^ b.wrapping_mul(0x85ebca6b)
+            ^ c.wrapping_mul(0xc2b2ae35),
+    )
 }
 
 impl<M: Memory + ?Sized> Engine<'_, M> {
@@ -263,7 +276,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 return 0;
             }
             let index = self.unique[slot];
-            let node = self.nodes[index as usize];
+            let node = self.nodes[wide(index)];
             if node.variable == variable && node.low == low && node.high == high
             {
                 return index;
@@ -275,7 +288,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         }
         let index = self.used;
         self.used += 1;
-        self.nodes[index as usize] = Node {
+        self.nodes[wide(index)] = Node {
             variable,
             low,
             high,
@@ -330,33 +343,33 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     continue;
                 }
                 let va = if frame.a < 2 {
-                    VARIABLES as u32
+                    narrow(VARIABLES)
                 } else {
-                    self.nodes[frame.a as usize].variable
+                    self.nodes[wide(frame.a)].variable
                 };
                 let vb = if frame.b < 2 {
-                    VARIABLES as u32
+                    narrow(VARIABLES)
                 } else {
-                    self.nodes[frame.b as usize].variable
+                    self.nodes[wide(frame.b)].variable
                 };
                 frame.variable = va.min(vb);
                 let al = if va == frame.variable {
-                    self.nodes[frame.a as usize].low
+                    self.nodes[wide(frame.a)].low
                 } else {
                     frame.a
                 };
                 let bl = if vb == frame.variable {
-                    self.nodes[frame.b as usize].low
+                    self.nodes[wide(frame.b)].low
                 } else {
                     frame.b
                 };
                 frame.high_a = if va == frame.variable {
-                    self.nodes[frame.a as usize].high
+                    self.nodes[wide(frame.a)].high
                 } else {
                     frame.a
                 };
                 frame.high_b = if vb == frame.variable {
-                    self.nodes[frame.b as usize].high
+                    self.nodes[wide(frame.b)].high
                 } else {
                     frame.b
                 };
@@ -433,6 +446,18 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
     }
 
     fn add(&mut self, a: &mut Word, b: &Word, width: usize, subtract: bool) {
+        if let (Some(left), Some(right)) =
+            (a.constant(width), b.constant(width))
+        {
+            let result = if subtract {
+                left.wrapping_sub(right)
+            } else {
+                left.wrapping_add(right)
+            };
+            *a = Word::literal(result);
+            a.bits[width..].fill(0);
+            return;
+        }
         let mut carry = u32::from(subtract);
         for i in 0..width {
             let av = a.bits[i];
@@ -449,27 +474,104 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         }
     }
 
+    fn select(
+        &mut self,
+        condition: u32,
+        yes: &Word,
+        no: &Word,
+        width: usize,
+    ) -> Word {
+        if condition == 0 {
+            return *no;
+        }
+        if condition == 1 {
+            return *yes;
+        }
+        let mut result = Word::literal(0);
+        let other = self.invert(condition);
+        for i in 0..width {
+            let taken = self.apply(AND, condition, yes.bits[i]);
+            let kept = self.apply(AND, other, no.bits[i]);
+            result.bits[i] = self.apply(OR, taken, kept);
+        }
+        result
+    }
+
+    fn negate_if(
+        &mut self,
+        value: &Word,
+        condition: u32,
+        width: usize,
+    ) -> Word {
+        if condition == 0 {
+            return *value;
+        }
+        let mut negated = Word::literal(0);
+        self.add(&mut negated, value, width, true);
+        self.select(condition, &negated, value, width)
+    }
+
+    fn divide(
+        &mut self,
+        dividend: &Word,
+        divisor: &Word,
+        width: usize,
+        signed: bool,
+        remainder: bool,
+    ) -> Word {
+        let dividend_sign = if signed { dividend.bits[width - 1] } else { 0 };
+        let divisor_sign = if signed { divisor.bits[width - 1] } else { 0 };
+        let numerator = self.negate_if(dividend, dividend_sign, width);
+        let denominator = self.negate_if(divisor, divisor_sign, width);
+        let mut quotient = Word::literal(0);
+        let mut residual = Word::literal(0);
+        for i in (0..width).rev() {
+            let carry = residual.bits[width - 1];
+            residual.bits.copy_within(0..width - 1, 1);
+            residual.bits[0] = numerator.bits[i];
+            let smaller = self.less(&residual, &denominator, width, false);
+            let enough = self.invert(smaller);
+            let subtract = self.apply(OR, carry, enough);
+            let mut reduced = residual;
+            self.add(&mut reduced, &denominator, width, true);
+            residual = self.select(subtract, &reduced, &residual, width);
+            quotient.bits[i] = subtract;
+            if self.result.status != 0 {
+                return Word::literal(0);
+            }
+        }
+        let zero = Word::literal(0);
+        let division_by_zero = self.equal(divisor, &zero, width);
+        let (magnitude, sign, fallback) = if remainder {
+            (residual, dividend_sign, *dividend)
+        } else {
+            (quotient, self.apply(XOR, dividend_sign, divisor_sign), zero)
+        };
+        let result = self.negate_if(&magnitude, sign, width);
+        self.select(division_by_zero, &fallback, &result, width)
+    }
+
     fn assignment(&mut self, mut bad: u32, output: &Word) {
         let mut values = [0u8; VARIABLES];
         while bad > 1 {
-            let node = self.nodes[bad as usize];
-            values[node.variable as usize] = u8::from(node.low == 0);
+            let node = self.nodes[wide(bad)];
+            values[wide(node.variable)] = u8::from(node.low == 0);
             bad = if node.low == 0 { node.high } else { node.low };
         }
         for i in 0..64 {
             let mut bit = output.bits[i];
             for a in 0..5 {
-                self.result.arguments[a] |= (values[i * 5 + a] as u64) << i;
+                self.result.arguments[a] |= u64::from(values[i * 5 + a]) << i;
             }
             while bit > 1 {
-                let node = self.nodes[bit as usize];
-                bit = if values[node.variable as usize] == 0 {
+                let node = self.nodes[wide(bit)];
+                bit = if values[wide(node.variable)] == 0 {
                     node.low
                 } else {
                     node.high
                 };
             }
-            self.result.output |= (bit as u64) << i;
+            self.result.output |= u64::from(bit) << i;
         }
     }
 
@@ -481,10 +583,10 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         for (index, rule) in rules.iter().enumerate() {
             let mut condition = state.path;
             let mut different = 0;
-            for c in &rule.conditions[..rule.condition_count as usize] {
+            for c in &rule.conditions[..wide(rule.condition_count)] {
                 for i in 0..64 {
                     if (c.mask >> i) & 1 != 0 {
-                        let bit = self.arguments[c.argument as usize].bits[i];
+                        let bit = self.arguments[wide(c.argument)].bits[i];
                         let selected = if (c.value >> i) & 1 == 0 {
                             self.invert(bit)
                         } else {
@@ -495,14 +597,14 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 }
             }
             for i in 0..64 {
-                let mut bit = ((rule.expected >> i) & 1) as u32;
-                for p in &rule.projections[..rule.projection_count as usize] {
-                    let source = i + p.shift as usize;
+                let mut bit = u32::from((rule.expected >> i) & 1 != 0);
+                for p in &rule.projections[..wide(rule.projection_count)] {
+                    let source = i + wide(p.shift);
                     if source < 64 && (p.mask >> i) & 1 != 0 {
                         let projected = if p.value == 5 {
                             state.registers[0].bits[source]
                         } else {
-                            self.arguments[p.value as usize].bits[source]
+                            self.arguments[wide(p.value)].bits[source]
                         };
                         bit = self.apply(XOR, bit, projected);
                     }
@@ -514,13 +616,110 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 return;
             }
             if different != 0 {
-                self.result.rule = index as u32;
+                self.result.rule = narrow(index);
                 self.assignment(different, &state.registers[0]);
                 self.fail(1);
                 return;
             }
         }
         self.covered = self.apply(OR, self.covered, state.path);
+    }
+
+    fn atomic_op(
+        &mut self,
+        state: &mut State,
+        code: u8,
+        dst: usize,
+        src: usize,
+        off: i16,
+        imm: i32,
+    ) -> bool {
+        let width = match code & 0x18 {
+            0 => 4,
+            8 => 2,
+            16 => 1,
+            _ => 8,
+        };
+        let acquire = imm == 0x100;
+        let release = imm == 0x110;
+        let base = state.registers[if acquire { src } else { dst }];
+        let offset = i64::from(base.offset) + i64::from(off);
+        if base.kind < STACK
+            || base.kind > STACK + state.depth
+            || offset < -512
+            || offset + i64::from(narrow(width)) > 0
+            || offset % i64::from(narrow(width)) != 0
+            || (acquire && dst == 10)
+        {
+            self.fail(2);
+            return false;
+        }
+        if acquire || release {
+            return self.memory_op(
+                state,
+                (code & 0x18) | if acquire { 0x61 } else { 0x63 },
+                dst,
+                src,
+                off,
+                0,
+            );
+        }
+        if width < 4
+            || !matches!(
+                imm,
+                0 | 1 | 0x40 | 0x41 | 0x50 | 0x51 | 0xa0 | 0xa1 | 0xe1 | 0xf1
+            )
+            || state.registers[src].kind != SCALAR
+            || (imm == 0xf1 && state.registers[0].kind != SCALAR)
+        {
+            self.fail(2);
+            return false;
+        }
+        let frame = &mut state.stacks[usize::from(base.kind - STACK)];
+        let at = usize::try_from(offset + 512).unwrap_or(usize::MAX);
+        if frame.initialized[at..at + width].contains(&0)
+            || frame.pointer_kind[at / 8] != 0
+        {
+            self.fail(2);
+            return false;
+        }
+        let mut old = Word::literal(0);
+        for i in 0..width {
+            old.bits[i * 8..i * 8 + 8].copy_from_slice(&frame.stack[at + i]);
+        }
+        let source = state.registers[src];
+        let bits = width * 8;
+        let mut value = old;
+        match imm & !1 {
+            0 => self.add(&mut value, &source, bits, false),
+            0x40 | 0x50 | 0xa0 => {
+                let operation = match imm & !1 {
+                    0x40 => OR,
+                    0x50 => AND,
+                    _ => XOR,
+                };
+                for i in 0..bits {
+                    value.bits[i] =
+                        self.apply(operation, old.bits[i], source.bits[i]);
+                }
+            }
+            0xe0 => value = source,
+            0xf0 => {
+                let equal = self.equal(&old, &state.registers[0], bits);
+                value = self.select(equal, &source, &old, bits);
+            }
+            _ => unreachable!(),
+        }
+        if self.result.status != 0 {
+            return false;
+        }
+        for i in 0..width {
+            frame.stack[at + i].copy_from_slice(&value.bits[i * 8..i * 8 + 8]);
+        }
+        if imm & 1 != 0 {
+            state.registers[if imm == 0xf1 { 0 } else { src }] = old;
+        }
+        true
     }
 
     fn memory_op(
@@ -532,7 +731,16 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         off: i16,
         imm: i32,
     ) -> bool {
-        if code & 0xe0 != 0x60 {
+        let class = code & 7;
+        if class == 3 && code & 0xe0 == 0xc0 {
+            return self.atomic_op(state, code, dst, src, off, imm);
+        }
+        let signed = class == 1 && code & 0xe0 == 0x80;
+        if code & 0xe0 != 0x60 && !signed {
+            self.fail(2);
+            return false;
+        }
+        if (class == 2 && src != 0) || (class != 2 && imm != 0) {
             self.fail(2);
             return false;
         }
@@ -542,15 +750,18 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             16 => 1,
             _ => 8,
         };
-        let class = code & 7;
+        if signed && width == 8 {
+            self.fail(2);
+            return false;
+        }
         let base = &state.registers[if class == 1 { src } else { dst }];
-        let offset = base.offset as i64 + off as i64;
+        let offset = i64::from(base.offset) + i64::from(off);
         if base.kind == CONTEXT
             && class == 1
             && offset >= 0
-            && offset + width as i64 <= 40
+            && offset + i64::from(narrow(width)) <= 40
         {
-            let at = offset as usize;
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
             let output = &mut state.registers[dst];
             *output = Word::literal(0);
             for i in 0..width {
@@ -559,18 +770,22 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                         [((at + i) % 8) * 8 + j];
                 }
             }
+            if signed {
+                let sign = output.bits[width * 8 - 1];
+                output.bits[width * 8..].fill(sign);
+            }
             return true;
         }
         if base.kind < STACK
             || base.kind > STACK + state.depth
             || offset < -512
-            || offset + width as i64 > 0
+            || offset + i64::from(narrow(width)) > 0
         {
             self.fail(2);
             return false;
         }
-        let frame = &mut state.stacks[(base.kind - STACK) as usize];
-        let at = (offset + 512) as usize;
+        let frame = &mut state.stacks[usize::from(base.kind - STACK)];
+        let at = usize::try_from(offset + 512).unwrap_or(usize::MAX);
         if class == 1 {
             if frame.initialized[at..at + width].contains(&0) {
                 self.fail(2);
@@ -578,7 +793,10 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             let output = &mut state.registers[dst];
             *output = Word::literal(0);
-            if width == 8 && at % 8 == 0 && frame.pointer_kind[at / 8] != 0 {
+            if width == 8
+                && at.is_multiple_of(8)
+                && frame.pointer_kind[at / 8] != 0
+            {
                 output.kind = frame.pointer_kind[at / 8];
                 output.offset = frame.pointer_offset[at / 8];
                 return true;
@@ -591,14 +809,19 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 output.bits[i * 8..i * 8 + 8]
                     .copy_from_slice(&frame.stack[at + i]);
             }
+            if signed {
+                let sign = output.bits[width * 8 - 1];
+                output.bits[width * 8..].fill(sign);
+            }
         } else {
             let value = if class == 2 {
-                Word::literal(imm as i64 as u64)
+                Word::literal(i64::from(imm).cast_unsigned())
             } else {
                 state.registers[src]
             };
             if value.kind == 0
-                || (value.kind != SCALAR && (width != 8 || at % 8 != 0))
+                || (value.kind != SCALAR
+                    && (width != 8 || !at.is_multiple_of(8)))
             {
                 self.fail(2);
                 return false;
@@ -629,28 +852,41 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         code: u8,
         dst: usize,
         src: usize,
+        offset: i16,
         imm: i32,
     ) -> bool {
         let source = if code & 8 != 0 {
             state.registers[src]
         } else {
-            Word::literal(imm as i64 as u64)
+            Word::literal(i64::from(imm).cast_unsigned())
         };
         let a = &mut state.registers[dst];
         let width = if code & 7 == 4 { 32 } else { 64 };
         let operation = code & 0xf0;
+        if offset != 0
+            && !((operation == 0x30 || operation == 0x90) && offset == 1)
+            && !(operation == 0xb0
+                && code & 8 != 0
+                && (offset == 8
+                    || offset == 16
+                    || (offset == 32 && width == 64)))
+        {
+            self.fail(2);
+            return false;
+        }
         if operation == 0xd0 {
-            if (code != 0xd4 && code != 0xdc)
+            if (code != 0xd4 && code != 0xdc && code != 0xd7)
                 || a.kind != SCALAR
+                || src != 0
                 || ![16, 32, 64].contains(&imm)
             {
                 self.fail(2);
                 return false;
             }
             let original = *a;
-            let n = imm as usize;
+            let n = usize::try_from(imm).unwrap_or(0);
             for i in 0..n {
-                a.bits[i] = original.bits[if code & 8 != 0 {
+                a.bits[i] = original.bits[if code & 8 != 0 || code == 0xd7 {
                     (n / 8 - 1 - i / 8) * 8 + i % 8
                 } else {
                     i
@@ -659,18 +895,31 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             a.bits[n..].fill(0);
             return true;
         }
+        if (code & 8 == 0 && src != 0)
+            || (code & 8 != 0 && imm != 0)
+            || (operation == 0x80 && (code & 8 != 0 || imm != 0))
+        {
+            self.fail(2);
+            return false;
+        }
         if operation == 0xb0 {
-            if source.kind == 0 || (width == 32 && source.kind != SCALAR) {
+            if source.kind == 0
+                || ((width == 32 || offset != 0) && source.kind != SCALAR)
+            {
                 self.fail(2);
                 return false;
             }
             *a = source;
+            if offset != 0 {
+                let bits = usize::try_from(offset).unwrap_or(0);
+                a.bits[bits..width].fill(source.bits[bits - 1]);
+            }
         } else if a.kind != SCALAR {
-            let offset = a.offset as i64
+            let offset = i64::from(a.offset)
                 + if operation == 0x10 {
-                    -(imm as i64)
+                    -i64::from(imm)
                 } else {
-                    imm as i64
+                    i64::from(imm)
                 };
             if (a.kind != CONTEXT && !(STACK..STACK + 8).contains(&a.kind))
                 || width != 64
@@ -681,7 +930,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 self.fail(2);
                 return false;
             }
-            a.offset = offset as i32;
+            a.offset = i32::try_from(offset).unwrap_or(i32::MAX);
         } else {
             if source.kind != SCALAR {
                 self.fail(2);
@@ -689,6 +938,15 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             match operation {
                 0 | 0x10 => self.add(a, &source, width, operation == 0x10),
+                0x30 | 0x90 => {
+                    *a = self.divide(
+                        a,
+                        &source,
+                        width,
+                        offset == 1,
+                        operation == 0x90,
+                    );
+                }
                 0x40 | 0x50 | 0xa0 => {
                     let operation = match operation {
                         0x40 => OR,
@@ -724,9 +982,13 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     }
                 }
                 0x60 | 0x70 | 0xc0 => {
-                    for j in 0..if width == 64 { 6 } else { 5 } {
+                    for (j, &selected) in source
+                        .bits
+                        .iter()
+                        .enumerate()
+                        .take(if width == 64 { 6 } else { 5 })
+                    {
                         let distance = 1 << j;
-                        let selected = source.bits[j];
                         let other = self.invert(selected);
                         let original = *a;
                         for i in 0..width {
@@ -817,7 +1079,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
 
     fn walk(&mut self, image: &[u8], rules: &[Rule]) {
         let Some(mut states) =
-            Buffer::<State, M>::new(self.options.paths as usize, self.memory)
+            Buffer::<State, M>::new(wide(self.options.paths), self.memory)
         else {
             self.fail(3);
             return;
@@ -828,13 +1090,14 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         self.result.paths = 1;
         let mut pending = 1;
         let mut used = 1;
+        let mut free = 0;
         let count = image.len() / 8;
         while pending != 0 && self.result.status == 0 {
-            let index = pending as usize - 1;
+            let index = wide(pending) - 1;
             pending = states[index].next;
             while states[index].path != 0 && self.result.status == 0 {
                 let state = &mut states[index];
-                let pc = state.pc as usize;
+                let pc = wide(state.pc);
                 if pc >= count || self.landings[pc] == 0 {
                     self.fail(2);
                     break;
@@ -850,13 +1113,20 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 }
                 let p = &image[pc * 8..];
                 let code = p[0];
-                let dst = (p[1] & 15) as usize;
-                let src = (p[1] >> 4) as usize;
+                let dst = usize::from(p[1] & 15);
+                let src = usize::from(p[1] >> 4);
                 let class = code & 7;
                 let operation = code & 0xf0;
                 let offset = i16::from_le_bytes([p[2], p[3]]);
-                let immediate = read32(&p[4..]) as i32;
-                if dst >= 11 || src >= 11 {
+                let immediate = read32(&p[4..]).cast_signed();
+                if dst >= 11
+                    || src >= 11
+                    || (dst == 10
+                        && (code == 0x18
+                            || class == 1
+                            || class == 4
+                            || class == 7))
+                {
                     self.fail(2);
                     break;
                 }
@@ -870,8 +1140,8 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                         break;
                     }
                     state.registers[dst] = Word::literal(
-                        read32(&p[4..]) as u64
-                            | (read32(&p[12..]) as u64) << 32,
+                        u64::from(read32(&p[4..]))
+                            | u64::from(read32(&p[12..])) << 32,
                     );
                     state.pc += 2;
                 } else if (1..=3).contains(&class) {
@@ -881,30 +1151,34 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     }
                     state.pc += 1;
                 } else if class == 4 || class == 7 {
-                    if offset != 0
-                        || !self.alu(state, code, dst, src, immediate)
-                    {
+                    if !self.alu(state, code, dst, src, offset, immediate) {
                         self.fail(2);
                         break;
                     }
                     state.pc += 1;
                 } else if class == 5 || class == 6 {
                     if code == 0x85 && src == 1 && dst == 0 && offset == 0 {
-                        let target = pc as i64 + 1 + immediate as i64;
-                        let depth = state.depth as usize;
+                        let target = i64::try_from(pc).unwrap_or(i64::MAX)
+                            + 1
+                            + i64::from(immediate);
+                        let depth = usize::from(state.depth);
                         if depth == 7
                             || target <= 0
-                            || target >= count as i64
-                            || self.landings[target as usize] == 0
+                            || target
+                                >= i64::try_from(count).unwrap_or(i64::MAX)
+                            || self.landings
+                                [usize::try_from(target).unwrap_or(usize::MAX)]
+                                == 0
                             || state.calls[..depth]
                                 .iter()
-                                .any(|call| call.function == target as u32)
+                                .any(|call| i64::from(call.function) == target)
                         {
                             self.fail(2);
                             break;
                         }
                         state.calls[depth].pc = state.pc + 1;
-                        state.calls[depth].function = target as u32;
+                        state.calls[depth].function =
+                            u32::try_from(target).unwrap_or(u32::MAX);
                         state.calls[depth]
                             .preserved
                             .copy_from_slice(&state.registers[6..10]);
@@ -915,7 +1189,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                         state.registers[0].kind = 0;
                         state.registers[10].kind = STACK + state.depth;
                         state.registers[10].offset = 0;
-                        state.pc = target as u32;
+                        state.pc = u32::try_from(target).unwrap_or(u32::MAX);
                         continue;
                     }
                     if code == 0x95 {
@@ -925,7 +1199,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                             break;
                         }
                         if state.depth != 0 {
-                            let depth = state.depth as usize;
+                            let depth = usize::from(state.depth);
                             let expired = STACK + state.depth;
                             if state.registers[0].kind == expired
                                 || state.stacks[..depth].iter().any(|frame| {
@@ -950,38 +1224,69 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                         self.finish(state, rules);
                         break;
                     }
-                    if operation == 0x80 || operation == 0x90 || offset < 0 {
+                    if operation == 0x80 || operation == 0x90 {
                         self.fail(2);
                         break;
                     }
-                    let target = pc + 1 + offset as usize;
-                    if target >= count || self.landings[target] == 0 {
+                    let displacement = if code == 0x06 {
+                        i64::from(immediate)
+                    } else {
+                        i64::from(offset)
+                    };
+                    let target = i64::from(state.pc) + 1 + displacement;
+                    if target < 0
+                        || target >= i64::try_from(count).unwrap_or(i64::MAX)
+                    {
+                        self.fail(2);
+                        break;
+                    }
+                    let target = usize::try_from(target).unwrap_or(usize::MAX);
+                    if self.landings[target] == 0 {
                         self.fail(2);
                         break;
                     }
                     if operation == 0 {
-                        if code != 0x05 {
+                        if dst != 0
+                            || src != 0
+                            || !((code == 0x05 && immediate == 0)
+                                || (code == 0x06 && offset == 0))
+                        {
                             self.fail(2);
                             break;
                         }
-                        state.pc = target as u32;
+                        state.pc = narrow(target);
                         continue;
+                    }
+                    if (code & 8 == 0 && src != 0)
+                        || (code & 8 != 0 && immediate != 0)
+                    {
+                        self.fail(2);
+                        break;
                     }
                     let b = if code & 8 != 0 {
                         state.registers[src]
                     } else {
-                        Word::literal(immediate as i64 as u64)
+                        Word::literal(i64::from(immediate).cast_unsigned())
                     };
-                    if b.kind != SCALAR || state.registers[dst].kind != SCALAR {
+                    let a = &state.registers[dst];
+                    let condition = if a.kind == SCALAR && b.kind == SCALAR {
+                        self.jump_condition(
+                            a,
+                            &b,
+                            operation,
+                            if class == 6 { 32 } else { 64 },
+                        )
+                    } else if class == 5
+                        && (operation == 0x10 || operation == 0x50)
+                        && a.kind == b.kind
+                        && (a.kind == CONTEXT
+                            || (STACK..=STACK + state.depth).contains(&a.kind))
+                    {
+                        u32::from((a.offset == b.offset) == (operation == 0x10))
+                    } else {
                         self.fail(2);
                         break;
-                    }
-                    let condition = self.jump_condition(
-                        &state.registers[dst],
-                        &b,
-                        operation,
-                        if class == 6 { 32 } else { 64 },
-                    );
+                    };
                     let taken = self.apply(AND, state.path, condition);
                     let inverted = self.invert(condition);
                     let rest = self.apply(AND, state.path, inverted);
@@ -990,18 +1295,26 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     }
                     if taken != 0 && rest != 0 {
                         self.result.paths += 1;
-                        if used == self.options.paths as usize {
-                            self.fail(3);
-                            break;
-                        }
-                        states.copy_element(index, used);
-                        states[used].pc = target as u32;
-                        states[used].path = taken;
-                        states[used].next = pending;
-                        pending = (used + 1) as u32;
-                        used += 1;
+                        let fork = if free != 0 {
+                            let fork = wide(free) - 1;
+                            free = states[fork].next;
+                            fork
+                        } else {
+                            if used == wide(self.options.paths) {
+                                self.fail(3);
+                                break;
+                            }
+                            let fork = used;
+                            used += 1;
+                            fork
+                        };
+                        states.copy_element(index, fork);
+                        states[fork].pc = narrow(target);
+                        states[fork].path = taken;
+                        states[fork].next = pending;
+                        pending = narrow(fork + 1);
                     } else if taken != 0 {
-                        state.pc = target as u32;
+                        state.pc = narrow(target);
                         state.path = taken;
                         continue;
                     }
@@ -1012,11 +1325,24 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     break;
                 }
             }
+            states[index].next = free;
+            free = narrow(index + 1);
         }
         if self.result.status == 0 && self.covered != 1 {
             self.fail(2);
         }
     }
+}
+
+/// Widens a 32-bit engine value to an index; every Linux target holds it.
+fn wide(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// Narrows an index to a 32-bit engine field. A value past the field reads
+/// as its largest value, which the engine bounds then classify.
+fn narrow(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 fn read32(bytes: &[u8]) -> u32 {
@@ -1025,7 +1351,7 @@ fn read32(bytes: &[u8]) -> u32 {
 
 fn well_formed(image: &[u8], rules: &[Rule], options: Options) -> bool {
     if image.is_empty()
-        || image.len() % 8 != 0
+        || !image.len().is_multiple_of(8)
         || image.len() / 8 > 65536
         || rules.is_empty()
         || rules.len() > 64
@@ -1039,10 +1365,12 @@ fn well_formed(image: &[u8], rules: &[Rule], options: Options) -> bool {
     rules.iter().all(|rule| {
         rule.condition_count <= 4
             && (1..=4).contains(&rule.projection_count)
-            && rule.conditions[..rule.condition_count as usize].iter().all(
-                |c| c.argument < 5 && c.reserved == 0 && c.value & !c.mask == 0,
-            )
-            && rule.projections[..rule.projection_count as usize]
+            && rule.conditions[..wide(rule.condition_count)]
+                .iter()
+                .all(|c| {
+                    c.argument < 5 && c.reserved == 0 && c.value & !c.mask == 0
+                })
+            && rule.projections[..wide(rule.projection_count)]
                 .iter()
                 .all(|p| p.value <= 5 && p.shift < 64)
     })
@@ -1069,11 +1397,11 @@ pub fn admit_with<M: Memory + ?Sized>(
         result: &mut Outcome,
     ) -> Option<()> {
         let count = image.len() / 8;
-        let slots = (options.nodes as usize * 2).next_power_of_two();
+        let slots = (wide(options.nodes) * 2).next_power_of_two();
         let mut engine = Engine {
             memory,
             result,
-            nodes: Buffer::new(options.nodes as usize, memory)?,
+            nodes: Buffer::new(wide(options.nodes), memory)?,
             unique: Buffer::new(slots, memory)?,
             cache: Buffer::new(slots, memory)?,
             frames: Buffer::new(VARIABLES + 1, memory)?,
@@ -1101,7 +1429,7 @@ pub fn admit_with<M: Memory + ?Sized>(
                 for argument in 0..5 {
                     engine.arguments[argument].kind = SCALAR;
                     engine.arguments[argument].bits[bit] =
-                        engine.node((bit * 5 + argument) as u32, 0, 1);
+                        engine.node(narrow(bit * 5 + argument), 0, 1);
                 }
             }
             if engine.result.status == 0 {

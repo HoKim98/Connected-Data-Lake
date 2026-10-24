@@ -781,6 +781,36 @@ fn pair_main(
     Ok(main)
 }
 
+/// [`pair_main`] over BF16 runs at `first` and `second`, each widened to
+/// FP32 at fetch, the result at `target` rounded to BF16
+/// ([`crate::compiler::native_stream`]'s BF16 pair Mains).
+fn pair_main_bf16(
+    pair: crate::compiler::native_stream::Pair,
+    first: u64,
+    second: u64,
+    target: u64,
+    units: u64,
+) -> Result<MainSfrImage, String> {
+    let address = |value: u64| {
+        u32::try_from(value).map_err(|_| String::from("pair SRAM address"))
+    };
+    let mut main = crate::compiler::native_stream::pair_main(
+        pair,
+        false,
+        address(first)?,
+        address(second)?,
+        address(target)?,
+    )?;
+    let chunks =
+        u16::try_from(units).map_err(|_| "pair run exceeds one pass")?;
+    main.set_u16(0x26, chunks)?;
+    main.set_u32(0x50, 32 * u32::from(chunks))?;
+    main.set_u16(0x110, 16 * chunks)?;
+    main.set_u16(0x4ea, chunks)?;
+    main.set_u16(0x50a, chunks)?;
+    Ok(main)
+}
+
 /// The epilogue steps over the gathered FP32 rows of one panel on the
 /// vector units of every slice: per PE `runs[pe]` = (first channel,
 /// channels) of its gathered rows, `copies` rows back to back in each slice
@@ -1062,7 +1092,64 @@ pub(crate) fn mask_table(
     elements: u64,
     open: &[(u64, u64)],
 ) -> Result<(), String> {
-    if !elements.is_multiple_of(8)
+    visibility_table(schedule, table, elements, open, 4)
+}
+
+/// [`mask_table`] in BF16 entries, 16 a 32-byte unit (`elements` a multiple
+/// of 16): +0 over each open range, the high half of [`MASKED`] over the
+/// rest.
+pub(crate) fn mask_table_bf16(
+    schedule: &mut Schedule,
+    table: Address,
+    elements: u64,
+    open: &[(u64, u64)],
+) -> Result<(), String> {
+    visibility_table(schedule, table, elements, open, 2)
+}
+
+/// [`mask_table`] without its WAIT, the whole table one placed block of at
+/// most [`ZERO_BYTES`]: its entries move in one transfer on fused PE `pe`'s
+/// engine under tag `tag` beside the transfers posted with it on tags of
+/// their own, and [`Schedule::settle_tags`] waits for them.
+pub(crate) fn post_mask_table(
+    schedule: &mut Schedule,
+    table: Address,
+    elements: u64,
+    open: &[(u64, u64)],
+    tag: u64,
+    pe: usize,
+) -> Result<(), String> {
+    posted_visibility_table(schedule, table, elements, open, tag, pe, 4)
+}
+
+/// [`post_mask_table`] in BF16 entries, 16 a 32-byte unit (`elements` a
+/// multiple of 16): +0 over each open range, the high half of [`MASKED`]
+/// over the rest.
+pub(crate) fn post_mask_table_bf16(
+    schedule: &mut Schedule,
+    table: Address,
+    elements: u64,
+    open: &[(u64, u64)],
+    tag: u64,
+    pe: usize,
+) -> Result<(), String> {
+    posted_visibility_table(schedule, table, elements, open, tag, pe, 2)
+}
+
+/// The table of [`post_mask_table`] in entries of `entry` bytes: FP32 (4)
+/// or BF16 (2, the high half of each FP32 entry).
+fn posted_visibility_table(
+    schedule: &mut Schedule,
+    table: Address,
+    elements: u64,
+    open: &[(u64, u64)],
+    tag: u64,
+    pe: usize,
+    entry: u64,
+) -> Result<(), String> {
+    let bytes = entry * elements;
+    if !elements.is_multiple_of(32 / entry)
+        || bytes > ZERO_BYTES
         || open.iter().any(|&(first, count)| first + count > elements)
         || open
             .windows(2)
@@ -1070,12 +1157,57 @@ pub(crate) fn mask_table(
     {
         return Err(String::from("visibility table ranges"));
     }
-    let seen = |entry: u64| {
+    let seen = |at: u64| {
         open.iter()
-            .any(|&(first, count)| entry >= first && entry < first + count)
+            .any(|&(first, count)| at >= first && at < first + count)
     };
-    let masked = schedule
-        .place(&MASKED.to_le_bytes().repeat(ZERO_BYTES as usize / 4), 256);
+    // One entry: +0 where open, else MASKED (or its high half).
+    let bits = (0..elements)
+        .flat_map(|at| {
+            if seen(at) { 0_u32 } else { MASKED }.to_le_bytes()
+                [(4 - entry) as usize..]
+                .to_vec()
+        })
+        .collect::<Vec<_>>();
+    let source = schedule.place(&bits, 256);
+    let width = even_fragment(table.align() | bytes);
+    let mut slots = [None; MAX_PES];
+    let fill = Transfer::new(Address::block(source), table)
+        .axis(0, 1, width, width)
+        .axis(1, bytes / width, width, width);
+    slots[pe] = Some(schedule.descriptor(&fill, pe, &mut BTreeMap::new())?);
+    schedule.dma(slots, tag)
+}
+
+/// The table of [`mask_table`] in entries of `entry` bytes: FP32 (4) or
+/// BF16 (2, the high half of each FP32 entry).
+fn visibility_table(
+    schedule: &mut Schedule,
+    table: Address,
+    elements: u64,
+    open: &[(u64, u64)],
+    entry: u64,
+) -> Result<(), String> {
+    let lanes = 32 / entry;
+    if !elements.is_multiple_of(lanes)
+        || open.iter().any(|&(first, count)| first + count > elements)
+        || open
+            .windows(2)
+            .any(|pair| pair[0].0 + pair[0].1 > pair[1].0)
+    {
+        return Err(String::from("visibility table ranges"));
+    }
+    let seen = |at: u64| {
+        open.iter()
+            .any(|&(first, count)| at >= first && at < first + count)
+    };
+    // One entry: +0 where open, else MASKED (or its high half).
+    let word = |open: bool| {
+        if open { 0_u32 } else { MASKED }.to_le_bytes()[(4 - entry) as usize..]
+            .to_vec()
+    };
+    let masked =
+        schedule.place(&word(false).repeat((ZERO_BYTES / entry) as usize), 256);
     let zero = schedule.place(&[0_u8; ZERO_BYTES as usize], 256);
     let width = |bytes: u64| {
         [ZERO_BYTES, 4096, 2048, 1024, 512, 256, 128, 64, 32]
@@ -1083,12 +1215,12 @@ pub(crate) fn mask_table(
             .find(|width| bytes.is_multiple_of(*width))
             .unwrap_or(32)
     };
-    // Eight-entry groups in table order: runs of whole open or whole masked
+    // 32-byte groups in table order: runs of whole open or whole masked
     // groups, and the mixed groups alone.
     let mut groups: Vec<(u64, u64, Option<bool>)> = Vec::new();
-    for group in 0..elements / 8 {
-        let kinds = (0..8)
-            .map(|lane| seen(8 * group + lane))
+    for group in 0..elements / lanes {
+        let kinds = (0..lanes)
+            .map(|lane| seen(lanes * group + lane))
             .collect::<Vec<_>>();
         let kind = if kinds.iter().all(|&k| k) {
             Some(true)
@@ -1110,20 +1242,13 @@ pub(crate) fn mask_table(
             Some(true) => Address::block(zero),
             Some(false) => Address::block(masked),
             None => {
-                let bits = (0..8)
-                    .flat_map(|lane| {
-                        if seen(8 * group + lane) {
-                            0_u32
-                        } else {
-                            MASKED
-                        }
-                        .to_le_bytes()
-                    })
+                let bits = (0..lanes)
+                    .flat_map(|lane| word(seen(lanes * group + lane)))
                     .collect::<Vec<_>>();
                 Address::block(schedule.place(&bits, 256))
             }
         };
-        let fill = Transfer::new(source, table.offset(4 * 8 * group as i64))
+        let fill = Transfer::new(source, table.offset(32 * group as i64))
             .axis(0, 1, width(bytes), width(bytes))
             .axis(1, bytes / width(bytes), 0, width(bytes));
         let mut slots = [None; MAX_PES];
@@ -1169,6 +1294,15 @@ impl Schedule {
     /// WAIT for every staged run ([`stage_run`]).
     pub(crate) fn settle(&mut self) {
         self.wait_dma(7);
+    }
+
+    /// WAIT for the transfer posted on each of `tags` ([`post_runs`],
+    /// [`post_planes`], [`post_fill`], [`post_mask_table`]: one in-flight
+    /// transfer a tag).
+    pub(crate) fn settle_tags(&mut self, tags: &[u64]) {
+        for &tag in tags {
+            self.wait_dma(tag);
+        }
     }
 }
 
@@ -1253,6 +1387,32 @@ pub(crate) fn copy_runs(
     if rows == 0 || bytes == 0 {
         return Ok(());
     }
+    post_runs(schedule, from, from_stride, to, to_stride, rows, bytes, 7)?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// [`copy_runs`] without its WAIT: the runs post under tag `tag` beside the
+/// transfers posted with them on tags of their own, and
+/// [`Schedule::settle_tags`] waits for them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one extent or stride of the runs or their \
+              tag, and the callers name every one in place"
+)]
+pub(crate) fn post_runs(
+    schedule: &mut Schedule,
+    from: Address,
+    from_stride: u64,
+    to: Address,
+    to_stride: u64,
+    rows: u64,
+    bytes: u64,
+    tag: u64,
+) -> Result<(), String> {
+    if rows == 0 || bytes == 0 {
+        return Ok(());
+    }
     let steps = if rows > 1 { from_stride | to_stride } else { 0 };
     let width = even_fragment(from.align() | to.align() | steps | bytes);
     let whole = even_fragment(from.align() | to.align() | (rows * bytes));
@@ -1274,9 +1434,7 @@ pub(crate) fn copy_runs(
         to_stride,
     );
     slots[0] = Some(schedule.descriptor(&copy, 0, &mut BTreeMap::new())?);
-    schedule.dma(slots, 7)?;
-    schedule.wait_dma(7);
-    Ok(())
+    schedule.dma(slots, tag)
 }
 
 /// `planes` planes of `rows` runs of `bytes` bytes from `from` (runs
@@ -1305,18 +1463,72 @@ pub(crate) fn copy_planes(
     if rows == 0 || planes == 0 || bytes == 0 {
         return Ok(());
     }
+    post_planes(
+        schedule,
+        from,
+        from_stride,
+        from_plane,
+        to,
+        to_stride,
+        to_plane,
+        rows,
+        planes,
+        bytes,
+        7,
+        &[0],
+    )?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// [`copy_planes`] without its WAIT: the planes post under tag `tag` beside
+/// the transfers posted with them on tags of their own, in parts of whole
+/// planes over the fused PEs' engines `engines` (one transfer an engine, the
+/// parts as even as the planes allow; one WAIT on the tag retires every
+/// engine's part), and [`Schedule::settle_tags`] waits for them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one extent or stride of the two axes, and the \
+              callers name every one in place"
+)]
+pub(crate) fn post_planes(
+    schedule: &mut Schedule,
+    from: Address,
+    from_stride: u64,
+    from_plane: u64,
+    to: Address,
+    to_stride: u64,
+    to_plane: u64,
+    rows: u64,
+    planes: u64,
+    bytes: u64,
+    tag: u64,
+    engines: &[usize],
+) -> Result<(), String> {
+    if rows == 0 || planes == 0 || bytes == 0 {
+        return Ok(());
+    }
     let steps = if rows > 1 { from_stride | to_stride } else { 0 }
         | if planes > 1 { from_plane | to_plane } else { 0 };
     let width = even_fragment(from.align() | to.align() | steps | bytes);
     let mut slots = [None; MAX_PES];
-    let copy = Transfer::new(from, to)
+    let parts = engines.len().clamp(1, planes as usize) as u64;
+    let (each, more) = (planes / parts, planes % parts);
+    for (part, &pe) in engines.iter().take(parts as usize).enumerate() {
+        let part = part as u64;
+        let first = part * each + part.min(more);
+        let count = each + u64::from(part < more);
+        let copy = Transfer::new(
+            from.offset((first * from_plane) as i64),
+            to.offset((first * to_plane) as i64),
+        )
         .fragments(width, bytes)
         .axis(2, rows, from_stride, to_stride)
-        .axis(3, planes, from_plane, to_plane);
-    slots[0] = Some(schedule.descriptor(&copy, 0, &mut BTreeMap::new())?);
-    schedule.dma(slots, 7)?;
-    schedule.wait_dma(7);
-    Ok(())
+        .axis(3, count, from_plane, to_plane);
+        slots[pe] =
+            Some(schedule.descriptor(&copy, pe, &mut BTreeMap::new())?);
+    }
+    schedule.dma(slots, tag)
 }
 
 /// `bytes` at `to` in linear memory, each 32-byte unit `pattern`, read from
@@ -1331,6 +1543,24 @@ pub(crate) fn fill_run(
     if bytes == 0 {
         return Ok(());
     }
+    post_fill(schedule, pattern, to, bytes, 7)?;
+    schedule.wait_dma(7);
+    Ok(())
+}
+
+/// [`fill_run`] without its WAIT: the fill posts under tag `tag` beside the
+/// transfers posted with it on tags of their own, and
+/// [`Schedule::settle_tags`] waits for them.
+pub(crate) fn post_fill(
+    schedule: &mut Schedule,
+    pattern: [u8; 32],
+    to: Address,
+    bytes: u64,
+    tag: u64,
+) -> Result<(), String> {
+    if bytes == 0 {
+        return Ok(());
+    }
     if !(to.align() | bytes).is_multiple_of(32) {
         return Err(String::from("a filled run off 32-byte boundaries"));
     }
@@ -1341,9 +1571,41 @@ pub(crate) fn fill_run(
         .axis(0, 1, width, width)
         .axis(1, bytes / width, 0, width);
     slots[0] = Some(schedule.descriptor(&fill, 0, &mut BTreeMap::new())?);
-    schedule.dma(slots, 7)?;
-    schedule.wait_dma(7);
-    Ok(())
+    schedule.dma(slots, tag)
+}
+
+/// [`post_fill`] over `planes` runs of `bytes` from `to`, `plane` bytes
+/// apart, in one transfer on fused PE `pe`'s engine.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one extent or stride of the planes, their \
+              tag or their engine, and the callers name every one in place"
+)]
+pub(crate) fn post_fill_planes(
+    schedule: &mut Schedule,
+    pattern: [u8; 32],
+    to: Address,
+    bytes: u64,
+    planes: u64,
+    plane: u64,
+    tag: u64,
+    pe: usize,
+) -> Result<(), String> {
+    if bytes == 0 || planes == 0 {
+        return Ok(());
+    }
+    if !(to.align() | bytes | plane).is_multiple_of(32) {
+        return Err(String::from("a filled run off 32-byte boundaries"));
+    }
+    let width = even_fragment(to.align() | bytes | plane).min(FILL_FRAGMENT);
+    let source = schedule.place(&pattern.repeat((width / 32) as usize), 256);
+    let mut slots = [None; MAX_PES];
+    let fill = Transfer::new(Address::block(source), to)
+        .axis(0, 1, width, width)
+        .axis(1, bytes / width, 0, width)
+        .axis(2, planes, 0, plane);
+    slots[pe] = Some(schedule.descriptor(&fill, pe, &mut BTreeMap::new())?);
+    schedule.dma(slots, tag)
 }
 
 /// The FP32 value at `at` copied 64 times into the 256 bytes at `pattern` in
@@ -1376,6 +1638,80 @@ pub(crate) fn stationary_admits(product: &Product) -> bool {
     stationary::admits(product.columns)
         && Shape::of(product.columns, product.element).is_some()
         && (product.channels.is_multiple_of(16) || !product.staged())
+}
+
+/// The input and weight rows of K = `columns` a one-PE [`stationary`] pass
+/// reads in place where they stand in its layout in slice SRAM of the lead
+/// PE: the input rows from `INPUT` ([`post_stationary_input`]), the weight
+/// rows from `WEIGHTS`, [`stationary_slice_channels`] channels a slice,
+/// slices `SLICE_STRIDE` apart.
+pub(crate) fn placed_operands(columns: u64) -> (Matrix, Matrix) {
+    let at = |area: u32| Address::zero(SLICE_WINDOW + u64::from(area));
+    (
+        Matrix::of(at(stationary::INPUT), 2 * columns),
+        Matrix::of(at(stationary::WEIGHTS), 2 * columns),
+    )
+}
+
+/// The slice arrangement and input group of a one-PE [`stationary`] pass:
+/// the walk's own choice for `product`.
+fn one_pe_shape(product: &Product) -> Result<(Shape, u64, u64), String> {
+    let k = product.columns;
+    let steps = product.post.iter().flatten().copied().collect::<Vec<_>>();
+    let rest = match steps.as_slice() {
+        [Post::Mul(Run::Constant(_)), rest @ ..] => rest,
+        _ => steps.as_slice(),
+    };
+    let staged = !rest.is_empty();
+    let wide_entries =
+        (!staged && product.rows >= WIDE_ENTRY_ROWS && k <= WIDE_ENTRY_COLUMNS)
+            .then(|| Shape::with_entries(k, WIDE_ENTRIES))
+            .flatten();
+    let shape = wide_entries
+        .or_else(|| Shape::of(k, product.element))
+        .ok_or("stationary shape")?;
+    let (group, _, _) = stationary::input_group(shape);
+    Ok((shape, group, 2 * k / group))
+}
+
+/// Channels a slice of a one-PE [`stationary`] pass over `product`.
+pub(crate) fn stationary_slice_channels(
+    product: &Product,
+) -> Result<u64, String> {
+    Ok(one_pe_shape(product)?.0.channels())
+}
+
+/// The input rows of a one-PE [`stationary`] pass over `product` into slice
+/// SRAM of the lead PE in the walk's layout, on the lead's engine under tag
+/// `tag` beside the transfers posted with them; [`Schedule::settle_tags`]
+/// waits for them, and the pass then reads them in place
+/// ([`placed_operands`]).
+pub(crate) fn post_stationary_input(
+    schedule: &mut Schedule,
+    product: &Product,
+    tag: u64,
+) -> Result<(), String> {
+    check(product)?;
+    let (shape, group, chunk) = one_pe_shape(product)?;
+    let x_bits = product.input.align | product.input.stride;
+    let frag_x = if group == 1 {
+        fragment(x_bits, chunk)?
+    } else {
+        run_fragment(x_bits, chunk)?
+    };
+    let input_groups =
+        balanced(product.channels.div_ceil(shape.channels())).div_ceil(group);
+    let transfer = Transfer::new(
+        product.input.at,
+        Address::zero(SLICE_WINDOW + u64::from(stationary::INPUT)),
+    )
+    .fragments(frag_x, chunk)
+    .axis(2, product.rows, product.input.stride, chunk)
+    .axis(3, group, chunk, SLICE_STRIDE)
+    .axis(4, input_groups, 0, SLICE_STRIDE * group);
+    let mut slots = [None; MAX_PES];
+    slots[0] = Some(schedule.descriptor(&transfer, 0, &mut BTreeMap::new())?);
+    schedule.dma(slots, tag)
 }
 
 /// The weight-stationary walk ([`super::stationary`]) as a static schedule.
@@ -1464,6 +1800,15 @@ pub(crate) fn stationary(
         product.weights.stride,
         product.output.stride,
     );
+    // Operands a one-PE pass finds in slice SRAM in the walk's layout
+    // ([`placed_operands`]): their transfers and WAITs leave the walk.
+    let (placed_input, placed_weights) = {
+        let (input, weights) = placed_operands(k);
+        (
+            product.input.at == input.at,
+            product.weights.at == weights.at,
+        )
+    };
     let mut shared = BTreeMap::new();
     let table = schedule.place(&sram_page_table(), 256);
     let trf = [
@@ -1642,9 +1987,11 @@ pub(crate) fn stationary(
         .any(|(_, _, counts)| counts.iter().any(|count| count % cps != 0));
     schedule.preamble(table)?;
     let mut set = 0;
-    let first = weights(schedule, &mut shared, 0, set)?;
-    post(schedule, first)?;
-    let mut pending = true;
+    let mut pending = !placed_weights;
+    if pending {
+        let first = weights(schedule, &mut shared, 0, set)?;
+        post(schedule, first)?;
+    }
     // One panel without vector steps loads its channel rows into the TRF
     // once for every row block.
     let resident = panels.len() == 1 && !staged;
@@ -1666,6 +2013,32 @@ pub(crate) fn stationary(
         .step_by(span as usize)
         .map(|row0| (row0, (product.rows - row0).min(max_rows)))
         .collect::<Vec<_>>();
+    // Output rows that stay in slice SRAM ([`kept_rows`]): the gather
+    // leaves row r whole in slice r's gather area of the one PE, past one
+    // pass; rows read from slice SRAM take the one PE alike.
+    let stays = product.output.at.base == Base::Zero;
+    if (stays
+        && (panels.len() != 1
+            || blocks.len() != 1
+            || product.rows > 64
+            || staged
+            || !n.is_multiple_of(cps)
+            || product.output.at
+                != Address::zero(SLICE_WINDOW + u64::from(stationary::GATHER))))
+        || ((stays
+            || product.input.at.base == Base::Zero
+            || product.weights.at.base == Base::Zero)
+            && pes != 1)
+    {
+        return Err(String::from(
+            "stationary rows in slice SRAM off one pass of the one PE",
+        ));
+    }
+    if (placed_input || placed_weights) && (!resident || blocks.len() != 1) {
+        return Err(String::from(
+            "stationary operands in place off one resident pass",
+        ));
+    }
     // Rows of PE `pe` in the block at `row0`, and their first row.
     let share = |pe: usize, row0: u64, rows: u64| -> (u64, u64) {
         if !split_rows {
@@ -1702,12 +2075,14 @@ pub(crate) fn stationary(
     // The first block's rows enter beside the panel's weight transfers, on
     // a tag of their own, ahead of the TRF load.
     if resident {
-        if let Some(&first_block) = blocks.first() {
+        if let Some(&first_block) = blocks.first().filter(|_| !placed_input) {
             input(schedule, &mut shared, first_block)?;
         }
-        schedule.wait_dma(1);
-        if partial {
-            schedule.wait_dma(2);
+        if pending {
+            schedule.wait_dma(1);
+            if partial {
+                schedule.wait_dma(2);
+            }
         }
         pending = false;
         schedule.load_trf(trf[0])?;
@@ -1806,7 +2181,9 @@ pub(crate) fn stationary(
                     }
                 }
             }
-            schedule.wait_dma(0);
+            if !placed_input {
+                schedule.wait_dma(0);
+            }
             schedule.exec(false, dpe);
             // The pass has left the input buffer: the next block's rows
             // enter (every pass of a resident panel, the last pass of a
@@ -1855,7 +2232,7 @@ pub(crate) fn stationary(
                     u64::from(stationary::GATHER)
                 };
                 for (part, at) in [(0_u64, &mut finals), (64, &mut highs)] {
-                    if part >= rows {
+                    if stays || part >= rows {
                         continue;
                     }
                     let part_rows = (rows - part).min(64);
@@ -1882,9 +2259,12 @@ pub(crate) fn stationary(
             }
             // Transfers of different tags run side by side on an engine:
             // the row transfers read the gathered rows once the gather's
-            // WAIT retires.
+            // WAIT retires. Rows that stay leave the gather in flight: the
+            // kept softmax pass posts its rows beside it and settles it.
             schedule.dma(gathers, 3)?;
-            schedule.wait_dma(3);
+            if !stays {
+                schedule.wait_dma(3);
+            }
             if staged {
                 let runs: [(u64, u64); MAX_PES] = std::array::from_fn(|pe| {
                     (first + channel_of(pe, per), counts[pe])
@@ -1907,8 +2287,10 @@ pub(crate) fn stationary(
             if high {
                 schedule.dma(highs, 6)?;
             }
-            schedule.dma(finals, 5)?;
-            final_pending = true;
+            if !stays {
+                schedule.dma(finals, 5)?;
+                final_pending = true;
+            }
             high_pending = high;
             if next.is_some() {
                 set ^= 1;
@@ -4260,7 +4642,30 @@ pub(crate) fn mxfp4_gemv(
 /// exponential sum Mains (EXEC mask `0x20b`) reduce every row into the
 /// vector register file, the probability Main (EXEC mask `0x2b`) writes
 /// `bf16(exp(x − max) / sum)` over the scores
-/// ([`crate::compiler::native_softmax`]'s row Mains).
+/// ([`crate::compiler::native_softmax`]'s row Mains). A [`Beside`]
+/// transposition rides the one pass, as the supplied attention tasks run
+/// their V relayout beside the softmax Mains: its rows enter beside the
+/// score rows, its Main follows the probability Main and its rows leave
+/// beside the probability rows. An [`Added`] run joins the pass ahead of
+/// the maximum Main, as the supplied attention tasks take the mask over the
+/// scores ahead of their maximum: the score rows enter at `ADDED_SCORES`,
+/// the run's rows at `ADDED_TABLE`, and one alternating-run Main writes
+/// their BF16 sums over the block the softmax Mains read. The vector Mains
+/// run with every transfer of the pass landed, the order that keeps a
+/// vector Main's results. With `keep` the pass hands its rows on in slice
+/// SRAM of the lead PE ([`kept_rows`]): the score rows stand at
+/// `ADDED_SCORES` already (the gathered rows of a [`stationary`] product
+/// whose output stays, their gather in flight on tag 3, which the pass
+/// settles beside its own rows), the run's rows enter at `KEPT_TABLE`
+/// (apart from the commit area that gather reads), the probabilities stay
+/// at `KEPT` and the transposition at `TRANSPOSE_OUT` of slice 0, zero
+/// transfers out.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one extent or stride of the score blocks or \
+              the transposition and the run beside them, and the callers \
+              name every one in place"
+)]
 pub(crate) fn softmax(
     schedule: &mut Schedule,
     scores: &Matrix,
@@ -4269,6 +4674,9 @@ pub(crate) fn softmax(
     blocks: u64,
     block_stride: u64,
     pes: usize,
+    beside: Option<&Beside>,
+    added: Option<&Added>,
+    keep: bool,
 ) -> Result<(), String> {
     use crate::compiler::native_softmax as soft;
     if rows == 0
@@ -4281,6 +4689,19 @@ pub(crate) fn softmax(
             "softmax rows {rows}x{run} off the vector row Mains"
         ));
     }
+    if keep && (added.is_none() || blocks > 64) {
+        return Err(String::from(
+            "a kept softmax pass off one added pass of the lead PE",
+        ));
+    }
+    // The block the Mains read: the probabilities a kept pass leaves; the
+    // area the added run's rows enter.
+    let block = if keep { soft::KEPT } else { 0 };
+    let table_area = if keep {
+        soft::KEPT_TABLE
+    } else {
+        soft::ADDED_TABLE
+    };
     let bytes = 2 * run;
     if !scores.bits(0).is_multiple_of(32)
         || (rows > 1 && !scores.stride.is_multiple_of(32))
@@ -4289,40 +4710,222 @@ pub(crate) fn softmax(
         return Err(String::from("softmax rows off 32-byte boundaries"));
     }
     let page = schedule.place(&sram_page_table(), 256);
-    let images =
-        schedule.place(&soft::decode_probability_images(rows, run, 0)?, 256);
+    let images = schedule
+        .place(&soft::decode_probability_images(rows, run, block)?, 256);
     let main = |index: u64| index * soft::DECODE_MAIN_STEP;
     let piece = |index: u64| soft::DECODE_PIECES + 64 * index;
     let frag =
         run_fragment(scores.align | scores.stride | block_stride, bytes)?;
     let mut shared = BTreeMap::new();
     let per_pass = 64 * pes as u64;
+    let beside = match beside {
+        Some(_) if blocks > per_pass => {
+            return Err(String::from(
+                "a transposition beside a softmax of several passes",
+            ));
+        }
+        Some(beside) => Some(transposition(schedule, beside, &mut shared)?),
+        None => None,
+    };
+    // The added run: the bytes of its rows (FP32 beside FP32 score rows,
+    // else BF16), their fragment, and the alternating-run Main over the
+    // block's 128-element chunks.
+    let added = match added {
+        Some(added) => {
+            let width = if added.wide.is_some() { 4 * run } else { bytes };
+            if rows * width > soft::ADDED_BYTES {
+                return Err(String::from(
+                    "an added run past the softmax pass's areas",
+                ));
+            }
+            if added.share == 0 || !rows.is_multiple_of(added.share) {
+                return Err(format!(
+                    "an added run shared by {} of {rows} rows",
+                    added.share
+                ));
+            }
+            if added.cycle > 0
+                && (added.share > 1
+                    || !added.cycle.is_multiple_of(rows)
+                    || !64_u64.is_multiple_of(added.cycle / rows))
+            {
+                return Err(format!(
+                    "an added run of {} rows a cycle over blocks of {rows}",
+                    added.cycle
+                ));
+            }
+            let (first, second, units) = (
+                u64::from(soft::ADDED_SCORES),
+                u64::from(table_area),
+                (rows * run).div_ceil(128),
+            );
+            let pair = crate::compiler::native_stream::Pair::Add;
+            let target = u64::from(block);
+            let main = match added.wide {
+                Some(_) => {
+                    pair_main(pair, first, second, target, units, false)?
+                }
+                None => pair_main_bf16(pair, first, second, target, units)?,
+            };
+            let table = added.table;
+            Some((
+                *added,
+                width,
+                run_fragment(
+                    table.align | table.stride | (rows * table.stride),
+                    width,
+                )?,
+                schedule.place(main.bytes(), 256),
+            ))
+        }
+        None => None,
+    };
+    let scores_in = if added.is_some() {
+        soft::ADDED_SCORES
+    } else {
+        0
+    };
     let mut first = 0;
     while first < blocks {
         let count = (blocks - first).min(per_pass);
-        let (mut ins, mut outs) = ([None; MAX_PES], [None; MAX_PES]);
+        let (mut ins, mut outs, mut tables) =
+            ([None; MAX_PES], [None; MAX_PES], [None; MAX_PES]);
         for pe in 0..pes {
             let here = count.saturating_sub(64 * pe as u64).min(64);
             if here == 0 {
                 continue;
             }
-            let at = scores
-                .at
-                .offset(((first + 64 * pe as u64) * block_stride) as i64);
-            let into = Transfer::new(at, Address::zero(SLICE_WINDOW))
-                .fragments(frag, bytes)
-                .axis(2, rows, scores.stride, bytes)
-                .axis(3, here, block_stride, SLICE_STRIDE);
-            ins[pe] = Some(schedule.descriptor(&into, pe, &mut shared)?);
+            let block = first + 64 * pe as u64;
+            let at = scores.at.offset((block * block_stride) as i64);
+            // The score rows: the FP32 rows beside an FP32 run, else the
+            // BF16 rows the probabilities overwrite.
+            let (from, stride, step, width, width_frag) = match added {
+                Some((
+                    Added {
+                        wide: Some(wide), ..
+                    },
+                    width,
+                    _,
+                    _,
+                )) => (
+                    wide.at.offset((block * rows * wide.stride) as i64),
+                    wide.stride,
+                    rows * wide.stride,
+                    width,
+                    run_fragment(
+                        wide.align | wide.stride | (rows * wide.stride),
+                        width,
+                    )?,
+                ),
+                _ => (at, scores.stride, block_stride, bytes, frag),
+            };
+            let into = Transfer::new(
+                from,
+                Address::zero(SLICE_WINDOW + u64::from(scores_in)),
+            )
+            .fragments(width_frag, width)
+            .axis(2, rows, stride, width)
+            .axis(3, here, step, SLICE_STRIDE);
+            if !keep {
+                ins[pe] = Some(schedule.descriptor(&into, pe, &mut shared)?);
+            }
+            if let Some((
+                Added {
+                    table,
+                    share,
+                    cycle,
+                    ..
+                },
+                width,
+                table_frag,
+                _,
+            )) = added
+            {
+                let from = table
+                    .at
+                    .offset((block * rows / share * table.stride) as i64);
+                let to = Address::zero(SLICE_WINDOW + u64::from(table_area));
+                // Rows that share one table row read it `share` times over
+                // (a source stride of 0); a cycle of table rows starts over
+                // every `cycle / rows` blocks (a source stride of 0).
+                let into = if cycle > 0 {
+                    let per = cycle / rows;
+                    if !here.is_multiple_of(per) {
+                        return Err(format!(
+                            "{here} blocks off a cycle of {per} blocks"
+                        ));
+                    }
+                    Transfer::new(table.at, to)
+                        .fragments(table_frag, width)
+                        .axis(2, rows, table.stride, width)
+                        .axis(3, per, rows * table.stride, SLICE_STRIDE)
+                        .axis(4, here / per, 0, per * SLICE_STRIDE)
+                } else if share > 1 {
+                    Transfer::new(from, to)
+                        .fragments(table_frag, width)
+                        .axis(2, share, 0, width)
+                        .axis(3, rows / share, table.stride, share * width)
+                        .axis(
+                            4,
+                            here,
+                            rows / share * table.stride,
+                            SLICE_STRIDE,
+                        )
+                } else {
+                    Transfer::new(from, to)
+                        .fragments(table_frag, width)
+                        .axis(2, rows, table.stride, width)
+                        .axis(3, here, rows * table.stride, SLICE_STRIDE)
+                };
+                tables[pe] =
+                    Some(schedule.descriptor(&into, pe, &mut shared)?);
+            }
             let out = Transfer::new(Address::zero(SLICE_WINDOW), at)
                 .fragments(frag, bytes)
                 .axis(2, rows, bytes, scores.stride)
                 .axis(3, here, SLICE_STRIDE, block_stride);
-            outs[pe] = Some(schedule.descriptor(&out, pe, &mut shared)?);
+            if !keep {
+                outs[pe] = Some(schedule.descriptor(&out, pe, &mut shared)?);
+            }
         }
         schedule.preamble(page)?;
-        schedule.dma(ins, 0)?;
-        schedule.wait_dma(0);
+        if !keep {
+            schedule.dma(ins, 0)?;
+        }
+        // The added run's rows on tag 5 and the transposition's rows on tag
+        // 4 beside the score rows (a kept pass: beside the gather of its
+        // score rows on tag 3), all in ahead of the Mains.
+        if added.is_some() {
+            schedule.dma(tables, 5)?;
+        }
+        if let Some((_, into, _)) = beside {
+            let mut slots = [None; MAX_PES];
+            slots[0] = Some(into);
+            schedule.dma(slots, 4)?;
+        }
+        if keep && first == 0 {
+            schedule.wait_dma(3);
+        }
+        if beside.is_some() {
+            schedule.wait_dma(4);
+        }
+        if added.is_some() {
+            schedule.wait_dma(5);
+        }
+        if !keep {
+            schedule.wait_dma(0);
+        }
+        // The score rows plus the added run's rows, rounded to BF16, over the
+        // block the softmax Mains read.
+        if let Some((_, _, _, main)) = added {
+            schedule.load_main(main)?;
+            schedule.set_sfr(
+                0xff_1230,
+                8,
+                crate::compiler::native_stream::BRANCH_COUNT16,
+            )?;
+            schedule.exec(false, 0x2b);
+        }
         for (row, index) in [(1_u64, 0_u64), (2, 1)] {
             for (sfr, part) in [
                 (0xff_0100_u64, 0_u64),
@@ -4337,10 +4940,188 @@ pub(crate) fn softmax(
         }
         schedule.load_main_at(images, main(2))?;
         schedule.exec(false, 0x2b);
-        schedule.dma(outs, 0)?;
-        schedule.wait_dma(0);
+        // The transposition Main past the probability Main, then its rows
+        // out beside the probability rows.
+        if let Some((main, _, _)) = beside {
+            schedule.load_main(main)?;
+            schedule.exec(false, 0x33);
+        }
+        if !keep {
+            schedule.dma(outs, 0)?;
+            if let Some((_, _, outof)) = beside {
+                let mut slots = [None; MAX_PES];
+                slots[0] = Some(outof);
+                schedule.dma(slots, 4)?;
+                schedule.wait_dma(4);
+            }
+            schedule.wait_dma(0);
+        }
         first += count;
     }
+    Ok(())
+}
+
+/// The slice SRAM rows of the lead PE a [`softmax`] pass with `keep` and the
+/// [`stationary`] products around it hand on: the score rows at
+/// `ADDED_SCORES` (the gathered rows of the product before it, row r in
+/// slice r), the probability rows at `KEPT` (row r in slice r) and the
+/// transposition's rows at `TRANSPOSE_OUT` of slice 0 (`2·transposed`
+/// bytes apart), or `None` where `rows` score rows of `run` scores over a
+/// product of `columns` columns, `transposed` value rows of `values`
+/// values and the `P·V` input rows below `KEPT` leave those areas.
+pub(crate) fn kept_rows(
+    rows: u64,
+    run: u64,
+    columns: u64,
+    transposed: u64,
+    values: u64,
+) -> Option<[Matrix; 3]> {
+    use crate::compiler::native_softmax as soft;
+    let fits = (1..=64).contains(&rows)
+        && run.is_multiple_of(16)
+        && run <= 64 * 16
+        && 4 * run <= soft::ADDED_BYTES
+        && stationary::admits(columns)
+        && stationary::admits(transposed)
+        && values.is_multiple_of(16)
+        && values <= 64 * 16
+        && transposed.is_multiple_of(4)
+        && (2 * values).is_multiple_of(32)
+        && transposed * 2 * values <= soft::TRANSPOSE_BYTES
+        && rows * 2 * transposed
+            <= u64::from(soft::KEPT) - u64::from(stationary::INPUT);
+    fits.then(|| {
+        [
+            Matrix::of(
+                Address::zero(SLICE_WINDOW + u64::from(soft::ADDED_SCORES)),
+                SLICE_STRIDE,
+            ),
+            Matrix::of(
+                Address::zero(SLICE_WINDOW + u64::from(soft::KEPT)),
+                SLICE_STRIDE,
+            ),
+            Matrix::of(
+                Address::zero(SLICE_WINDOW + u64::from(soft::TRANSPOSE_OUT)),
+                2 * transposed,
+            ),
+        ]
+    })
+}
+
+/// The rows of an additive run [`softmax`] adds to its score rows ahead of
+/// the maximum Main: score row r of block j takes the run's row
+/// `table.at + (⌊(j·rows + r) / share⌋ mod cycle)·table.stride` (a stride
+/// of 0: one run for every row; `share` rows, a divisor of the block's
+/// rows, read one table row; a `cycle` of 0 runs the table rows on, else a
+/// multiple of the block's rows whose blocks divide 64 starts them over).
+/// With `wide` the score rows are FP32 rows there (block j from
+/// `wide.at + j·rows·wide.stride`) and the run FP32, else both BF16 (the
+/// pass's own score rows); the sums take the BF16 cast.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Added {
+    pub(crate) wide: Option<Matrix>,
+    pub(crate) table: Matrix,
+    pub(crate) share: u64,
+    pub(crate) cycle: u64,
+}
+
+/// BF16 rows for the vector unit's transpose engine ([`transpose_rows`]):
+/// `rows` rows of `row_bytes` bytes at `values`, their transpose into `out`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Beside {
+    pub(crate) values: Matrix,
+    pub(crate) rows: u64,
+    pub(crate) row_bytes: u64,
+    pub(crate) out: Matrix,
+}
+
+/// The transpose engine's Main of a [`Beside`] transposition and its two
+/// transfers on the lead PE: the rows into slice 0, the transpose out.
+fn transposition(
+    schedule: &mut Schedule,
+    beside: &Beside,
+    shared: &mut BTreeMap<Vec<u8>, BlockId>,
+) -> Result<(BlockId, BlockId, BlockId), String> {
+    use crate::compiler::native_softmax as soft;
+    let Beside {
+        values,
+        rows,
+        row_bytes,
+        out,
+    } = *beside;
+    let width = 2 * rows;
+    if rows == 0
+        || !rows.is_multiple_of(4)
+        || !row_bytes.is_multiple_of(32)
+        || rows * row_bytes > soft::TRANSPOSE_BYTES
+        || row_bytes / 2 * width > soft::TRANSPOSE_BYTES
+    {
+        return Err(format!(
+            "transposition of {rows} rows of {row_bytes} bytes off the transpose engine"
+        ));
+    }
+    let frag = fragment(values.align | values.stride, row_bytes)?;
+    let image = soft::transpose_images(
+        rows,
+        row_bytes,
+        soft::TRANSPOSE_IN,
+        soft::TRANSPOSE_OUT,
+    )?;
+    let main = schedule.place(image.bytes(), 256);
+    let into = Transfer::new(
+        values.at,
+        Address::zero(SLICE_WINDOW + u64::from(soft::TRANSPOSE_IN)),
+    )
+    .fragments(frag, row_bytes)
+    .axis(2, rows, values.stride, row_bytes);
+    let outof = Transfer::new(
+        Address::zero(SLICE_WINDOW + u64::from(soft::TRANSPOSE_OUT)),
+        out.at,
+    )
+    .fragments(store_fragment(out.align | out.stride, width), width)
+    .axis(2, row_bytes / 2, width, out.stride);
+    Ok((
+        main,
+        schedule.descriptor(&into, 0, shared)?,
+        schedule.descriptor(&outof, 0, shared)?,
+    ))
+}
+
+/// BF16 rows into their transpose on the vector unit's transpose engine
+/// (EXEC mask `0x33`, route 12), as the supplied attention tasks relayout
+/// their values: `rows` rows (a multiple of four) of `row_bytes` bytes (a
+/// multiple of 32) at `values` into slice 0 of the lead PE, and the
+/// transpose (`row_bytes / 2` rows of `2·rows` bytes,
+/// [`crate::compiler::native_softmax::transpose_images`]) out into `out`.
+pub(crate) fn transpose_rows(
+    schedule: &mut Schedule,
+    values: &Matrix,
+    rows: u64,
+    row_bytes: u64,
+    out: &Matrix,
+) -> Result<(), String> {
+    let mut shared = BTreeMap::new();
+    let (main, into, outof) = transposition(
+        schedule,
+        &Beside {
+            values: *values,
+            rows,
+            row_bytes,
+            out: *out,
+        },
+        &mut shared,
+    )?;
+    let page = schedule.place(&sram_page_table(), 256);
+    let mut slots = [None; MAX_PES];
+    slots[0] = Some(into);
+    schedule.preamble(page)?;
+    schedule.dma(slots, 0)?;
+    schedule.wait_dma(0);
+    schedule.load_main(main)?;
+    schedule.exec(false, 0x33);
+    slots[0] = Some(outof);
+    schedule.dma(slots, 0)?;
+    schedule.wait_dma(0);
     Ok(())
 }
 

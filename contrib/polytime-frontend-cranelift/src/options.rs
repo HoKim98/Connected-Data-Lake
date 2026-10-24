@@ -7,7 +7,7 @@
 //! those defaults and reads those alone. The group is a field of
 //! [`crate::CraneliftFrontend`], flattened into its own `clap` derive.
 
-use ::alloc::{format, string::String, vec::Vec};
+use ::alloc::{format, string::String};
 use ::clap::Args;
 use ::polyasm_format::register::Register;
 
@@ -160,40 +160,6 @@ pub(crate) struct CraneliftFrontendOptions {
     pub(crate) notrap_accesses: bool,
 }
 
-/// What the Cranelift frontend is allowed to decide for itself while it
-/// carries PolyASM IR on through Cranelift into a target's code.
-#[derive(Clone, Debug, Args)]
-#[group(id = "polytime-frontend-cranelift-target")]
-pub(crate) struct TargetOptions {
-    /// The target PolyASM IR is carried to, as Cranelift names an ISA or a
-    /// triple; absent, the frontend answers PolyASM IR alone.
-    #[arg(
-        id = "cranelift-target",
-        long = "cranelift-target",
-        env = "POLYTIME_CRANELIFT_TARGET"
-    )]
-    pub(crate) target: Option<String>,
-
-    /// The Cranelift optimization level target code is compiled at.
-    #[arg(
-        id = "cranelift-target-opt-level",
-        long = "cranelift-target-opt-level",
-        env = "POLYTIME_CRANELIFT_TARGET_OPT_LEVEL",
-        default_value = crate::consts::target::OPT_LEVEL
-    )]
-    pub(crate) opt_level: String,
-
-    /// The ISA flags target code is compiled with, each `name=value`.
-    #[arg(
-        id = "cranelift-target-flags",
-        long = "cranelift-target-flags",
-        env = "POLYTIME_CRANELIFT_TARGET_FLAGS",
-        value_delimiter = ',',
-        default_values = crate::consts::target::ISA_FLAGS
-    )]
-    pub(crate) flags: Vec<String>,
-}
-
 /// Reads one register number of the PolyASM file.
 pub(crate) fn parse_register(value: &str) -> Result<Register, String> {
     value
@@ -226,27 +192,18 @@ impl Default for CraneliftFrontendOptions {
     }
 }
 
-impl Default for TargetOptions {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            target: None,
-            opt_level: String::from(crate::consts::target::OPT_LEVEL),
-            flags: crate::consts::target::ISA_FLAGS
-                .iter()
-                .map(|flag| String::from(*flag))
-                .collect(),
-        }
-    }
-}
-
 #[cfg(not(feature = "hosted"))]
 impl Default for crate::CraneliftFrontend {
     #[inline]
     fn default() -> Self {
         Self {
             options: CraneliftFrontendOptions::default(),
-            target: TargetOptions::default(),
+            target: None,
+            target_opt_level: String::from(crate::consts::target::OPT_LEVEL),
+            target_flags: crate::consts::target::ISA_FLAGS
+                .iter()
+                .map(|flag| String::from(*flag))
+                .collect(),
             heap_end: None,
             library: false,
             width: crate::consts::interchange::WIDTH,

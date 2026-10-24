@@ -24,6 +24,7 @@ use wasm_direct_core::math::{
 
 use crate::{
     consts::request::TOP_LOGPROBS,
+    layer,
     model::Model,
     request::Sampling,
     response::Finish,
@@ -143,8 +144,12 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         // CPU: the KV cache of the request, notes in each model.rs.
         let mut cache = model.cache(prompt.len().checked_add(limit)?)?;
         // COMPLETIONS:114 self.async_llm_engine.generate(prompt, ...)
+        // CPU: the I64 tensor of the prompt ids.
+        let input_ids = layer::input_ids(prompt)?;
+        // COMPLETIONS:114 self.async_llm_engine.generate(prompt, ...)
         // RNGD: the prefill stage of the model, notes in each model.rs.
-        let logits = last_row(model.forward(prompt, &mut cache, 0)?)?;
+        let logits =
+            last_row(model.forward(input_ids.view(), &mut cache, 0)?)?;
         // COMPLETIONS:114 self.async_llm_engine.generate(...)  (its state)
         // CPU: the generation state of one request.
         Some(Self {
@@ -309,12 +314,13 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
         // COMPLETIONS:161 async for prompt_idx, output in result_generator:
         // CPU: the decode step of the pending token.
         if let Some(token) = self.pending.take() {
+            // COMPLETIONS:114 the one input id of the decode step
+            // CPU: the I64 tensor of one token.
+            let input_ids = layer::input_ids(core::slice::from_ref(&token))?;
             // COMPLETIONS:114 self.async_llm_engine.generate(...)  (one decode)
             // RNGD: the decode stage of the model, notes in each model.rs.
             let logits = self.model.forward(
-                // COMPLETIONS:114 the one input id of the decode step
-                // CPU: a slice of one token.
-                core::slice::from_ref(&token),
+                input_ids.view(),
                 &mut self.cache,
                 self.past,
             )?;
@@ -332,12 +338,36 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
             Some(grammar) => Some(self.masked(grammar)?),
             None => None,
         };
+        // PARAMS:149 logprobs  (of the greedy token)
+        // CPU: the report the greedy scan answers with its token.
+        let mut picked = None;
         let token = if argmax_only {
-            match &masked {
+            match (&masked, &mut self.report) {
                 // PARAMS:121 greedy over the masked scores  (torch.argmax)
                 // CPU: one argmax row of the host.
-                Some(scores) => argmax(scores.view())?,
-                None => {
+                (Some(scores), _) => argmax(scores.view())?,
+                (None, Some((table, count))) => {
+                    // LOGITS:106 logits[..., : self.org_vocab_size]
+                    // CPU: the width of the open vocabulary.
+                    let extent = self.extent.min(self.logits.halves().len());
+                    // PARAMS:121 Zero means greedy sampling.; PARAMS:149
+                    // CPU: one scan of the host for the argmax and the report.
+                    match table.greedy(self.logits.halves(), *count, extent) {
+                        Some((token, sample)) => {
+                            picked = Some(sample);
+                            token
+                        }
+                        // PARAMS:121 Zero means greedy sampling.  (argmax)
+                        // CPU: one argmax row of the host, the report at None.
+                        None => argmax(View::of(
+                            // LOGITS:106 logits[..., : self.org_vocab_size]
+                            // CPU: a view of the BF16 logits.
+                            self.logits.halves().get(..extent)?,
+                            code::BF16,
+                        ))?,
+                    }
+                }
+                (None, None) => {
                     // LOGITS:106 logits[..., : self.org_vocab_size]
                     // CPU: the width of the open vocabulary.
                     let extent = self.extent.min(self.logits.halves().len());
@@ -372,15 +402,8 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
                 Some(table.report(masked.halves(), token, *count)?)
             }
             // PARAMS:149 logprobs  (of the greedy token)
-            // CPU: the log-probability report, notes in sampling.rs.
-            (Some((table, count)), None) if argmax_only => Some(table.greedy(
-                // LOGITS:106 logits
-                // CPU: the BF16 logits.
-                self.logits.halves(),
-                token,
-                *count,
-                extent,
-            )?),
+            // CPU: the report of the greedy scan, notes in sampling.rs.
+            (Some(_), None) if argmax_only => Some(picked?),
             // PARAMS:149 logprobs  (of a drawn token)
             // CPU: the log-probability report, notes in sampling.rs.
             (Some((table, count)), None) => Some(table.report(

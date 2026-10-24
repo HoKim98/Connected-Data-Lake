@@ -17,7 +17,8 @@ crate::stable_enum! {
         WorkLifecycle = 5,
         PolytimeExecutable = 6,
         Port = 7,
-        C = 8
+        C = 8,
+        Pulley = 9
     }
     from_number(u16), "Decodes a standardized section number.",
     to_number() -> u16, "Encodes a standardized section number."

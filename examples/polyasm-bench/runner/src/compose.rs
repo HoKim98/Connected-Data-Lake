@@ -4,7 +4,8 @@
 //! The C frontend reads the kernel unit and writes its container, the LLVM
 //! frontend and the PolyASM frontend read the guest container and the
 //! container the C frontend writes, and the polysrc frontend reads every unit
-//! this runner names. One chain of every
+//! this runner names, once into PolyASM IR alone and once carried on into
+//! Pulley bytecode. One chain of every
 //! plugin rewrites each program, and each backend answers the extent its walk
 //! asks of a machine: the ahead-of-time backend for the loaded program, the
 //! stepping and lazy backends for its entry. Every answer is one
@@ -44,7 +45,7 @@ use polytime::plugin_loops::LoopsPlugin;
 use crate::{
     consts::{
         ARTIFACTS_DIR, C_UNIT, COMPOSE_DIR, COMPOSE_FACTS_FILE,
-        COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS,
+        COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS, PULLEY_TARGET,
     },
     lane::Artifact,
     output::Facts,
@@ -211,11 +212,34 @@ pub(crate) fn compose(
         |_| Runtime::new(CraneliftFrontend::default(), (), (), ()),
         units,
     )?;
+    let units = Ok(POLYSRC_UNITS
+        .iter()
+        .map(|(name, source)| Unit {
+            name: (*name).into(),
+            source: source.as_bytes().to_vec(),
+        })
+        .collect::<Vec<_>>());
+    stopped |= through(
+        &mut facts,
+        args,
+        "pulley",
+        |_| Runtime::new(pulley(), (), (), ()),
+        units,
+    )?;
     Ok(if stopped {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Answers the Cranelift frontend set to carry PolyASM IR on through
+/// Cranelift's Pulley ISA into the container's Pulley bytecode, every other
+/// setting at its default.
+fn pulley() -> CraneliftFrontend {
+    let mut frontend = CraneliftFrontend::default();
+    frontend.target = Some(String::from(PULLEY_TARGET));
+    frontend
 }
 
 /// Reads one unit off disk, named after its file.

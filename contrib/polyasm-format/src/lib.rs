@@ -296,6 +296,7 @@ pub mod packet;
 pub mod place;
 pub mod plugin;
 pub mod port;
+pub mod pulley;
 pub mod record;
 pub mod register;
 pub mod saved;

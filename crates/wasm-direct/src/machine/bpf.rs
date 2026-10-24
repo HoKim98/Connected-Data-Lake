@@ -18,9 +18,7 @@ pub(super) fn linked(instructions: &[polytime_machine_ebpf::Insn]) -> Vec<u8> {
 }
 
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
-    let mut machine = polytime_machine_ebpf::BpfMachine::<9, 4096>::new(
-        polytime_machine_ebpf::BpfMachineOptions::default(),
-    );
+    let mut machine = polytime_machine_ebpf::BpfMachine::<9, 4096>::default();
     let allocated = program.allocated(map())?;
     program.emit_bodies(program::Emission {
         bodies: &allocated.program,

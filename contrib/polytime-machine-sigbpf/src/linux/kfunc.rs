@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    Arc, Decision, HelperAccess, Instruction, KernelOwner, KernelPointer,
-    KernelType, KernelTypes, MapInfo, Number, Profile, State, Value, btf,
-    reject, ring, unsupported,
+    Arc, Box, Decision, Inputs, Instruction, KernelOwner, KernelPointer,
+    KernelType, KernelTypes, Number, State, Value, btf, reject, ring,
+    unsupported,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, SplitPrimitive};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct KernelFunction {
     pub id: i32,
     pub offset: i16,
@@ -15,31 +16,54 @@ pub struct KernelFunction {
     pub program_type: u32,
     /// Runtime registration filters require a caller-resolved policy result.
     pub allowed: Option<bool>,
+    pub required_attachment: Option<u32>,
+    pub operator_members: Option<(KernelType, u64)>,
     /// The loader selects ordinary prototype-driven calls here. Functions
     /// with callbacks, implicit arguments, locking, or specialized state use
     /// their corresponding effect implementation.
     pub ordinary: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct KernelEnvironment<'a> {
     pub types: &'a Arc<KernelTypes>,
+    pub symbols: Option<&'a [KernelType]>,
+    pub btf_descriptors: &'a [(i32, usize)],
+    pub map_descriptors: Option<&'a [(i32, i32)]>,
     pub functions: &'a [KernelFunction],
     pub map_object_types: &'a [(u32, KernelType)],
+    pub rcu_protected_types: Option<&'a [KernelType]>,
     pub attachment: Option<KernelAttachment>,
     pub context_arguments: Option<&'a [KernelContextArgument]>,
+    pub program_attachment: Option<&'a ProgramAttachment>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub struct ProgramAttachment {
+    pub types: Arc<KernelTypes>,
+    pub program_type: u32,
+    pub original_type: Option<u32>,
+    pub expected_attach_type: Option<u32>,
+    pub changes_packet: Option<bool>,
+    pub jited: bool,
+    pub function_present: bool,
+    pub unreliable: bool,
+    pub exception_callback: bool,
+    pub nested_tracing: bool,
+}
+
+#[derive(Copy, Clone, Debug)]
 pub struct KernelContextArgument {
     pub offset: u32,
     pub supported: bool,
     pub target: KernelType,
     pub nullable: bool,
     pub trusted: Option<bool>,
+    pub buffer_read_only: Option<bool>,
+    pub refcounted: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct KernelAttachment {
     pub target: KernelType,
     pub tracepoint_template: Option<KernelType>,
@@ -51,6 +75,27 @@ pub struct KernelAttachment {
     pub boolean_return: bool,
     pub trusted_arguments: Option<bool>,
     pub path_allowed: Option<bool>,
+    pub socket_options: Option<bool>,
+}
+
+pub(super) fn throws(
+    instruction: Instruction,
+    kernel: Option<&KernelEnvironment<'_>>,
+) -> bool {
+    instruction.code == 0x85
+        && instruction.src == 2
+        && instruction.off == 0
+        && kernel.is_some_and(|kernel| {
+            kernel.functions.iter().any(|function| {
+                function.id == instruction.imm
+                    && function.offset == 0
+                    && function.target.object == 0
+                    && kernel
+                        .types
+                        .type_name(function.target)
+                        .is_ok_and(|name| name == b"bpf_throw")
+            })
+        })
 }
 
 pub(super) fn arena_function(
@@ -96,7 +141,7 @@ pub(super) fn critical_section_call(
     pc: usize,
     instruction: Instruction,
     kernel: Option<&KernelEnvironment<'_>>,
-) -> Result<bool, Decision> {
+) -> Result<bool, Box<Decision>> {
     if instruction.off != 0 {
         return Ok(false);
     }
@@ -145,15 +190,19 @@ pub(super) fn critical_section_call(
 pub(super) fn call(
     state: &mut State,
     instruction: Instruction,
-    profile: Profile,
+    inputs: Inputs<'_>,
     attach: u32,
-    access: HelperAccess,
-    maps: &[MapInfo],
-    program_btf: Option<super::ProgramBtf<'_>>,
-    kernel: Option<&KernelEnvironment<'_>>,
     depths: &mut [usize],
     identity: usize,
-) -> Result<Option<State>, Decision> {
+    callback: &mut Option<super::object::Callback>,
+) -> Result<Option<State>, Box<Decision>> {
+    let Inputs {
+        profile,
+        access,
+        maps,
+        btf: program_btf,
+        kernel,
+    } = inputs;
     let pc = state.pc;
     match access.gpl_compatible {
         Some(true) => {}
@@ -174,6 +223,22 @@ pub(super) fn call(
     if function.allowed == Some(false) {
         return Err(reject(pc, "kernel function registration policy"));
     }
+    if function
+        .required_attachment
+        .is_some_and(|expected| expected != attach)
+    {
+        return Err(reject(pc, "kernel function attachment policy"));
+    }
+    if let Some((operator, members)) = function.operator_members
+        && (profile.program_type != 27
+            || kernel
+                .attachment
+                .is_none_or(|target| target.target != operator)
+            || attach >= 64
+            || members & (1u64 << attach) == 0)
+    {
+        return Err(reject(pc, "kernel function operator member policy"));
+    }
     let types = kernel.types;
     let prototype = types
         .prototype(function.target)
@@ -187,10 +252,83 @@ pub(super) fn call(
     if function.flags & (1 << 5) != 0 && state.irq_disabled() {
         return Err(reject(pc, "sleepable kernel function in IRQ region"));
     }
+    if function.flags & (1 << 5) != 0 && state.explicit_rcu() {
+        return Err(reject(pc, "sleepable kernel function in RCU region"));
+    }
+    if function.flags & (1 << 5) != 0 && state.preempt_disabled() {
+        return Err(reject(
+            pc,
+            "sleepable kernel function in preemption region",
+        ));
+    }
+    if function.flags & (1 << 11) != 0 && !state.rcu_active(profile) {
+        return Err(reject(pc, "kernel function requires RCU region"));
+    }
     if function.target.object == 0 {
         let name = types
             .type_name(function.target)
             .map_err(|error| btf::type_error(pc, error))?;
+        if matches!(name, b"bpf_preempt_disable" | b"bpf_preempt_enable") {
+            if function.allowed.is_none()
+                || function.flags != 0
+                || !prototype.parameters.is_empty()
+            {
+                return Err(unsupported(
+                    pc,
+                    "preemption function registration",
+                ));
+            }
+            if name == b"bpf_preempt_disable" {
+                state.preempt_depth = state
+                    .preempt_depth
+                    .checked_add(1)
+                    .ok_or_else(|| reject(pc, "preemption nesting overflow"))?;
+            } else {
+                state.preempt_depth = state
+                    .preempt_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| reject(pc, "unmatched preemption enable"))?;
+            }
+            state.regs[..6].fill(Value::Unset);
+            return Ok(None);
+        }
+        if name == b"bpf_iter_css_task_new"
+            && !(profile.program_type == 29
+                || profile.program_type == 26 && attach == 28
+                || profile.flags & 16 != 0)
+        {
+            return Err(reject(pc, "cgroup task iterator execution context"));
+        }
+        if matches!(name, b"bpf_rcu_read_lock" | b"bpf_rcu_read_unlock") {
+            if state.frames.iter().any(|frame| frame.tree_callback) {
+                return Err(reject(
+                    pc,
+                    "RCU transition in tree comparison callback",
+                ));
+            }
+            if function.allowed.is_none()
+                || function.flags != 0
+                || !prototype.parameters.is_empty()
+            {
+                return Err(unsupported(pc, "RCU function registration"));
+            }
+            if name == b"bpf_rcu_read_lock" {
+                state.rcu_depth = state
+                    .rcu_depth
+                    .checked_add(1)
+                    .ok_or_else(|| reject(pc, "RCU nesting overflow"))?;
+            } else {
+                state.rcu_depth = state
+                    .rcu_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| reject(pc, "unmatched RCU read unlock"))?;
+                if state.rcu_depth == 0 {
+                    state.expire_rcu();
+                }
+            }
+            state.regs[..6].fill(Value::Unset);
+            return Ok(None);
+        }
         if matches!(name, b"bpf_session_is_return" | b"bpf_session_cookie") {
             if function.allowed.is_none() || function.flags != 0 {
                 return Err(unsupported(pc, "session function registration"));
@@ -229,17 +367,58 @@ pub(super) fn call(
             name,
             b"bpf_dynptr_from_xdp"
                 | b"bpf_dynptr_from_skb"
+                | b"bpf_dynptr_from_skb_meta"
                 | b"bpf_dynptr_slice"
                 | b"bpf_dynptr_slice_rdwr"
                 | b"bpf_dynptr_clone"
+                | b"bpf_dynptr_from_file"
+                | b"bpf_dynptr_file_discard"
         ) {
             return super::dynptr::kfunc(
-                state, name, function, profile, maps, kernel, depths, identity,
+                state, name, function, inputs, kernel, depths, identity,
             )
             .map(|()| None);
         }
-        if matches!(name, b"bpf_obj_new_impl" | b"bpf_obj_drop_impl") {
-            let allocate = name == b"bpf_obj_new_impl";
+        if matches!(
+            name,
+            b"bpf_list_push_front_impl"
+                | b"bpf_list_push_back_impl"
+                | b"bpf_list_pop_front"
+                | b"bpf_list_pop_back"
+                | b"bpf_list_front"
+                | b"bpf_list_back"
+                | b"bpf_refcount_acquire_impl"
+                | b"bpf_rbtree_add_impl"
+                | b"bpf_rbtree_remove"
+                | b"bpf_rbtree_first"
+                | b"bpf_rbtree_root"
+                | b"bpf_rbtree_left"
+                | b"bpf_rbtree_right"
+        ) {
+            let in_rcu = state.rcu_active(profile);
+            *callback = super::object::call(
+                state,
+                name,
+                function,
+                maps,
+                program_btf,
+                identity,
+                in_rcu,
+            )?;
+            return Ok(None);
+        }
+        if matches!(
+            name,
+            b"bpf_obj_new_impl"
+                | b"bpf_obj_drop_impl"
+                | b"bpf_percpu_obj_new_impl"
+                | b"bpf_percpu_obj_drop_impl"
+        ) {
+            let allocate = matches!(
+                name,
+                b"bpf_obj_new_impl" | b"bpf_percpu_obj_new_impl"
+            );
+            let per_cpu = name.starts_with(b"bpf_percpu_");
             if function.allowed.is_none()
                 || function.flags != if allocate { 5 } else { 2 }
             {
@@ -252,13 +431,21 @@ pub(super) fn call(
                 let type_id = state.regs[1]
                     .number()
                     .and_then(Number::exact)
-                    .filter(|&id| id <= u32::MAX as u64)
+                    .filter(|&id| id <= u64::from(u32::MAX))
                     .ok_or_else(|| {
                         reject(pc, "allocated object constant type identifier")
-                    })? as u32;
-                let size = program_btf
-                    .ok_or_else(|| reject(pc, "allocated object program BTF"))?
-                    .allocation_size(type_id)?;
+                    })?
+                    .low_half();
+                let program = program_btf.ok_or_else(|| {
+                    reject(pc, "allocated object program BTF")
+                })?;
+                let layout = if per_cpu {
+                    program.per_cpu_layout(type_id)?
+                } else {
+                    program.allocation_layout(type_id)?
+                };
+                let size = layout.size;
+                state.object_layouts.insert(type_id, Arc::new(layout));
                 state.references.insert(identity);
                 Value::Memory(super::memory::Region {
                     bounds: super::Allocation {
@@ -273,7 +460,10 @@ pub(super) fn call(
                     fixed_only: false,
                     reference: Some(identity),
                     dynptr: None,
-                    local_type: Some(type_id),
+                    local_type: Some(super::memory::LocalType {
+                        per_cpu,
+                        ..super::memory::LocalType::owned(type_id)
+                    }),
                 })
             } else {
                 let Value::Memory(region) = state.regs[1] else {
@@ -282,7 +472,7 @@ pub(super) fn call(
                         "allocated object release argument",
                     ));
                 };
-                if region.local_type.is_none()
+                if region.local_type.map(|local| local.per_cpu) != Some(per_cpu)
                     || region.bounds.nullable
                     || region.bounds.fixed != 0
                     || region.bounds.offset.exact() != Some(0)
@@ -329,17 +519,20 @@ pub(super) fn call(
         if offset.exact() != Some(0)
             || fixed < 0
             || btf::opaque_offset(&maps[map], btf::Opaque::WorkQueue)?
-                != Some(fixed as u64)
+                != Some(fixed.cast_unsigned())
         {
             return Err(reject(pc, "workqueue map field identity"));
         }
         let initialize = types
             .type_name(function.target)
             .is_ok_and(|name| name == b"bpf_wq_init");
-        if initialize && state.regs[2] != Value::Map(map) {
+        if initialize && !state.same_map(state.regs[2], state.regs[1]) {
             return Err(reject(pc, "workqueue map identity"));
         }
-        if initialize && maps[map].fd < 0 {
+        if initialize
+            && maps[map].fd < 0
+            && state.map_owner(state.regs[1]).is_none()
+        {
             return Err(unsupported(pc, "workqueue inner map object identity"));
         }
         if state.regs[if initialize { 3 } else { 2 }]
@@ -354,8 +547,7 @@ pub(super) fn call(
     }
     if function.flags & super::iterator::FLAGS != 0 {
         return super::iterator::call(
-            state, function, &prototype, profile, maps, kernel, depths,
-            identity,
+            state, function, &prototype, inputs, kernel, depths, identity,
         );
     }
     if !function.ordinary && function.target.object == 0 {
@@ -366,10 +558,45 @@ pub(super) fn call(
             return Err(reject(pc, "reachable kernel trap"));
         }
         if name == b"bpf_throw" {
-            return Err(match access.jit_exceptions {
-                Some(false) => reject(pc, "target JIT exception capability"),
-                _ => unsupported(pc, "kernel exception unwinding"),
-            });
+            match access.jit_exceptions {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(reject(pc, "target JIT exception capability"));
+                }
+                None => {
+                    return Err(unsupported(
+                        pc,
+                        "target JIT exception capability",
+                    ));
+                }
+            }
+            if function.allowed.is_none() || function.flags != 0 {
+                return Err(unsupported(pc, "exception function registration"));
+            }
+            if state.regs[1].scalar().is_none() {
+                return Err(reject(pc, "exception scalar cookie"));
+            }
+            if !state.references.is_empty() {
+                return Err(reject(pc, "exception owned reference"));
+            }
+            if !state.locks.is_empty()
+                || state.irq_disabled()
+                || state.explicit_rcu()
+                || state.preempt_disabled()
+            {
+                return Err(reject(
+                    pc,
+                    "exception with active critical region",
+                ));
+            }
+            if state.frames.iter().any(|frame| {
+                frame.callback.is_some()
+                    || frame.asynchronous
+                    || frame.tree_callback
+            }) {
+                return Err(reject(pc, "exception from callback"));
+            }
+            return Ok(None);
         }
         if name == b"bpf_xdp_pull_data" {
             if function.allowed.is_none() || function.flags != 0 {
@@ -417,7 +644,18 @@ pub(super) fn call(
             .map_err(|error| btf::type_error(pc, error))?
             == b"bpf_rdonly_cast";
     let arena_call = arena_function(instruction, Some(kernel));
+    let filesystem_write = function.target.object == 0
+        && types.type_name(function.target).is_ok_and(|name| {
+            matches!(name, b"bpf_set_dentry_xattr" | b"bpf_remove_dentry_xattr")
+        });
+    let untrusted_cache = function.target.object == 0
+        && types
+            .type_name(function.target)
+            .is_ok_and(|name| name == b"bpf_get_kmem_cache");
     let mut released = None;
+    let mut argument_reference = None;
+    let mut return_buffer_size = 0u64;
+    let mut return_buffer_readonly = false;
     let mut modified = alloc::vec::Vec::new();
     let mut constant = false;
     for (index, parameter) in prototype.parameters.iter().enumerate() {
@@ -446,6 +684,21 @@ pub(super) fn call(
                     ));
                 }
                 constant = true;
+            } else if matches!(
+                parameter.name.as_slice(),
+                b"rdonly_buf_size" | b"rdwr_buf_size"
+            ) {
+                if return_buffer_size != 0 {
+                    return Err(reject(
+                        pc,
+                        "multiple kernel return buffer lengths",
+                    ));
+                }
+                return_buffer_size =
+                    value.number().and_then(Number::exact).ok_or_else(
+                        || reject(pc, "kernel return buffer constant length"),
+                    )?;
+                return_buffer_readonly |= parameter.name == b"rdonly_buf_size";
             }
             continue;
         }
@@ -460,11 +713,23 @@ pub(super) fn call(
             || matches!(value, Value::Kernel(pointer) if pointer.nullable)
             || matches!(
                 value,
-                Value::MapValueOrNull { .. }
+                Value::MapElementOrNull { .. }
                     | Value::Socket { nullable: true, .. }
             )
         {
             return Err(reject(pc, "nullable kernel function argument"));
+        }
+        let reference = match value {
+            Value::Kernel(pointer) => pointer.reference,
+            Value::Memory(region) => region.reference,
+            Value::Socket { reference, .. } => reference,
+            _ => None,
+        };
+        if reference.is_some() {
+            if argument_reference.is_some() && function.flags & 2 != 0 {
+                return Err(reject(pc, "multiple kernel release arguments"));
+            }
+            argument_reference = reference;
         }
         let pointee = KernelType {
             object: parameter_type.object,
@@ -473,6 +738,10 @@ pub(super) fn call(
         let (pointee, pointee_kind, _) = types
             .kind(pointee)
             .map_err(|error| btf::type_error(pc, error))?;
+        if parameter.name.ends_with(b"__str") {
+            super::memory::constant_string(pc, value, maps)?;
+            continue;
+        }
         let name = if pointee.id == 0 {
             &[][..]
         } else {
@@ -510,7 +779,7 @@ pub(super) fn call(
             if btf::timer_offset(&maps[map])? != Some(address) {
                 return Err(reject(pc, "timer field offset"));
             }
-            if maps[map].fd < 0 {
+            if maps[map].fd < 0 && state.map_owner(value).is_none() {
                 return Err(unsupported(pc, "inner map timer object identity"));
             }
             continue;
@@ -528,7 +797,7 @@ pub(super) fn call(
             continue;
         }
         let pointee = if parameter.name.ends_with(b"__map") {
-            if matches!(value, Value::Map(_)) {
+            if value.map_handle().is_some() {
                 continue;
             }
             types
@@ -536,6 +805,46 @@ pub(super) fn call(
                 .map_err(|error| btf::type_error(pc, error))?
         } else {
             pointee
+        };
+        let value = if let Value::Socket {
+            identity,
+            nullable,
+            common,
+            tcp,
+            xdp: false,
+            reference,
+            null_releases,
+        } = value
+        {
+            let name: &[u8] = if tcp {
+                b"tcp_sock"
+            } else if common {
+                b"sock_common"
+            } else {
+                b"sock"
+            };
+            let target = types
+                .resolve_struct(name)
+                .map_err(|error| btf::type_error(pc, error))?;
+            if target.object != 0 {
+                return Err(unsupported(pc, "socket kernel type registration"));
+            }
+            Value::Kernel(KernelPointer {
+                owner: KernelOwner::Program,
+                target,
+                offset: 0,
+                variable: Number::constant(0),
+                nullable,
+                borrowed: reference.is_none(),
+                trusted: Some(true),
+                untrusted: false,
+                rcu: false,
+                reference,
+                null_releases,
+                identity,
+            })
+        } else {
+            value
         };
         if let Value::Kernel(pointer) = value {
             if pointer.untrusted {
@@ -573,7 +882,11 @@ pub(super) fn call(
             {
                 return Err(reject(pc, "kernel function object identity"));
             }
-            if pointer.reference.is_none() {
+            if pointer.reference.is_none()
+                && !(pointer.rcu
+                    && function.flags & (1 << 7) != 0
+                    && state.rcu_active(profile))
+            {
                 match pointer.trusted {
                     Some(true) => {}
                     Some(false) => {
@@ -590,7 +903,7 @@ pub(super) fn call(
                     }
                 }
             }
-            if function.flags & 2 != 0 {
+            if function.flags & 2 != 0 && pointer.reference.is_some() {
                 if released.is_some() {
                     return Err(reject(
                         pc,
@@ -625,11 +938,13 @@ pub(super) fn call(
             if number.signed_bounds().0 < 0 || number.hi >= 1 << 29 {
                 return Err(reject(pc, "kernel function buffer length bounds"));
             }
-            number.hi as usize
+            number.hi.to_usize()
         } else {
-            scalar_size.ok_or_else(|| {
-                reject(pc, "kernel function scalar aggregate argument")
-            })? as usize
+            scalar_size
+                .ok_or_else(|| {
+                    reject(pc, "kernel function scalar aggregate argument")
+                })?
+                .to_usize()
         };
         ring::read_memory(state, value, size, profile, maps, depths)?;
         if let Some((map, fixed, offset)) = value.map_address() {
@@ -637,9 +952,7 @@ pub(super) fn call(
             byte_profile.flags &= !1;
             super::map_range_access(
                 pc,
-                &maps[map],
-                fixed,
-                offset,
+                (&maps[map], fixed, offset),
                 size,
                 true,
                 byte_profile,
@@ -651,13 +964,19 @@ pub(super) fn call(
     if function.allowed.is_none() {
         return Err(unsupported(pc, "kernel function registration filter"));
     }
-    if !function.ordinary && !context_cast && !readonly_cast && !arena_call
+    if !function.ordinary
+        && !context_cast
+        && !readonly_cast
+        && !arena_call
+        && !filesystem_write
+        && !untrusted_cache
         || function.flags
             & !((1 << 0)
                 | (1 << 1)
                 | (1 << 2)
                 | (1 << 5)
                 | (1 << 7)
+                | (1 << 11)
                 | (1 << 12)
                 | if arena_call {
                     (1 << 13) | (1 << 14) | (1 << 15)
@@ -674,8 +993,8 @@ pub(super) fn call(
     for (value, size) in modified {
         if let Some((frame, fixed, offset)) = value.stack_address() {
             let (lo, hi) = offset.displaced(fixed).signed_bounds();
-            let start = (512 + lo) as usize;
-            let end = (512 + hi) as usize + size;
+            let start = (512 + lo).to_usize();
+            let end = (512 + hi).to_usize() + size;
             super::dynptr::overwrite(
                 state,
                 frame,
@@ -701,6 +1020,19 @@ pub(super) fn call(
     let (target, kind, size) = types
         .kind(prototype.result)
         .map_err(|error| btf::type_error(pc, error))?;
+    if function.flags & 1 != 0
+        && (kind != 2
+            || types
+                .kind(KernelType {
+                    object: target.object,
+                    id: size,
+                })
+                .map_err(|error| btf::type_error(pc, error))?
+                .1
+                != 4)
+    {
+        return Err(reject(pc, "kernel acquire return object type"));
+    }
     let result = if readonly_cast {
         let id = state.regs[2]
             .number()
@@ -720,6 +1052,7 @@ pub(super) fn call(
                 borrowed: true,
                 trusted: Some(false),
                 untrusted: true,
+                rcu: false,
                 reference: None,
                 null_releases: false,
                 identity,
@@ -756,6 +1089,7 @@ pub(super) fn call(
             borrowed: true,
             trusted: Some(true),
             untrusted: false,
+            rcu: false,
             reference: None,
             null_releases: false,
             identity,
@@ -778,10 +1112,40 @@ pub(super) fn call(
                     return Ok(None);
                 }
                 if !matches!(kind, 4 | 5) {
-                    return Err(unsupported(
-                        pc,
-                        "kernel function return pointer effects",
-                    ));
+                    if function.flags & (1 << 11) != 0 {
+                        return Err(unsupported(
+                            pc,
+                            "kernel return buffer RCU lifetime",
+                        ));
+                    }
+                    if return_buffer_size == 0 {
+                        return_buffer_size = u64::from(
+                            types
+                                .object_size(target)
+                                .map_err(|error| btf::type_error(pc, error))?,
+                        );
+                        return_buffer_readonly = true;
+                    }
+                    if return_buffer_size == 0 {
+                        return Err(reject(pc, "kernel return buffer extent"));
+                    }
+                    state.regs[1..6].fill(Value::Unset);
+                    state.regs[0] = Value::Memory(super::memory::Region {
+                        bounds: super::Allocation {
+                            identity,
+                            nullable: function.flags & 4 != 0,
+                            size: return_buffer_size.low_half(),
+                            fixed: 0,
+                            offset: Number::constant(0),
+                        },
+                        read_only: return_buffer_readonly,
+                        untrusted: false,
+                        fixed_only: false,
+                        reference: argument_reference,
+                        dynptr: None,
+                        local_type: None,
+                    });
+                    return Ok(None);
                 }
                 let acquired = function.flags & 1 != 0;
                 if acquired {
@@ -794,8 +1158,11 @@ pub(super) fn call(
                     variable: Number::constant(0),
                     nullable: function.flags & 4 != 0,
                     borrowed: !acquired,
-                    trusted: Some(true),
-                    untrusted: false,
+                    trusted: Some(
+                        !untrusted_cache && function.flags & (1 << 11) == 0,
+                    ),
+                    untrusted: untrusted_cache,
+                    rcu: function.flags & (1 << 11) != 0,
                     reference: acquired.then_some(identity),
                     null_releases: acquired,
                     identity,

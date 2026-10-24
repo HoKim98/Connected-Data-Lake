@@ -46,8 +46,5 @@ mod select;
 mod sink;
 
 // `wasm-direct`'s machine route lays a design over a linked container's
-// record table and steps it: it reads these here.
-pub use self::{
-    machine::{Creating, RecordTable, VerilogMachine},
-    options::VerilogMachineOptions,
-};
+// record table and steps it: it reads this here.
+pub use self::machine::VerilogMachine;

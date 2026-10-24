@@ -2,7 +2,7 @@
 
 use crate::Rule;
 use std::{
-    env, format, fs, io,
+    format, fs, io,
     path::{Path, PathBuf},
     process::Command,
     string::String,
@@ -13,10 +13,11 @@ use std::{
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug, clap::ValueEnum)]
 pub enum Mapping {
     Rtl,
     Logic,
+    #[value(name = "xc7")]
     Xilinx7,
 }
 
@@ -33,10 +34,10 @@ pub struct Outcome {
 struct Workspace(PathBuf);
 
 impl Workspace {
-    fn create() -> io::Result<Self> {
+    fn create(scratch: &Path) -> io::Result<Self> {
         loop {
             let serial = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir()
+            let path = scratch
                 .join(format!("sigbpf-rtl-{}-{serial}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path)),
@@ -55,22 +56,11 @@ impl Drop for Workspace {
     }
 }
 
-/// Establishes the holding relation and completion for all defined scalar
-/// inputs within `cycles` transitions following reset. The scope is one
-/// invocation of the emitted `polytime_top` ABI. Memory and host requests
-/// cause rejection in this scalar profile. Mapping preserves this same
-/// observation boundary; physical clock and process closure are separate.
-pub fn hold(
-    image: &Path,
-    cycles: u32,
-    mapping: Mapping,
-) -> io::Result<Outcome> {
-    admit(&fs::read(image)?, 0, &[Rule::hold()], cycles, mapping)
-}
-
 /// Applies the same masked conditions and XOR projections as the eBPF
-/// signal engine to one selected RTL record following reset.
+/// signal engine to one selected RTL record following reset, writing the
+/// analysis scripts under `scratch`.
 pub fn admit(
+    scratch: &Path,
     image: &[u8],
     record: u32,
     rules: &[Rule],
@@ -91,15 +81,18 @@ pub fn admit(
     }
     let mut relations = Vec::with_capacity(rules.len());
     for rule in rules {
-        if rule.condition_count > 4 || !(1..=4).contains(&rule.projection_count)
-        {
+        let condition_count =
+            usize::try_from(rule.condition_count).unwrap_or(usize::MAX);
+        let projection_count =
+            usize::try_from(rule.projection_count).unwrap_or(usize::MAX);
+        if condition_count > 4 || !(1..=4).contains(&projection_count) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "signal term count exceeds its declaration",
             ));
         }
         let mut conditions = vec![String::from("1'b1")];
-        for condition in &rule.conditions[..rule.condition_count as usize] {
+        for condition in &rule.conditions[..condition_count] {
             if condition.argument >= 5
                 || condition.reserved != 0
                 || condition.value & !condition.mask != 0
@@ -116,9 +109,8 @@ pub fn admit(
                 condition.value
             ));
         }
-        let mut projections =
-            Vec::with_capacity(rule.projection_count as usize);
-        for projection in &rule.projections[..rule.projection_count as usize] {
+        let mut projections = Vec::with_capacity(projection_count);
+        for projection in &rule.projections[..projection_count] {
             if projection.value > 5 || projection.shift >= 64 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -142,7 +134,7 @@ pub fn admit(
             rule.expected
         ));
     }
-    let workspace = Workspace::create()?;
+    let workspace = Workspace::create(scratch)?;
     fs::write(workspace.0.join("design.v"), image)?;
     let relation = r#"
 module sigbpf_relation(input clk, input rst, input [319:0] arguments,
@@ -195,11 +187,9 @@ endmodule
         log.push_str(&String::from_utf8_lossy(&output.stderr));
         let status = if !output.status.success() {
             4
-        } else if stdout.contains("SAT proof finished - model found: FAIL!") {
+        } else if stdout.contains(" - model found: FAIL!") {
             1
-        } else if stdout
-            .contains("SAT proof finished - no model found: SUCCESS!")
-        {
+        } else if stdout.contains(" - no model found: SUCCESS!") {
             0
         } else {
             3

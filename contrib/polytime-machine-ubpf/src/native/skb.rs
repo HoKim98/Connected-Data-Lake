@@ -4,7 +4,109 @@ use super::{NativeHelper, PacketBounds, PacketGeometry};
 use core::{ffi::c_void, ptr};
 use std::string::String;
 
-#[derive(Clone, Copy)]
+pub fn checksum_partial(bytes: &[u8]) -> u32 {
+    let mut sum = 0u64;
+    for bytes in bytes.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..bytes.len()].copy_from_slice(bytes);
+        let (next, carry) = sum.overflowing_add(u64::from_le_bytes(word));
+        sum = next.wrapping_add(u64::from(carry));
+    }
+    let (sum, carry) = (sum as u32).overflowing_add((sum >> 32) as u32);
+    sum.wrapping_add(u32::from(carry))
+}
+
+pub fn checksum_fold(sum: u32) -> u16 {
+    let sum = (sum & 0xffff) + (sum >> 16);
+    !((sum & 0xffff) + (sum >> 16)) as u16
+}
+
+pub(super) fn checksum_replace(
+    sum: u32,
+    from: u32,
+    to: u32,
+    offset: usize,
+) -> u32 {
+    let add = |left: u32, right| {
+        let (sum, carry) = left.overflowing_add(right);
+        sum.wrapping_add(u32::from(carry))
+    };
+    let shift = if offset & 1 != 0 { 8 } else { 0 };
+    add(add(sum, !from.rotate_right(shift)), to.rotate_right(shift))
+}
+
+pub struct SkbFields {
+    input: [u8; 192],
+}
+
+impl SkbFields {
+    pub fn new(input: &[u8]) -> Result<Self, String> {
+        if input
+            .get(192..)
+            .is_some_and(|tail| tail.iter().any(|&b| b != 0))
+        {
+            return Err("skb context trailing fields".into());
+        }
+        let mut fields = [0; 192];
+        let length = input.len().min(fields.len());
+        fields[..length].copy_from_slice(&input[..length]);
+        for range in [0..8, 12..32, 44..48, 68..80, 84..152, 168..176, 180..184]
+        {
+            if fields[range].iter().any(|&byte| byte != 0) {
+                return Err("skb context input fields".into());
+            }
+        }
+        Ok(Self { input: fields })
+    }
+
+    fn word(&self, offset: usize) -> u32 {
+        u32::from_ne_bytes(self.input[offset..offset + 4].try_into().unwrap())
+    }
+
+    pub fn linear_length(&self) -> Option<usize> {
+        let length = self.word(80);
+        (length != 0).then_some(length as usize)
+    }
+
+    pub fn interface(&self) -> u32 {
+        self.word(40).max(1)
+    }
+
+    pub fn apply(&self, fields: &mut [u8]) -> Result<(), String> {
+        if fields.len() != self.input.len() {
+            return Err("skb context dimensions".into());
+        }
+        let length = u32::from_ne_bytes(fields[..4].try_into().unwrap());
+        let wire_length = self.word(160);
+        if wire_length != 0 && (wire_length < length || wire_length > 65536) {
+            return Err("skb wire length".into());
+        }
+        if self.word(164) > 65535 {
+            return Err("skb segment count".into());
+        }
+        for range in [8..12, 32..40, 48..68, 152..168, 176..180, 184..192] {
+            fields[range.clone()].copy_from_slice(&self.input[range]);
+        }
+        fields[40..44].copy_from_slice(&self.interface().to_ne_bytes());
+        if wire_length == 0 {
+            fields[160..164].copy_from_slice(&length.to_ne_bytes());
+        }
+        Ok(())
+    }
+
+    pub fn output(&self, fields: &[u8]) -> Result<[u8; 192], String> {
+        if fields.len() != self.input.len() {
+            return Err("skb context dimensions".into());
+        }
+        let mut output = self.input;
+        for range in [8..12, 32..44, 48..68, 152..168, 184..192] {
+            output[range.clone()].copy_from_slice(&fields[range]);
+        }
+        Ok(output)
+    }
+}
+
+#[derive(Copy, Clone)]
 pub struct SkbBuffer {
     context: *mut u8,
     lower: usize,
@@ -70,6 +172,13 @@ impl SkbBuffer {
 
     pub(super) fn context(&self) -> u64 {
         self.context as u64
+    }
+
+    pub(super) unsafe fn metadata(&self) -> Option<(*mut u8, usize)> {
+        let (data, _) = unsafe { self.positions() }?;
+        let metadata = unsafe { self.read(140) } as usize;
+        (self.lower <= metadata && metadata <= data)
+            .then(|| (metadata as *mut u8, data - metadata))
     }
 
     /// # Safety

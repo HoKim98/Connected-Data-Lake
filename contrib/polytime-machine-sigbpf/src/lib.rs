@@ -14,6 +14,7 @@ use alloc::{
 };
 use core::ptr::NonNull;
 
+mod consts;
 pub mod linux;
 pub mod signal;
 mod types;
@@ -58,7 +59,7 @@ impl SigBpfImage {
         rules: Vec<Rule>,
         options: Options,
     ) -> Result<Self, Outcome> {
-        if body.is_empty() || body.len() % 8 != 0 {
+        if body.is_empty() || !body.len().is_multiple_of(8) {
             return Err(Outcome {
                 status: 4,
                 ..Outcome::default()

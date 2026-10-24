@@ -57,9 +57,8 @@ use ::polyasm_format::{
     },
     ir::{Program, Site},
 };
-pub use ::polytime_backend_jit::JitBackend;
 use ::polytime_backend_jit::{
-    Settling,
+    JitBackend, Settling,
     analysis::{Bodies, steps::Body},
     settle,
     walk::Shape,
@@ -192,12 +191,6 @@ impl<J: Default> Default for AotBackend<J> {
 }
 
 impl<J> AotBackend<J> {
-    /// Answers the just-in-time backend every record is compiled through.
-    #[inline]
-    pub const fn jit(&self) -> &J {
-        &self.jit
-    }
-
     /// Answers every call site in the image and what it binds to.
     ///
     /// A call naming a record this image defines binds straight to it, which

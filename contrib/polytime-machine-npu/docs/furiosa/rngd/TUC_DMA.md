@@ -81,7 +81,7 @@ SCM·HBM 쓰기의 작은 fragment 비용은 fragment 수에 비례한다. 행�
 | PE `0xffff8`                           | task completion callback pointer                |
 | PE `0xfffc0`                           | 공급 task의 `(0x200,0,0)` 양보 호출 대상        |
 
-`tuc_events`는 `(tail−head)&15`개의 event마다 hook(X0=0)을 호출하고 DSB·head store로 소비를 게시한다. 함수는 DAIF를 보관하고 FIQ를 잠그며 caller DAIF를 복원한다. VBAR+0x100/+0x300의 EL1 SP0/SPx FIQ는 `tuc_interrupt`를 호출한다. Handler의 800B frame은 X0..X30, ELR_EL1(+256), SPSR_EL1(+264), FPCR(+272), FPSR(+280), Q0..Q31(+288..799)를 보관하고 ERET으로 복귀한다. Task 진입은 DAIF.F를 해제하고 task 반환은 DAIF.F를 설정한다.
+`tuc_events`는 `(tail−head)&15`개의 event마다 hook(X0=0)을 호출하고 DSB·head store로 소비를 게시한다. 함수는 DAIF를 보관하고 FIQ를 잠그며 caller DAIF를 복원한다. VBAR+0x100/+0x300의 EL1 SP0/SPx FIQ는 `tuc_interrupt`를 호출한다. Handler의 800B frame은 X0..X30, ELR_EL1(+256), SPSR_EL1(+264), FPCR(+272), FPSR(+280), Q0..Q31(+288..799)를 보관하고 ERET으로 복귀한다. Task는 DAIF.F를 세운 채 실행된다. 모든 task는 TUC head polling으로 완료를 읽고 firmware 양보 cell로 양보하며, FIQ 경로를 쓰는 task는 0개다. 전원을 새로 넣은 카드에서는 PEC source 4가 빈 TUC event ring과 함께 FIQ를 계속 올리고, task 진입에서 연 FIQ는 handler를 끝없이 다시 불러 task를 진입점에 묶는다(cluster 1 lead에서 404,350,193번).
 
 Task 공유 SRAM은 `0xfc800/+8` 의존 순번, `0xffe98/+0xffe9c` core operand head/tail, `0xffea0/+0xffea4` command batch head/tail, `0xffd98` 32개 command batch record, `0xff998` 128개 u64 operand, `0xff120/+0xff128` completion block head/tail을 사용한다. [SFR 필드](SFR_FIELDS.md)는 LOADSFR 본문을, [PE CQ 소유권](PE_CQE_OWNERSHIP.md)은 host IPC 경계를 정의한다.
 

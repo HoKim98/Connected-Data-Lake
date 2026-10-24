@@ -3,14 +3,16 @@
 //! Every captured warm-up call runs again through the serving path
 //! `execute`, over a private copy of its memory ([`classes::replica`]), twice:
 //! the second run meets the read-only inputs the first left resident, as
-//! serving does. A stage whose device calls complete serves; a device error
-//! or a declined call removes that bucket or class, so its calls keep their
-//! CPU body. The device answers alone decide: the bits a stage computes are
-//! held against the official serve's, apart from any CPU result. A callee's
-//! captures replay after those of every callee whose calls held them, and a
-//! capture taken inside a call of a callee whose every capture runs on the
-//! device stays off the card: that callee's stage answers the call it lies
-//! in.
+//! serving does. File-backed constants stay at their live guest bytes: the
+//! replay reads them there, and the write watch observes their live ranges
+//! from the first replay on, as serving reads them. A stage whose device calls
+//! complete serves; a device error or a declined call removes that bucket or
+//! class, so its calls keep their CPU body. The device answers alone decide:
+//! the bits a stage computes are held against the official serve's, apart from
+//! any CPU result. A callee's captures replay after those of every callee whose
+//! calls held them, and a capture taken inside a call of a callee whose every
+//! capture runs on the device stays off the card: that callee's stage answers
+//! the call it lies in.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use std::{
@@ -276,6 +278,7 @@ fn replay(
         &sizes,
         None,
         fresh_bytes,
+        true,
     )?;
     device_call(
         execution,

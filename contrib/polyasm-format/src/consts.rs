@@ -1110,6 +1110,29 @@ pub(crate) mod packet {
     ];
 }
 
+pub(crate) mod pulley {
+    /// The encoded bytes of the Pulley section's own header.
+    ///
+    /// The five `u32` words of the register file (its size, where the
+    /// floating and the vector registers begin, one vector register's width
+    /// and the status a returning function answers), then the four counts:
+    /// the bytecode's length, its functions, its host operations and its
+    /// relocated words. Nine words of four bytes each.
+    pub(crate) const HEADER_SIZE: usize = 36;
+
+    /// The encoded bytes of one function entry: its record, its offset and
+    /// its length, three `u32`s.
+    pub(crate) const FUNCTION_HEADER_SIZE: usize = 12;
+
+    /// The encoded bytes ahead of one host operation's name: its length, one
+    /// `u32`.
+    pub(crate) const HOST_HEADER_SIZE: usize = 4;
+
+    /// The encoded bytes of one relocated word: its offset and its function
+    /// as two `u32`s, then its addend as one `i64`.
+    pub(crate) const RELOCATION_SIZE: usize = 16;
+}
+
 pub(crate) mod runtime {
 
     /// The official eDMA builtin a host-owned ePipe command enters.

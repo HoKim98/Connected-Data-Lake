@@ -13,6 +13,8 @@
 use ::core::{num::NonZeroU32, ops::Range};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    string::String,
     vec::Vec,
 };
 
@@ -46,8 +48,8 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::HOST_CALL_WIDTH;
 use crate::{
+    consts::HOST_CALL_WIDTH,
     consts::{CALL_DEPTH, RESULT_REGISTER},
     decode::{
         Comparison, Fields, Relation, Right, access, comparison, fields,
@@ -64,10 +66,10 @@ use crate::{
 /// Encoded byte windows and virtual program-counter extents have different
 /// units and are named separately at the instruction-memory boundary.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Body {
-    pub offset: u32,
-    pub length: u32,
-    pub code_size: u32,
+struct Body {
+    offset: u32,
+    length: u32,
+    code_size: u32,
 }
 
 /// The instruction image and the record table one design executes.
@@ -77,12 +79,12 @@ pub struct Body {
 /// program-counter-relative address keeps the linked address it names, and a
 /// direct call names the record ordinal it enters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RecordTable {
+struct RecordTable {
     /// Every record's instructions, back to back in ordinal order.
-    pub code: Vec<u8>,
+    code: Vec<u8>,
 
     /// Where each record's instructions live, indexed by record ordinal.
-    pub bodies: Vec<Body>,
+    bodies: Vec<Body>,
 }
 
 impl RecordTable {
@@ -90,7 +92,7 @@ impl RecordTable {
     ///
     /// The image defines its records at contiguous ordinals from zero, which
     /// is the table a design indexes.
-    pub fn of(image: &::polytime_core::ir::Image) -> Result<Self> {
+    fn of(image: &::polytime_core::ir::Image) -> Result<Self> {
         use ::polyasm_format::{
             executable::{InstructionRecord, InstructionStream, instructions},
             ir::Site,
@@ -202,13 +204,12 @@ impl RecordTable {
     }
 }
 
-/// The instruction image, writable memories, and policy of one design.
-pub struct Creating<'a> {
-    pub code: &'a [u8],
-    pub bodies: &'a [Body],
-    pub linear: &'a mut [u8],
-    pub object: &'a mut [u8],
-    pub options: VerilogMachineOptions,
+/// The instruction image and writable memories of one design.
+struct Creating<'a> {
+    code: Rc<[u8]>,
+    bodies: Rc<[Body]>,
+    linear: &'a mut [u8],
+    object: &'a mut [u8],
 }
 
 /// What one clock edge settled the program counter on.
@@ -281,14 +282,46 @@ enum Port {
 /// the invocation boundary: arguments are written through
 /// [`Environment::registers`] before [`Environment::enter`] and the returned
 /// values remain there afterward.
+///
+/// The fields a caller reads and sets are the policy of the design.
+/// [`Default`] reads the design under the default policy over zero bytes of
+/// image and memory, and [`TryFrom`] over that policy, a linked image, its
+/// linear memory and an object buffer, in that order, reads the design that
+/// executes the image and writes its Verilog into the buffer.
 pub struct VerilogMachine<
     'a,
     const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
 > {
+    /// The number this machine answers when a guest asks which one it is.
+    pub identity: u32,
+
+    /// How many bits wide an address the emitted design carries.
+    pub address_bits: u32,
+
+    /// What every emitted module name begins with.
+    pub module_prefix: String,
+
+    /// How many bits wide one register of the emitted file is.
+    pub register_bits: u32,
+
+    /// Whether the emitted reset is asserted high.
+    pub reset_active_high: bool,
+
+    /// How many bytes at the top of linear memory the guest stack takes at
+    /// most.
+    pub stack_bytes: u64,
+
+    /// The exact FPGA board this design is synthesized for.
+    ///
+    /// A generic FPGA is deliberately absent from the targets: each board has
+    /// its own clock table and mandatory atomic implementation in the
+    /// shared PolyASM board ABI.
+    pub target: String,
+
     assembled: bool,
     board: &'static FpgaBoard,
-    bodies: &'a [Body],
-    code: &'a [u8],
+    bodies: Rc<[Body]>,
+    code: Rc<[u8]>,
     cycles: u64,
     emitted: usize,
     emitted_records: Vec<EmittedRecord>,
@@ -298,7 +331,6 @@ pub struct VerilogMachine<
     opened: Option<u32>,
     opened_at: usize,
     opened_arms: usize,
-    options: VerilogMachineOptions,
     private_depth: usize,
     private_slots: BTreeMap<Slot, [Option<u64>; CALL_DEPTH + 1]>,
     emitted_slots: BTreeSet<Slot>,
@@ -314,7 +346,7 @@ pub struct VerilogMachine<
 struct Opening<'a> {
     /// The board the design is synthesized for.
     board: &'static FpgaBoard,
-    /// The image, its memories and its policy.
+    /// The image and its memories.
     creating: Creating<'a>,
     /// The private slots the image's bodies name.
     private_slots: BTreeMap<Slot, [Option<u64>; CALL_DEPTH + 1]>,
@@ -331,11 +363,10 @@ impl<const REGISTERS: usize> Default for VerilogMachine<'_, REGISTERS> {
         Self::opened(Opening {
             board: crate::consts::BOARD,
             creating: Creating {
-                code: &[],
-                bodies: &[],
+                code: Rc::default(),
+                bodies: Rc::default(),
                 linear: &mut [],
                 object: &mut [],
-                options: VerilogMachineOptions::default(),
             },
             private_slots: BTreeMap::new(),
             stack: 0,
@@ -343,17 +374,30 @@ impl<const REGISTERS: usize> Default for VerilogMachine<'_, REGISTERS> {
     }
 }
 
-impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
-    /// Loads this design with one instruction image and its memory.
-    pub fn new(creating: Creating<'a>) -> Result<Self> {
-        let Creating {
-            code,
-            bodies,
-            linear,
-            object,
-            options,
-        } = creating;
-        for body in bodies {
+impl<'a, const REGISTERS: usize>
+    TryFrom<(
+        &VerilogMachine<'_, REGISTERS>,
+        &::polytime_core::ir::Image,
+        &'a mut [u8],
+        &'a mut [u8],
+    )> for VerilogMachine<'a, REGISTERS>
+{
+    type Error = ::wasm_direct_core::error::Error;
+
+    /// Loads a design under the policy `settings` holds with the record
+    /// table of one linked image, its linear memory and the buffer its
+    /// Verilog is written into.
+    fn try_from(
+        (settings, image, linear, object): (
+            &VerilogMachine<'_, REGISTERS>,
+            &::polytime_core::ir::Image,
+            &'a mut [u8],
+            &'a mut [u8],
+        ),
+    ) -> Result<Self> {
+        let RecordTable { code, bodies } = RecordTable::of(image)?;
+        let options = settings.options();
+        for body in &bodies {
             let end = usize::try_from(body.offset)
                 .ok()
                 .and_then(|start| {
@@ -378,7 +422,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             )
         }
         let mut private_slots = BTreeMap::new();
-        for body in bodies {
+        for body in &bodies {
             let start = usize::try_from(body.offset).map_err(|_| {
                 error!(InvalidInput, "body address exceeds the host")
             })?;
@@ -419,20 +463,29 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         let board = options.board()?;
         let stack = linear_length(linear)?;
-        Ok(Self::opened(Opening {
+        let mut machine = Self::opened(Opening {
             board,
             creating: Creating {
-                code,
-                bodies,
+                code: Rc::from(code),
+                bodies: Rc::from(bodies),
                 linear,
                 object,
-                options,
             },
             private_slots,
             stack,
-        }))
+        });
+        machine.identity = settings.identity;
+        machine.address_bits = settings.address_bits;
+        machine.module_prefix.clone_from(&settings.module_prefix);
+        machine.register_bits = settings.register_bits;
+        machine.reset_active_high = settings.reset_active_high;
+        machine.stack_bytes = settings.stack_bytes;
+        machine.target.clone_from(&settings.target);
+        Ok(machine)
     }
+}
 
+impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// Reads a design over one image that has written nothing yet.
     fn opened(opening: Opening<'a>) -> Self {
         let Opening {
@@ -443,12 +496,18 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     bodies,
                     linear,
                     object,
-                    options,
                 },
             private_slots,
             stack,
         } = opening;
         Self {
+            identity: crate::consts::IDENTITY,
+            address_bits: crate::consts::ADDRESS_BITS,
+            module_prefix: String::from(crate::consts::MODULE_PREFIX),
+            register_bits: crate::consts::REGISTER_BITS,
+            reset_active_high: crate::consts::RESET_ACTIVE_HIGH,
+            stack_bytes: crate::consts::STACK_BYTES,
+            target: String::from(crate::consts::TARGET),
             assembled: false,
             board,
             bodies,
@@ -462,7 +521,6 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             opened: None,
             opened_at: 0,
             opened_arms: 0,
-            options,
             private_depth: 0,
             private_slots,
             emitted_slots: BTreeSet::new(),
@@ -471,6 +529,19 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             registers: [0; REGISTERS],
             retired: 0,
             stack,
+        }
+    }
+
+    /// Answers the policy of the design, lent from its fields.
+    #[inline]
+    fn options(&self) -> VerilogMachineOptions<'_> {
+        VerilogMachineOptions {
+            address_bits: self.address_bits,
+            module_prefix: &self.module_prefix,
+            register_bits: self.register_bits,
+            reset_active_high: self.reset_active_high,
+            stack_bytes: self.stack_bytes,
+            target: &self.target,
         }
     }
 
@@ -507,7 +578,14 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         emit::module_open(
             &mut sink,
             emit::ModuleOpening {
-                options: &self.options,
+                options: &VerilogMachineOptions {
+                    address_bits: self.address_bits,
+                    module_prefix: &self.module_prefix,
+                    register_bits: self.register_bits,
+                    reset_active_high: self.reset_active_high,
+                    stack_bytes: self.stack_bytes,
+                    target: &self.target,
+                },
                 record: None,
                 registers: register_width::<REGISTERS>(),
                 stack_top: linear_length(self.linear)?,
@@ -515,10 +593,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             },
         )?;
         for record in &self.emitted_records {
-            sink.sized_decimal(
-                self.options.address_bits,
-                u64::from(record.record),
-            )?;
+            sink.sized_decimal(self.address_bits, u64::from(record.record))?;
             sink.text(": begin\ncase (pc)\n")?;
             sink.bytes_of(&fragments[record.arms.clone()])?;
             sink.text("default: begin trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1; end\nendcase\nend\n")?;
@@ -534,12 +609,12 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
 
         let mut edges = BTreeMap::<u32, BTreeSet<u32>>::new();
         for record in &self.emitted_records {
-            let Some(body) = self.bodies.get(record.record as usize) else {
+            let Some(body) = self.bodies.get(record.record.to_usize()) else {
                 return CALL_DEPTH;
             };
             let Some(code) = self.code.get(
-                body.offset as usize
-                    ..body.offset as usize + body.length as usize,
+                body.offset.to_usize()
+                    ..body.offset.to_usize() + body.length.to_usize(),
             ) else {
                 return CALL_DEPTH;
             };
@@ -596,7 +671,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// Writes one arm of the record being emitted.
     fn arm(
         &mut self,
-        write: impl FnOnce(&mut Sink<'_>, &VerilogMachineOptions, u32) -> Result<()>,
+        write: impl FnOnce(
+            &mut Sink<'_>,
+            &VerilogMachineOptions<'_>,
+            u32,
+        ) -> Result<()>,
     ) -> Result<()> {
         if self.opened.is_none() {
             bail!(InvalidInput, "no record is open for emission")
@@ -604,10 +683,23 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         let Self {
             emitted,
             object,
-            options,
+            address_bits,
+            module_prefix,
+            register_bits,
+            reset_active_high,
+            stack_bytes,
+            target,
             position,
             ..
         } = self;
+        let options = &VerilogMachineOptions {
+            address_bits: *address_bits,
+            module_prefix,
+            register_bits: *register_bits,
+            reset_active_high: *reset_active_high,
+            stack_bytes: *stack_bytes,
+            target,
+        };
         let Some(room) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is too small")
         };
@@ -661,7 +753,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     #[inline]
     fn floor(&self) -> Result<u64> {
         let length = linear_length(self.linear)?;
-        Ok(length - self.options.stack_bytes.min(length))
+        Ok(length - self.stack_bytes.min(length))
     }
 
     fn saved_frame(
@@ -674,7 +766,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             ::polyasm_format::saved::extent(word),
             ::polyasm_format::saved::preserved(word),
             REGISTERS,
-            self.options.register_bits,
+            self.register_bits,
         )?;
         let floor = self.floor()?;
         let (base, next) = match direction {
@@ -734,10 +826,14 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         Ok(frame.count)
     }
 
-    fn body(&self, record: u32) -> Result<(&'a [u8], u32)> {
+    fn body<'c>(
+        code: &'c [u8],
+        bodies: &[Body],
+        record: u32,
+    ) -> Result<(&'c [u8], u32)> {
         let body = usize::try_from(record)
             .ok()
-            .and_then(|record| self.bodies.get(record))
+            .and_then(|record| bodies.get(record))
             .ok_or_else(|| error!(NotFound, "no record {record}"))?;
         let Body {
             offset: start,
@@ -751,7 +847,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         };
         let window = start
             .checked_add(length)
-            .and_then(|end| self.code.get(start..end))
+            .and_then(|end| code.get(start..end))
             .ok_or_else(|| {
                 error!(
                     InvalidData,
@@ -781,11 +877,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .registers
             .get_mut(usize::from(index.number()))
             .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))? =
-            value & bit_mask(self.options.register_bits);
+            value & bit_mask(self.register_bits);
         if Some(index)
             == ::polyasm_format::frame::frames_cell(Opcode::PushFrame)
         {
-            self.stack = value & bit_mask(self.options.register_bits);
+            self.stack = value & bit_mask(self.register_bits);
         }
         Ok(())
     }
@@ -795,7 +891,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         let address = self
             .register(fields.regs[1])?
             .wrapping_add(fields.immediate.cast_unsigned())
-            & bit_mask(self.options.address_bits);
+            & bit_mask(self.address_bits);
         usize::try_from(address).map_err(|_| {
             error!(
                 InvalidInput,
@@ -866,11 +962,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         })?;
         let width = usize::from(shape.width.bytes());
         let bits = shape.width.bits();
-        if bits > self.options.register_bits {
+        if bits > self.register_bits {
             bail!(
                 Unsupported,
                 "a {}-bit design falls short of {bits}-bit {opcode:?}",
-                self.options.register_bits
+                self.register_bits
             )
         }
         let order = shape.order.unwrap_or(ByteOrder::Little);
@@ -1461,10 +1557,10 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
             context: Context::None,
             requires: crate::consts::REQUIRES,
             design: Some(VerilogDesign {
-                address_bits: self.options.address_bits,
-                data_bits: self.options.register_bits,
+                address_bits: self.address_bits,
+                data_bits: self.register_bits,
                 memory_latency: memory.saturating_sub(1),
-                reset_low: !self.options.reset_active_high,
+                reset_low: !self.reset_active_high,
                 clock_period_ps: Some(clock_period_ps(self.board.clock_hz())),
                 ..Capabilities::VERILOG.design.unwrap_or_default()
             }),
@@ -1475,7 +1571,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 .union(Available::INTEGER_DIVIDE)
                 .union(Available::ATOMIC),
             ordering: MemoryOrdering::Sequential,
-            pointer_width: if self.options.address_bits > 32 {
+            pointer_width: if self.address_bits > 32 {
                 PointerWidth::Bits64
             } else {
                 PointerWidth::Bits32
@@ -1492,7 +1588,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 taken_branch: control.saturating_sub(scalar),
                 ..Capabilities::VERILOG.timing.unwrap_or_default()
             }),
-            word_bytes: self.options.register_bits / u8::BITS,
+            word_bytes: self.register_bits / u8::BITS,
             ..Capabilities::VERILOG
         }
     }
@@ -1518,9 +1614,12 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
         ::wasm_direct_core::tracing::debug!(record, "starting a record");
 
         let mut current_record = record;
-        let (mut body, mut code_size) = self.body(current_record)?;
+        let code = Rc::clone(&self.code);
+        let bodies = Rc::clone(&self.bodies);
+        let (mut body, mut code_size) =
+            Self::body(&code, &bodies, current_record)?;
         self.cycles = 0;
-        let register_mask = bit_mask(self.options.register_bits);
+        let register_mask = bit_mask(self.register_bits);
         for register in &mut self.registers {
             *register &= register_mask;
         }
@@ -1565,7 +1664,8 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                     self.private_depth = depth;
                     let resumed = suspended[depth];
                     current_record = resumed.record;
-                    (body, code_size) = self.body(current_record)?;
+                    (body, code_size) =
+                        Self::body(&code, &bodies, current_record)?;
                     cursor = seek(body, code_size, resumed.pc)?;
                     pc = resumed.pc;
                     self.stack = resumed.stack;
@@ -1591,7 +1691,8 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                     }
                     self.frame_ceiling = self.stack;
                     current_record = record;
-                    (body, code_size) = self.body(current_record)?;
+                    (body, code_size) =
+                        Self::body(&code, &bodies, current_record)?;
                     cursor = frames(body, code_size)?;
                     pc = 0;
                 }
@@ -4833,10 +4934,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         // A local arm writer borrows only the caller's output. It leaves
         // instruction evaluation, this machine's image and its state alone.
         let mut writer = VerilogMachine::<REGISTERS> {
+            identity: self.identity,
+            address_bits: self.address_bits,
+            module_prefix: self.module_prefix.clone(),
+            register_bits: self.register_bits,
+            reset_active_high: self.reset_active_high,
+            stack_bytes: self.stack_bytes,
+            target: self.target.clone(),
             assembled: false,
             board: self.board,
-            bodies: &[],
-            code: &[],
+            bodies: Rc::clone(&self.bodies),
+            code: Rc::clone(&self.code),
             cycles: 0,
             emitted: 0,
             emitted_records: Vec::new(),
@@ -4846,7 +4954,6 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             opened: Some(0),
             opened_at: 0,
             opened_arms: 0,
-            options: self.options.clone(),
             private_depth: 0,
             private_slots: BTreeMap::new(),
             emitted_slots: BTreeSet::new(),
@@ -4911,14 +5018,27 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         if self.opened.is_some() {
             bail!(InvalidInput, "a record stands open for emission")
         }
-        self.body(record)?;
+        Self::body(&self.code, &self.bodies, record)?;
         let stack_top = linear_length(self.linear)?;
         let Self {
             emitted,
             object,
-            options,
+            address_bits,
+            module_prefix,
+            register_bits,
+            reset_active_high,
+            stack_bytes,
+            target,
             ..
         } = self;
+        let options = &VerilogMachineOptions {
+            address_bits: *address_bits,
+            module_prefix,
+            register_bits: *register_bits,
+            reset_active_high: *reset_active_high,
+            stack_bytes: *stack_bytes,
+            target,
+        };
         let Some(room) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is too small")
         };
@@ -5042,10 +5162,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    private_valid[call_depth*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
         self.emitted += sink.written();
@@ -5064,21 +5181,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.record),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
         self.emitted += sink.written();
@@ -5111,21 +5219,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.record),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -5169,21 +5268,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.record),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -5238,21 +5328,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.record),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -5318,21 +5399,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.record),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -5724,7 +5796,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             operands.extent.map(NonZeroU32::get).unwrap_or(0),
             operands.preserved,
             REGISTERS,
-            self.options.register_bits,
+            self.register_bits,
         )?;
         self.arm(|sink, options, position| {
             frame.emit(
@@ -5745,7 +5817,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             operands.extent.map(NonZeroU32::get).unwrap_or(0),
             operands.preserved,
             REGISTERS,
-            self.options.register_bits,
+            self.register_bits,
         )?;
         self.arm(|sink, options, position| {
             frame.emit(
@@ -5960,14 +6032,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn emit_Bswap16(&mut self, operands: &carried::Bswap16<'_>) -> Result<()> {
-        (self.options.register_bits >= 16)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "Bswap16 requires its complete register width"
-                )
-            })?;
+        (self.register_bits >= 16).then_some(()).ok_or_else(|| {
+            error!(InvalidInput, "Bswap16 requires its complete register width")
+        })?;
         self.registers
             .get(usize::from(operands.into.register.number()))
             .ok_or_else(|| {
@@ -5986,10 +6053,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                ")?;
         sink.register(operands.into.register)?;
@@ -5998,10 +6062,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text("[7:0], ")?;
         sink.register(operands.from.register)?;
         sink.text("[15:8]};\n                pc <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
@@ -6013,14 +6074,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &carried::XSpill64<'_>,
     ) -> Result<()> {
-        (self.options.register_bits == 64)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "XSpill64 requires its complete register width"
-                )
-            })?;
+        (self.register_bits == 64).then_some(()).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "XSpill64 requires its complete register width"
+            )
+        })?;
         self.registers
             .get(usize::from(operands.value.register.number()))
             .ok_or_else(|| {
@@ -6035,10 +6094,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                private_values[call_depth * PRIVATE_SLOTS + PRIVATE_SLOT_")?;
         sink.decimal(u64::from(operands.slot.index))?;
@@ -6049,10 +6105,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         )?;
         sink.decimal(u64::from(operands.slot.index))?;
         sink.text("] <= 1'b1;\n                pc <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
@@ -6064,14 +6117,12 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &carried::XRestore64<'_>,
     ) -> Result<()> {
-        (self.options.register_bits == 64)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "XRestore64 requires its complete register width"
-                )
-            })?;
+        (self.register_bits == 64).then_some(()).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "XRestore64 requires its complete register width"
+            )
+        })?;
         self.registers
             .get(usize::from(operands.answer.register.number()))
             .ok_or_else(|| {
@@ -6086,10 +6137,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text(
             "                if (private_valid[call_depth*PRIVATE_SLOTS + PRIVATE_SLOT_",
@@ -6102,10 +6150,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         )?;
         sink.decimal(u64::from(operands.slot.index))?;
         sink.text("];\n                    pc <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n                end else begin\n                    trapped <= 1'b1;\n                    trap_kind <= 8'd1;\n                    done <= 1'b1;\n                end\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
@@ -6114,14 +6159,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn emit_Bswap32(&mut self, operands: &carried::Bswap32<'_>) -> Result<()> {
-        (self.options.register_bits >= 32)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "Bswap32 requires its complete register width"
-                )
-            })?;
+        (self.register_bits >= 32).then_some(()).ok_or_else(|| {
+            error!(InvalidInput, "Bswap32 requires its complete register width")
+        })?;
         self.registers
             .get(usize::from(operands.into.register.number()))
             .ok_or_else(|| {
@@ -6140,10 +6180,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                ")?;
         sink.register(operands.into.register)?;
@@ -6156,10 +6193,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text("[23:16], ")?;
         sink.register(operands.from.register)?;
         sink.text("[31:24]};\n                pc <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
@@ -6168,14 +6202,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn emit_Bswap64(&mut self, operands: &carried::Bswap64<'_>) -> Result<()> {
-        (self.options.register_bits >= 64)
-            .then_some(())
-            .ok_or_else(|| {
-                error!(
-                    InvalidInput,
-                    "Bswap64 requires its complete register width"
-                )
-            })?;
+        (self.register_bits >= 64).then_some(()).ok_or_else(|| {
+            error!(InvalidInput, "Bswap64 requires its complete register width")
+        })?;
         self.registers
             .get(usize::from(operands.into.register.number()))
             .ok_or_else(|| {
@@ -6194,10 +6223,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.text("                ")?;
         sink.register(operands.into.register)?;
@@ -6218,10 +6244,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text("[55:48], ")?;
         sink.register(operands.from.register)?;
         sink.text("[63:56]};\n                pc <= ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;

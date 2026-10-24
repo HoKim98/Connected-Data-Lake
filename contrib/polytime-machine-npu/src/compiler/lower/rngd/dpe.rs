@@ -36,7 +36,9 @@ use crate::consts::compiler::lower::rngd::dpe::{
     STATIONARY_K, TAIL_KEYS, TRANSPOSE_ELEMENTS, TRANSPOSE_PRODUCTS,
 };
 use crate::consts::compiler::lower::rngd::replay::{BINARY_ADD, BINARY_MUL};
-use crate::consts::compiler::native_matmul::schedule::ZERO_BYTES;
+use crate::consts::compiler::native_matmul::schedule::{
+    SLICE_STRIDE, ZERO_BYTES,
+};
 
 pub(crate) fn convolve_program(
     form: &RowForm,
@@ -1886,16 +1888,21 @@ struct AttendSpace {
     /// FP32 additive rows of the queries once for every head of a KV head.
     gathered: u64,
     masks: u64,
+    /// Stacked tail flits whose table rides the softmax pass, or score rows
+    /// beside a mask's rows: the FP32 scores of every score row.
+    wide: u64,
     bytes: u64,
 }
 
 impl AttendSpace {
     /// The space of `form`; `stacked` names the score columns and `values`
-    /// the `Vᵀ` columns of stacked KV heads in place of the width.
+    /// the `Vᵀ` columns of stacked KV heads in place of the width; `rows`
+    /// holds the FP32 scores of every score row beside a mask's rows.
     fn of(
         form: &RowForm,
         stacked: Option<u64>,
         values: Option<u64>,
+        rows: bool,
     ) -> Option<Self> {
         let (q, k, v) = (form.operand(0)?, form.operand(1)?, form.operand(2)?);
         if q.rank != 4 || k.rank != 4 || v.rank != 4 {
@@ -1936,11 +1943,32 @@ impl AttendSpace {
         let runs = tail_values
             + (batch * kv * flit * 2 * value_depth).next_multiple_of(256);
         let sinks = runs + (batch * queries * 4 * flit).next_multiple_of(256);
-        let gathered = sinks + (heads * 4 * flit).next_multiple_of(256);
+        // Stacked flits hold each head's additive run over every stacked
+        // column.
+        let sink_columns = if flit > 0 {
+            flit.max(stacked.unwrap_or(0))
+        } else {
+            0
+        };
+        let gathered = sinks + (heads * 4 * sink_columns).next_multiple_of(256);
         let masks = gathered
             + (batch * heads * queries * 2 * depth).next_multiple_of(256);
         let group = heads.checked_div(kv).unwrap_or(1);
-        let bytes = masks + (group * queries * 4 * keys).next_multiple_of(256);
+        // Stacked flits: the FP32 template row of each KV head over every
+        // stacked column.
+        let wide = masks
+            + (group * queries * 4 * keys)
+                .max(kv * 4 * stacked.unwrap_or(0))
+                .next_multiple_of(256);
+        let bytes = wide
+            + if flit > 0 {
+                (batch * queries * heads * 4 * stacked.unwrap_or(0))
+                    .next_multiple_of(256)
+            } else if rows {
+                (batch * queries * heads * 4 * width).next_multiple_of(256)
+            } else {
+                0
+            };
         Some(Self {
             width,
             transposed,
@@ -1955,6 +1983,7 @@ impl AttendSpace {
             sinks,
             gathered,
             masks,
+            wide,
             bytes,
         })
     }
@@ -2020,7 +2049,26 @@ fn indexed(
 /// heads at one row stride take the one identity product of every KV head's
 /// `Vᵀ` alike, each KV head's `P·V` from its own columns. One query whose
 /// keys lie inside the tail flit stacks the staged tail flits of its KV
-/// heads alike, `TAIL_KEYS` columns apart.
+/// heads alike, `TAIL_KEYS` columns apart, and takes one `Q·Kᵀ` of every
+/// head over every stacked column: an FP32 additive table holds each
+/// head's run on its own flit and MASKED off it, so the softmax over every
+/// stacked column leaves +0 off the head's own flit. The additive table (or
+/// the padded keys' BF16 run) rides the softmax pass where its rows fit
+/// the pass ([`schedule::Added`]): the joined `Q·Kᵀ` pass commits FP32
+/// scaled scores and the pass adds the FP32 table with the BF16 cast ahead
+/// of its maximum Main; its rows kept in slice SRAM over a BF16 mask and
+/// BF16 sinks commit BF16 scaled scores beside a BF16 table, as the
+/// supplied attention task commits BF16 scores and masks them with the BF16
+/// cast ahead of its maximum; one query over the padded keys commits BF16
+/// scaled scores and the pass adds the BF16 run, as the supplied decode
+/// attention task commits BF16 scores. Where
+/// every softmax block holds whole KV heads, the pass reads each KV head's
+/// template row for every head of the KV head, and each head's sink rides
+/// its FP32 score row at its own sink column (the zero key row's score).
+/// Several queries of one image whose heads of a KV head form one product
+/// over an FP32 mask of per-query rows commit FP32 scaled scores, and the
+/// pass reads each score row's mask row straight from the mask, as the
+/// supplied attention task masks its scores ahead of its maximum.
 ///
 /// Tail flit: keys off whole flits of [`TAIL_KEYS`], or sinks, add one
 /// flit of score columns past the keys' whole flits. Its keys and values
@@ -2111,15 +2159,15 @@ pub(crate) fn attend(
     let real = keys - full;
     // Keys off whole flits of one query read on into the next flit of rows
     // where every KV head's K and V rows run that far before the next KV
-    // head's: the products take the padded keys whole, and an FP32 additive
-    // run (the mask's entries, MASKED past the keys) stands in for the
-    // tail flit's staged keys, values and products.
+    // head's (a KV stride of the padded rows or more, one KV head alike):
+    // the products take the padded keys whole, and an additive run (the
+    // mask's entries, MASKED past the keys) stands in for the tail flit's
+    // staged keys, values and products.
     let padded = full + TAIL_KEYS;
     let pad = real > 0
         && sinks.is_none()
         && queries == 1
         && batch == 1
-        && kv > 1
         && positions.is_none()
         && lengths.is_none()
         && !causal
@@ -2218,12 +2266,35 @@ pub(crate) fn attend(
         batch * queries == 1
             && group <= crate::compiler::native_softmax::VECTOR_HEADS
     });
+    // Stacked tail flits take one `Q·Kᵀ` of every head over every stacked
+    // column, as the supplied attention task takes one `Q·Kᵀ` a cluster: an
+    // FP32 additive table holds each head's run on its own flit (the mask's
+    // entries over the flit's keys, +0 past them up to the sink column, the
+    // head's sink there) and MASKED off it, and the softmax runs over every
+    // stacked column.
+    let joined = tail_cap.is_some();
+    // Several queries of one image over whole flits of keys, the heads of a
+    // KV head one product, an FP32 mask of per-query rows: FP32 scaled
+    // scores beside the mask's rows in the softmax pass.
+    let mask_rows = !per_query
+        && !tail
+        && full > 0
+        && group > 1
+        && !by_position
+        && !by_length
+        && batch == 1
+        && mask.is_some_and(|m| {
+            m.encoding == Encoding::F32
+                && m.rank >= 2
+                && m.extents[m.rank - 2] != 1
+        });
     let value_span = value_cap.map_or(width, |cap| (kv - 1) * cap + width);
     let span = if stacked.is_some() { value_span } else { width };
     let space = AttendSpace::of(
         form,
         stacked.map(|_| span),
         value_cap.map(|_| value_span),
+        mask_rows,
     )
     .ok_or("Attend operands")?;
     if space.width != width {
@@ -2355,6 +2426,76 @@ pub(crate) fn attend(
         Some(Encoding::Bf16) => 2,
         Some(other) => return Err(format!("Attend mask {other:?}")),
     };
+    // Softmax blocks: the most rows up to the vector row Mains' limit that
+    // divide the score rows; stacked KV heads take one block of each KV
+    // head's rows over its own columns.
+    let block_rows = (1..=crate::compiler::native_softmax::VECTOR_HEADS
+        .min(scores))
+        .rev()
+        .find(|rows| scores % rows == 0)
+        .unwrap_or(1);
+    let (block_rows, block_stride, run) = match stacked {
+        Some(_) if joined => (block_rows, block_rows * pitch, span),
+        Some(cap) => (group, group * pitch + 2 * cap, width),
+        None => (block_rows, block_rows * pitch, width),
+    };
+    // One query of one image over at most 64 score rows whose table rides
+    // the softmax pass hands its rows on in slice SRAM of the lead PE, one
+    // score row a slice: the joined or padded `Q·Kᵀ` rows stay where the
+    // product's gather leaves them, the probabilities and `Vᵀ` stay for
+    // `P·V`, as the supplied attention task keeps its scores, probabilities
+    // and V relayout in slice SRAM.
+    let kept = ((joined || (pad && mask_bytes != 4 && kv == 1))
+        && batch * queries == 1)
+        .then(|| {
+            schedule::kept_rows(
+                scores,
+                run,
+                depth,
+                if joined { span } else { full },
+                value_depth,
+            )
+        })
+        .flatten();
+    let (block_rows, block_stride) = if kept.is_some() {
+        (1, pitch)
+    } else {
+        (block_rows, block_stride)
+    };
+    // The additive table rides the softmax pass where its rows fit the
+    // pass: the joined table in FP32 beside FP32 scores, the padded keys'
+    // run where it is BF16 (a BF16 mask or none) beside BF16 scores.
+    // The mask's rows ride the softmax pass where its blocks start the
+    // queries over in whole blocks.
+    let rows_added = mask_rows
+        && queries.is_multiple_of(block_rows)
+        && 64_u64.is_multiple_of(queries / block_rows)
+        && block_rows * 4 * run <= crate::compiler::native_softmax::ADDED_BYTES
+        && scores / block_rows <= 64 * pes as u64;
+    let added = rows_added
+        || ((joined || (pad && mask_bytes != 4))
+            && block_rows * if joined { 4 } else { 2 } * run
+                <= crate::compiler::native_softmax::ADDED_BYTES
+            && scores / block_rows <= 64 * pes as u64);
+    // The joined table rides the softmax pass as its template where every
+    // block holds whole KV heads: the heads of a KV head read its template
+    // row.
+    let share =
+        (joined && added && kept.is_none() && block_rows.is_multiple_of(group))
+            .then_some(group);
+    // Kept joined rows over a BF16 mask and BF16 sinks (or none) take BF16
+    // scaled scores and a BF16 table, as the supplied attention task commits
+    // BF16 scores ahead of its mask: the entries of `cell` bytes.
+    let half = joined && kept.is_some() && mask_bytes != 4 && sink_bytes != 4;
+    let cell = if half { 2 } else { 4 };
+    // Kept BF16 joined rows over K's and V's flits as planes take their
+    // flits and table rows in one posted group ahead of the joined product.
+    let grouped = half
+        && k.strides[2] > 0
+        && v.strides[2] > 0
+        && depth == value_depth
+        && space.tail_values - space.tail_keys == kv * TAIL_KEYS * 2 * depth
+        && cell * heads * span <= ZERO_BYTES;
     if let Some(m) = mask
         && (m.rank == 0
             || m.rank > 3
@@ -2469,7 +2610,395 @@ pub(crate) fn attend(
     };
     let sink_at =
         |head: u64| base.offset((space.sinks + head * 4 * TAIL_KEYS) as i64);
-    if tail {
+    // The open columns of a joined row's own flit and the bytes of a joined
+    // table row.
+    let open = real + u64::from(sinks.is_some());
+    let row = cell * span;
+    // The fused PEs' engines a posted transfer takes, the lead's alone
+    // where the row runs on one PE.
+    let engines = |wanted: &[usize]| {
+        let held = wanted
+            .iter()
+            .copied()
+            .filter(|&pe| pe < pes)
+            .collect::<Vec<_>>();
+        if held.is_empty() { vec![0] } else { held }
+    };
+    // The tags of the transfers that land past the `Q·Kᵀ` product.
+    let mut past = Vec::new();
+    // Kept BF16 joined rows whose `Q·Kᵀ` pass holds each KV head's flit in a
+    // slice of its own: K's flits and their zero rows go straight into the
+    // weight rows of the lead PE's slices and Q's rows into its input rows
+    // in the posted group, and the pass reads both in place
+    // ([`schedule::placed_operands`]).
+    let joined_rows = Product {
+        rows: heads,
+        channels: span,
+        columns: depth,
+        input: Matrix::of(q_at(0, 0, 0), (2 * q.strides[2]) as u64),
+        weights: Matrix::of(tail_keys_at(0, 0), 2 * depth),
+        output: Matrix::of(base, 2 * span),
+        element: MatrixOutput::Bf16,
+        post: [
+            (scale != 1.0).then_some(Post::Mul(Run::Constant(scale as f32))),
+            None,
+            None,
+        ],
+    };
+    let in_place = tail
+        && joined
+        && grouped
+        && added
+        && schedule::stationary_slice_channels(&joined_rows)
+            .is_ok_and(|channels| channels == TAIL_KEYS);
+    if tail && joined && grouped {
+        // One posted group ahead of the joined product, every transfer on
+        // a tag of its own and one WAIT a tag, on the fused PEs' engines
+        // side by side: the zero rows past the keys of every staged flit
+        // (K's flits, then V's) beside K's and V's flits and the table's
+        // rows (each head's row over every stacked column: +0 over the open
+        // columns of its KV head's flit from column g·TAIL_KEYS, MASKED
+        // elsewhere; one placed block up to ZERO_BYTES); then the mask's
+        // entries over each head's row and each head's sink at its own sink
+        // column beside the joined product, which land past it. Placed rows
+        // take K's flits, their zero rows and Q's rows into the lead's
+        // slices on the lead's engine, V's zero rows on their own.
+        let (_, keys_in_place) = schedule::placed_operands(depth);
+        if in_place {
+            schedule::post_fill_planes(
+                &mut plan.schedule,
+                [0; 32],
+                keys_in_place.at.offset((real * 2 * depth) as i64),
+                (TAIL_KEYS - real) * 2 * depth,
+                kv,
+                SLICE_STRIDE,
+                5,
+                0,
+            )?;
+            schedule::post_fill_planes(
+                &mut plan.schedule,
+                [0; 32],
+                tail_values_at(0, 0).offset((real * 2 * value_depth) as i64),
+                (TAIL_KEYS - real) * 2 * value_depth,
+                kv,
+                TAIL_KEYS * 2 * value_depth,
+                3,
+                engines(&[0])[0],
+            )?;
+        } else {
+            schedule::post_fill_planes(
+                &mut plan.schedule,
+                [0; 32],
+                tail_keys_at(0, 0).offset((real * 2 * depth) as i64),
+                (TAIL_KEYS - real) * 2 * depth,
+                2 * kv,
+                TAIL_KEYS * 2 * depth,
+                3,
+                engines(&[0])[0],
+            )?;
+        }
+        let rows = (0..heads)
+            .map(|h| (h * span + h / group * TAIL_KEYS, open))
+            .collect::<Vec<_>>();
+        schedule::post_mask_table_bf16(
+            &mut plan.schedule,
+            sink_at(0),
+            heads * span,
+            &rows,
+            4,
+            engines(&[0])[0],
+        )?;
+        let (keys_to, keys_plane) = if in_place {
+            (keys_in_place.at, SLICE_STRIDE)
+        } else {
+            (tail_keys_at(0, 0), TAIL_KEYS * 2 * depth)
+        };
+        schedule::post_planes(
+            &mut plan.schedule,
+            k_at(0, 0).offset(2 * full as i64 * k.strides[1]),
+            (2 * k.strides[1]) as u64,
+            (2 * k.strides[2]) as u64,
+            keys_to,
+            2 * depth,
+            keys_plane,
+            real,
+            kv,
+            2 * depth,
+            1,
+            &engines(&[0]),
+        )?;
+        schedule::post_planes(
+            &mut plan.schedule,
+            v_at(0, 0).offset(2 * full as i64 * v.strides[1]),
+            (2 * v.strides[1]) as u64,
+            (2 * v.strides[2]) as u64,
+            tail_values_at(0, 0),
+            2 * value_depth,
+            TAIL_KEYS * 2 * value_depth,
+            real,
+            kv,
+            2 * value_depth,
+            2,
+            &engines(&[0]),
+        )?;
+        if in_place {
+            schedule::post_stationary_input(
+                &mut plan.schedule,
+                &joined_rows,
+                6,
+            )?;
+            plan.schedule.settle_tags(&[1, 2, 3, 4, 5, 6]);
+        } else {
+            plan.schedule.settle_tags(&[1, 2, 3, 4]);
+        }
+        // The mask's entries over each head's row in pieces of the fewest
+        // fragments, each piece on a tag of its own.
+        if let Some(at) = mask_run(0, 0).filter(|_| real > 0) {
+            let bytes = real * mask_bytes as u64;
+            let mut first = 0;
+            for width in [16, 8, 4, 2] {
+                if first + width <= bytes {
+                    let tag = 10 + past.len() as u64;
+                    schedule::post_planes(
+                        &mut plan.schedule,
+                        at.offset(mask_bytes * full as i64 + first as i64),
+                        0,
+                        0,
+                        sink_at(0).offset(first as i64),
+                        row,
+                        group * row + cell * TAIL_KEYS,
+                        group,
+                        kv,
+                        width,
+                        tag,
+                        &engines(&[0]),
+                    )?;
+                    past.push(tag);
+                    first += width;
+                }
+            }
+        }
+        if let Some(s) = sinks {
+            schedule::post_planes(
+                &mut plan.schedule,
+                s.at,
+                sink_bytes * s.strides[0] as u64,
+                group * sink_bytes * s.strides[0] as u64,
+                sink_at(0).offset((cell * real + cell - sink_bytes) as i64),
+                row,
+                group * row + cell * TAIL_KEYS,
+                group,
+                kv,
+                sink_bytes,
+                9,
+                &engines(&[0]),
+            )?;
+        }
+    } else if tail && joined {
+        // The tail flits and the additive table in posted groups, every
+        // transfer of a group on a tag of its own and one WAIT a tag, the
+        // transfers of a group on the fused PEs' engines side by side: the
+        // zero rows of the staged keys and values beside the
+        // table's template (row g of KV head g over every stacked column:
+        // +0 over the open columns of its own flit from column g·TAIL_KEYS,
+        // MASKED elsewhere; one placed block up to ZERO_BYTES); the keys and
+        // values of the flits beside the mask's entries over each template
+        // row's own flit; without a shared template, the template row of
+        // each head's KV head over the head's row, then each head's sink at
+        // its own sink column.
+        let template = base.offset(space.masks as i64);
+        schedule::post_fill(
+            &mut plan.schedule,
+            [0; 32],
+            base.offset(space.tail_keys as i64),
+            space.runs - space.tail_keys,
+            1,
+        )?;
+        let runs = (0..kv)
+            .map(|g| (g * span + g * TAIL_KEYS, open))
+            .collect::<Vec<_>>();
+        if cell * kv * span <= ZERO_BYTES {
+            if half {
+                schedule::post_mask_table_bf16(
+                    &mut plan.schedule,
+                    template,
+                    kv * span,
+                    &runs,
+                    2,
+                    engines(&[0])[0],
+                )?;
+            } else {
+                schedule::post_mask_table(
+                    &mut plan.schedule,
+                    template,
+                    kv * span,
+                    &runs,
+                    2,
+                    engines(&[0])[0],
+                )?;
+            }
+            plan.schedule.settle_tags(&[1, 2]);
+        } else {
+            if half {
+                schedule::mask_table_bf16(
+                    &mut plan.schedule,
+                    template,
+                    kv * span,
+                    &runs,
+                )?;
+            } else {
+                schedule::mask_table(
+                    &mut plan.schedule,
+                    template,
+                    kv * span,
+                    &runs,
+                )?;
+            }
+            plan.schedule.settle_tags(&[1]);
+        }
+        let mut posted = Vec::new();
+        // KV heads at a positive stride move as the planes of one copy.
+        if k.strides[2] > 0 && v.strides[2] > 0 {
+            schedule::post_planes(
+                &mut plan.schedule,
+                k_at(0, 0).offset(2 * full as i64 * k.strides[1]),
+                (2 * k.strides[1]) as u64,
+                (2 * k.strides[2]) as u64,
+                tail_keys_at(0, 0),
+                2 * depth,
+                TAIL_KEYS * 2 * depth,
+                real,
+                kv,
+                2 * depth,
+                1,
+                &engines(&[0]),
+            )?;
+            schedule::post_planes(
+                &mut plan.schedule,
+                v_at(0, 0).offset(2 * full as i64 * v.strides[1]),
+                (2 * v.strides[1]) as u64,
+                (2 * v.strides[2]) as u64,
+                tail_values_at(0, 0),
+                2 * value_depth,
+                TAIL_KEYS * 2 * value_depth,
+                real,
+                kv,
+                2 * value_depth,
+                2,
+                &engines(&[0]),
+            )?;
+            posted.extend([1, 2]);
+        } else {
+            for g in 0..kv {
+                schedule::copy_runs(
+                    &mut plan.schedule,
+                    k_at(0, g).offset(2 * full as i64 * k.strides[1]),
+                    (2 * k.strides[1]) as u64,
+                    tail_keys_at(0, g),
+                    2 * depth,
+                    real,
+                    2 * depth,
+                )?;
+                schedule::copy_runs(
+                    &mut plan.schedule,
+                    v_at(0, g).offset(2 * full as i64 * v.strides[1]),
+                    (2 * v.strides[1]) as u64,
+                    tail_values_at(0, g),
+                    2 * value_depth,
+                    real,
+                    2 * value_depth,
+                )?;
+            }
+        }
+        // A BF16 entry is the high half of its FP32 entry; over a BF16
+        // table the entries of each flit move as one run.
+        if let Some(at) = mask_run(0, 0).filter(|_| real > 0) {
+            let (runs, bytes) = if half {
+                (1, real * mask_bytes as u64)
+            } else {
+                (real, mask_bytes as u64)
+            };
+            schedule::post_planes(
+                &mut plan.schedule,
+                at.offset(mask_bytes * full as i64),
+                mask_bytes as u64,
+                0,
+                template.offset(cell as i64 - mask_bytes),
+                cell,
+                row + cell * TAIL_KEYS,
+                runs,
+                kv,
+                bytes,
+                3,
+                &engines(&[0]),
+            )?;
+            posted.push(3);
+        }
+        plan.schedule.settle_tags(&posted);
+        // Kept rows: the template rows over the heads' rows on tag 8 over
+        // the four engines, then each head's sink on tag 9 over the engines
+        // past the lead's beside the joined product.
+        if share.is_none() && kept.is_some() {
+            schedule::post_planes(
+                &mut plan.schedule,
+                template,
+                0,
+                row,
+                sink_at(0),
+                row,
+                group * row,
+                group,
+                kv,
+                row,
+                8,
+                &engines(&[0]),
+            )?;
+            plan.schedule.settle_tags(&[8]);
+            if let Some(s) = sinks {
+                schedule::post_planes(
+                    &mut plan.schedule,
+                    s.at,
+                    sink_bytes * s.strides[0] as u64,
+                    group * sink_bytes * s.strides[0] as u64,
+                    sink_at(0).offset((cell * real + cell - sink_bytes) as i64),
+                    row,
+                    group * row + cell * TAIL_KEYS,
+                    group,
+                    kv,
+                    sink_bytes,
+                    9,
+                    &engines(&[0]),
+                )?;
+            }
+        } else if share.is_none() {
+            schedule::copy_planes(
+                &mut plan.schedule,
+                template,
+                0,
+                row,
+                sink_at(0),
+                row,
+                group * row,
+                group,
+                kv,
+                row,
+            )?;
+            if let Some(s) = sinks {
+                schedule::copy_planes(
+                    &mut plan.schedule,
+                    s.at,
+                    sink_bytes * s.strides[0] as u64,
+                    group * sink_bytes * s.strides[0] as u64,
+                    sink_at(0).offset((4 * real + 4 - sink_bytes) as i64),
+                    row,
+                    group * row + 4 * TAIL_KEYS,
+                    group,
+                    kv,
+                    sink_bytes,
+                )?;
+            }
+        }
+    } else if tail {
         schedule::fill_run(
             &mut plan.schedule,
             [0; 32],
@@ -2606,27 +3135,136 @@ pub(crate) fn attend(
         post
     };
     // The padded keys' additive run: +0 over the keys (a BF16 mask entry
-    // the high half of its FP32 entry), MASKED past them.
+    // the high half of its FP32 entry), MASKED past them. A BF16 mask takes
+    // a BF16 run: the BF16 MASKED past the keys and the mask's entries over
+    // them, moved whole in the fewest fragments.
     let combined = pad.then(|| base.offset(space.masks as i64));
+    let combined_bytes = match mask {
+        Some(_) if mask_bytes == 2 => 2,
+        None if added => 2,
+        _ => 4,
+    };
     if let Some(run) = combined {
-        schedule::mask_table(&mut plan.schedule, run, padded, &[(0, keys)])?;
-        if let Some(at) = mask_run(0, 0) {
-            schedule::copy_runs(
-                &mut plan.schedule,
-                at,
-                mask_bytes as u64,
-                run.offset(4 - mask_bytes),
-                4,
-                keys,
-                mask_bytes as u64,
-            )?;
+        match mask_run(0, 0) {
+            Some(at) if combined_bytes == 2 => {
+                let low = ((schedule::MASKED >> 16) as u16).to_le_bytes();
+                let pattern: [u8; 32] =
+                    std::array::from_fn(|byte| low[byte % 2]);
+                schedule::fill_run(
+                    &mut plan.schedule,
+                    pattern,
+                    run,
+                    2 * padded,
+                )?;
+                let bytes = 2 * keys;
+                let mut first = 0;
+                let mut posted = Vec::new();
+                for width in [bytes - bytes % 32, 16, 8, 4, 2] {
+                    if width > 0 && first + width <= bytes {
+                        let tag = posted.len() as u64 + 1;
+                        schedule::post_runs(
+                            &mut plan.schedule,
+                            at.offset(first as i64),
+                            0,
+                            run.offset(first as i64),
+                            0,
+                            1,
+                            width,
+                            tag,
+                        )?;
+                        posted.push(tag);
+                        first += width;
+                    }
+                }
+                plan.schedule.settle_tags(&posted);
+            }
+            None if combined_bytes == 2 => {
+                schedule::mask_table_bf16(
+                    &mut plan.schedule,
+                    run,
+                    padded,
+                    &[(0, keys)],
+                )?;
+            }
+            at => {
+                schedule::mask_table(
+                    &mut plan.schedule,
+                    run,
+                    padded,
+                    &[(0, keys)],
+                )?;
+                if let Some(at) = at {
+                    schedule::copy_runs(
+                        &mut plan.schedule,
+                        at,
+                        mask_bytes as u64,
+                        run.offset(4 - mask_bytes),
+                        4,
+                        keys,
+                        mask_bytes as u64,
+                    )?;
+                }
+            }
         }
     }
     // Stacked KV heads: every score row zero first, so `P·V` reads zero
     // probabilities off each head's own columns.
-    if stacked.is_some() {
+    if stacked.is_some() && !joined {
         schedule::fill_run(&mut plan.schedule, [0; 32], base, scores * pitch)?;
     }
+    // The joined product's steps: the scale, the additive table (in the
+    // softmax pass where it rides it).
+    let joined_post = {
+        let mut post = [None; 3];
+        let mut at = 0;
+        if scale != 1.0 {
+            post[at] = Some(Post::Mul(Run::Constant(scale as f32)));
+            at += 1;
+        }
+        if !added {
+            post[at] = Some(Post::Add(Run::Rows {
+                at: sink_at(0),
+                stride: (4 * span) as i64,
+            }));
+        }
+        post
+    };
+    // The FP32 scores of the joined product where its table rides the
+    // softmax pass.
+    let wide_at = |row: u64| base.offset((space.wide + row * 4 * span) as i64);
+    // What the softmax pass adds: the joined FP32 table beside the FP32
+    // scores (the BF16 table beside the kept BF16 scores), or the padded
+    // keys' one BF16 run for every row.
+    let added_run = if rows_added {
+        mask.zip(mask_run(0, 0)).map(|(m, at)| schedule::Added {
+            wide: Some(Matrix::of(wide_at(0), 4 * span)),
+            table: Matrix::of(at, (4 * mask_axis(&m, 1)) as u64),
+            share: 1,
+            cycle: queries,
+        })
+    } else {
+        added.then(|| match combined {
+            Some(run) if !joined => schedule::Added {
+                wide: None,
+                table: Matrix::of(run, 0),
+                share: 1,
+                cycle: 0,
+            },
+            _ => schedule::Added {
+                wide: (!half).then(|| Matrix::of(wide_at(0), 4 * span)),
+                table: Matrix::of(
+                    if share.is_some() {
+                        base.offset(space.masks as i64)
+                    } else {
+                        sink_at(0)
+                    },
+                    cell * span,
+                ),
+                share: share.unwrap_or(1),
+                cycle: 0,
+            },
+        })
+    };
     for b in 0..batch {
         // The image's runs move together, then one WAIT.
         let before = staged.get();
@@ -2648,12 +3286,89 @@ pub(crate) fn attend(
                     .get(query as usize)
                     .map(|&at| Run::Channels { at, wide: true });
                 let masked = combined
-                    .map(|at| (at, 4))
+                    .map(|at| (at, combined_bytes))
                     .or_else(|| mask_run(b, query).map(|at| (at, mask_bytes)))
+                    .filter(|_| !added)
                     .map(|(at, bytes)| Run::Channels {
                         at,
                         wide: bytes == 4,
                     });
+                if joined {
+                    // Every head's row over every KV head's staged keys (in
+                    // place in the lead's slices where the posted group leaves
+                    // them).
+                    let (input, weights) = if in_place {
+                        schedule::placed_operands(depth)
+                    } else {
+                        (
+                            Matrix::of(
+                                q_at(b, query, 0),
+                                (2 * q.strides[2]) as u64,
+                            ),
+                            Matrix::of(tail_keys_at(b, 0), 2 * depth),
+                        )
+                    };
+                    let product_of = Product {
+                        rows: heads,
+                        channels: span,
+                        columns: depth,
+                        input,
+                        weights,
+                        output: match kept {
+                            Some([scores_kept, ..]) => scores_kept,
+                            None if added => Matrix::of(
+                                wide_at(row_of(b, query, 0)),
+                                4 * span,
+                            ),
+                            None => {
+                                Matrix::of(s_at(row_of(b, query, 0)), pitch)
+                            }
+                        },
+                        element: if added && !half {
+                            MatrixOutput::F32
+                        } else {
+                            MatrixOutput::Bf16
+                        },
+                        post: joined_post,
+                    };
+                    if kept.is_some() {
+                        // The kept rows on the lead PE beside the heads'
+                        // sinks on the other engines, which land past it.
+                        schedule::stationary(
+                            &mut plan.schedule,
+                            &product_of,
+                            1,
+                        )?;
+                        plan.walks.push(format!(
+                            "stationary {heads}x{span}x{depth} kept"
+                        ));
+                        plan.schedule.settle_tags(&past);
+                        if share.is_none() && sinks.is_some() {
+                            plan.schedule.settle_tags(&[9]);
+                        }
+                        continue;
+                    }
+                    product(&mut plan, &product_of, pes)?;
+                    // A shared template: each head's sink over its FP32
+                    // score at its own sink column (the zero key row's
+                    // score), past the product's store.
+                    if let (Some(_), Some(s)) = (share, sinks) {
+                        schedule::copy_planes(
+                            &mut plan.schedule,
+                            s.at,
+                            sink_bytes * s.strides[0] as u64,
+                            group * sink_bytes * s.strides[0] as u64,
+                            wide_at(row_of(b, query, 0))
+                                .offset((4 * real + 4 - sink_bytes) as i64),
+                            4 * span,
+                            group * 4 * span + 4 * TAIL_KEYS,
+                            group,
+                            kv,
+                            sink_bytes,
+                        )?;
+                    }
+                    continue;
+                }
                 for g in 0..kv {
                     let input = Matrix::of(
                         q_at(b, query, g * group),
@@ -2680,11 +3395,25 @@ pub(crate) fn attend(
                                 k_at(b, g),
                                 (2 * k.strides[1]) as u64,
                             ),
-                            output: output(0),
+                            output: match kept {
+                                Some([scores_kept, ..]) => scores_kept,
+                                None => output(0),
+                            },
                             element: MatrixOutput::Bf16,
                             post: steps(position, masked, length),
                         };
-                        product(&mut plan, &product_of, pes)?;
+                        if kept.is_some() {
+                            schedule::stationary(
+                                &mut plan.schedule,
+                                &product_of,
+                                1,
+                            )?;
+                            plan.walks.push(format!(
+                                "stationary {group}x{full}x{depth} kept"
+                            ));
+                        } else {
+                            product(&mut plan, &product_of, pes)?;
+                        }
                     }
                     if tail {
                         let product_of = Product {
@@ -2737,7 +3466,9 @@ pub(crate) fn attend(
                 && position.is_none()
                 && length.is_none();
             if merged {
-                let masked = match masked {
+                // The mask's rows ride the softmax pass, or repeat once for
+                // every head of the KV head into the product's steps.
+                let masked = match masked.filter(|_| !rows_added) {
                     Some(Run::Rows { at, stride }) => {
                         let masks = base.offset(space.masks as i64);
                         schedule::copy_runs(
@@ -2789,11 +3520,19 @@ pub(crate) fn attend(
                             k_at(b, g),
                             (2 * k.strides[1]) as u64,
                         ),
-                        output: Matrix::of(
-                            s_at(row_of(b, 0, g * group)),
-                            pitch,
-                        ),
-                        element: MatrixOutput::Bf16,
+                        output: if rows_added {
+                            Matrix::of(
+                                wide_at(row_of(b, 0, g * group)),
+                                4 * span,
+                            )
+                        } else {
+                            Matrix::of(s_at(row_of(b, 0, g * group)), pitch)
+                        },
+                        element: if rows_added {
+                            MatrixOutput::F32
+                        } else {
+                            MatrixOutput::Bf16
+                        },
                         post: steps(None, masked, None),
                     };
                     product(&mut plan, &product_of, pes)?;
@@ -2844,151 +3583,211 @@ pub(crate) fn attend(
             }
         }
     }
-    // Softmax blocks: the most rows up to the vector row Mains' limit that
-    // divide the score rows; stacked KV heads take one block of each KV
-    // head's rows over its own columns.
-    let block_rows = (1..=crate::compiler::native_softmax::VECTOR_HEADS
-        .min(scores))
-        .rev()
-        .find(|rows| scores % rows == 0)
-        .unwrap_or(1);
-    let (block_rows, block_stride) = match stacked {
-        Some(cap) => (group, group * pitch + 2 * cap),
-        None => (block_rows, block_rows * pitch),
+    // The one `Vᵀ` of the row (the stacked columns, or one image of one KV
+    // head) rides the softmax pass beside its Mains, as the supplied
+    // attention tasks run their V relayout beside the softmax Mains; where
+    // the transpose engine takes it elsewhere, `Vᵀ` keeps its own steps past
+    // the softmax.
+    let single = if stacked.is_some() {
+        Some(if tail_cap.is_some() {
+            (tail_values_at(0, 0), 2 * value_depth, span, pitch)
+        } else {
+            (v_at(0, 0), (2 * v.strides[1]) as u64, span, pitch)
+        })
+    } else if batch == 1 && value_cap.is_some() {
+        Some((
+            v_at(0, 0),
+            (2 * v.strides[1]) as u64,
+            value_span,
+            value_pitch,
+        ))
+    } else if batch * kv == 1 && full > 0 && !tail {
+        Some((v_at(0, 0), (2 * v.strides[1]) as u64, full, value_pitch))
+    } else {
+        None
     };
-    schedule::softmax(
-        &mut plan.schedule,
-        &Matrix::of(base, pitch),
-        block_rows,
-        width,
-        scores / block_rows,
-        block_stride,
-        pes,
-    )?;
-    plan.walks.push(format!("softmax {scores}x{width}"));
+    let beside =
+        single.map(|(at, stride, rows, out_stride)| schedule::Beside {
+            values: Matrix::of(at, stride),
+            rows,
+            row_bytes: 2 * value_depth,
+            out: Matrix::of(transposed, out_stride),
+        });
+    let mut pass = Schedule::default();
+    let carried = beside.is_some_and(|beside| {
+        schedule::softmax(
+            &mut pass,
+            &Matrix::of(base, pitch),
+            block_rows,
+            run,
+            scores / block_rows,
+            block_stride,
+            pes,
+            Some(&beside),
+            added_run.as_ref(),
+            kept.is_some(),
+        )
+        .is_ok()
+    });
+    if kept.is_some() && !carried {
+        return Err(String::from("Attend kept rows off the softmax pass"));
+    }
+    if carried {
+        plan.schedule.append(&pass)?;
+    } else {
+        schedule::softmax(
+            &mut plan.schedule,
+            &Matrix::of(base, pitch),
+            block_rows,
+            run,
+            scores / block_rows,
+            block_stride,
+            pes,
+            None,
+            added_run.as_ref(),
+            false,
+        )?;
+    }
+    plan.walks.push(format!("softmax {scores}x{run}"));
+    if let Some(beside) = beside.filter(|_| carried) {
+        plan.walks
+            .push(format!("transpose {}x{value_depth}", beside.rows));
+    }
     let identity = plan.schedule.place(&identity(), 256);
     let unit = Matrix {
         at: Address::block(identity),
         stride: 2 * IDENTITY,
         align: 256,
     };
-    if stacked.is_some() {
-        // Vᵀ of every KV head: DV rows of the stacked columns, 64-column
-        // blocks; then every head's row of `Y = P·V` over them. Stacked
-        // tail flits read the staged values.
-        let (values, value_stride) = if tail_cap.is_some() {
-            (tail_values_at(0, 0), 2 * value_depth)
-        } else {
-            (v_at(0, 0), (2 * v.strides[1]) as u64)
-        };
+    // `Vᵀ` of `rows` value rows at `at` (rows `stride` bytes apart) into
+    // `out` (rows `out_stride` bytes apart): the vector unit's transpose
+    // engine where its areas hold the rows, as the supplied attention tasks
+    // relayout their values, else identity products in 64-column blocks.
+    let transposing = |plan: &mut Plan,
+                       at: Address,
+                       stride: u64,
+                       rows: u64,
+                       out: Address,
+                       out_stride: u64|
+     -> Result<(), String> {
+        let mut engine = Schedule::default();
+        if schedule::transpose_rows(
+            &mut engine,
+            &Matrix::of(at, stride),
+            rows,
+            2 * value_depth,
+            &Matrix::of(out, out_stride),
+        )
+        .is_ok()
+        {
+            plan.schedule.append(&engine)?;
+            plan.walks.push(format!("transpose {rows}x{value_depth}"));
+            return Ok(());
+        }
         let mut column = 0;
         while column < value_depth {
             let block = (value_depth - column).min(IDENTITY);
             let t = Product {
                 rows: block,
-                channels: span,
+                channels: rows,
                 columns: block,
                 input: unit,
-                weights: Matrix::of(
-                    values.offset((2 * column) as i64),
-                    value_stride,
-                ),
+                weights: Matrix::of(at.offset((2 * column) as i64), stride),
                 output: Matrix::of(
-                    transposed.offset((column * pitch) as i64),
-                    pitch,
+                    out.offset((column * out_stride) as i64),
+                    out_stride,
                 ),
                 element: MatrixOutput::Bf16,
                 post: [None; 3],
             };
-            product(&mut plan, &t, pes)?;
+            product(plan, &t, pes)?;
             column += block;
         }
+        Ok(())
+    };
+    if stacked.is_some() {
+        // Vᵀ of every KV head: DV rows of the stacked columns; then every
+        // head's row of `Y = P·V` over them. Stacked tail flits read the
+        // staged values.
+        let (values, value_stride) = if tail_cap.is_some() {
+            (tail_values_at(0, 0), 2 * value_depth)
+        } else {
+            (v_at(0, 0), (2 * v.strides[1]) as u64)
+        };
+        if !carried {
+            transposing(
+                &mut plan,
+                values,
+                value_stride,
+                span,
+                transposed,
+                pitch,
+            )?;
+        }
+        let (input, weights) = match kept {
+            Some([_, probabilities, transposition]) => {
+                (probabilities, transposition)
+            }
+            None => (
+                Matrix::of(s_at(row_of(0, 0, 0)), pitch),
+                Matrix::of(transposed, pitch),
+            ),
+        };
         let product_of = Product {
             rows: heads,
             channels: value_depth,
             columns: span,
-            input: Matrix::of(s_at(row_of(0, 0, 0)), pitch),
-            weights: Matrix::of(transposed, pitch),
+            input,
+            weights,
             output: Matrix::of(y_at(0, 0, 0), (y_bytes * y.strides[2]) as u64),
             element,
             post: [None; 3],
         };
-        product(&mut plan, &product_of, pes)?;
+        if kept.is_some() {
+            schedule::stationary(&mut plan.schedule, &product_of, 1)?;
+            plan.walks
+                .push(format!("stationary {heads}x{value_depth}x{span} kept"));
+        } else {
+            product(&mut plan, &product_of, pes)?;
+        }
         return Ok(plan);
     }
     for b in 0..batch {
         // Stacked values: `Vᵀ` of every KV head of the image, DV rows of the
-        // stacked columns, 64-column blocks.
-        let mut column = 0;
-        while value_cap.is_some() && column < value_depth {
-            let block = (value_depth - column).min(IDENTITY);
-            let t = Product {
-                rows: block,
-                channels: value_span,
-                columns: block,
-                input: unit,
-                weights: Matrix::of(
-                    v_at(b, 0).offset((2 * column) as i64),
-                    (2 * v.strides[1]) as u64,
-                ),
-                output: Matrix::of(
-                    transposed.offset((column * value_pitch) as i64),
-                    value_pitch,
-                ),
-                element: MatrixOutput::Bf16,
-                post: [None; 3],
-            };
-            product(&mut plan, &t, pes)?;
-            column += block;
+        // stacked columns.
+        if value_cap.is_some() && !carried {
+            transposing(
+                &mut plan,
+                v_at(b, 0),
+                (2 * v.strides[1]) as u64,
+                value_span,
+                transposed,
+                value_pitch,
+            )?;
         }
         for g in 0..kv {
-            // Vᵀ of the KV head: DV rows of the score columns, 64-column
-            // blocks; the tail flit's columns from its staged values.
+            // Vᵀ of the KV head: DV rows of the score columns; the tail
+            // flit's columns from its staged values.
             let va = v_at(b, g);
-            let mut column = 0;
-            while value_cap.is_none() && column < value_depth {
-                let block = (value_depth - column).min(IDENTITY);
-                if full > 0 {
-                    let t = Product {
-                        rows: block,
-                        channels: full,
-                        columns: block,
-                        input: unit,
-                        weights: Matrix::of(
-                            va.offset((2 * column) as i64),
-                            (2 * v.strides[1]) as u64,
-                        ),
-                        output: Matrix::of(
-                            transposed.offset((column * value_pitch) as i64),
-                            value_pitch,
-                        ),
-                        element: MatrixOutput::Bf16,
-                        post: [None; 3],
-                    };
-                    product(&mut plan, &t, pes)?;
-                }
-                if tail {
-                    let t = Product {
-                        rows: block,
-                        channels: TAIL_KEYS,
-                        columns: block,
-                        input: unit,
-                        weights: Matrix::of(
-                            tail_values_at(b, g).offset((2 * column) as i64),
-                            2 * value_depth,
-                        ),
-                        output: Matrix::of(
-                            transposed.offset(
-                                (column * value_pitch + 2 * full) as i64,
-                            ),
-                            value_pitch,
-                        ),
-                        element: MatrixOutput::Bf16,
-                        post: [None; 3],
-                    };
-                    product(&mut plan, &t, pes)?;
-                }
-                column += block;
+            if value_cap.is_none() && full > 0 && !carried {
+                transposing(
+                    &mut plan,
+                    va,
+                    (2 * v.strides[1]) as u64,
+                    full,
+                    transposed,
+                    value_pitch,
+                )?;
+            }
+            if value_cap.is_none() && tail {
+                transposing(
+                    &mut plan,
+                    tail_values_at(b, g),
+                    2 * value_depth,
+                    TAIL_KEYS,
+                    transposed.offset((2 * full) as i64),
+                    value_pitch,
+                )?;
             }
             let values = |rows: u64,
                           p: Address,
@@ -3007,7 +3806,24 @@ pub(crate) fn attend(
                 element,
                 post: [None; 3],
             };
-            if per_query {
+            if let Some([_, probabilities, transposition]) = kept {
+                // The kept probabilities and `Vᵀ` of the one query.
+                let product_of = Product {
+                    input: probabilities,
+                    weights: transposition,
+                    ..values(
+                        group,
+                        s_at(row_of(b, 0, g * group)),
+                        pitch,
+                        y_at(b, 0, g * group),
+                        (y_bytes * y.strides[2]) as u64,
+                    )
+                };
+                schedule::stationary(&mut plan.schedule, &product_of, 1)?;
+                plan.walks.push(format!(
+                    "stationary {group}x{value_depth}x{width} kept"
+                ));
+            } else if per_query {
                 for query in 0..queries {
                     let product_of = values(
                         group,

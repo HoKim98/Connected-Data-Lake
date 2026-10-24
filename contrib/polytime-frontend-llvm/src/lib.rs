@@ -76,8 +76,8 @@ use ::polyasm_format::{
 };
 use ::polytime_core::ir::{Image as Program, LinkedBytes};
 use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
-use ::polytime_core::{Result, frontend::Frontend};
-use ::polytime_machine_polyasm::{Body, Emitted, Emitter, image as container};
+use ::polytime_core::{Result, frontend::Frontend, machine::Emitter};
+use ::polytime_machine_polyasm::{Body, Emitted, image as container};
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use self::{

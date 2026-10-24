@@ -348,7 +348,9 @@ impl<const REGISTERS: usize, const STEPS: usize> Default
 impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// Reads a machine that spells what `options` asks for.
     #[inline]
-    pub const fn new(options: crate::options::BpfMachineOptions) -> Self {
+    pub(crate) const fn new(
+        options: crate::options::BpfMachineOptions,
+    ) -> Self {
         Self {
             options,
             code: [Insn::EMPTY; STEPS],
@@ -388,7 +390,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
 
     /// Answers every call whose displacement a linker still owes.
     #[inline]
-    pub fn relocations(&self) -> &[Relocation] {
+    pub(crate) fn relocations(&self) -> &[Relocation] {
         self.relocations
             .get(..self.relocation_count)
             .unwrap_or_default()
@@ -521,7 +523,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
 
     /// Answers every record that is opened, in the order it is opened.
     #[inline]
-    pub fn opened(&self) -> &[Opened] {
+    pub(crate) fn opened(&self) -> &[Opened] {
         self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
@@ -538,109 +540,6 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             opened: self.opened(),
             relocations: self.relocations(),
         })
-    }
-
-    /// Answers one record's instructions.
-    #[inline]
-    pub fn record(&self, record: u32) -> Option<&[Insn]> {
-        let opened = self
-            .opened()
-            .iter()
-            .find(|opened| opened.record == record)?;
-        let first = opened.first.to_usize();
-        self.instructions()
-            .get(first..first + opened.count.to_usize())
-    }
-
-    /// Answers the policy this machine spells by.
-    #[inline]
-    pub const fn options(&self) -> &crate::options::BpfMachineOptions {
-        &self.options
-    }
-
-    /// Takes instruction words another writer produced, as one record.
-    ///
-    /// # Why a machine accepts words another writer produced
-    ///
-    /// Everything else here writes into the arena from a directive, so every
-    /// word the arena holds is a word this tree chose. A judge reading them
-    /// back is this tree checking its own arithmetic against its own
-    /// spelling, and the one defect class it misses is the two agreeing
-    /// with each other and with nothing outside.
-    ///
-    /// The authoritative eBPF conformance corpus is exactly the outside
-    /// answer: instruction words a different project assembled, beside the
-    /// number the kernel leaves in `r0` for each of them. Neither half is
-    /// reachable through a directive — the words are another project's
-    /// spelling, and that is the point of them — so this is the one door
-    /// through which such a program runs at all.
-    ///
-    /// # What it leaves alone
-    ///
-    /// Words go in as they are, unrelocated. A word that names no
-    /// instruction ends the run with an error when the runtime reading the
-    /// arena reaches it, which is where that error belongs: this is the
-    /// arena's door, and the runtime is the one statement of the decoding.
-    ///
-    /// The record reserves no frame. The words carry their own stack use in
-    /// whatever they do to the frame pointer, and a frame this machine
-    /// declared on their behalf would be a number no directive asked for.
-    pub fn adopt(&mut self, record: u32, words: &[Insn]) -> Result<()> {
-        if self.open.is_some() {
-            bail!(
-                InvalidInput,
-                "words are taken in while a record stands open"
-            )
-        }
-        let first = self.written;
-        let Some(slots) = self
-            .code
-            .get_mut(first..)
-            .and_then(|rest| rest.get_mut(..words.len()))
-        else {
-            bail!(
-                OutOfMemory,
-                "this machine holds {} further slots and is given {}",
-                STEPS.saturating_sub(first),
-                words.len()
-            )
-        };
-        slots.copy_from_slice(words);
-        let (Some(count), Some(at)) =
-            (u32::try_from_usize(words.len()), u32::try_from_usize(first))
-        else {
-            bail!(OutOfMemory, "this machine holds more slots than one counts")
-        };
-        let Some(slot) = self.opened.get_mut(self.opened_count) else {
-            bail!(OutOfMemory, "this machine holds no further record")
-        };
-        *slot = Opened {
-            record,
-            first: at,
-            count,
-            frame_bytes: NO_FRAME_BYTES,
-        };
-        self.opened_count += 1;
-        self.written = first.saturating_add(words.len());
-        Ok(())
-    }
-
-    /// Forgets everything written, keeping the policy it is built with.
-    pub fn forget(&mut self) {
-        self.written = 0;
-        self.packet_count = 0;
-        self.private_spills = [None; STEPS];
-        self.private_restores = [None; STEPS];
-        self.fixup_count = 0;
-        self.relocation_count = 0;
-        self.data_relocation_count = 0;
-        self.symbol_relocation_count = 0;
-        self.opened_count = 0;
-        self.steps = 0;
-        self.open = None;
-        self.record_slot = 0;
-        self.frame_bytes = NO_FRAME_BYTES;
-        self.frame_peak = NO_FRAME_BYTES;
     }
 
     /// Runs one lowering over this machine's arena and keeps where it left

@@ -20,7 +20,7 @@ Gateway는 정적 이식성 조건을 충족하는 힌트 콜리를 binding으�
 
 ## 장치 재실행 (`offload/admission.rs::admit`)
 
-1 MiB 이상의 입력 포착은 같은 host 범위에서 같은 byte를 담은 이전 포착과 사본 하나를 나눈다(`offload.rs::captured`): prefill과 decode stage가 함께 읽는 weight는 사본 하나다(Llama-3.1-8B의 16 GB weight가 bucket마다 한 벌씩 쌓이면 104 GB VM의 gateway가 적재 중에 OOM으로 끝난다). 입력·결과 포착을 모두 가진 bucket마다 별도 guest memory에 포착 입력, 파일 영역 byte(live guest memory에서 복사), 그 memory 주소로 재배치한 인자 word를 놓고 서빙 경로 `execute`로 장치에서 두 번 실행한다. 두 번째 실행은 첫 실행이 남긴 상주 read-only 입력을 서빙과 같이 만난다. 두 실행이 완료된 bucket·class plan이 장치에서 서빙하고, 장치 오류·`Declined` 상태의 plan은 지워져 그 호출이 CPU 본문을 실행한다.
+1 MiB 이상의 입력 포착은 같은 host 범위에서 같은 byte를 담은 이전 포착과 사본 하나를 나눈다(`offload.rs::captured`): prefill과 decode stage가 함께 읽는 weight는 사본 하나다(Llama-3.1-8B의 16 GB weight가 bucket마다 한 벌씩 쌓이면 104 GB VM의 gateway가 적재 중에 OOM으로 끝난다). 입력·결과 포착을 모두 가진 bucket마다 별도 guest memory에 포착 입력과 그 memory 주소로 재배치한 인자 word를 놓고 서빙 경로 `execute`로 장치에서 두 번 실행한다. 파일 영역 입력은 live guest memory의 byte를 그 주소에서 그대로 읽는다(`execute_with`가 상수 port의 host 주소를 live identity로 두고, `classes::replica`가 그 영역을 비워 둔다): weight는 live guest memory의 한 벌로 남고, write watch가 첫 재실행부터 live 범위를 관측하므로 서빙의 첫 호출도 장치 사본을 그대로 쓴다. 두 번째 실행은 첫 실행이 남긴 상주 read-only 입력을 서빙과 같이 만난다. 두 실행이 완료된 bucket·class plan이 장치에서 서빙하고, 장치 오류·`Declined` 상태의 plan은 지워져 그 호출이 CPU 본문을 실행한다.
 
 ## Command schedule 조건
 
@@ -44,12 +44,12 @@ compile 전에 `offload.rs`가 stage plan마다 `replay::schedulable`을 부른�
 
 official arm은 SDK 2026.3.0이 읽는 `Llama-3.1-8B-Instruct-v2026.3` artifact를 `--reference-model`로 받는다.
 
-| Qwen2.5-0.5B-Instruct, prompt 128, decode 16, 한 card(gateway npu:0:0-7 기본 배치, official npu:0:0-3) | 결과                                                                                                                   |
-| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 적재                                                                                              | 38 stage 모두 적재: Qwen2Model::forward 전체 stage가 decode 5.9 ms, 128-token prefill 14.8 ms, LM head 0.5 ms의 장치 호출 |
-| 서빙                                                                                              | 요청 하나에 장치 호출 32번(prefill 1, decode 15, LM head 16); token id official과 4/4 일치                             |
-| gateway / official(중앙값)                                                                        | e2e 143.5 / 132.5 ms(같음, 95% CI 0.99-1.12), ITL 7.40 / 7.59 ms(0.973배, 우위), TTFT 33.6 / 18.6 ms(1.55배)          |
-| 같은 stage를 한 cluster(npu:0:0-3)에 둔 배치                                                       | decode 10.2 ms, prefill 58.9 ms의 장치 호출; e2e 243.5 ms, TTFT 77.2 ms, ITL 10.96 ms                                   |
+| Qwen2.5-0.5B-Instruct, prompt 128, decode 16, 한 card(gateway npu:0:0-7 기본 배치, official npu:0:0-3) | 결과                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| 적재                                                                                                   | 38 stage 모두 적재: Qwen2Model::forward 전체 stage가 decode 5.9 ms, 128-token prefill 14.8 ms, LM head 0.5 ms의 장치 호출 |
+| 서빙                                                                                                   | 요청 하나에 장치 호출 32번(prefill 1, decode 15, LM head 16); token id official과 4/4 일치                                |
+| gateway / official(중앙값)                                                                             | e2e 143.5 / 132.5 ms(같음, 95% CI 0.99-1.12), ITL 7.40 / 7.59 ms(0.973배, 우위), TTFT 33.6 / 18.6 ms(1.55배)              |
+| 같은 stage를 한 cluster(npu:0:0-3)에 둔 배치                                                           | decode 10.2 ms, prefill 58.9 ms의 장치 호출; e2e 243.5 ms, TTFT 77.2 ms, ITL 10.96 ms                                     |
 
 `benchmarks/rngd-qwen-gateway-*`, `benchmarks/rngd-qwen-profile-*`.
 

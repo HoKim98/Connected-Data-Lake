@@ -15,7 +15,7 @@ use std::{
 use super::{backend::Hold, pe_bootstrap, pe_window::PeWindow, wire};
 use crate::consts::runtime::driver::{
     COMPLETION_LIMIT, COMPLETION_SPIN, HUGE_PAGE, PE_RELEASE_FREQUENCY,
-    STAGE_BYTES, STAGE_MIN,
+    STAGE_BYTES, STAGE_GAP, STAGE_MIN, STAGE_TOTAL,
 };
 pub(crate) use crate::consts::runtime::driver::{
     HBM_BASE, HBM_USABLE, MAX_PE_REPLY, MAX_PE_REQUEST, PE_MEMORY_BASE,
@@ -945,12 +945,16 @@ impl RngdSession {
                 DmaDirection::DeviceToHost => self.dma_totals[1] += total,
             }
         }
-        // Large device-to-host spans land in the staging pages at their
-        // device page offset, then reach their destinations.
+        // Device-to-host spans in device order join one run where each
+        // starts within STAGE_GAP of the run's end; a run of two spans or
+        // more, or one span from STAGE_MIN, lands in the staging pages at
+        // its device page offset as one transfer, then each span reaches its
+        // destination from its offset in the run.
         let mut staged = Vec::new();
-        let mut restaged;
+        let mut restaged = Vec::new();
         let transfers = if matches!(direction, DmaDirection::DeviceToHost)
-            && transfers.iter().any(|transfer| transfer.len >= STAGE_MIN)
+            && (transfers.len() > 1
+                || transfers.iter().any(|transfer| transfer.len >= STAGE_MIN))
         {
             if self.staging.is_none() {
                 self.staging = Some(Staging::new()?);
@@ -959,21 +963,61 @@ impl RngdSession {
                 .staging
                 .as_ref()
                 .map_or(0, |staging| staging.base as u64);
-            restaged = transfers.to_vec();
-            let mut cursor = 0u64;
-            for transfer in restaged
-                .iter_mut()
-                .filter(|transfer| transfer.len >= STAGE_MIN)
-            {
-                let slot = cursor.next_multiple_of(4096) + transfer.src % 4096;
-                if slot + transfer.len > STAGE_BYTES as u64 {
-                    continue;
+            let mut order = (0..transfers.len()).collect::<Vec<_>>();
+            order.sort_unstable_by_key(|&index| transfers[index].src);
+            let mut runs: Vec<(u64, u64, Vec<usize>)> = Vec::new();
+            for index in order {
+                let transfer = transfers[index];
+                match runs.last_mut() {
+                    Some(run)
+                        if transfer.src >= run.1
+                            && transfer.src - run.1 <= STAGE_GAP =>
+                    {
+                        run.1 = transfer.src + transfer.len;
+                        run.2.push(index);
+                    }
+                    _ => runs.push((
+                        transfer.src,
+                        transfer.src + transfer.len,
+                        vec![index],
+                    )),
                 }
-                staged.push((transfer.dst, base + slot, transfer.len));
-                transfer.dst = base + slot;
-                cursor = slot + transfer.len;
             }
-            restaged.as_slice()
+            let mut cursor = 0u64;
+            for (start, end, members) in runs {
+                let length = end - start;
+                let slot = cursor.next_multiple_of(4096) + start % 4096;
+                if (members.len() > 1 || length >= STAGE_MIN)
+                    && slot + length <= STAGE_BYTES as u64
+                {
+                    for &member in &members {
+                        let transfer = transfers[member];
+                        staged.push((
+                            transfer.dst,
+                            base + slot + (transfer.src - start),
+                            transfer.len,
+                        ));
+                    }
+                    restaged.push(DmaTransfer {
+                        src: start,
+                        dst: base + slot,
+                        len: length,
+                    });
+                    cursor = slot + length;
+                } else {
+                    restaged.extend(
+                        members.iter().map(|&member| transfers[member]),
+                    );
+                }
+            }
+            if restaged.iter().map(|transfer| transfer.len).sum::<u64>()
+                > STAGE_TOTAL.max(total)
+            {
+                staged.clear();
+                transfers
+            } else {
+                restaged.as_slice()
+            }
         } else {
             transfers
         };
@@ -1403,22 +1447,24 @@ impl RngdSession {
             .chain(&records)
             .copied()
             .collect::<Vec<_>>();
+        // Each task of a several-task run copies its own spilled
+        // arguments on its group's PEs before it runs; the transfers every
+        // task reads complete first.
         let copies: &[(u64, u64, u64)] = if combined {
             &joined
         } else {
             self.copy_hbm_many(transfers)?;
-            for (&(group, _, _), spilled) in tasks.iter().zip(&spilled) {
-                if let Some((_, record)) = spilled {
-                    self.copy_records(group, &[*record])?;
-                }
-            }
             &[]
         };
         let tasks = tasks.as_slice();
         let mut requests = Vec::new();
         let mut owners = Vec::new();
         let mut capacity = wire::REPLY_BYTES + 16;
-        for &(group, task, argv) in tasks {
+        for (&(group, task, argv), spilled) in tasks.iter().zip(&spilled) {
+            let copies = match spilled {
+                Some((_, record)) if !combined => core::slice::from_ref(record),
+                _ => copies,
+            };
             *self
                 .programs
                 .entry(group)

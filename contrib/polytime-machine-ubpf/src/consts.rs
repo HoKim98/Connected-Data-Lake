@@ -249,3 +249,92 @@ pub(crate) const OFFER_STEPS: usize = 4096;
 /// The call depth of the machine [`crate::UbpfMachine`] reaches by
 /// default.
 pub(crate) const OFFER_DEPTH: usize = 64;
+
+/// Constants of [`crate::elf`].
+pub(crate) mod elf {
+    pub(crate) const SECTION_LIMIT: usize = 32;
+}
+
+/// Constants of [`crate::native`].
+#[cfg(all(feature = "native", target_arch = "x86_64", target_os = "linux"))]
+pub(crate) mod native {
+    /// Maximum canonical instruction words in a native image.
+    pub const MAX_INSTRUCTIONS: usize = 1_000_000;
+
+    /// Constants of [`crate::native::dynptr`].
+    pub(crate) mod dynptr {
+        pub const FROM_XDP: u32 = 0x8000_0001;
+        pub const SLICE: u32 = 0x8000_0002;
+        pub const SLICE_RDWR: u32 = 0x8000_0003;
+        pub const ADJUST: u32 = 0x8000_0004;
+        pub const IS_NULL: u32 = 0x8000_0005;
+        pub const IS_RDONLY: u32 = 0x8000_0006;
+        pub const SIZE: u32 = 0x8000_0007;
+        pub const CLONE: u32 = 0x8000_0008;
+        pub const COPY: u32 = 0x8000_0009;
+        pub const MEMSET: u32 = 0x8000_000a;
+        pub const FROM_SKB: u32 = 0x8000_000b;
+        pub const FROM_SKB_META: u32 = 0x8000_000c;
+        pub const PROBE_KERNEL: u32 = 0x8000_000d;
+        pub const PROBE_KERNEL_STR: u32 = 0x8000_000e;
+        pub const PROBE_USER: u32 = 0x8000_000f;
+        pub const PROBE_USER_STR: u32 = 0x8000_0010;
+
+        pub(crate) const SIZE_MASK: u32 = 0x00ff_ffff;
+    }
+
+    /// Constants of [`crate::native::linux`].
+    pub(crate) mod linux {
+        pub const ITER_NUM_NEW: u32 = 0x8000_0100;
+        pub const ITER_NUM_NEXT: u32 = 0x8000_0101;
+        pub const ITER_NUM_DESTROY: u32 = 0x8000_0102;
+        pub const SESSION_IS_RETURN: u32 = 0x8000_0103;
+        pub const SESSION_COOKIE: u32 = 0x8000_0104;
+        pub const UNRESOLVED_CALL: u32 = 0x8000_0105;
+    }
+
+    pub(crate) mod strings {
+        pub const STRCMP: u32 = 0x8000_0200;
+        pub const STRCASECMP: u32 = 0x8000_0201;
+        pub const STRNCASECMP: u32 = 0x8000_0202;
+        pub const STRCHR: u32 = 0x8000_0203;
+        pub const STRCHRNUL: u32 = 0x8000_0204;
+        pub const STRNCHR: u32 = 0x8000_0205;
+        pub const STRRCHR: u32 = 0x8000_0206;
+        pub const STRLEN: u32 = 0x8000_0207;
+        pub const STRNLEN: u32 = 0x8000_0208;
+        pub const STRSPN: u32 = 0x8000_0209;
+        pub const STRCSPN: u32 = 0x8000_020a;
+        pub const STRSTR: u32 = 0x8000_020b;
+        pub const STRCASESTR: u32 = 0x8000_020c;
+        pub const STRNSTR: u32 = 0x8000_020d;
+        pub const STRNCASESTR: u32 = 0x8000_020e;
+        pub(crate) const LIMIT: u64 = 65536;
+    }
+
+    /// Constants of [`crate::native::maps`].
+    pub(crate) mod maps {
+        pub(crate) const ITERATION_KEY: u32 = 0xffff_ff00;
+        pub(crate) const ITERATION_VALUE: u32 = 0xffff_ff01;
+    }
+
+    /// Constants of [`crate::native::ring`].
+    pub(crate) mod ring {
+        pub(crate) const BUSY: u32 = 1 << 31;
+        pub(crate) const DISCARD: u32 = 1 << 30;
+    }
+
+    /// Constants of [`crate::native::xdp`].
+    pub(crate) mod xdp {
+        pub const XDP_PULL_DATA: u32 = 1 << 31;
+    }
+}
+
+/// Constants of [`crate::profile`].
+pub(crate) mod profile {
+    pub const READ: u32 = 1;
+    pub const WRITE: u32 = 2;
+    pub const ATOMIC: u32 = 4;
+    pub(crate) const INPUT: u32 = u32::MAX - 1;
+    pub(crate) const STACK: u32 = u32::MAX;
+}

@@ -17,6 +17,9 @@ pub(crate) enum Lane {
     Wasmtime,
     /// The PolyASM container emitted into a shared object
     PolytimeAot,
+    /// The PolyASM container carried through the Cranelift frontend into a
+    /// shared object
+    PolytimeAotCranelift,
     /// The PolyASM container entered in the benchmarker's own process
     PolytimeJit,
 }
@@ -39,6 +42,7 @@ impl Lane {
             Self::Native => "native",
             Self::Wasmtime => "wasmtime",
             Self::PolytimeAot => "polytime_aot",
+            Self::PolytimeAotCranelift => "polytime_aot_cranelift",
             Self::PolytimeJit => "polytime_jit",
         }
     }
@@ -48,7 +52,9 @@ impl Lane {
         match self {
             Self::Native => Artifact::Native,
             Self::Wasmtime => Artifact::Wasm,
-            Self::PolytimeAot | Self::PolytimeJit => Artifact::Poly,
+            Self::PolytimeAot
+            | Self::PolytimeAotCranelift
+            | Self::PolytimeJit => Artifact::Poly,
         }
     }
 
@@ -56,7 +62,32 @@ impl Lane {
     pub(crate) const fn mode(self) -> Option<&'static str> {
         match self {
             Self::Native | Self::Wasmtime => None,
+            Self::PolytimeAot | Self::PolytimeAotCranelift => Some("aot"),
+            Self::PolytimeJit => Some("jit"),
+        }
+    }
+
+    /// Answers the frontend setting the benchmarker reads, for a lane that
+    /// carries the container through a frontend apart from the default one.
+    pub(crate) const fn frontend(self) -> Option<[&'static str; 2]> {
+        match self {
+            Self::PolytimeAotCranelift => {
+                Some(["--polytime-cranelift-target", "true"])
+            }
+            Self::Native
+            | Self::Wasmtime
+            | Self::PolytimeAot
+            | Self::PolytimeJit => None,
+        }
+    }
+
+    /// Answers the lane part a benchmark identity carries, for a PolyASM
+    /// lane: the mode, with the frontend beside it where the lane names one.
+    pub(crate) const fn row(self) -> Option<&'static str> {
+        match self {
+            Self::Native | Self::Wasmtime => None,
             Self::PolytimeAot => Some("aot"),
+            Self::PolytimeAotCranelift => Some("aot-cranelift"),
             Self::PolytimeJit => Some("jit"),
         }
     }
@@ -64,14 +95,14 @@ impl Lane {
     /// Answers the lane a benchmark identity names, among `lanes`.
     ///
     /// The benchmarker names one row `FILE::NAMESPACE::NAME::PROFILE` and adds
-    /// `::MODE` on a PolyASM lane, so the file and the mode together name the
-    /// lane.
+    /// `::LANE` on a PolyASM lane, so the file and the lane part together name
+    /// the lane.
     pub(crate) fn of(id: &str, stem: &str, lanes: &[Self]) -> Option<Self> {
         let mut parts = id.split(ID_SEPARATOR);
         let file = parts.next()?;
         let mode = parts.nth(3);
         lanes.iter().copied().find(|lane| {
-            lane.artifact().file(stem) == file && lane.mode() == mode
+            lane.artifact().file(stem) == file && lane.row() == mode
         })
     }
 }

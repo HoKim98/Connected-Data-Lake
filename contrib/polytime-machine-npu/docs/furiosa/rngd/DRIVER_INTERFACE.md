@@ -160,10 +160,13 @@ methods. The [Furiosa upgrade guide](https://developer.furiosa.ai/latest/en/get_
 applies firmware changes through a cold reboot. A function reset through the
 `bus` reset method (the pciehp slot reset of its downstream port) restarts a
 management firmware that stops completing; the card then answers management
-commands and stops at its first PE stage, and a BMC chassis power cycle
-returns it to serving ([PCI_RESET_API](PCI_RESET_API.md)). Management
-command 121 reboots the SoC (reboot reason `0x2`) with the same first-stage
-stop. A management CPU that stalls on a register read of a clock-gated PE
-keeps its reboot reason and heartbeat across the `bus` reset and a link
-disable pulse; a BMC chassis power cycle returns that card. Every
+commands. Management command 121 reboots the SoC (reboot reason `0x2`), and a
+BMC chassis power cycle cold boots every card (reboot reason `0x0`). After
+each of the three, every PE holds a pending FIQ until its first official
+PEOS run; a task that clears DAIF.F on such a PE enters the FIQ handler
+over and over, and the own runtime's tasks keep DAIF.F set and poll the TUC
+head ([PCI_RESET_API](PCI_RESET_API.md)). A management CPU that stalls on a
+register read of a clock-gated PE keeps its reboot reason and heartbeat
+across the `bus` reset and a link disable pulse; a BMC chassis power cycle
+returns that card. Every
 driver hardware run takes a leased function inside a Linux KVM/VFIO guest.

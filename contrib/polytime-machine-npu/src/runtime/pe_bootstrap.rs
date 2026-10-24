@@ -7,8 +7,9 @@ use super::wire;
 use crate::consts::runtime::pe_bootstrap::{
     BASE, BATCH_ACTIVE, BATCH_COPY, BATCH_COUNT, BATCH_ENTRIES, BATCH_HEADER,
     BATCH_NEXT, BATCH_RUN, CACHED_TASKS, COMMAND_CACHE, CONFIG, CQ, EVENTS,
-    HBM_GIB, INPUT, PROGRAM_CACHE, PROGRAM_CACHE_EXTRA, PROGRAM_CACHE_LIMIT,
-    SLICE_CONTROL, SLICES, STACK, STATE, TABLES, TASK_STACK, TASKS, TUC,
+    HBM_GIB, INPUT, PATCHED_RUNS, PATCHED_TASKS, PROGRAM_CACHE,
+    PROGRAM_CACHE_EXTRA, PROGRAM_CACHE_LIMIT, SLICE_CONTROL, SLICES, STACK,
+    STATE, TABLES, TASK_STACK, TASKS, TUC,
 };
 pub(crate) use crate::consts::runtime::pe_bootstrap::{
     BOOT_REPORT, HBM_WRITE_BACK_ALIAS, PROGRAM_CACHE_REGIONS, TUC_RING_REPORT,
@@ -106,7 +107,7 @@ pub(crate) fn emit_image() -> Result<Vec<u8>, String> {
     a.mov(0, STACK);
     a.word(0x9100_001f); // SP
     a.mov(0, STATE);
-    a.mov(1, CACHED_TASKS + u64::from(wire::TASK_LIMIT) * 4);
+    a.mov(1, PATCHED_TASKS + u64::from(wire::TASK_LIMIT) * 4);
     a.label("clear_state");
     a.cmp(0, 1);
     a.cond(2, "hardware");
@@ -332,6 +333,9 @@ pub(crate) fn emit_image() -> Result<Vec<u8>, String> {
     a.lsl(9, 23, 2);
     a.add(8, 8, 9);
     a.str(31, 8, 0, 4);
+    a.mov(8, PATCHED_TASKS);
+    a.add(8, 8, 9);
+    a.str(31, 8, 0, 4);
     a.mov(0, 0);
     a.b("reply");
     a.label("run");
@@ -473,6 +477,34 @@ pub(crate) fn emit_image() -> Result<Vec<u8>, String> {
     a.sub(25, 26, 25);
     a.mov(8, STATE);
     a.str(25, 8, 0xc8, 8);
+    // A streamed program's bytes after one of its first PATCHED_RUNS runs
+    // that answer zero go back to its HBM image: the relocation groups of
+    // its next stream hold their bases already and keep their fields.
+    a.cbnz(28, "patched_kept");
+    a.cbnz(0, "patched_kept");
+    a.mov(8, PATCHED_TASKS);
+    a.lsl(9, 23, 2);
+    a.add(27, 8, 9);
+    a.ldr(9, 27, 0, 4);
+    a.cmpi(9, PATCHED_RUNS);
+    a.cond(2, "patched_kept");
+    a.addi(9, 9, 1);
+    a.str(9, 27, 0, 4);
+    a.ldr(2, 24, 8, 4);
+    a.mov(8, 0);
+    // The copy reads PE memory beneath the caches: every line of the
+    // program reaches it first.
+    a.label("patched_clean");
+    a.word(0xd50b_7a28); // DC CVAC, X8
+    a.addi(8, 8, 64);
+    a.cmp(8, 2);
+    a.cond(3, "patched_clean");
+    a.dsb();
+    a.ldr(0, 24, 0, 8);
+    a.mov(1, 0);
+    a.bl("copy_program");
+    a.mov(0, 0);
+    a.label("patched_kept");
     a.b("reply");
     a.label("copy_hbm");
     a.cmpi(20, 40);
@@ -1042,9 +1074,10 @@ pub(crate) fn emit_image() -> Result<Vec<u8>, String> {
     a.word(0xd51b_443f);
     a.mov(8, TASK_STACK);
     a.word(0x9100_011f);
-    a.word(0xd503_41ff);
+    // The task runs with DAIF.F set: every task polls the TUC head for its
+    // completions and yields through the firmware cell.
     a.blr(16);
-    a.b("task_exit"); // DAIFClr F
+    a.b("task_exit");
     a.label("yield_task");
     a.cmpi(0, 0x200);
     a.cond(0, "yield_tuc");

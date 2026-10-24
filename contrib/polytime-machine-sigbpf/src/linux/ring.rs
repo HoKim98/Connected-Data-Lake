@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    Decision, Instruction, MapInfo, Number, Profile, State, Value, reject,
+    Box, Decision, Instruction, MapInfo, Number, Profile, State, Value, reject,
+};
+use ::wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Allocation {
     pub identity: usize,
     pub nullable: bool,
@@ -20,16 +23,16 @@ impl Allocation {
         number: Number,
         instruction: Instruction,
         profile: Profile,
-    ) -> Result<Self, Decision> {
+    ) -> Result<Self, Box<Decision>> {
         if self.nullable {
             return Err(reject(pc, "nullable ring arithmetic"));
         }
         let subtract = instruction.code & 0xf0 == 0x10;
         if let Some(value) = number.exact() {
             self.fixed = if subtract {
-                self.fixed.checked_sub(value as i64)
+                self.fixed.checked_sub(value.cast_signed())
             } else {
-                self.fixed.checked_add(value as i64)
+                self.fixed.checked_add(value.cast_signed())
             }
             .ok_or_else(|| reject(pc, "ring arithmetic overflow"))?;
         } else {
@@ -56,7 +59,7 @@ impl Allocation {
         immediate: i64,
         width: usize,
         aligned: bool,
-    ) -> Result<(), Decision> {
+    ) -> Result<(), Box<Decision>> {
         if self.nullable {
             return Err(reject(pc, "nullable ring access"));
         }
@@ -71,14 +74,14 @@ impl Allocation {
         let (lo, hi) = address.signed_bounds();
         if lo < 0
             || hi < 0
-            || width as u64 > self.size as u64
-            || hi as u64 > self.size as u64 - width as u64
+            || width.to_u64() > u64::from(self.size)
+            || hi.cast_unsigned() > u64::from(self.size) - width.to_u64()
         {
             return Err(reject(pc, "ring memory bounds"));
         }
         if aligned
             && width > 1
-            && (address.value | address.mask) & (width as u64 - 1) != 0
+            && (address.value | address.mask) & (width.to_u64() - 1) != 0
         {
             return Err(reject(pc, "ring memory alignment"));
         }
@@ -93,7 +96,7 @@ pub(super) fn call(
     maps: &[MapInfo],
     stack_depths: &mut [usize],
     identity: usize,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let pc = state.pc;
     let read = |r: usize| match state.regs[r] {
         Value::Unset => Err(reject(pc, "uninitialized helper argument")),
@@ -108,7 +111,7 @@ pub(super) fn call(
     };
     let returned = match ordinal {
         130 | 131 | 134 => {
-            let Value::Map(index) = read(1)? else {
+            let Some((index, _)) = read(1)?.map_handle() else {
                 return Err(reject(pc, "ring map argument"));
             };
             if maps[index].map_type != 27 {
@@ -125,7 +128,7 @@ pub(super) fn call(
                     Value::Ring(Allocation {
                         identity,
                         nullable: true,
-                        size: size as u32,
+                        size: size.low_half(),
                         fixed: 0,
                         offset: Number::constant(0),
                     })
@@ -142,7 +145,7 @@ pub(super) fn call(
                     read_memory(
                         state,
                         pointer,
-                        size.hi as usize,
+                        size.hi.to_usize(),
                         profile,
                         maps,
                         stack_depths,
@@ -213,30 +216,30 @@ fn release(state: &mut State, identity: usize, privileged: bool) {
 }
 
 pub(super) fn read_memory(
-    state: &State,
+    state: &mut State,
     pointer: Value,
     size: usize,
     profile: Profile,
     maps: &[MapInfo],
     stack_depths: &mut [usize],
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let pc = state.pc;
     if let Some((frame, fixed, offset)) = pointer.stack_address() {
         if offset.exact().is_none() && !profile.privileged {
             return Err(reject(pc, "variable helper stack offset privilege"));
         }
         let (lo, hi) = offset.displaced(fixed).signed_bounds();
-        if lo < -512 || hi >= 0 || size > 512 || hi > -(size as i64) {
+        if lo < -512 || hi >= 0 || size > 512 || hi > -size.to_i64() {
             return Err(reject(pc, "helper stack memory bounds"));
         }
         let frame = &state.frames[frame];
-        if !profile.privileged && -lo as usize > frame.allocated_stack {
+        if !profile.privileged && (-lo).to_usize() > frame.allocated_stack {
             return Err(reject(pc, "helper stack allocation extent"));
         }
         stack_depths[frame.function] =
-            stack_depths[frame.function].max((-lo) as usize);
-        let start = (512 + lo) as usize;
-        let end = (512 + hi) as usize + size;
+            stack_depths[frame.function].max((-lo).to_usize());
+        let start = (512 + lo).to_usize();
+        let end = (512 + hi).to_usize() + size;
         if frame.stack[start..end]
             .iter()
             .any(|&byte| byte >= super::irq::SLOT)
@@ -258,9 +261,7 @@ pub(super) fn read_memory(
         byte_profile.flags &= !1;
         return super::map_range_access(
             pc,
-            &maps[map],
-            fixed,
-            offset,
+            (&maps[map], fixed, offset),
             size,
             false,
             byte_profile,
@@ -270,9 +271,13 @@ pub(super) fn read_memory(
     }
     match pointer {
         Value::Memory(region) if !region.untrusted => {
-            region.access(pc, 0, size, false, false)
+            region.access(state, 0, size, false, false)
         }
+        Value::Buffer(buffer) => buffer.access(state, 0, size, false, false),
         Value::Ring(allocation) => allocation.access(pc, 0, size, false),
+        Value::Context(0) if profile.program_type == 31 => {
+            super::memory::syscall_context(state, size)
+        }
         Value::Context(_) => {
             Err(reject(pc, "helper context memory conversion"))
         }

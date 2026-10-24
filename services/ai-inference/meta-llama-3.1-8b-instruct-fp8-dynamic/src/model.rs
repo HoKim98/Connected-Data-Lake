@@ -634,6 +634,11 @@ impl LlamaModel {
         end: usize,
         attention_mask: View,
     ) -> Option<Tensor> {
+        // LLAMA:475-479 if len(kv_caches) != len(self.layers): raise
+        // CPU: 층 수 대조 분기(stage 안에서는 상수).
+        if kv_caches.len() != self.layers.len() {
+            return None;
+        }
         // LLAMA:473 hidden_states = self.get_input_embeddings(…) · HF:394
         // CPU: id마다 표의 행(forward의 CPU 본체). 공식 FIRST embedding
         let mut hidden_states = self.embed_tokens.forward(input_ids)?;
@@ -749,35 +754,27 @@ impl Model for LlamaForCausalLM {
             .collect()
     }
 
-    /// `LlamaForCausalLM.forward` over `input_ids` at the cache positions
-    /// `past..past + input_ids.len()` under the full causal mask: the logits
-    /// of the last position.
+    /// `LlamaForCausalLM.forward` over the I64 `input_ids` `[1, tokens]` at
+    /// the cache positions `past..past + tokens` under the full causal mask:
+    /// the logits of the last position.
     fn forward(
         &self,
-        input_ids: &[usize],
+        input_ids: View,
         cache: &mut Vec<Cache>,
         past: usize,
     ) -> Option<Tensor> {
         // LLAMA:578 input_ids: Optional[torch.Tensor] 길이 · HF:458
-        // CPU: 요청 정수.
-        let positions = input_ids.len();
+        // CPU: id View의 extent.
+        let positions = *input_ids.sizes().get(1)?;
         // BACKEND:321 num_blocks * block_size < q_len · HF:403
         // CPU: 위치 합.
         let end = past.checked_add(positions)?;
         // BACKEND:317 key_cache.shape[0] cache 용량 · HF:401
         // CPU: cache View의 extent.
         let capacity = *cache.first()?.keys.sizes().get(2)?;
-        if positions == 0
-            || end > capacity
-            // LLAMA:436 self.embed_tokens(input_ids) vocab 범위 · HF:394
-            // CPU: id마다 비교 한 번.
-            || input_ids.iter().any(|&id| id >= self.config.vocab_size)
-        {
+        if positions == 0 || end > capacity {
             return None;
         }
-        // LLAMA:578 input_ids: Optional[torch.Tensor] · HF:458
-        // CPU: step의 id를 I64 tensor 하나로. 공식 input_ids i32
-        let input_ids = layer::input_ids(input_ids)?;
         // LLAMA:579 position_ids(past..past + positions) · HF:402 arange
         // CPU: 위치 Arange row. 공식 position_ids i32
         let cache_position = layer::cache_position(past, positions)?;
@@ -794,7 +791,7 @@ impl Model for LlamaForCausalLM {
         let model_output = self.model.forward(
             // LLAMA:602 input_ids · HF:487
             // CPU: id의 View.
-            input_ids.view(),
+            input_ids,
             position_ids,
             cache,
             // LLAMA:605 attention_metadata 위치 · HF:493

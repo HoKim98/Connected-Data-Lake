@@ -166,6 +166,11 @@ set -o nounset -o pipefail
 # - `component-crate`: each frontend, plugin, backend and machine crate of
 #   `contrib/polytime-*` implements its own polytime-core trait,
 #   polytime-machine-device aside.
+# - `component-exposure`: each frontend, plugin, backend and machine crate
+#   exposes exactly its impl struct, the struct implementing its role trait:
+#   its crate root holds zero other pub module, re-export, function,
+#   constant, static, macro, trait or type, and the impl struct carries zero
+#   pub inherent method or constant; settings are fields of the impl struct.
 # - `component-impl`: a component trait impl lives in the crates of its
 #   kind; polytime-core holds traits, shared types, `()` identity impls and
 #   generic forwarders.
@@ -265,10 +270,13 @@ set -o nounset -o pipefail
 # - `macro-rules`: a declarative macro is a `pub macro` item (decl_macro),
 #   in place of `macro_rules!`.
 # - `exposure`: exposure goes through `#[export]` or `#[offload]`;
-#   `no_mangle` and `export_name` attributes stay in
-#   examples/furiosa-npu-driver-rngd, wasm-direct-core, wasm-direct-http,
-#   wasm-direct-fio, wasm-direct-bindgen, wasm-direct-http-bindgen and the
-#   UEFI `efi_main` entry.
+#   `no_mangle` and `export_name` attributes stay in the driver, authority
+#   and plugin crates: examples/furiosa-npu-driver-rngd, the kernel
+#   programs of polytime-machine-sigbpf, the QEMU device plugin and kernel
+#   programs of services/device/smartssd, wasm-direct-core,
+#   wasm-direct-http, wasm-direct-fio, wasm-direct-bindgen,
+#   wasm-direct-http-bindgen, the host ABI of wasm-direct-dylib-polytime and
+#   the UEFI `efi_main` entry.
 # - `export-cfg`: `sandbox_export_fn.rs` emits one body for every target,
 #   with zero target cfg.
 # - `include-macro`: data reaches a crate at run time; `include_s[t]r!` and
@@ -1354,7 +1362,7 @@ FNR == 1 {
     entry_file = runner || rel ~ /(^|\/)src\/(main\.rs|bin\/)/
     path_home = (rel ~ /^contrib\/polyasm\//)
     print_home = (rel ~ /^crates\/wasm-direct-core\/src\/(print\.rs|error\.rs|panic\/)/)
-    exposure_home = (rel ~ /^(examples\/furiosa-npu-driver-rngd|crates\/wasm-direct-(core|http|fio|bindgen|http-bindgen))\//)
+    exposure_home = (rel ~ /^(examples\/furiosa-npu-driver-rngd|contrib\/polytime-machine-sigbpf\/kernel|services\/device\/smartssd|crates\/wasm-direct-(core|http|fio|bindgen|http-bindgen|dylib-polytime))\//)
     export_macro = (rel == "crates/wasm-direct-bindgen/src/sandbox_export_fn.rs")
     alias = 0
     use_tree = ""
@@ -9065,6 +9073,160 @@ BEGIN {
     if (match(text, "(^|[^A-Za-z0-9_])impl([ <][^{;]*)? (([A-Za-z_][A-Za-z0-9_]*)?::)*" kind "(<[^{;]*>)? for [^{;]*\\{")) {
         implemented[crate] = 1
     }
+    # The impl struct: every type a role trait of the crate's kind is
+    # implemented for.
+    roles = kind
+    if (kind == "Machine") {
+        roles = "Machine|Environment|Emitter"
+    } else if (kind == "Backend") {
+        roles = "Backend|Reacher"
+    } else if (kind == "Plugin") {
+        roles = "Plugin|Guard"
+    }
+    rest = text
+    while (match(rest, "(^|[^A-Za-z0-9_])impl([ <][^{;]*)? (([A-Za-z_][A-Za-z0-9_]*)?::)*(" roles ")(<[^{;]*>)? for [A-Za-z_][A-Za-z0-9_:]*")) {
+        found = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/.* for /, "", found)
+        sub(/.*::/, "", found)
+        impl_struct[crate, found] = 1
+    }
+    # A macro that implements a role trait for its first argument names the
+    # impl struct at each invocation.
+    if (match(text, "(^|[^A-Za-z0-9_])impl([ <][^{;]*)? (([A-Za-z_][A-Za-z0-9_]*)?::)*(" roles ")(<[^{;]*>)? for \\$")) {
+        rest = text
+        while (match(rest, "(^|[^A-Za-z0-9_])[a-z_][a-z0-9_]*!\\( ?[A-Z][A-Za-z0-9_]* ?,")) {
+            found = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^[^(]*\( ?/, "", found)
+            sub(/ ?,$/, "", found)
+            impl_struct[crate, found] = 1
+        }
+    }
+    sources[FILENAME] = $0
+    source_crate[FILENAME] = crate
+}
+
+# Reports one pub item of a crate root that names a thing other than the
+# impl struct.
+function exposure_root(file, crate,    n, lines, k, line, depth, opened, statement, names, m, j, name, open) {
+    n = split(sources[file], lines, "\n")
+    depth = 0
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        if (depth == 0 && line ~ /^[ \t]*(pub[ \t]+)?(unsafe[ \t]+)?impl[ <]/) {
+            open = line
+            gsub(/[^{]/, "", open)
+            if (open != "") {
+                depth = 1
+                opened = line
+                gsub(/[^}]/, "", opened)
+                if (opened != "") {
+                    depth = 0
+                }
+                continue
+            }
+        }
+        if (depth > 0) {
+            open = line
+            gsub(/[^{]/, "", open)
+            opened = line
+            gsub(/[^}]/, "", opened)
+            depth += length(open) - length(opened)
+            continue
+        }
+        if (line !~ /^[ \t]*pub[ \t]+(mod|use|fn|const|static|trait|type|enum|struct|macro|union|unsafe|async|extern)([^A-Za-z0-9_]|$)/) {
+            continue
+        }
+        if (line ~ /^[ \t]*pub[ \t]+struct[ \t]/) {
+            name = line
+            sub(/^[ \t]*pub[ \t]+struct[ \t]+/, "", name)
+            sub(/[^A-Za-z0-9_].*/, "", name)
+            if ((crate, name) in impl_struct) {
+                continue
+            }
+        }
+        if (line ~ /^[ \t]*pub[ \t]+type[ \t]/) {
+            name = line
+            sub(/^[^=]*=[ \t]*/, "", name)
+            sub(/<.*/, "", name)
+            sub(/;.*/, "", name)
+            sub(/.*::/, "", name)
+            if ((crate, name) in impl_struct) {
+                continue
+            }
+        }
+        if (line ~ /^[ \t]*pub[ \t]+use[ \t]/) {
+            statement = line
+            for (j = k; statement !~ /;/ && j < n; ) {
+                j++
+                statement = statement " " lines[j]
+            }
+            sub(/^[ \t]*pub[ \t]+use[ \t]+/, "", statement)
+            sub(/;.*/, "", statement)
+            gsub(/[{},]/, " ", statement)
+            m = split(statement, names, /[ \t]+/)
+            open = ""
+            for (j = 1; j <= m; j++) {
+                name = names[j]
+                if (name == "" || name == "self" || name == "as") {
+                    continue
+                }
+                sub(/.*::/, "", name)
+                if (name == "" || name == "self") {
+                    continue
+                }
+                if (!((crate, name) in impl_struct)) {
+                    open = name
+                }
+            }
+            if (open == "") {
+                continue
+            }
+        }
+        rel = relpath(file)
+        report(k, "component-exposure", "a component crate exposes exactly its impl struct; this item is pub beside it")
+    }
+}
+
+# Reports every pub inherent method or constant of an impl struct. An impl
+# header that spans lines is read up to its opening brace.
+function exposure_methods(file, crate,    n, lines, k, line, depth, inherent, name, open, opened, header, j) {
+    n = split(sources[file], lines, "\n")
+    depth = 0
+    inherent = 0
+    for (k = 1; k <= n; k++) {
+        line = lines[k]
+        if (depth == 0 && line ~ /^impl[ <]/) {
+            header = line
+            for (j = k; header !~ /[{;]/ && j < n; ) {
+                j++
+                header = header " " lines[j]
+            }
+            inherent = 0
+            if (header !~ /[ \t]for[ \t]/) {
+                name = header
+                sub(/^impl(<[^>]*(<[^>]*>[^>]*)*>)?[ \t]+/, "", name)
+                sub(/[^A-Za-z0-9_].*/, "", name)
+                inherent = ((crate, name) in impl_struct)
+            }
+        }
+        if (depth == 1 && inherent && line ~ /^    pub[ \t]+((const|unsafe|async)[ \t]+)*(fn|const|type)[ \t]/) {
+            rel = relpath(file)
+            report(k, "component-exposure", "the impl struct carries zero pub inherent item; its work goes through its role trait and Runtime")
+        }
+        open = line
+        gsub(/[^{]/, "", open)
+        opened = line
+        gsub(/[^}]/, "", opened)
+        depth += length(open) - length(opened)
+        if (depth <= 0) {
+            depth = 0
+            if (opened != "") {
+                inherent = 0
+            }
+        }
+    }
 }
 
 END {
@@ -9076,6 +9238,16 @@ END {
             rel = crate
             report(0, "component-crate", sprintf("a %s crate implements polytime-core's %s trait", kind, toupper(substr(kind, 1, 1)) substr(kind, 2)))
         }
+    }
+    for (file in sources) {
+        crate = source_crate[file]
+        if (!(crate in crate_dir)) {
+            continue
+        }
+        if (relpath(file) == crate "/src/lib.rs") {
+            exposure_root(file, crate)
+        }
+        exposure_methods(file, crate)
     }
 }
 AWK

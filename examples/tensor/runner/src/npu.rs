@@ -15,7 +15,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use polytime::backend_aot::{AotBackend, JitBackend};
+use polytime::backend_aot::AotBackend;
+use polytime::backend_jit::JitBackend;
 use polytime::core::capability::Capabilities;
 use polytime::placement::placement::{Inspected, Journal, Requested};
 use polytime::plugin_loops::LoopsPlugin;

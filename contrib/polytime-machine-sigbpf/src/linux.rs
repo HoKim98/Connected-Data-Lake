@@ -4,38 +4,49 @@
 //! The caller supplies the program kind, flags, loading privilege, and expected
 //! attachment type and loaded map descriptors. An
 //! unsupported effect retains its own outcome, separate from a demonstrated
-//! instruction violation. The kernel's decision never enters this analysis.
-//! BTF field semantics, helper effects, and additional context policies retain
-//! an explicit coverage outcome. `Accepted` describes the implemented policy
-//! and instruction semantics; whole-kernel compatibility has its own input
-//! scope.
+//! instruction violation. This analysis stands apart from the kernel's
+//! decision. BTF field semantics, helper effects, and additional context
+//! policies retain an explicit coverage outcome. `Accepted` describes the
+//! implemented policy and instruction semantics; whole-kernel compatibility has
+//! its own input scope.
 
+use ::wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
+};
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     vec,
     vec::Vec,
 };
+use core::mem;
+use sha2::{Digest, Sha256};
 mod scalar;
 use scalar::Number;
 mod ring;
 use ring::Allocation;
 mod btf;
+mod cache;
 mod callback;
 mod dynptr;
-pub use btf::ProgramBtf;
+pub use btf::{
+    GraphTarget, MapField, ObjectLayout, Opaque, ProgramBtf, map_fields,
+};
 mod kernel_types;
 pub use kernel_types::{KernelType, KernelTypes, TypeError};
 mod kfunc;
 pub use kfunc::{
     KernelAttachment, KernelContextArgument, KernelEnvironment, KernelFunction,
+    ProgramAttachment,
 };
 mod irq;
 mod iterator;
 mod memory;
+mod object;
 mod tracing;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Profile {
     pub program_type: u32,
     pub flags: u32,
@@ -49,19 +60,19 @@ pub struct Profile {
     pub step_limit: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum StackMode {
     Jit,
     JitPrivate { minimum: usize },
     Interpreter,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ContextAbi {
     X86_64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct HelperAccess {
     pub gpl_compatible: Option<bool>,
     /// CAP_NET_ADMIN or CAP_SYS_ADMIN in the loading task or delegated token.
@@ -70,9 +81,38 @@ pub struct HelperAccess {
     /// policy.
     pub kernel_read: Option<bool>,
     pub user_read: Option<bool>,
+    pub user_write: Option<bool>,
     pub syncookies: Option<bool>,
     pub timers: Option<bool>,
     pub jit_exceptions: Option<bool>,
+    pub attachment_prototype: Option<u64>,
+    pub cpu_ids: Option<u32>,
+    pub operator_write_extent: Option<u32>,
+}
+
+/// The program inputs a helper call reads: the loading profile, the helper
+/// access, the live map descriptors, the program BTF and the loading kernel.
+#[derive(Copy, Clone, Debug)]
+struct Inputs<'a> {
+    profile: Profile,
+    access: HelperAccess,
+    maps: &'a [MapInfo],
+    btf: Option<ProgramBtf<'a>>,
+    kernel: Option<&'a KernelEnvironment<'a>>,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub enum MapPrograms {
+    Unbound,
+    Bound {
+        program_type: u32,
+        jited: bool,
+        xdp_has_frags: bool,
+        sleepable: bool,
+        expected_attach_type: u32,
+        storage_cookies: [u64; 2],
+        attachment_prototype: u64,
+    },
 }
 
 /// Properties of an existing map held for the duration of admission and
@@ -97,16 +137,19 @@ pub struct MapInfo {
     pub extra: u64,
     pub arena_bounds: Option<(u64, u64)>,
     pub exclusive_program: bool,
+    pub exclusive_key: Option<[u8; 32]>,
     /// The loader supplies the map's observed freeze state. An unknown state
     /// keeps read-only program access outside the implemented policy.
     pub frozen: Option<bool>,
     pub bypass_spec_v1: Option<bool>,
+    pub programs: Option<MapPrograms>,
+    pub storage_cookie: Option<u64>,
     /// Frozen array bytes, or little-endian instruction ordinals for an
     /// instruction array, held stable by the map owner.
     pub contents: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Disposition {
     Accepted,
     Rejected,
@@ -124,10 +167,40 @@ pub struct Decision {
     /// across every abstract path, as required by Linux loop lowering.
     pub inline_loops: Vec<usize>,
     pub kernel_loads: Vec<usize>,
+    pub tracepoint_context_loads: Vec<usize>,
     pub required_tracepoint_buffer: u32,
+    pub required_iterator_buffers: [u32; 2],
+    pub required_syscall_context: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// What the loader hands to admission beside the image. An absent map table
+/// makes every referenced map descriptor unsupported, and an absent ABI
+/// keeps register-context programs outside the implemented policy.
+#[derive(Copy, Clone, Debug)]
+pub struct Loading<'a> {
+    pub profile: Profile,
+    pub stack_mode: StackMode,
+    pub expected_attach_type: u32,
+    pub maps: Option<&'a [MapInfo]>,
+    pub abi: Option<ContextAbi>,
+    pub access: HelperAccess,
+    pub btf: Option<ProgramBtf<'a>>,
+    pub kernel: Option<&'a KernelEnvironment<'a>>,
+}
+
+/// The accepted analysis: its state count, inline loop sites, kernel loads,
+/// tracepoint context loads and the buffers the program requires.
+type Admitted = (
+    usize,
+    Vec<usize>,
+    Vec<usize>,
+    Vec<usize>,
+    u32,
+    [u32; 2],
+    u32,
+);
+
+#[derive(Copy, Clone, Debug)]
 struct Instruction {
     code: u8,
     dst: usize,
@@ -148,18 +221,18 @@ impl Instruction {
         })
     }
 
-    fn read(b: &[u8]) -> Self {
+    fn read(b: &[u8; 8]) -> Self {
         Self {
             code: b[0],
-            dst: (b[1] & 15) as usize,
-            src: (b[1] >> 4) as usize,
+            dst: (b[1] & 15).to_usize(),
+            src: (b[1] >> 4).to_usize(),
             off: i16::from_le_bytes([b[2], b[3]]),
             imm: i32::from_le_bytes(b[4..8].try_into().unwrap()),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
     Unset,
     Scalar(Option<u64>),
@@ -200,9 +273,16 @@ enum Value {
         fixed: i64,
         offset: Number,
     },
+    Buffer(memory::Buffer),
+    PerCpu(KernelType),
+    User(KernelType),
     Map(usize),
+    InnerMap {
+        map: usize,
+        identity: usize,
+    },
     Arena,
-    MapValue {
+    MapElement {
         map: usize,
         offset: i64,
         identity: usize,
@@ -217,7 +297,7 @@ enum Value {
         map: usize,
         offset: Number,
     },
-    MapValueOrNull {
+    MapElementOrNull {
         map: usize,
         identity: usize,
     },
@@ -236,7 +316,7 @@ enum Value {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct KernelPointer {
     owner: KernelOwner,
     target: KernelType,
@@ -246,12 +326,13 @@ struct KernelPointer {
     borrowed: bool,
     trusted: Option<bool>,
     untrusted: bool,
+    rcu: bool,
     reference: Option<usize>,
     null_releases: bool,
     identity: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum KernelOwner {
     Map(usize),
     Program,
@@ -263,7 +344,7 @@ impl KernelOwner {
         pc: usize,
         maps: &'a [MapInfo],
         kernel: Option<&'a KernelEnvironment<'_>>,
-    ) -> Result<&'a Arc<KernelTypes>, Decision> {
+    ) -> Result<&'a Arc<KernelTypes>, Box<Decision>> {
         match self {
             Self::Map(index) => {
                 maps.get(index).and_then(|map| map.kernel_types.as_ref())
@@ -322,7 +403,7 @@ impl Value {
 
     fn map_address(self) -> Option<(usize, i64, Number)> {
         match self {
-            Self::MapValue { map, offset, .. } => {
+            Self::MapElement { map, offset, .. } => {
                 Some((map, offset, Number::constant(0)))
             }
             Self::MapRange {
@@ -348,16 +429,24 @@ impl Value {
 
     fn map_identity(self) -> Option<usize> {
         match self {
-            Self::MapValue { identity, .. }
+            Self::MapElement { identity, .. }
             | Self::MapRange { identity, .. }
-            | Self::MapValueOrNull { identity, .. } => Some(identity),
+            | Self::MapElementOrNull { identity, .. } => Some(identity),
+            _ => None,
+        }
+    }
+
+    fn map_handle(self) -> Option<(usize, Option<usize>)> {
+        match self {
+            Self::Map(map) => Some((map, None)),
+            Self::InnerMap { map, identity } => Some((map, Some(identity))),
             _ => None,
         }
     }
 
     fn mapped(map: usize, fixed: i64, offset: Number, identity: usize) -> Self {
         match offset.exact() {
-            Some(0) => Self::MapValue {
+            Some(0) => Self::MapElement {
                 map,
                 offset: fixed,
                 identity,
@@ -378,16 +467,75 @@ struct State {
     regs: [Value; 11],
     frames: Vec<Frame>,
     references: BTreeSet<usize>,
+    context_references: BTreeMap<u32, usize>,
+    object_layouts: BTreeMap<u32, Arc<btf::ObjectLayout>>,
+    map_origins: BTreeMap<usize, usize>,
     modified_context: bool,
     may_goto_depth: usize,
     locks: Vec<irq::Lock>,
     irq: Vec<(usize, usize, bool)>,
     inherited_irq: bool,
+    rcu_depth: usize,
+    inherited_rcu: bool,
+    preempt_depth: usize,
+    inherited_preempt: bool,
+    buffer_access: [u32; 2],
+    syscall_access: u32,
 }
 
 impl State {
+    fn map_owner(&self, value: Value) -> Option<usize> {
+        value
+            .map_identity()
+            .and_then(|id| self.map_origins.get(&id).copied())
+    }
+
+    fn same_map(&self, pointer: Value, value: Value) -> bool {
+        value.map_address().is_some_and(|(map, _, _)| {
+            pointer.map_handle() == Some((map, self.map_owner(value)))
+        })
+    }
+
     fn irq_disabled(&self) -> bool {
         self.inherited_irq || !self.irq.is_empty()
+    }
+
+    fn rcu_active(&self, profile: Profile) -> bool {
+        profile.flags & 16 == 0
+            || self.rcu_depth != 0
+            || self.inherited_rcu
+            || !self.locks.is_empty()
+    }
+
+    fn explicit_rcu(&self) -> bool {
+        self.rcu_depth != 0 || self.inherited_rcu
+    }
+
+    fn preempt_disabled(&self) -> bool {
+        self.preempt_depth != 0 || self.inherited_preempt
+    }
+
+    fn expire_rcu(&mut self) {
+        iterator::expire_rcu(self);
+        visit_values(self, |value| {
+            if let Value::Memory(region) = value
+                && let Some(local) = &mut region.local_type
+                && local.rcu
+            {
+                local.rcu = false;
+                region.bounds.nullable = false;
+                region.untrusted = true;
+                region.read_only = true;
+            }
+            if let Value::Kernel(pointer) = value
+                && pointer.rcu
+            {
+                pointer.rcu = false;
+                pointer.nullable = false;
+                pointer.trusted = Some(false);
+                pointer.untrusted = true;
+            }
+        });
     }
 }
 
@@ -409,6 +557,7 @@ struct Frame {
     dynptrs: BTreeMap<usize, dynptr::Object>,
     asynchronous: bool,
     timer_entry: bool,
+    tree_callback: bool,
 }
 
 impl Frame {
@@ -428,38 +577,78 @@ impl Frame {
             dynptrs: BTreeMap::new(),
             asynchronous: false,
             timer_entry: false,
+            tree_callback: false,
         }
     }
 }
 
-fn reject(pc: usize, reason: &'static str) -> Decision {
-    Decision {
+fn reject(pc: usize, reason: &'static str) -> Box<Decision> {
+    Box::new(Decision {
         disposition: Disposition::Rejected,
         instruction: pc,
         reason,
         states: 0,
         inline_loops: Vec::new(),
         kernel_loads: Vec::new(),
+        tracepoint_context_loads: Vec::new(),
         required_tracepoint_buffer: 0,
-    }
+        required_iterator_buffers: [0; 2],
+        required_syscall_context: 0,
+    })
 }
-fn unsupported(pc: usize, reason: &'static str) -> Decision {
-    Decision {
+fn unsupported(pc: usize, reason: &'static str) -> Box<Decision> {
+    Box::new(Decision {
         disposition: Disposition::Unsupported,
         instruction: pc,
         reason,
         states: 0,
         inline_loops: Vec::new(),
         kernel_loads: Vec::new(),
+        tracepoint_context_loads: Vec::new(),
         required_tracepoint_buffer: 0,
-    }
+        required_iterator_buffers: [0; 2],
+        required_syscall_context: 0,
+    })
 }
-fn target(pc: usize, delta: i64, n: usize) -> Result<usize, Decision> {
-    let destination = pc as i64 + 1 + delta;
-    if destination < 0 || destination >= n as i64 {
+fn target(pc: usize, delta: i64, n: usize) -> Result<usize, Box<Decision>> {
+    let destination = pc.to_i64() + 1 + delta;
+    if destination < 0 || destination >= n.to_i64() {
         Err(reject(pc, "branch outside instruction image"))
     } else {
-        Ok(destination as usize)
+        Ok(destination.to_usize())
+    }
+}
+
+fn program_return(
+    pc: usize,
+    value: Value,
+    profile: Profile,
+    attach: u32,
+    kernel: Option<&KernelEnvironment<'_>>,
+) -> Result<(), Box<Decision>> {
+    if matches!(profile.program_type, 26 | 27 | 29) {
+        return tracing::returned(pc, value, profile, attach, kernel);
+    }
+    let range = match (profile.program_type, attach) {
+        (2, 56 | 57) => Some((0, 1)),
+        (8, 1) | (18, 8 | 9) => Some((0, 3)),
+        (18, 19 | 20 | 29..=32 | 51..=53) => Some((1, 1)),
+        (8 | 9 | 13 | 15 | 18 | 23 | 25 | 30 | 32, _) => Some((0, 1)),
+        _ => None,
+    };
+    match value {
+        Value::Unset => Err(reject(pc, "uninitialized program return")),
+        value if value.scalar().is_some() => {
+            if let Some((min, max)) = range {
+                let number = value.number().unwrap();
+                if number.lo < min || number.hi > max {
+                    return Err(reject(pc, "program return range"));
+                }
+            }
+            Ok(())
+        }
+        _ if profile.privileged && range.is_none() => Ok(()),
+        _ => Err(reject(pc, "pointer return")),
     }
 }
 
@@ -485,16 +674,18 @@ pub fn admit_with_attach_type(
     stack_mode: StackMode,
     expected_attach_type: u32,
 ) -> Decision {
-    admission(
+    admit_loading(
         image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        None,
-        None,
-        HelperAccess::default(),
-        None,
-        None,
+        Loading {
+            profile,
+            stack_mode,
+            expected_attach_type,
+            maps: None,
+            abi: None,
+            access: HelperAccess::default(),
+            btf: None,
+            kernel: None,
+        },
     )
 }
 
@@ -507,16 +698,18 @@ pub fn admit_with_maps(
     expected_attach_type: u32,
     maps: &[MapInfo],
 ) -> Decision {
-    admission(
+    admit_loading(
         image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        Some(maps),
-        None,
-        HelperAccess::default(),
-        None,
-        None,
+        Loading {
+            profile,
+            stack_mode,
+            expected_attach_type,
+            maps: Some(maps),
+            abi: None,
+            access: HelperAccess::default(),
+            btf: None,
+            kernel: None,
+        },
     )
 }
 
@@ -530,16 +723,18 @@ pub fn admit_with_maps_and_abi(
     maps: &[MapInfo],
     abi: ContextAbi,
 ) -> Decision {
-    admission(
+    admit_loading(
         image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        Some(maps),
-        Some(abi),
-        HelperAccess::default(),
-        None,
-        None,
+        Loading {
+            profile,
+            stack_mode,
+            expected_attach_type,
+            maps: Some(maps),
+            abi: Some(abi),
+            access: HelperAccess::default(),
+            btf: None,
+            kernel: None,
+        },
     )
 }
 
@@ -552,93 +747,32 @@ pub fn admit_with_helper_access(
     abi: ContextAbi,
     access: HelperAccess,
 ) -> Decision {
-    admission(
+    admit_loading(
         image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        Some(maps),
-        Some(abi),
-        access,
-        None,
-        None,
+        Loading {
+            profile,
+            stack_mode,
+            expected_attach_type,
+            maps: Some(maps),
+            abi: Some(abi),
+            access,
+            btf: None,
+            kernel: None,
+        },
     )
 }
 
-pub fn admit_with_program_btf(
-    image: &[u8],
-    profile: Profile,
-    stack_mode: StackMode,
-    expected_attach_type: u32,
-    maps: &[MapInfo],
-    abi: ContextAbi,
-    access: HelperAccess,
-    btf: Option<ProgramBtf<'_>>,
-) -> Decision {
-    admission(
-        image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        Some(maps),
-        Some(abi),
-        access,
-        btf,
-        None,
-    )
-}
-
-pub fn admit_with_kernel(
-    image: &[u8],
-    profile: Profile,
-    stack_mode: StackMode,
-    expected_attach_type: u32,
-    maps: &[MapInfo],
-    abi: ContextAbi,
-    access: HelperAccess,
-    btf: Option<ProgramBtf<'_>>,
-    kernel: &KernelEnvironment<'_>,
-) -> Decision {
-    admission(
-        image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        Some(maps),
-        Some(abi),
-        access,
-        btf,
-        Some(kernel),
-    )
-}
-
-fn admission(
-    image: &[u8],
-    profile: Profile,
-    stack_mode: StackMode,
-    expected_attach_type: u32,
-    maps: Option<&[MapInfo]>,
-    abi: Option<ContextAbi>,
-    access: HelperAccess,
-    btf: Option<ProgramBtf<'_>>,
-    kernel: Option<&KernelEnvironment<'_>>,
-) -> Decision {
-    match analyze(
-        image,
-        profile,
-        stack_mode,
-        expected_attach_type,
-        maps,
-        abi,
-        access,
-        btf,
-        kernel,
-    ) {
+/// Classifies an image with every input the loader hands over.
+pub fn admit_loading(image: &[u8], loading: Loading<'_>) -> Decision {
+    match analyze(image, loading) {
         Ok((
             states,
             inline_loops,
             kernel_loads,
+            tracepoint_context_loads,
             required_tracepoint_buffer,
+            required_iterator_buffers,
+            required_syscall_context,
         )) => Decision {
             disposition: Disposition::Accepted,
             instruction: 0,
@@ -646,13 +780,16 @@ fn admission(
             states,
             inline_loops,
             kernel_loads,
+            tracepoint_context_loads,
             required_tracepoint_buffer,
+            required_iterator_buffers,
+            required_syscall_context,
         },
-        Err(d) => d,
+        Err(d) => *d,
     }
 }
 
-fn arithmetic_fields(i: Instruction, pc: usize) -> Result<(), Decision> {
+fn arithmetic_fields(i: Instruction, pc: usize) -> Result<(), Box<Decision>> {
     let class = i.code & 7;
     let op = i.code & 0xf0;
     let reg = i.code & 8 != 0;
@@ -701,16 +838,36 @@ fn arithmetic_fields(i: Instruction, pc: usize) -> Result<(), Decision> {
 
 fn analyze(
     image: &[u8],
-    profile: Profile,
-    stack_mode: StackMode,
-    expected_attach_type: u32,
-    maps: Option<&[MapInfo]>,
-    abi: Option<ContextAbi>,
-    access: HelperAccess,
-    btf: Option<ProgramBtf<'_>>,
-    kernel: Option<&KernelEnvironment<'_>>,
-) -> Result<(usize, Vec<usize>, Vec<usize>, u32), Decision> {
-    if image.is_empty() || image.len() % 8 != 0 {
+    loading: Loading<'_>,
+) -> Result<Admitted, Box<Decision>> {
+    let Loading {
+        profile,
+        stack_mode,
+        expected_attach_type,
+        maps,
+        abi,
+        access,
+        btf,
+        kernel,
+    } = loading;
+    let extension = if profile.program_type == 28 {
+        Some(tracing::extension(
+            profile,
+            expected_attach_type,
+            stack_mode,
+            btf,
+            kernel,
+        )?)
+    } else {
+        None
+    };
+    let profile = extension.map_or(profile, |(program_type, _, _)| Profile {
+        program_type,
+        ..profile
+    });
+    let expected_attach_type =
+        extension.map_or(expected_attach_type, |(_, attach, _)| attach);
+    if image.is_empty() || !image.len().is_multiple_of(8) {
         return Err(reject(0, "instruction image length"));
     }
     if !profile.bpf_capable && !matches!(profile.program_type, 1 | 8) {
@@ -721,9 +878,26 @@ fn analyze(
         return Err(reject(0, "instruction count limit"));
     }
     let insns = image
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(Instruction::read)
         .collect::<Vec<_>>();
+    let map_descriptor = |pc: usize, instruction: &Instruction| {
+        if matches!(instruction.src, 5 | 6) {
+            kernel
+                .and_then(|kernel| kernel.map_descriptors)
+                .ok_or_else(|| {
+                    unsupported(pc, "map descriptor array metadata")
+                })?
+                .iter()
+                .find(|(index, _)| *index == instruction.imm)
+                .map(|(_, descriptor)| *descriptor)
+                .ok_or_else(|| reject(pc, "map descriptor array access"))
+        } else {
+            Ok(instruction.imm)
+        }
+    };
     let mut landing = vec![true; n];
     let mut function_entries = BTreeSet::from([0]);
     let mut metadata_operand = None;
@@ -733,11 +907,10 @@ fn analyze(
         let class = i.code & 7;
         let op = i.code & 0xf0;
         let reg = i.code & 8 != 0;
-        if (i.code == 0x18 && matches!(i.src, 3 | 5 | 6))
-            || (kernel.is_none()
-                && i.code == 0x85
-                && i.src == 2
-                && (i.imm != 0 || i.off != 0))
+        if kernel.is_none()
+            && i.code == 0x85
+            && i.src == 2
+            && (i.imm != 0 || i.off != 0)
         {
             metadata_operand.get_or_insert(pc);
         }
@@ -760,7 +933,7 @@ fn analyze(
             return Err(reject(pc, "function loading requires BPF capability"));
         }
         if (i.code == 0x85 && i.src == 1) || (i.code == 0x18 && i.src == 4) {
-            function_entries.insert(target(pc, i.imm as i64, n)?);
+            function_entries.insert(target(pc, i64::from(i.imm), n)?);
             if function_entries.len() > 256 {
                 return Err(reject(pc, "function count limit"));
             }
@@ -896,6 +1069,17 @@ fn analyze(
             "last instruction must terminate a control-flow block",
         ));
     }
+    let exception_entry =
+        btf.map(ProgramBtf::exception_entry).transpose()?.flatten();
+    if let Some(entry) = exception_entry {
+        if entry >= n || !landing[entry] {
+            return Err(reject(entry, "exception callback entry"));
+        }
+        function_entries.insert(entry);
+        if function_entries.len() > 256 {
+            return Err(reject(entry, "function count limit"));
+        }
+    }
     let starts = function_entries.into_iter().collect::<Vec<_>>();
     let functions = btf
         .map(|btf| {
@@ -910,7 +1094,7 @@ fn analyze(
     let function_at = |pc| starts.partition_point(|&start| start <= pc) - 1;
     for (pc, instruction) in insns.iter().enumerate() {
         if landing[pc] && instruction.code == 0x85 && instruction.src == 1 {
-            let destination = target(pc, instruction.imm as i64, n)?;
+            let destination = target(pc, i64::from(instruction.imm), n)?;
             if functions
                 .as_ref()
                 .and_then(|table| table.get(function_at(destination)))
@@ -922,14 +1106,15 @@ fn analyze(
     }
     let mut instruction_tables = BTreeMap::new();
     for (pc, i) in insns.iter().enumerate() {
-        if !landing[pc] || i.code != 0x18 || !matches!(i.src, 1 | 2) {
+        if !landing[pc] || i.code != 0x18 || !matches!(i.src, 1 | 2 | 5 | 6) {
             continue;
         }
         let Some(maps) = maps else { continue };
+        let descriptor = map_descriptor(pc, i)?;
         let Some((index, map)) = maps
             .iter()
             .enumerate()
-            .find(|(_, map)| map.fd >= 0 && map.fd == i.imm)
+            .find(|(_, map)| map.fd >= 0 && map.fd == descriptor)
         else {
             continue;
         };
@@ -988,7 +1173,7 @@ fn analyze(
             }
             let i = insns[pc];
             if i.code == 0x85 && i.src == 1 {
-                let callee = function_at(target(pc, i.imm as i64, n)?);
+                let callee = function_at(target(pc, i64::from(i.imm), n)?);
                 if !calls[function].contains(&callee) {
                     calls[function].push(callee);
                 }
@@ -998,9 +1183,9 @@ fn analyze(
                 && i.code != 0x0d
             {
                 let delta = if i.code == 0x06 {
-                    i.imm as i64
+                    i64::from(i.imm)
                 } else {
-                    i.off as i64
+                    i64::from(i.off)
                 };
                 let destination = target(pc, delta, n)?;
                 if destination < start || destination >= end {
@@ -1012,6 +1197,34 @@ fn analyze(
     // Child-first order bounds every static call path, including calls on
     // branches later removed by scalar propagation.
     let order = call_order(&calls, &starts)?;
+    let mut throwing = vec![false; starts.len()];
+    let mut tail_calling = vec![false; starts.len()];
+    for &function in &order {
+        let start = starts[function];
+        let end = starts.get(function + 1).copied().unwrap_or(n);
+        throwing[function] =
+            insns[start..end].iter().any(|&i| kfunc::throws(i, kernel))
+                || calls[function].iter().any(|&callee| throwing[callee]);
+        tail_calling[function] = insns[start..end]
+            .iter()
+            .any(|i| i.code == 0x85 && i.src == 0 && i.imm == 12)
+            || calls[function].iter().any(|&callee| tail_calling[callee]);
+    }
+    if let Some(entry) = exception_entry {
+        let function = function_at(entry);
+        if throwing[function] || tail_calling[function] {
+            return Err(reject(entry, "exception callback escaping call"));
+        }
+    }
+    for (pc, i) in insns.iter().enumerate() {
+        if landing[pc]
+            && i.code == 0x18
+            && i.src == 4
+            && throwing[function_at(target(pc, i64::from(i.imm), n)?)]
+        {
+            return Err(reject(pc, "exception from callback"));
+        }
+    }
     let mut packet_mutations = vec![false; starts.len()];
     for &function in &order {
         let start = starts[function];
@@ -1023,6 +1236,11 @@ fn analyze(
         }) || calls[function].iter().any(|&callee| packet_mutations[callee]);
     }
     let mut call_depths = vec![1usize; starts.len()];
+    if extension.is_some_and(|(_, _, changes)| !changes)
+        && packet_mutations.iter().any(|&changes| changes)
+    {
+        return Err(reject(0, "extension packet effects exceed target"));
+    }
     for &function in &order {
         for &callee in &calls[function] {
             call_depths[function] =
@@ -1035,6 +1253,7 @@ fn analyze(
     let mut reached = vec![false; n];
     let mut edges = vec![Vec::new(); n];
     let mut queue = vec![0];
+    queue.extend(exception_entry);
     while let Some(pc) = queue.pop() {
         if !landing[pc] {
             return Err(reject(pc, "branch into wide immediate"));
@@ -1056,9 +1275,9 @@ fn analyze(
         }
         if (class == 5 || class == 6) && op != 0x80 {
             let delta = if i.code == 0x06 {
-                i.imm as i64
+                i64::from(i.imm)
             } else {
-                i.off as i64
+                i64::from(i.off)
             };
             let destination = target(pc, delta, n)?;
             edges[pc].push(destination);
@@ -1068,7 +1287,7 @@ fn analyze(
             }
         }
         if (i.code == 0x85 && i.src == 1) || (i.code == 0x18 && i.src == 4) {
-            let destination = target(pc, i.imm as i64, n)?;
+            let destination = target(pc, i64::from(i.imm), n)?;
             edges[pc].push(destination);
             queue.push(destination);
         }
@@ -1113,7 +1332,7 @@ fn analyze(
             }
         }
     }
-    // Acyclic joins can be reused immediately. Cyclic joins enter the cache
+    // Acyclic joins serve again at once. Cyclic joins enter the cache
     // after every pending descendant has completed its admission path.
     let mut degrees = incoming.clone();
     let mut ready = (0..n)
@@ -1273,7 +1492,7 @@ fn analyze(
     if profile.program_type == 31 && profile.flags & 16 == 0 {
         return Err(reject(0, "syscall program requires sleepable execution"));
     }
-    if profile.flags & !(31 | 128) != 0 {
+    if profile.flags & !(63 | 128) != 0 {
         return Err(unsupported(0, "program loading flags"));
     }
     // These operands resolve during loading, including those on paths removed
@@ -1282,20 +1501,95 @@ fn analyze(
         return Err(unsupported(pc, "map or BTF loading metadata"));
     }
     let mut relocated = BTreeMap::new();
+    for (pc, instruction) in insns.iter().enumerate() {
+        if !landing[pc] || instruction.code != 0x18 || instruction.src != 3 {
+            continue;
+        }
+        let kernel = kernel
+            .ok_or_else(|| unsupported(pc, "kernel symbol BTF catalog"))?;
+        let descriptor = insns[pc + 1].imm;
+        let object = if descriptor == 0 {
+            0
+        } else {
+            kernel
+                .btf_descriptors
+                .iter()
+                .find(|(fd, _)| *fd == descriptor)
+                .map(|(_, object)| *object)
+                .ok_or_else(|| {
+                    unsupported(pc, "kernel symbol module descriptor")
+                })?
+        };
+        let target = KernelType {
+            object,
+            id: instruction.imm.cast_unsigned(),
+        };
+        let storage = kernel
+            .types
+            .symbol(target)
+            .map_err(|error| btf::type_error(pc, error))?;
+        let symbols = kernel
+            .symbols
+            .ok_or_else(|| unsupported(pc, "kernel symbol availability"))?;
+        if !symbols.contains(&target) {
+            return Err(reject(pc, "kernel symbol address unavailable"));
+        }
+        let value = match storage {
+            kernel_types::SymbolStorage::Memory(size) => {
+                Value::Memory(memory::Region {
+                    bounds: Allocation {
+                        identity: pc,
+                        nullable: false,
+                        size,
+                        fixed: 0,
+                        offset: Number::constant(0),
+                    },
+                    read_only: true,
+                    untrusted: false,
+                    fixed_only: false,
+                    reference: None,
+                    dynptr: None,
+                    local_type: None,
+                })
+            }
+            kernel_types::SymbolStorage::PerCpu(target) => {
+                Value::PerCpu(target)
+            }
+            kernel_types::SymbolStorage::Kernel(target) => {
+                Value::Kernel(KernelPointer {
+                    owner: KernelOwner::Program,
+                    target,
+                    offset: 0,
+                    variable: Number::constant(0),
+                    nullable: false,
+                    borrowed: false,
+                    trusted: Some(false),
+                    untrusted: false,
+                    rcu: false,
+                    reference: None,
+                    null_releases: false,
+                    identity: pc,
+                })
+            }
+        };
+        relocated.insert(pc, value);
+    }
     let mut used_maps = BTreeSet::new();
     let mut unidentified_maps = BTreeSet::new();
     let mut cgroup_storage = BTreeMap::new();
     let mut arena = None;
+    let mut program_key = None;
     for (pc, i) in insns.iter().enumerate() {
-        if !landing[pc] || i.code != 0x18 || !matches!(i.src, 1 | 2) {
+        if !landing[pc] || i.code != 0x18 || !matches!(i.src, 1 | 2 | 5 | 6) {
             continue;
         }
         let maps =
             maps.ok_or_else(|| unsupported(pc, "map loading metadata"))?;
+        let descriptor = map_descriptor(pc, i)?;
         let mut candidates = maps
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.fd >= 0 && m.fd == i.imm);
+            .filter(|(_, m)| m.fd >= 0 && m.fd == descriptor);
         let (index, map) = candidates
             .next()
             .ok_or_else(|| reject(pc, "map descriptor"))?;
@@ -1317,19 +1611,47 @@ fn analyze(
             });
         }
         if map.map_type != 33 {
-            btf::map_fields(map)?;
-        }
-        if map.map_type != 33
-            && btf::spin_lock_offset(map)?.is_some()
-            && matches!(profile.program_type, 1 | 2 | 5 | 7 | 17 | 24)
-        {
-            return Err(reject(pc, "spin lock map program type"));
+            let fields = btf::map_fields(map)?;
+            if fields.iter().any(|field| {
+                field.lock || field.opaque == Some(btf::Opaque::ResourceLock)
+            }) && matches!(profile.program_type, 1 | 2 | 5 | 7 | 17 | 24)
+            {
+                return Err(reject(pc, "spin lock map program type"));
+            }
         }
         if map.ifindex != 0
-            || map.extra != 0 && map.map_type != 33
-            || map.exclusive_program
+            || map.extra != 0 && !matches!(map.map_type, 30 | 33)
         {
             return Err(unsupported(pc, "map loading attachment semantics"));
+        }
+        if map.exclusive_program {
+            let expected = map.exclusive_key.ok_or_else(|| {
+                unsupported(pc, "exclusive map program identity")
+            })?;
+            let actual = program_key.get_or_insert_with(|| {
+                let mut state = Sha256::new();
+                let mut map_operand = false;
+                for bytes in image.as_chunks::<8>().0 {
+                    let mut word = *bytes;
+                    if !map_operand
+                        && word[0] == 0x18
+                        && matches!(word[1] >> 4, 1 | 2)
+                    {
+                        map_operand = true;
+                        word[4..].fill(0);
+                    } else if map_operand && word[..4] == [0; 4] {
+                        map_operand = false;
+                        word[4..].fill(0);
+                    } else {
+                        map_operand = false;
+                    }
+                    state.update(word);
+                }
+                <[u8; 32]>::from(state.finalize())
+            });
+            if *actual != expected {
+                return Err(reject(pc, "exclusive map program access"));
+            }
         }
         if !(1..=34).contains(&map.map_type) {
             return Err(unsupported(pc, "map kind loading policy"));
@@ -1392,7 +1714,7 @@ fn analyze(
         {
             return Err(reject(pc, "sleepable event map access"));
         }
-        let value = if i.src == 1 {
+        let value = if matches!(i.src, 1 | 5) {
             Value::Map(index)
         } else {
             if matches!(map.map_type, 3 | 4 | 27) {
@@ -1404,12 +1726,13 @@ fn analyze(
                     "map-specific direct value loading",
                 ));
             }
-            let offset = insns[pc + 1].imm as u32;
+            let offset = insns[pc + 1].imm.cast_unsigned();
             if if map.map_type == 33 {
                 let (start, end) = map.arena_bounds.unwrap();
-                offset as u64 > end - start
+                u64::from(offset) > end - start
             } else if map.map_type == 34 {
-                offset % 8 != 0 || offset as u64 >= map.max_entries as u64 * 8
+                !offset.is_multiple_of(8)
+                    || u64::from(offset) >= u64::from(map.max_entries) * 8
             } else {
                 map.max_entries != 1 || offset >= map.value_size
             } {
@@ -1418,43 +1741,226 @@ fn analyze(
             if map.map_type == 33 {
                 Value::Scalar(None)
             } else {
-                Value::MapValue {
+                Value::MapElement {
                     map: index,
-                    offset: offset as i64,
+                    offset: i64::from(offset),
                     identity: 0,
                 }
             }
         };
         relocated.insert(pc, value);
     }
+    for (&pc, value) in &relocated {
+        let Value::Map(index) = *value else { continue };
+        let maps = maps.unwrap();
+        let map = &maps[index];
+        if !matches!(map.map_type, 3 | 14 | 16) {
+            continue;
+        }
+        let binding = map
+            .programs
+            .ok_or_else(|| unsupported(pc, "program map ownership"))?;
+        let MapPrograms::Bound {
+            program_type,
+            jited,
+            xdp_has_frags,
+            sleepable,
+            expected_attach_type: owner_attach,
+            storage_cookies,
+            attachment_prototype,
+        } = binding
+        else {
+            continue;
+        };
+        if program_type != profile.program_type
+            || jited != !matches!(stack_mode, StackMode::Interpreter)
+            || xdp_has_frags != (profile.flags & 32 != 0)
+            || sleepable != (profile.flags & 16 != 0)
+            || map.map_type == 3 && owner_attach != expected_attach_type
+        {
+            return Err(reject(pc, "program map ownership mismatch"));
+        }
+        for (slot, kind) in [19, 21].into_iter().enumerate() {
+            if let Some(&index) = cgroup_storage.get(&kind) {
+                let cookie = maps[index].storage_cookie.ok_or_else(|| {
+                    unsupported(pc, "cgroup storage ownership metadata")
+                })?;
+                if cookie != 0 && cookie != storage_cookies[slot] {
+                    return Err(reject(
+                        pc,
+                        "program map cgroup storage mismatch",
+                    ));
+                }
+            }
+        }
+        if matches!(profile.program_type, 26..=29) {
+            let prototype = access.attachment_prototype.ok_or_else(|| {
+                unsupported(pc, "program map attachment prototype")
+            })?;
+            if prototype != attachment_prototype {
+                return Err(reject(pc, "program map attachment mismatch"));
+            }
+        }
+    }
     let mut state = State {
         pc: 0,
         regs: [Value::Unset; 11],
         frames: vec![Frame::new(0, 0, [Value::Unset; 4])],
         references: BTreeSet::new(),
+        context_references: BTreeMap::new(),
+        object_layouts: BTreeMap::new(),
+        map_origins: BTreeMap::new(),
         modified_context: false,
         may_goto_depth: 0,
         locks: Vec::new(),
         irq: Vec::new(),
         inherited_irq: false,
+        rcu_depth: 0,
+        inherited_rcu: false,
+        preempt_depth: 0,
+        inherited_preempt: false,
+        buffer_access: [0; 2],
+        syscall_access: 0,
     };
-    state.regs[1] = Value::Context(0);
+    if profile.program_type == 27 {
+        for argument in kernel
+            .and_then(|kernel| kernel.context_arguments)
+            .unwrap_or_default()
+        {
+            if argument.refcounted {
+                let reference = usize::MAX - 1024 - argument.offset.to_usize();
+                state.context_references.insert(argument.offset, reference);
+                state.references.insert(reference);
+            }
+        }
+        if !state.context_references.is_empty()
+            && insns.iter().any(|instruction| {
+                instruction.code == 0x85
+                    && instruction.src == 0
+                    && instruction.imm == 12
+            })
+        {
+            return Err(reject(0, "referenced operator tail call"));
+        }
+    }
+    if extension.is_some() {
+        let function = functions
+            .as_ref()
+            .and_then(|functions| functions.first())
+            .ok_or_else(|| reject(0, "extension entry function metadata"))?;
+        if !function.scalar_return {
+            return Err(reject(0, "extension scalar return type"));
+        }
+        let count = function
+            .argument_count
+            .ok_or_else(|| unsupported(0, "extension entry arguments"))?;
+        for argument in 0..count {
+            let identity = usize::MAX - argument;
+            state.regs[argument + 1] =
+                if function.dynptr_arguments & (1 << argument) != 0 {
+                    Value::Dynptr(dynptr::Object::formal(identity))
+                } else if let Some((size, nullable, untrusted)) =
+                    function.memory_arguments[argument]
+                {
+                    Value::Memory(memory::Region {
+                        bounds: Allocation {
+                            identity,
+                            nullable,
+                            size,
+                            fixed: 0,
+                            offset: Number::constant(0),
+                        },
+                        read_only: false,
+                        untrusted,
+                        fixed_only: false,
+                        reference: None,
+                        dynptr: None,
+                        local_type: None,
+                    })
+                } else if let Some((target, nullable, trusted)) =
+                    function.kernel_arguments[argument]
+                {
+                    Value::Kernel(KernelPointer {
+                        owner: KernelOwner::Program,
+                        target,
+                        offset: 0,
+                        variable: Number::constant(0),
+                        nullable,
+                        borrowed: true,
+                        trusted: Some(trusted),
+                        untrusted: !trusted,
+                        rcu: false,
+                        reference: None,
+                        null_releases: false,
+                        identity,
+                    })
+                } else if function.context_arguments & (1 << argument) != 0 {
+                    Value::Context(0)
+                } else {
+                    Value::numeric(Number::unknown(), identity)
+                };
+        }
+    } else {
+        state.regs[1] = Value::Context(0);
+    }
     state.regs[10] = Value::Stack {
         frame: 0,
         offset: 0,
     };
     let mut stack_depths = vec![0usize; starts.len()];
-    let mut pending: Vec<(State, Option<usize>)> = vec![(state, None)];
+    let thresholds = scalar::Thresholds::new(
+        insns
+            .iter()
+            .filter(|instruction| {
+                matches!(instruction.code & 7, 5 | 6)
+                    && instruction.code & 8 == 0
+                    && !matches!(
+                        instruction.code & 0xf0,
+                        0 | 0x80 | 0x90 | 0xe0
+                    )
+            })
+            .flat_map(|instruction| {
+                let value = if instruction.code & 7 == 6 {
+                    u64::from(instruction.imm.cast_unsigned())
+                } else {
+                    i64::from(instruction.imm).cast_unsigned()
+                };
+                [value.wrapping_sub(1), value, value.wrapping_add(1)]
+            }),
+    );
+    let mut pending: Vec<(State, Option<usize>)> = Vec::new();
+    if let Some(entry) = exception_entry {
+        let mut callback = state.clone();
+        callback.pc = entry;
+        callback.frames =
+            vec![Frame::new(function_at(entry), 0, [Value::Unset; 4])];
+        callback.regs.fill(Value::Unset);
+        callback.regs[1] = Value::numeric(Number::unknown(), usize::MAX);
+        callback.regs[10] = Value::Stack {
+            frame: 0,
+            offset: 0,
+        };
+        callback.references.clear();
+        callback.context_references.clear();
+        pending.push((callback, None));
+    }
+    pending.push((state, None));
     let mut seen = BTreeMap::new();
     let mut recurrent_states: Vec<State> = Vec::new();
-    let mut joins = BTreeSet::new();
+    // Unprivileged pointer arithmetic carries a per-instruction speculative
+    // masking window. Every distinct range must reach that instruction so
+    // the window is checked across paths before a completed path is reused.
+    let mut joins = cache::Joins::new(profile.privileged);
     let mut closing_joins: Vec<(usize, State)> = Vec::new();
     let mut callbacks = BTreeSet::new();
     let mut global_functions = BTreeSet::new();
     let mut async_callbacks = BTreeSet::new();
     let mut loop_sites = BTreeMap::new();
     let mut kernel_loads = BTreeSet::new();
+    let mut tracepoint_context_loads = BTreeSet::new();
     let mut required_tracepoint_buffer = 0u32;
+    let mut required_iterator_buffers = [0u32; 2];
+    let mut required_syscall_context = 0u32;
     let mut ancestry: Vec<(usize, Option<usize>, usize)> = Vec::new();
     let mut access_kinds = vec![0u8; n];
     let mut arithmetic_windows = vec![None; n];
@@ -1472,6 +1978,14 @@ fn analyze(
         let Some((mut state, mut parent)) = pending.pop() else {
             break;
         };
+        required_syscall_context =
+            required_syscall_context.max(mem::take(&mut state.syscall_access));
+        for (required, accessed) in required_iterator_buffers
+            .iter_mut()
+            .zip(mem::take(&mut state.buffer_access))
+        {
+            *required = (*required).max(accessed);
+        }
         let pc = state.pc;
         if !terminating[pc] {
             return Err(reject(pc, "control-flow component has no exit"));
@@ -1497,7 +2011,7 @@ fn analyze(
             >= profile.state_limit
             || steps >= profile.step_limit
         {
-            return Err(Decision {
+            return Err(Box::new(Decision {
                 disposition: Disposition::Resource,
                 instruction: pc,
                 reason: if steps >= profile.step_limit {
@@ -1508,8 +2022,11 @@ fn analyze(
                 states: steps,
                 inline_loops: Vec::new(),
                 kernel_loads: Vec::new(),
+                tracepoint_context_loads: Vec::new(),
                 required_tracepoint_buffer: 0,
-            });
+                required_iterator_buffers: [0; 2],
+                required_syscall_context: 0,
+            }));
         }
         if incoming[pc] > 1 && cache_budget != 0 {
             let key =
@@ -1540,7 +2057,12 @@ fn analyze(
                     let (earlier, predecessor, depth) = ancestry[index];
                     let previous = &recurrent_states[earlier];
                     if previous.pc == pc && depth != state.may_goto_depth {
-                        widen_break_state(&mut state, previous, live[pc]);
+                        widen_break_state(
+                            &mut state,
+                            previous,
+                            live[pc],
+                            &thresholds,
+                        );
                         break;
                     }
                     ancestor = predecessor;
@@ -1603,8 +2125,8 @@ fn analyze(
             }
             let address = match base {
                 Value::Stack { offset, .. }
-                | Value::MapValue { offset, .. } => {
-                    Some(Number::constant(offset as u64))
+                | Value::MapElement { offset, .. } => {
+                    Some(Number::constant(offset.cast_unsigned()))
                 }
                 Value::StackRange { fixed, offset, .. }
                 | Value::MapRange { fixed, offset, .. } => {
@@ -1622,7 +2144,7 @@ fn analyze(
                 _ => 8,
             };
             if address.is_some_and(|address| {
-                let address = address.displaced(i.off as i64);
+                let address = address.displaced(i64::from(i.off));
                 (address.value | address.mask) & (width - 1) != 0
             }) {
                 return Err(reject(pc, "atomic memory alignment"));
@@ -1635,11 +2157,11 @@ fn analyze(
         if class == 4 || class == 7 {
             arithmetic_fields(i, pc)?;
         }
-        let read = |r: usize| {
-            if state.regs[r] == Value::Unset {
+        let read = |regs: &[Value; 11], r: usize| {
+            if regs[r] == Value::Unset {
                 Err(reject(pc, "uninitialized register"))
             } else {
-                Ok(state.regs[r])
+                Ok(regs[r])
             }
         };
         let mut next = pc + 1;
@@ -1647,7 +2169,7 @@ fn analyze(
             if let Some(value) = relocated.get(&pc) {
                 state.regs[i.dst] = *value;
             } else if i.src == 4 {
-                let entry = target(pc, i.imm as i64, n)?;
+                let entry = target(pc, i64::from(i.imm), n)?;
                 let functions = functions.as_ref().ok_or_else(|| {
                     unsupported(pc, "function BTF loading metadata")
                 })?;
@@ -1665,16 +2187,16 @@ fn analyze(
                 ));
             } else {
                 state.regs[i.dst] = Value::Scalar(Some(
-                    i.imm as u32 as u64
-                        | ((insns[pc + 1].imm as u32 as u64) << 32),
+                    u64::from(i.imm.cast_unsigned())
+                        | (u64::from(insns[pc + 1].imm.cast_unsigned()) << 32),
                 ));
             }
             next += 1;
         } else if class == 4 || class == 7 {
             let source = if reg && op != 0xd0 {
-                read(i.src)?
+                read(&state.regs, i.src)?
             } else {
-                Value::Scalar(Some(i.imm as i64 as u64))
+                Value::Scalar(Some(i64::from(i.imm).cast_unsigned()))
             };
             if op == 0xb0 {
                 state.regs[i.dst] = if i.off == 1 {
@@ -1697,7 +2219,7 @@ fn analyze(
                             offset,
                         } => {
                             if i.off == 0
-                                && (wide || number.hi <= u32::MAX as u64)
+                                && (wide || number.hi <= u64::from(u32::MAX))
                             {
                                 Value::Bounded {
                                     number: number.moved(i),
@@ -1710,12 +2232,22 @@ fn analyze(
                         }
                         Value::Scalar(value) => Value::Scalar(value.map(|v| {
                             let v = match i.off {
-                                8 => v as i8 as i64 as u64,
-                                16 => v as i16 as i64 as u64,
-                                32 => v as i32 as i64 as u64,
+                                8 => i64::from(
+                                    v.low_half()
+                                        .low_half()
+                                        .low_half()
+                                        .cast_signed(),
+                                )
+                                .cast_unsigned(),
+                                16 => i64::from(
+                                    v.low_half().low_half().cast_signed(),
+                                )
+                                .cast_unsigned(),
+                                32 => i64::from(v.low_half().cast_signed())
+                                    .cast_unsigned(),
                                 _ => v,
                             };
-                            if wide { v } else { v as u32 as u64 }
+                            if wide { v } else { u64::from(v.low_half()) }
                         })),
                         value if wide && i.off == 0 => value,
                         _ => {
@@ -1735,7 +2267,7 @@ fn analyze(
                     }
                 };
             } else {
-                let mut destination = read(i.dst)?;
+                let mut destination = read(&state.regs, i.dst)?;
                 let mut source = source;
                 if destination == Value::Arena && !matches!(op, 0x80 | 0xd0) {
                     state.pc = next;
@@ -1766,7 +2298,11 @@ fn analyze(
                     if let Some(low_only) = low_only {
                         for value in [
                             0,
-                            if low_only { u32::MAX as u64 } else { u64::MAX },
+                            if low_only {
+                                u64::from(u32::MAX)
+                            } else {
+                                u64::MAX
+                            },
                         ] {
                             if let Some(narrowed) = number
                                 .intersect(Number::constant(value), low_only)
@@ -1799,12 +2335,13 @@ fn analyze(
                             let limit = if lo < 0 {
                                 lo.unsigned_abs()
                             } else {
-                                hi as u64
+                                hi.cast_unsigned()
                             };
                             let flags = 1
-                                | ((destination.number().is_some() as u8) << 1)
-                                | ((number.exact().is_some() as u8) << 2)
-                                | (((lo < 0) as u8) << 3);
+                                | (u8::from(destination.number().is_some())
+                                    << 1)
+                                | (u8::from(number.exact().is_some()) << 2)
+                                | (u8::from(lo < 0) << 3);
                             (flags, limit)
                         }
                         _ => {
@@ -1848,6 +2385,7 @@ fn analyze(
                             Value::Context(_)
                                 | Value::ContextRange { .. }
                                 | Value::Map(_)
+                                | Value::InnerMap { .. }
                         )
                     {
                         return Err(reject(
@@ -1855,7 +2393,7 @@ fn analyze(
                             "unprivileged pointer arithmetic kind",
                         ));
                     }
-                    if matches!(destination, Value::Map(_))
+                    if destination.map_handle().is_some()
                         && (op != 0
                             || source.number().and_then(Number::exact)
                                 != Some(0))
@@ -1883,14 +2421,14 @@ fn analyze(
                         state.regs[i.dst] = if let Some(offset) = offset.exact()
                         {
                             Value::Context(
-                                fixed.checked_add(offset as i64).ok_or_else(
-                                    || {
+                                fixed
+                                    .checked_add(offset.cast_signed())
+                                    .ok_or_else(|| {
                                         reject(
                                             pc,
                                             "context pointer offset overflow",
                                         )
-                                    },
-                                )?,
+                                    })?,
                             )
                         } else {
                             Value::ContextRange { fixed, offset }
@@ -1916,7 +2454,7 @@ fn analyze(
                     }
                     let (fixed, offset) = if let Some(value) = number.exact() {
                         (
-                            fixed.checked_add(value as i64).ok_or_else(
+                            fixed.checked_add(value.cast_signed()).ok_or_else(
                                 || {
                                     reject(
                                         pc,
@@ -1946,7 +2484,7 @@ fn analyze(
                     }
                     if let Some(value) = offset.exact() {
                         let offset = fixed
-                            .checked_add(value as i64)
+                            .checked_add(value.cast_signed())
                             .ok_or_else(|| {
                                 reject(pc, "stack pointer arithmetic overflow")
                             })?;
@@ -1988,9 +2526,9 @@ fn analyze(
                     {
                         if let Some(value) = number.exact() {
                             offset = if op == 0 {
-                                offset.checked_add(value as i64)
+                                offset.checked_add(value.cast_signed())
                             } else {
-                                offset.checked_sub(value as i64)
+                                offset.checked_sub(value.cast_signed())
                             }
                             .ok_or_else(|| {
                                 reject(pc, "packet pointer offset overflow")
@@ -2035,9 +2573,9 @@ fn analyze(
                     {
                         if let Some(value) = number.exact() {
                             fixed = if op == 0 {
-                                fixed.checked_add(value as i64)
+                                fixed.checked_add(value.cast_signed())
                             } else {
-                                fixed.checked_sub(value as i64)
+                                fixed.checked_sub(value.cast_signed())
                             }
                             .ok_or_else(|| {
                                 reject(pc, "tracepoint pointer offset overflow")
@@ -2060,7 +2598,10 @@ fn analyze(
                     if let (Value::Memory(mut region), Some(number)) =
                         (destination, source.number())
                     {
-                        if region.untrusted && !region.bounds.nullable {
+                        if region.untrusted
+                            && region.local_type.is_none()
+                            && !region.bounds.nullable
+                        {
                             state.regs[i.dst] = Value::Memory(region);
                             state.pc = next;
                             pending.push((state, parent));
@@ -2075,6 +2616,36 @@ fn analyze(
                         region.bounds =
                             region.bounds.arithmetic(pc, number, i, profile)?;
                         state.regs[i.dst] = Value::Memory(region);
+                        state.pc = next;
+                        pending.push((state, parent));
+                        continue;
+                    }
+                    if let (Value::Buffer(mut buffer), Some(number)) =
+                        (destination, source.number())
+                    {
+                        if buffer.nullable {
+                            return Err(reject(
+                                pc,
+                                "nullable buffer arithmetic",
+                            ));
+                        }
+                        if let Some(value) = number.exact() {
+                            buffer.fixed = if op == 0 {
+                                buffer.fixed.checked_add(value.cast_signed())
+                            } else {
+                                buffer.fixed.checked_sub(value.cast_signed())
+                            }
+                            .filter(|fixed| {
+                                (-(1 << 29)..(1 << 29)).contains(fixed)
+                            })
+                            .ok_or_else(|| {
+                                reject(pc, "buffer pointer offset range")
+                            })?;
+                        } else {
+                            buffer.offset =
+                                Number::arithmetic(buffer.offset, number, i);
+                        }
+                        state.regs[i.dst] = Value::Buffer(buffer);
                         state.pc = next;
                         pending.push((state, parent));
                         continue;
@@ -2095,7 +2666,7 @@ fn analyze(
                         let (fixed, result) = if let Some(value) =
                             number.exact()
                         {
-                            let value = value as i64;
+                            let value = value.cast_signed();
                             let fixed = if op == 0 {
                                 fixed.checked_add(value)
                             } else {
@@ -2126,7 +2697,8 @@ fn analyze(
                         let (lo, hi) = result.displaced(fixed).signed_bounds();
                         if !profile.privileged
                             && (lo < 0
-                                || hi >= maps.unwrap()[map].value_size as i64)
+                                || hi
+                                    >= i64::from(maps.unwrap()[map].value_size))
                         {
                             return Err(reject(
                                 pc,
@@ -2180,7 +2752,7 @@ fn analyze(
                                 .number()
                                 .and_then(Number::exact)
                                 .and_then(|value| {
-                                    let value = value as i64;
+                                    let value = value.cast_signed();
                                     if op == 0x10 {
                                         value.checked_neg()
                                     } else {
@@ -2213,15 +2785,18 @@ fn analyze(
                         if wide && [0, 0x10].contains(&op) =>
                     {
                         let delta = if op == 0 {
-                            b as i64
+                            b.cast_signed()
                         } else {
-                            (b as i64).wrapping_neg()
+                            b.to_i64().wrapping_neg()
                         };
                         state.regs[i.dst] = match destination {
-                            Value::Map(map) if op == 0 && delta == 0 => {
-                                Value::Map(map)
+                            value
+                            @ (Value::Map(_) | Value::InnerMap { .. })
+                                if op == 0 && delta == 0 =>
+                            {
+                                value
                             }
-                            Value::MapValueOrNull { .. } => {
+                            Value::MapElementOrNull { .. } => {
                                 return Err(reject(
                                     pc,
                                     "nullable map arithmetic",
@@ -2314,7 +2889,11 @@ fn analyze(
                 16 => 1,
                 _ => 8,
             };
-            let base = read(if class == 1 { i.src } else { i.dst })?;
+            let base =
+                read(&state.regs, if class == 1 { i.src } else { i.dst })?;
+            if matches!(base, Value::User(_) | Value::PerCpu(_)) {
+                return Err(reject(pc, "direct tagged address space access"));
+            }
             let kind = if matches!(
                 base,
                 Value::Context(_) | Value::ContextRange { .. }
@@ -2339,7 +2918,30 @@ fn analyze(
                         steps << 4,
                     );
                 } else if class == 3 {
-                    read(i.src)?;
+                    read(&state.regs, i.src)?;
+                }
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if let Value::Buffer(buffer) = base {
+                buffer.access(
+                    &mut state,
+                    i64::from(i.off),
+                    width,
+                    class != 1,
+                    profile.flags & 1 != 0,
+                )?;
+                if class == 1 {
+                    state.regs[i.dst] = Value::numeric(
+                        Number::loaded(width, i.code & 0xe0 == 0x80),
+                        steps << 4,
+                    );
+                } else if class == 3
+                    && read(&state.regs, i.src)?.scalar().is_none()
+                    && !profile.privileged
+                {
+                    return Err(reject(pc, "buffer pointer leakage"));
                 }
                 state.pc = next;
                 pending.push((state, parent));
@@ -2359,23 +2961,25 @@ fn analyze(
                         reject(pc, "tracepoint buffer negative offset")
                     })?;
                 let end = start
-                    .checked_add(width as i64)
-                    .filter(|&end| end <= i32::MAX as i64)
+                    .checked_add(width.to_i64())
+                    .filter(|&end| end <= i64::from(i32::MAX))
                     .ok_or_else(|| {
                         reject(pc, "tracepoint buffer extent overflow")
                     })?;
-                if profile.flags & 1 != 0 && start as usize % width != 0 {
+                if profile.flags & 1 != 0
+                    && !start.to_usize().is_multiple_of(width)
+                {
                     return Err(reject(pc, "tracepoint buffer alignment"));
                 }
-                required_tracepoint_buffer =
-                    required_tracepoint_buffer.max(end as u32);
+                required_tracepoint_buffer = required_tracepoint_buffer
+                    .max(end.cast_unsigned().low_half());
                 if class == 1 {
                     state.regs[i.dst] = Value::numeric(
                         Number::loaded(width, i.code & 0xe0 == 0x80),
                         steps << 4,
                     );
                 } else if class == 3
-                    && read(i.src)?.scalar().is_none()
+                    && read(&state.regs, i.src)?.scalar().is_none()
                     && !profile.privileged
                 {
                     return Err(reject(
@@ -2388,9 +2992,12 @@ fn analyze(
                 continue;
             }
             if let Value::Memory(region) = base {
+                if region.local_type.is_some() && !profile.privileged {
+                    return Err(reject(pc, "local object access capability"));
+                }
                 region.access(
-                    pc,
-                    i.off as i64,
+                    &state,
+                    i64::from(i.off),
                     width,
                     class != 1,
                     profile.flags & 1 != 0,
@@ -2404,7 +3011,7 @@ fn analyze(
                         steps << 4,
                     );
                 } else if class == 3
-                    && read(i.src)?.scalar().is_none()
+                    && read(&state.regs, i.src)?.scalar().is_none()
                     && !profile.privileged
                 {
                     return Err(reject(pc, "pointer leakage into memory"));
@@ -2414,7 +3021,6 @@ fn analyze(
                 continue;
             }
             if let Value::Kernel(pointer) = base {
-                kernel_loads.insert(pc);
                 if !profile.privileged {
                     return Err(reject(pc, "kernel pointer access capability"));
                 }
@@ -2433,21 +3039,41 @@ fn analyze(
                         ));
                     }
                 }
-                if pointer.nullable
-                    || class != 1
-                    || pointer.variable.exact() != Some(0)
-                {
+                if pointer.nullable || pointer.variable.exact() != Some(0) {
                     return Err(reject(pc, "kernel pointer access kind"));
                 }
                 let offset =
-                    pointer.offset.checked_add(i.off as i64).ok_or_else(
+                    pointer.offset.checked_add(i64::from(i.off)).ok_or_else(
                         || reject(pc, "kernel pointer offset overflow"),
                     )?;
                 if profile.flags & 1 != 0
-                    && offset.rem_euclid(width as i64) != 0
+                    && offset.rem_euclid(width.to_i64()) != 0
                 {
                     return Err(reject(pc, "strict kernel pointer alignment"));
                 }
+                if class != 1 {
+                    if class == 3 {
+                        read(&state.regs, i.src)?;
+                    }
+                    tracing::write(
+                        pc,
+                        pointer,
+                        offset,
+                        width,
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
+                        expected_attach_type,
+                    )?;
+                    state.pc = next;
+                    pending.push((state, parent));
+                    continue;
+                }
+                kernel_loads.insert(pc);
                 let catalog = pointer.owner.catalog(
                     pc,
                     maps.unwrap_or_default(),
@@ -2461,48 +3087,56 @@ fn analyze(
                         Number::loaded(width, i.code & 0xe0 == 0x80),
                         steps << 4,
                     ),
+                    kernel_types::Access::UntrustedMemory => Value::Memory(
+                        memory::Region::untrusted_pointer(steps << 4),
+                    ),
                     kernel_types::Access::Pointer {
                         target,
+                        address_space,
+                        untrusted,
                         stable_nonnull,
                         stable_nullable,
+                        rcu_nonnull,
+                        rcu_nullable,
                     } => {
                         let trusted_source = !pointer.untrusted
                             && (pointer.trusted == Some(true)
-                                || pointer.reference.is_some());
-                        if trusted_source
-                            && !stable_nonnull
-                            && !stable_nullable
-                            && profile.flags & 16 == 0
-                            && catalog
-                                .has_pointer_trust_rules(pointer.target)
-                                .map_err(|error| btf::type_error(pc, error))?
-                        {
-                            return Err(unsupported(
-                                pc,
-                                "kernel pointer field trust policy",
-                            ));
+                                || pointer.reference.is_some()
+                                || pointer.rcu);
+                        let trusted = trusted_source
+                            && (stable_nonnull || stable_nullable);
+                        let rcu = trusted_source
+                            && !trusted
+                            && state.rcu_active(profile)
+                            && (rcu_nonnull || rcu_nullable);
+                        let untrusted = untrusted
+                            || pointer.untrusted
+                            || trusted_source
+                                && !stable_nonnull
+                                && !stable_nullable
+                                && !state.rcu_active(profile);
+                        if !untrusted && address_space == 1 {
+                            Value::User(target)
+                        } else if !untrusted && address_space == 2 {
+                            Value::PerCpu(target)
+                        } else {
+                            Value::Kernel(KernelPointer {
+                                target,
+                                offset: 0,
+                                variable: Number::constant(0),
+                                nullable: trusted && stable_nullable
+                                    || rcu && !rcu_nonnull && rcu_nullable,
+                                identity: steps << 4,
+                                borrowed: (stable_nonnull || stable_nullable)
+                                    && trusted_source,
+                                trusted: Some(trusted),
+                                rcu,
+                                untrusted,
+                                reference: None,
+                                null_releases: false,
+                                ..pointer
+                            })
                         }
-                        Value::Kernel(KernelPointer {
-                            target,
-                            offset: 0,
-                            variable: Number::constant(0),
-                            nullable: trusted_source && stable_nullable,
-                            identity: steps << 4,
-                            borrowed: (stable_nonnull || stable_nullable)
-                                && trusted_source,
-                            trusted: Some(
-                                trusted_source
-                                    && (stable_nonnull || stable_nullable),
-                            ),
-                            untrusted: pointer.untrusted
-                                || trusted_source
-                                    && !stable_nonnull
-                                    && !stable_nullable
-                                    && profile.flags & 16 != 0,
-                            reference: None,
-                            null_releases: false,
-                            ..pointer
-                        })
                     }
                 };
                 state.pc = next;
@@ -2512,12 +3146,12 @@ fn analyze(
             if let Value::Ring(allocation) = base {
                 allocation.access(
                     pc,
-                    i.off as i64,
+                    i64::from(i.off),
                     width,
                     profile.flags & 1 != 0,
                 )?;
                 if class == 3 {
-                    let source = read(i.src)?;
+                    let source = read(&state.regs, i.src)?;
                     if !profile.privileged && source.scalar().is_none() {
                         return Err(reject(pc, "pointer store to ring memory"));
                     }
@@ -2535,21 +3169,19 @@ fn analyze(
             if let Some((map, fixed, offset)) = base.map_address() {
                 let map_index = map;
                 let fixed = fixed
-                    .checked_add(i.off as i64)
+                    .checked_add(i64::from(i.off))
                     .ok_or_else(|| reject(pc, "map offset overflow"))?;
                 let map = &maps.unwrap()[map];
                 let value = if class == 3 {
-                    Some(read(i.src)?)
+                    Some(read(&state.regs, i.src)?)
                 } else if class == 2 {
-                    Some(Value::Scalar(Some(i.imm as i64 as u64)))
+                    Some(Value::Scalar(Some(i64::from(i.imm).cast_unsigned())))
                 } else {
                     None
                 };
                 let field = map_range_access(
                     pc,
-                    map,
-                    fixed,
-                    offset,
+                    (map, fixed, offset),
                     width,
                     class != 1,
                     profile,
@@ -2561,14 +3193,21 @@ fn analyze(
                     return Err(reject(pc, "pointer store to map"));
                 }
                 if let Some(field) = field {
+                    let in_rcu = state.rcu_active(profile);
                     if let Some(value) = btf::map_pointer(
-                        pc,
-                        maps.unwrap(),
+                        &mut state,
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
                         map_index,
                         field,
                         value,
                         steps << 4,
-                        kernel,
+                        in_rcu,
                     )? {
                         state.regs[i.dst] = value;
                     }
@@ -2577,7 +3216,7 @@ fn analyze(
                     continue;
                 }
                 if class == 1 {
-                    // Shared values can change between instructions, including
+                    // Shared values change between instructions, including
                     // accesses through aliases. Every mutable read is fresh.
                     state.regs[i.dst] = if map.map_type == 34 {
                         if width != 8 {
@@ -2602,11 +3241,11 @@ fn analyze(
                         )
                     } else if map.frozen == Some(true) {
                         let offset =
-                            offset.displaced(fixed).exact().unwrap() as usize;
+                            offset.displaced(fixed).exact().unwrap().to_usize();
                         let bytes = map
                             .contents
                             .as_ref()
-                            .filter(|v| v.len() == map.value_size as usize)
+                            .filter(|v| v.len() == map.value_size.to_usize())
                             .ok_or_else(|| {
                                 unsupported(pc, "frozen map value bytes")
                             })?;
@@ -2614,13 +3253,24 @@ fn analyze(
                             .iter()
                             .enumerate()
                             .fold(0u64, |v, (index, &b)| {
-                                v | ((b as u64) << (index * 8))
+                                v | (u64::from(b) << (index * 8))
                             });
                         if i.code & 0xe0 == 0x80 {
                             value = match width {
-                                1 => value as i8 as i64 as u64,
-                                2 => value as i16 as i64 as u64,
-                                _ => value as i32 as i64 as u64,
+                                1 => i64::from(
+                                    value
+                                        .low_half()
+                                        .low_half()
+                                        .low_half()
+                                        .cast_signed(),
+                                )
+                                .cast_unsigned(),
+                                2 => i64::from(
+                                    value.low_half().low_half().cast_signed(),
+                                )
+                                .cast_unsigned(),
+                                _ => i64::from(value.low_half().cast_signed())
+                                    .cast_unsigned(),
                             };
                         }
                         Value::Scalar(Some(value))
@@ -2632,7 +3282,7 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if let Value::Map(index) = base {
+            if let Some((index, _)) = base.map_handle() {
                 if !profile.privileged || class != 1 || i.off < 0 {
                     return Err(reject(pc, "map object access policy"));
                 }
@@ -2649,28 +3299,42 @@ fn analyze(
                     .ok_or_else(|| unsupported(pc, "map object BTF type"))?;
                 state.regs[i.dst] = match kernel
                     .types
-                    .access(target, i.off as i64, width)
+                    .access(target, i64::from(i.off), width)
                     .map_err(|error| btf::type_error(pc, error))?
                 {
                     kernel_types::Access::Scalar => Value::numeric(
                         Number::loaded(width, i.code & 0xe0 == 0x80),
                         steps << 4,
                     ),
-                    kernel_types::Access::Pointer { target, .. } => {
-                        Value::Kernel(KernelPointer {
-                            owner: KernelOwner::Program,
-                            target,
-                            offset: 0,
-                            variable: Number::constant(0),
-                            nullable: false,
-                            borrowed: false,
-                            trusted: Some(false),
-                            untrusted: false,
-                            reference: None,
-                            null_releases: false,
-                            identity: steps << 4,
-                        })
-                    }
+                    kernel_types::Access::UntrustedMemory => Value::Memory(
+                        memory::Region::untrusted_pointer(steps << 4),
+                    ),
+                    kernel_types::Access::Pointer {
+                        target,
+                        address_space: 1,
+                        ..
+                    } => Value::User(target),
+                    kernel_types::Access::Pointer {
+                        target,
+                        address_space: 2,
+                        ..
+                    } => Value::PerCpu(target),
+                    kernel_types::Access::Pointer {
+                        target, untrusted, ..
+                    } => Value::Kernel(KernelPointer {
+                        owner: KernelOwner::Program,
+                        target,
+                        offset: 0,
+                        variable: Number::constant(0),
+                        nullable: false,
+                        borrowed: false,
+                        trusted: Some(false),
+                        untrusted,
+                        rcu: false,
+                        reference: None,
+                        null_releases: false,
+                        identity: steps << 4,
+                    }),
                 };
                 state.pc = next;
                 pending.push((state, parent));
@@ -2686,9 +3350,9 @@ fn analyze(
                     | Value::Socket { .. }
             ) {
                 let value = if class == 3 {
-                    Some(read(i.src)?)
+                    Some(read(&state.regs, i.src)?)
                 } else if class == 2 {
-                    Some(Value::Scalar(Some(i.imm as i64 as u64)))
+                    Some(Value::Scalar(Some(i64::from(i.imm).cast_unsigned())))
                 } else {
                     None
                 };
@@ -2707,28 +3371,47 @@ fn analyze(
                     tracing::context(
                         pc,
                         base,
-                        i,
-                        width,
-                        value,
-                        profile,
+                        (i, width, value),
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
                         attach_type,
-                        kernel,
                         steps << 4,
+                        &state.context_references,
                     )?
                 } else {
                     context_access(
-                        &state,
+                        &mut state,
                         base,
-                        i,
-                        width,
-                        value,
-                        profile,
+                        (i, width, value),
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
                         attach_type,
                         abi,
-                        kernel,
                     )?
                 };
                 if class == 1 {
+                    if matches!(profile.program_type, 2 | 5 | 7 | 17 | 24 | 26 | 29)
+                        && matches!(base, Value::Context(_))
+                    {
+                        tracepoint_context_loads.insert(pc);
+                    }
+                    if let Value::Kernel(pointer) = loaded
+                        && pointer.reference.is_some_and(|reference| {
+                            !state.references.contains(&reference)
+                        })
+                    {
+                        return Err(reject(pc, "released context reference"));
+                    }
                     state.regs[i.dst] = match loaded {
                         Value::Scalar(None) => Value::numeric(
                             Number::loaded(width, i.code & 0xe0 == 0x80),
@@ -2765,8 +3448,10 @@ fn analyze(
             } = base
             {
                 let stored = match class {
-                    3 => Some(read(i.src)?),
-                    2 => Some(Value::Scalar(Some(i.imm as i64 as u64))),
+                    3 => Some(read(&state.regs, i.src)?),
+                    2 => Some(Value::Scalar(Some(
+                        i64::from(i.imm).cast_unsigned(),
+                    ))),
                     _ => None,
                 };
                 let loaded = stack_range_access(
@@ -2774,9 +3459,7 @@ fn analyze(
                     frame,
                     fixed,
                     offset,
-                    i,
-                    width,
-                    stored,
+                    (i, width, stored),
                     &mut stack_depths,
                     steps << 4,
                 )?;
@@ -2791,7 +3474,7 @@ fn analyze(
                 Value::Stack { frame, offset } => (
                     frame,
                     offset
-                        .checked_add(i.off as i64)
+                        .checked_add(i64::from(i.off))
                         .ok_or_else(|| reject(pc, "stack offset overflow"))?,
                 ),
                 Value::Context(_) => {
@@ -2805,12 +3488,12 @@ fn analyze(
                 }
                 _ => return Err(reject(pc, "memory base register")),
             };
-            if offset < -512 || offset > -(width as i64) {
+            if offset < -512 || offset > -width.to_i64() {
                 return Err(reject(pc, "stack access bounds"));
             }
-            let start = (512 + offset) as usize;
+            let start = (512 + offset).to_usize();
             let end = start + width;
-            if start % width != 0 {
+            if !start.is_multiple_of(width) {
                 return Err(reject(pc, "strict memory alignment"));
             }
             let current_frame = state.frames.len() - 1;
@@ -2828,9 +3511,9 @@ fn analyze(
                 .get_mut(frame_index)
                 .ok_or_else(|| reject(pc, "expired stack frame"))?;
             stack_depths[frame.function] =
-                stack_depths[frame.function].max((-offset) as usize);
+                stack_depths[frame.function].max((-offset).to_usize());
             frame.allocated_stack =
-                frame.allocated_stack.max((-offset) as usize).div_ceil(8) * 8;
+                frame.allocated_stack.max((-offset).to_usize()).div_ceil(8) * 8;
             if class == 1 {
                 if frame.stack[start..end]
                     .iter()
@@ -2854,10 +3537,9 @@ fn analyze(
                     let slot = start & !7;
                     let spilled = frame.scalar_slots.get(&slot).and_then(
                         |&(size, value)| {
-                            if start == slot && width <= size {
-                                Some(value)
-                            } else if end <= slot + size
-                                && value == Value::Scalar(Some(0))
+                            if (start == slot && width <= size)
+                                || (end <= slot + size
+                                    && value == Value::Scalar(Some(0)))
                             {
                                 Some(value)
                             } else {
@@ -2893,7 +3575,7 @@ fn analyze(
                     }
                     value
                 } else {
-                    Value::Scalar(Some(i.imm as i64 as u64))
+                    Value::Scalar(Some(i64::from(i.imm).cast_unsigned()))
                 };
                 if frame_index != current_frame
                     && value.stack_address().is_some()
@@ -2903,7 +3585,9 @@ fn analyze(
                         "stack pointer spill into caller frame",
                     ));
                 }
-                if value.scalar().is_none() && (width != 8 || start % 8 != 0) {
+                if value.scalar().is_none()
+                    && (width != 8 || !start.is_multiple_of(8))
+                {
                     return Err(unsupported(
                         pc,
                         "partial or unaligned pointer store",
@@ -2922,7 +3606,7 @@ fn analyze(
                     .scalar_slots
                     .retain(|&p, _| p >= end || p + 8 <= start);
                 frame.zero_bytes[start..end].fill(false);
-                if profile.bpf_capable && start % 8 == 0 {
+                if profile.bpf_capable && start.is_multiple_of(8) {
                     if let Some(number) = value.number() {
                         let resized = number.resized(width, false);
                         frame.scalar_slots.insert(
@@ -2943,7 +3627,7 @@ fn analyze(
                 for index in 0..width {
                     frame.stack[start + index] = match value {
                         Value::Scalar(Some(v)) => {
-                            ((v >> (index * 8)) & 255) as u16
+                            (v >> (index * 8)).low_half().low_half() & 255
                         }
                         _ => 256,
                     };
@@ -2965,6 +3649,17 @@ fn analyze(
                     return Err(reject(pc, "stack pointer returned to caller"));
                 }
                 let callee = state.frames.pop().unwrap();
+                if callee.tree_callback {
+                    if state.regs[0].number().is_none_or(|number| number.hi > 1)
+                    {
+                        return Err(reject(
+                            pc,
+                            "tree comparison callback return range",
+                        ));
+                    }
+                    state.regs[0] =
+                        Value::numeric(Number::unknown().narrow(), steps << 4);
+                }
                 state.regs[1..6].fill(Value::Unset);
                 state.regs[6..10].copy_from_slice(&callee.saved);
                 state.regs[10] = Value::Stack {
@@ -2979,16 +3674,41 @@ fn analyze(
                 if !state.irq.is_empty() {
                     return Err(reject(pc, "unreleased IRQ state"));
                 }
-                if !state.references.is_empty() {
+                if state.rcu_depth != 0 {
+                    return Err(reject(pc, "unreleased RCU read region"));
+                }
+                if state.preempt_depth != 0 {
+                    return Err(reject(pc, "unreleased preemption region"));
+                }
+                let returned_reference = if profile.program_type == 27
+                    && state.frames[0].function == 0
+                    && !state.frames[0].timer_entry
+                {
+                    if let Value::Kernel(pointer) = state.regs[0] {
+                        pointer.reference
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if state
+                    .references
+                    .iter()
+                    .any(|reference| Some(*reference) != returned_reference)
+                {
                     return Err(reject(pc, "unreleased owned reference"));
                 }
                 if state.frames[0].timer_entry
-                    && read(0)?.number().and_then(Number::exact) != Some(0)
+                    && read(&state.regs, 0)?.number().and_then(Number::exact)
+                        != Some(0)
                 {
                     return Err(reject(pc, "timer callback return range"));
                 }
-                if state.frames[0].function != 0 {
-                    if read(0)?.scalar().is_none() {
+                if state.frames[0].function != 0
+                    && exception_entry != Some(starts[state.frames[0].function])
+                {
+                    if read(&state.regs, 0)?.scalar().is_none() {
                         return Err(reject(
                             pc,
                             "global function scalar return",
@@ -2997,55 +3717,31 @@ fn analyze(
                     completed += 1;
                     continue;
                 }
-                if matches!(profile.program_type, 26 | 29) {
-                    tracing::returned(
-                        pc,
-                        state.regs[0],
-                        profile,
-                        attach_type,
-                        kernel,
-                    )?;
-                    completed += 1;
-                    continue;
-                }
-                let range = match (profile.program_type, attach_type) {
-                    (2, 56 | 57) => Some((0, 1)),
-                    (8, 1) | (18, 8 | 9) => Some((0, 3)),
-                    (18, 19 | 20 | 29..=32 | 51..=53) => Some((1, 1)),
-                    (8 | 9 | 13 | 15 | 18 | 23 | 25 | 30 | 32, _) => {
-                        Some((0, 1))
-                    }
-                    _ => None,
-                };
-                match read(0)? {
-                    value if value.scalar().is_some() => {
-                        if let Some((min, max)) = range {
-                            let number = value.number().unwrap();
-                            if number.lo < min || number.hi > max {
-                                return Err(reject(pc, "program return range"));
-                            }
-                        }
-                    }
-                    _ if profile.privileged && range.is_none() => {}
-                    _ => return Err(reject(pc, "pointer return")),
-                }
+                program_return(
+                    pc,
+                    state.regs[0],
+                    profile,
+                    attach_type,
+                    kernel,
+                )?;
                 completed += 1;
                 continue;
             }
         } else if (class == 5 || class == 6) && op != 0x80 {
             if i.code == 0x0d {
-                let Value::InstructionAddress { map, offset } = read(i.dst)?
+                let Value::InstructionAddress { map, offset } =
+                    read(&state.regs, i.dst)?
                 else {
                     return Err(reject(pc, "indirect jump pointer kind"));
                 };
                 let table = &instruction_tables[&map];
-                if offset.hi / 8 >= table.len() as u64 {
+                if offset.hi / 8 >= table.len().to_u64() {
                     return Err(reject(pc, "indirect jump table bounds"));
                 }
                 let start = starts[function_at(pc)];
                 let end = starts.get(function_at(pc) + 1).copied().unwrap_or(n);
                 let destinations = table
-                    [offset.lo as usize / 8..=offset.hi as usize / 8]
+                    [offset.lo.to_usize() / 8..=offset.hi.to_usize() / 8]
                     .iter()
                     .copied()
                     .collect::<BTreeSet<_>>();
@@ -3065,9 +3761,9 @@ fn analyze(
             let destination = target(
                 pc,
                 if i.code == 0x06 {
-                    i.imm as i64
+                    i64::from(i.imm)
                 } else {
-                    i.off as i64
+                    i64::from(i.off)
                 },
                 n,
             )?;
@@ -3082,13 +3778,14 @@ fn analyze(
             } else if op == 0 {
                 next = destination;
             } else {
-                let a = read(i.dst)?;
+                let a = read(&state.regs, i.dst)?;
                 let b = if reg {
-                    read(i.src)?
+                    read(&state.regs, i.src)?
                 } else {
-                    Value::Scalar(Some(i.imm as i64 as u64))
+                    Value::Scalar(Some(i64::from(i.imm).cast_unsigned()))
                 };
                 if let (Some(na), Some(nb)) = (a.number(), b.number()) {
+                    let before = pending.len();
                     let same = reg
                         && (i.dst == i.src
                             || matches!((a,b),
@@ -3131,6 +3828,30 @@ fn analyze(
                             pending.push((branch, parent));
                         }
                     }
+                    if pending.len() == before + 2 {
+                        let first = &pending[before].0;
+                        let last = &pending[before + 1].0;
+                        let contains = |register: usize| {
+                            first.regs[register]
+                                .number()
+                                .zip(last.regs[register].number())
+                                .is_some_and(|(a, b)| a.contains(b))
+                        };
+                        let distinct = first.regs[i.dst].number()
+                            != last.regs[i.dst].number()
+                            || reg
+                                && first.regs[i.src].number()
+                                    != last.regs[i.src].number();
+                        // Finish the broader continuation first so a later
+                        // narrower path reuses its completed joins. Both
+                        // paths remain queued and undergo the same rules.
+                        if distinct
+                            && contains(i.dst)
+                            && (!reg || contains(i.src))
+                        {
+                            pending.swap(before, before + 1);
+                        }
+                    }
                     continue;
                 }
                 let condition = match (a, b) {
@@ -3146,8 +3867,22 @@ fn analyze(
                         Some(compare(0, 0, i))
                     }
                     (Value::Scalar(_), Value::Scalar(_)) => None,
+                    (Value::Kernel(pointer), Value::Scalar(Some(0)))
+                        if class == 5
+                            && matches!(op, 0x10 | 0x50)
+                            && !pointer.nullable
+                            && !pointer.untrusted
+                            && (pointer.trusted == Some(true)
+                                || pointer.reference.is_some()) =>
+                    {
+                        Some(op == 0x50)
+                    }
                     (
-                        nullable @ (Value::MapValueOrNull { .. }
+                        nullable @ (Value::MapElementOrNull { .. }
+                        | Value::Buffer(memory::Buffer {
+                            nullable: true,
+                            ..
+                        })
                         | Value::Kernel(KernelPointer {
                             nullable: true,
                             ..
@@ -3164,6 +3899,10 @@ fn analyze(
                         Value::Scalar(Some(0)),
                     ) if class == 5 && !reg && matches!(op, 0x10 | 0x50) => {
                         let nonnull = match nullable {
+                            Value::Buffer(mut buffer) => {
+                                buffer.nullable = false;
+                                Value::Buffer(buffer)
+                            }
                             Value::Memory(mut region) => {
                                 region.bounds.nullable = false;
                                 Value::Memory(region)
@@ -3180,7 +3919,7 @@ fn analyze(
                                     ..allocation
                                 })
                             }
-                            Value::MapValueOrNull { map, identity } => {
+                            Value::MapElementOrNull { map, identity } => {
                                 map_nonnull(
                                     pc,
                                     map,
@@ -3227,12 +3966,14 @@ fn analyze(
                         continue;
                     }
                     (
-                        Value::MapValue { .. }
-                        | Value::Kernel(KernelPointer {
-                            nullable: false, ..
-                        })
+                        Value::MapElement { .. }
                         | Value::MapRange { .. }
                         | Value::Map(_)
+                        | Value::InnerMap { .. }
+                        | Value::PerCpu(_)
+                        | Value::Buffer(memory::Buffer {
+                            nullable: false, ..
+                        })
                         | Value::Ring(Allocation {
                             nullable: false, ..
                         })
@@ -3347,26 +4088,22 @@ fn analyze(
                 }
             }
             if i.src == 0 && matches!(i.imm, 93 | 94) {
+                if state.frames.iter().any(|frame| frame.tree_callback) {
+                    return Err(reject(
+                        pc,
+                        "spin lock transition in tree comparison callback",
+                    ));
+                }
                 if !profile.bpf_capable {
                     return Err(reject(pc, "spin lock loading capability"));
                 }
-                let pointer = read(1)?;
-                let Some((map, fixed, offset)) = pointer.map_address() else {
-                    return Err(reject(pc, "spin lock map value argument"));
-                };
-                let address = offset
-                    .displaced(fixed)
-                    .exact()
-                    .ok_or_else(|| reject(pc, "spin lock variable offset"))?;
-                if btf::spin_lock_offset(&maps.unwrap()[map])? != Some(address)
-                {
-                    return Err(reject(pc, "spin lock field offset"));
-                }
-                let lock = irq::Lock {
-                    map,
-                    identity: pointer.map_identity().unwrap(),
-                    kind: irq::LockKind::Spin,
-                };
+                let pointer = read(&state.regs, 1)?;
+                let lock = irq::lock_pointer(
+                    &state,
+                    pointer,
+                    maps.unwrap_or(&[]),
+                    irq::LockKind::Spin,
+                )?;
                 if i.imm == 93 {
                     if state
                         .locks
@@ -3381,6 +4118,7 @@ fn analyze(
                         return Err(reject(pc, "spin unlock object identity"));
                     }
                     state.locks.pop();
+                    object::expire_borrows(&mut state, profile.privileged);
                 }
                 state.regs[0..6].fill(Value::Unset);
                 state.pc = next;
@@ -3412,11 +4150,14 @@ fn analyze(
                         ));
                     }
                 }
-                let Some((map, fixed, offset)) = read(1)?.map_address() else {
+                let Some((map, fixed, offset)) =
+                    read(&state.regs, 1)?.map_address()
+                else {
                     return Err(reject(pc, "timer map value argument"));
                 };
                 let info = &maps.unwrap()[map];
-                if info.fd < 0 {
+                let owner = state.map_owner(read(&state.regs, 1)?);
+                if info.fd < 0 && owner.is_none() {
                     return Err(unsupported(
                         pc,
                         "inner map timer object identity",
@@ -3429,7 +4170,10 @@ fn analyze(
                 if btf::timer_offset(info)? != Some(address) {
                     return Err(reject(pc, "timer field offset"));
                 }
-                if i.imm == 169 && read(2)? != Value::Map(map) {
+                if i.imm == 169
+                    && !state
+                        .same_map(read(&state.regs, 2)?, read(&state.regs, 1)?)
+                {
                     return Err(reject(pc, "timer map object identity"));
                 }
                 for register in match i.imm {
@@ -3437,14 +4181,14 @@ fn analyze(
                     171 => &[2, 3][..],
                     _ => &[][..],
                 } {
-                    if read(*register)?.scalar().is_none()
+                    if read(&state.regs, *register)?.scalar().is_none()
                         && !profile.privileged
                     {
                         return Err(reject(pc, "timer scalar argument"));
                     }
                 }
                 if i.imm == 170 {
-                    let Value::Function(entry) = read(2)? else {
+                    let Value::Function(entry) = read(&state.regs, 2)? else {
                         return Err(reject(pc, "timer callback function"));
                     };
                     if async_callbacks.insert((entry, map)) {
@@ -3460,13 +4204,28 @@ fn analyze(
                             regs: [Value::Unset; 11],
                             frames: vec![frame],
                             references: BTreeSet::new(),
+                            context_references: BTreeMap::new(),
+                            object_layouts: state.object_layouts.clone(),
+                            map_origins: owner
+                                .map(|owner| (steps, owner))
+                                .into_iter()
+                                .collect(),
                             modified_context: false,
                             may_goto_depth: 0,
                             locks: Vec::new(),
                             irq: Vec::new(),
                             inherited_irq: false,
+                            rcu_depth: 0,
+                            inherited_rcu: false,
+                            preempt_depth: 0,
+                            inherited_preempt: false,
+                            buffer_access: [0; 2],
+                            syscall_access: 0,
                         };
-                        callee.regs[1] = Value::Map(map);
+                        callee.regs[1] = owner
+                            .map_or(Value::Map(map), |identity| {
+                                Value::InnerMap { map, identity }
+                            });
                         callee.regs[2] = Value::Memory(memory::Region {
                             bounds: Allocation {
                                 identity: steps,
@@ -3482,7 +4241,7 @@ fn analyze(
                             dynptr: None,
                             local_type: None,
                         });
-                        callee.regs[3] = Value::MapValue {
+                        callee.regs[3] = Value::MapElement {
                             map,
                             offset: 0,
                             identity: steps,
@@ -3504,10 +4263,10 @@ fn analyze(
                 return Err(reject(pc, "helper outside Linux UAPI namespace"));
             }
             if i.src == 0 && i.imm == 12 {
-                if read(1)? != Value::Context(0) {
+                if read(&state.regs, 1)? != Value::Context(0) {
                     return Err(reject(pc, "tail call context argument"));
                 }
-                let Value::Map(map) = read(2)? else {
+                let Value::Map(map) = read(&state.regs, 2)? else {
                     return Err(reject(pc, "tail call program array argument"));
                 };
                 if maps.unwrap()[map].map_type != 3 {
@@ -3537,7 +4296,9 @@ fn analyze(
                 } else {
                     tail_maps[pc] = Some(map);
                 }
-                if read(3)?.number().is_none() && !profile.privileged {
+                if read(&state.regs, 3)?.number().is_none()
+                    && !profile.privileged
+                {
                     return Err(reject(pc, "tail call index pointer"));
                 }
                 if !state.references.is_empty() {
@@ -3545,6 +4306,15 @@ fn analyze(
                 }
                 if state.irq_disabled() {
                     return Err(reject(pc, "tail call with active IRQ state"));
+                }
+                if state.explicit_rcu() {
+                    return Err(reject(pc, "tail call with active RCU region"));
+                }
+                if state.preempt_disabled() {
+                    return Err(reject(
+                        pc,
+                        "tail call with active preemption region",
+                    ));
                 }
                 if state.frames.iter().any(|frame| frame.callback.is_some()) {
                     return Err(unsupported(
@@ -3587,6 +4357,23 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
+            if i.src == 0 && i.imm == 23 {
+                memory::redirect(&mut state, profile, steps)?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 51 {
+                memory::redirect_map(
+                    &mut state,
+                    profile,
+                    maps.unwrap_or(&[]),
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
             if i.src == 0 && matches!(i.imm, 9 | 26 | 28 | 68 | 105 | 106) {
                 match i.imm {
                     9 | 26 | 68 => memory::skb_bytes(
@@ -3616,12 +4403,17 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if i.src == 0 && i.imm == 25 {
+            if i.src == 0 && matches!(i.imm, 25 | 111 | 121) {
                 memory::event_output(
                     &mut state,
-                    profile,
-                    access,
-                    maps.unwrap_or(&[]),
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
                     &mut stack_depths,
                     steps,
                 )?;
@@ -3629,16 +4421,144 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if i.src == 0 && matches!(i.imm, 112 | 113) {
-                memory::probe_read(
+            if i.src == 0 && i.imm == 27 {
+                tracing::stack_id(
                     &mut state,
-                    i.imm,
                     profile,
                     access,
-                    maps.unwrap_or(&[]),
+                    maps.unwrap_or_default(),
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 126 | 127 | 150) {
+                memory::sequence_output(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    expected_attach_type,
                     &mut stack_depths,
                     steps,
                 )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 174 {
+                tracing::cookie(
+                    &mut state,
+                    profile,
+                    expected_attach_type,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 4 | 45 | 112..=115) {
+                memory::probe_read(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 21 | 30 | 142..=144) {
+                memory::packet_options(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 31 | 97) {
+                memory::skb_control(&mut state, i.imm, profile, steps)?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 101..=104) {
+                memory::sysctl(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 61..=63 | 90 | 91) {
+                memory::message(&mut state, i.imm, profile, steps)?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 52 | 60 | 71 | 72) {
+                memory::socket_redirect(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    maps.unwrap_or_default(),
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 109 | 117 | 182) {
+                if i.imm == 182 {
+                    memory::string_compare(
+                        &mut state,
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
+                        &mut stack_depths,
+                        steps,
+                    )?;
+                } else {
+                    memory::send_signal(&mut state, profile, access, steps)?;
+                }
                 state.pc = next;
                 pending.push((state, parent));
                 continue;
@@ -3646,7 +4566,8 @@ fn analyze(
             if i.src == 0
                 && matches!(
                     i.imm,
-                    6 | 34 | 38..=40 | 43 | 53 | 69 | 70 | 82 | 163
+                    6 | 10 | 11 | 32 | 34 | 38
+                        ..=40 | 43 | 50 | 53 | 69 | 70 | 82 | 135 | 163
                 )
             {
                 match i.imm {
@@ -3658,7 +4579,7 @@ fn analyze(
                         &mut stack_depths,
                         steps,
                     )?,
-                    34 | 38..=40 | 43 => {
+                    10 | 11 | 32 | 34 | 38..=40 | 43 | 50 | 135 => {
                         memory::skb_control(&mut state, i.imm, profile, steps)?
                     }
                     69 | 163 => memory::route(
@@ -3711,7 +4632,7 @@ fn analyze(
             }
             if i.src == 0 && i.imm == 17 {
                 if matches!(profile.program_type, 3 | 4) {
-                    if read(1)? != Value::Context(0) {
+                    if read(&state.regs, 1)? != Value::Context(0) {
                         return Err(reject(pc, "helper context argument"));
                     }
                 } else if !profile.bpf_capable {
@@ -3752,6 +4673,12 @@ fn analyze(
                     if i.imm != 180 {
                         key.regs[5] = Value::Unset;
                     }
+                    let context = state.regs[if i.imm == 180 { 4 } else { 3 }];
+                    if context == Value::Scalar(Some(0))
+                        && !packet_mutations.iter().any(|&changed| changed)
+                    {
+                        callback::private_scalars(&mut key);
+                    }
                     let key = canonical_state(key, 0x7ff, false);
                     if callbacks.insert(key) {
                         let from = state.frames.last().unwrap().function;
@@ -3781,7 +4708,7 @@ fn analyze(
             {
                 return Err(reject(pc, "coarse clock helper program type"));
             }
-            if i.src == 0 && matches!(i.imm, 35 | 158) {
+            if i.src == 0 && matches!(i.imm, 35 | 158 | 175) {
                 if !profile.privileged {
                     return Err(reject(
                         pc,
@@ -3803,13 +4730,47 @@ fn analyze(
                     pending.push((state, parent));
                     continue;
                 }
+                if i.imm == 175 {
+                    if !profile.bpf_capable {
+                        return Err(reject(
+                            pc,
+                            "task register helper capability",
+                        ));
+                    }
+                    match access.user_read {
+                        Some(true) => {}
+                        Some(false) => {
+                            return Err(reject(
+                                pc,
+                                "task register helper availability",
+                            ));
+                        }
+                        None => {
+                            return Err(unsupported(
+                                pc,
+                                "task register helper availability",
+                            ));
+                        }
+                    }
+                    memory::object_argument(
+                        &state,
+                        1,
+                        b"task_struct",
+                        maps.unwrap_or_default(),
+                        kernel,
+                    )?;
+                }
                 let types = kernel
                     .ok_or_else(|| {
                         unsupported(pc, "task helper kernel metadata")
                     })?
                     .types;
                 let target = types
-                    .resolve_struct(b"task_struct")
+                    .resolve_struct(if i.imm == 175 {
+                        b"pt_regs"
+                    } else {
+                        b"task_struct"
+                    })
                     .map_err(|error| btf::type_error(pc, error))?;
                 state.regs[1..6].fill(Value::Unset);
                 state.regs[0] = Value::Kernel(KernelPointer {
@@ -3819,8 +4780,9 @@ fn analyze(
                     variable: Number::constant(0),
                     nullable: false,
                     borrowed: true,
-                    trusted: Some(true),
+                    trusted: Some(i.imm == 158),
                     untrusted: false,
+                    rcu: false,
                     reference: None,
                     null_releases: false,
                     identity: steps << 4,
@@ -3846,11 +4808,14 @@ fn analyze(
                 memory::tracing_buffer(
                     &mut state,
                     i.imm,
-                    profile,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
                     attach_type,
-                    access,
-                    maps.unwrap_or_default(),
-                    kernel,
                     &mut stack_depths,
                     steps,
                 )?;
@@ -3872,14 +4837,41 @@ fn analyze(
                     memory::copy_user(
                         &mut state,
                         i.imm,
-                        profile,
-                        access,
-                        maps.unwrap_or_default(),
-                        kernel,
+                        Inputs {
+                            profile,
+                            access,
+                            maps: maps.unwrap_or_default(),
+                            btf,
+                            kernel,
+                        },
                         &mut stack_depths,
                         steps,
                     )?;
                 }
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 188 {
+                match profile.program_type {
+                    6 if state.regs[1] == Value::Context(0) => {}
+                    6 => return Err(reject(pc, "XDP length helper context")),
+                    26 | 29 | 31 => memory::object_argument(
+                        &state,
+                        1,
+                        b"xdp_buff",
+                        maps.unwrap_or_default(),
+                        kernel,
+                    )?,
+                    _ => {
+                        return Err(reject(
+                            pc,
+                            "XDP length helper program type",
+                        ));
+                    }
+                }
+                state.regs[1..6].fill(Value::Unset);
+                state.regs[0] = Value::numeric(Number::unknown(), steps << 4);
                 state.pc = next;
                 pending.push((state, parent));
                 continue;
@@ -3922,7 +4914,7 @@ fn analyze(
                         ));
                     }
                 }
-                if read(1)? != Value::Context(0) {
+                if read(&state.regs, 1)? != Value::Context(0) {
                     return Err(reject(
                         pc,
                         "instruction address context argument",
@@ -3944,7 +4936,7 @@ fn analyze(
                     nullable: false,
                     reference,
                     ..
-                } = read(1)?
+                } = read(&state.regs, 1)?
                 else {
                     return Err(reject(pc, "socket conversion argument"));
                 };
@@ -3963,6 +4955,17 @@ fn analyze(
                 continue;
             }
             if i.src == 0 && matches!(i.imm, 46 | 79 | 122) {
+                if i.imm == 46 && matches!(profile.program_type, 21 | 26 | 29) {
+                    memory::socket_cookie(
+                        &mut state,
+                        maps.unwrap_or_default(),
+                        kernel,
+                        steps,
+                    )?;
+                    state.pc = next;
+                    pending.push((state, parent));
+                    continue;
+                }
                 let allowed = match i.imm {
                     46 => matches!(
                         profile.program_type,
@@ -3971,7 +4974,7 @@ fn analyze(
                     79 => matches!(profile.program_type, 3 | 4 | 8),
                     _ => matches!(
                         profile.program_type,
-                        1 | 3 | 4 | 8 | 9 | 13 | 16 | 18
+                        1 | 3 | 4 | 8 | 9 | 13 | 16 | 18 | 25
                     ),
                 };
                 if !allowed {
@@ -3980,7 +4983,7 @@ fn analyze(
                         "network identity helper program type",
                     ));
                 }
-                let argument = read(1)?;
+                let argument = read(&state.regs, 1)?;
                 if argument != Value::Context(0)
                     && !(i.imm == 122 && argument == Value::Scalar(Some(0)))
                 {
@@ -3991,6 +4994,18 @@ fn analyze(
                 }
                 state.regs[1..6].fill(Value::Unset);
                 state.regs[0] = Value::numeric(Number::unknown(), steps << 4);
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 124 {
+                memory::socket_assign(
+                    &mut state,
+                    profile,
+                    maps.unwrap_or_default(),
+                    kernel,
+                    steps,
+                )?;
                 state.pc = next;
                 pending.push((state, parent));
                 continue;
@@ -4009,7 +5024,7 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if i.src == 0 && matches!(i.imm, 136..=140) {
+            if i.src == 0 && matches!(i.imm, 136..=140 | 162 | 178 | 196) {
                 memory::socket_type(
                     &mut state,
                     i.imm,
@@ -4026,40 +5041,62 @@ fn analyze(
                 if !profile.bpf_capable {
                     return Err(reject(pc, "kernel pointer helper capability"));
                 }
-                let pointer = read(1)?;
+                let pointer = read(&state.regs, 1)?;
                 if matches!(i.imm, 153 | 154) {
-                    return Err(reject(pc, "per-CPU helper pointer kind"));
+                    memory::per_cpu(&mut state, i.imm, profile, kernel, steps)?;
+                    state.pc = next;
+                    pending.push((state, parent));
+                    continue;
                 }
-                let Some((map, fixed, offset)) = pointer.map_address() else {
-                    return Err(reject(pc, "pointer exchange map argument"));
-                };
-                let source = read(2)?;
-                map_access(pc, &maps.unwrap()[map], fixed, 8, true, profile)?;
+                let source = read(&state.regs, 2)?;
+                if let Some((map, fixed, _)) = pointer.map_address() {
+                    map_access(
+                        pc,
+                        &maps.unwrap()[map],
+                        fixed,
+                        8,
+                        true,
+                        profile,
+                    )?;
+                }
                 let pointer = btf::exchange(
-                    pc,
-                    maps.unwrap(),
-                    map,
-                    fixed,
-                    offset,
+                    &mut state,
+                    maps.unwrap_or_default(),
+                    pointer,
                     source,
                     steps,
                     kernel,
+                    btf,
                 )?;
-                if let Value::Kernel(source) = source {
-                    let reference = source.reference.ok_or_else(|| {
-                        reject(pc, "pointer exchange ownership")
-                    })?;
+                let reference = match source {
+                    Value::Kernel(source) => source.reference,
+                    Value::Memory(source) => source.reference,
+                    _ => None,
+                };
+                if let Some(reference) = reference {
                     if !state.references.remove(&reference) {
                         return Err(reject(
                             pc,
                             "released kernel pointer reference",
                         ));
                     }
+                    if state.rcu_active(profile) {
+                        visit_values(&mut state, |value| {
+                            if let Value::Memory(region) = value
+                                && region.reference == Some(reference)
+                                && let Some(local) = &mut region.local_type
+                                && local.per_cpu
+                            {
+                                region.reference = None;
+                                local.rcu = true;
+                            }
+                        });
+                    }
                     btf::release(&mut state, reference, profile.privileged);
                 }
                 state.references.insert(steps);
                 state.regs[1..6].fill(Value::Unset);
-                state.regs[0] = Value::Kernel(pointer);
+                state.regs[0] = pointer;
                 state.pc = next;
                 pending.push((state, parent));
                 continue;
@@ -4078,9 +5115,67 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
+            if i.src == 0 && matches!(i.imm, 100 | 110) {
+                memory::socket_syncookie(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
             if i.src == 0
-                && matches!(i.imm, 5 | 7 | 8 | 14 | 15 | 17 | 118 | 160)
+                && matches!(
+                    i.imm,
+                    5 | 7 | 8 | 14 | 15 | 17 | 118 | 125 | 160 | 208
+                )
             {
+                state.regs[1..6].fill(Value::Unset);
+                let result = if i.imm == 8 {
+                    match access.cpu_ids {
+                        Some(count @ 1..=0x7fff_ffff) => {
+                            Number::signed_range(0, count.cast_signed() - 1)
+                        }
+                        _ => Number::loaded(4, false),
+                    }
+                } else {
+                    Number::unknown()
+                };
+                state.regs[0] = Value::numeric(result, steps << 4);
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 80 {
+                if !profile.bpf_capable {
+                    return Err(reject(
+                        pc,
+                        "cgroup identity helper capability",
+                    ));
+                }
+                let types = kernel
+                    .ok_or_else(|| {
+                        unsupported(pc, "cgroup identity kernel metadata")
+                    })?
+                    .types;
+                if !types
+                    .has_vmlinux_function(b"bpf_get_current_cgroup_id")
+                    .map_err(|error| btf::type_error(pc, error))?
+                {
+                    return Err(unsupported(
+                        pc,
+                        "cgroup identity helper availability",
+                    ));
+                }
                 state.regs[1..6].fill(Value::Unset);
                 state.regs[0] = Value::numeric(Number::unknown(), steps << 4);
                 state.pc = next;
@@ -4091,23 +5186,27 @@ fn analyze(
                 if !matches!(
                     profile.program_type,
                     8 | 9 | 13 | 15 | 18 | 23 | 25
-                ) {
+                ) && !(profile.program_type == 29
+                    && expected_attach_type == 43)
+                {
                     return Err(reject(
                         pc,
                         "cgroup storage helper program type",
                     ));
                 }
-                let Value::Map(map) = read(1)? else {
+                let Value::Map(map) = read(&state.regs, 1)? else {
                     return Err(reject(pc, "cgroup storage map argument"));
                 };
                 if !matches!(maps.unwrap()[map].map_type, 19 | 21) {
                     return Err(reject(pc, "cgroup storage map kind"));
                 }
-                if read(2)?.number().and_then(Number::exact) != Some(0) {
+                if read(&state.regs, 2)?.number().and_then(Number::exact)
+                    != Some(0)
+                {
                     return Err(reject(pc, "cgroup storage flags"));
                 }
                 state.regs[1..6].fill(Value::Unset);
-                state.regs[0] = Value::MapValue {
+                state.regs[0] = Value::MapElement {
                     map,
                     offset: 0,
                     identity: 0,
@@ -4116,72 +5215,282 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if i.src == 0 && matches!(i.imm, 107 | 108) {
-                if i.imm == 108 && profile.program_type == 9 {
-                    return Err(reject(
-                        pc,
-                        "socket storage deletion program type",
-                    ));
-                }
-                let Value::Map(map) = read(1)? else {
-                    return Err(reject(pc, "socket storage map argument"));
+            if i.src == 0
+                && matches!(
+                    i.imm,
+                    107 | 108 | 145 | 146 | 156 | 157 | 210 | 211
+                )
+            {
+                memory::local_storage(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    expected_attach_type,
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 83 | 123 | 128 | 129) {
+                memory::cgroup_identity(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    maps.unwrap_or_default(),
+                    kernel,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 186 | 187) {
+                memory::cgroup_return(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    expected_attach_type,
+                    kernel,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 36 {
+                memory::probe_write(
+                    &mut state,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 166..=168) {
+                memory::syscall(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 58 {
+                memory::override_return(
+                    &mut state, profile, access, kernel, steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 149 | 165) {
+                memory::formatted_output(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 159 | 161 | 193) {
+                memory::lsm_object(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    maps.unwrap_or_default(),
+                    kernel,
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 16 | 120) {
+                memory::task_output(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    maps.unwrap_or_default(),
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 55 | 56 | 119) {
+                memory::perf_value(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    access,
+                    maps.unwrap_or_default(),
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 87..=89) {
+                memory::map_sequence(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 59 | 64) {
+                memory::socket_control(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    expected_attach_type,
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 116 {
+                memory::tcp_ack(
+                    &mut state,
+                    profile,
+                    expected_attach_type,
+                    maps.unwrap_or_default(),
+                    kernel,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 49 | 57) {
+                memory::socket_option(
+                    &mut state,
+                    i.imm,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
+                    expected_attach_type,
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && matches!(i.imm, 183..=185) {
+                memory::function_value(
+                    &mut state,
+                    i.imm,
+                    profile,
+                    expected_attach_type,
+                    maps.unwrap_or_default(),
+                    &mut stack_depths,
+                    steps,
+                )?;
+                state.pc = next;
+                pending.push((state, parent));
+                continue;
+            }
+            if i.src == 0 && i.imm == 195 {
+                let Some((map, owner)) = read(&state.regs, 1)?.map_handle()
+                else {
+                    return Err(reject(pc, "per-CPU lookup map argument"));
                 };
                 let info = &maps.unwrap()[map];
-                if info.map_type != 24 {
-                    return Err(reject(pc, "socket storage map kind"));
+                if !matches!(info.map_type, 5 | 6 | 10) {
+                    return Err(reject(pc, "per-CPU lookup map kind"));
                 }
-                if !matches!(profile.program_type, 3 | 4 | 8 | 9 | 13 | 16 | 18)
+                if read(&state.regs, 3)?.scalar().is_none()
+                    && !profile.privileged
                 {
-                    return Err(unsupported(
-                        pc,
-                        "socket storage program attachment",
-                    ));
+                    return Err(reject(pc, "per-CPU lookup CPU argument"));
                 }
-                if !(matches!(
-                    read(2)?,
-                    Value::Socket {
-                        nullable: false,
-                        ..
-                    }
-                ) || profile.program_type == 9
-                    && i.imm == 107
-                    && read(2)? == Value::Context(0))
-                {
-                    return Err(reject(pc, "socket storage socket argument"));
-                }
-                if i.imm == 107 {
-                    if read(3)? != Value::Scalar(Some(0)) {
-                        map_key_access(
-                            &state,
-                            read(3)?,
-                            info.value_size as usize,
-                            profile,
-                            &mut stack_depths,
-                            maps.unwrap(),
-                        )?;
-                    }
-                    if read(4)?.scalar().is_none() && !profile.privileged {
-                        return Err(reject(pc, "socket storage flags"));
-                    }
+                let key = read(&state.regs, 2)?;
+                map_key_access(
+                    &mut state,
+                    key,
+                    info.key_size.to_usize(),
+                    profile,
+                    &mut stack_depths,
+                    maps.unwrap(),
+                )?;
+                if let Some(owner) = owner {
+                    state.map_origins.insert(steps, owner);
                 }
                 state.regs[1..6].fill(Value::Unset);
-                state.regs[0] = if i.imm == 107 {
-                    Value::MapValueOrNull {
-                        map,
-                        identity: steps,
-                    }
-                } else {
-                    Value::numeric(Number::unknown(), steps << 4)
+                state.regs[0] = Value::MapElementOrNull {
+                    map,
+                    identity: steps,
                 };
                 state.pc = next;
                 pending.push((state, parent));
                 continue;
             }
             if i.src == 0 && matches!(i.imm, 1..=3) {
-                let Value::Map(map) = read(1)? else {
+                let Some((map, owner)) = read(&state.regs, 1)?.map_handle()
+                else {
                     return Err(reject(pc, "map helper descriptor argument"));
                 };
-                let key = read(2)?;
+                let key = read(&state.regs, 2)?;
                 let info = &maps.unwrap()[map];
                 if matches!(info.map_type, 3 | 4 | 7 | 8 | 16 | 19..=24 | 26..=32 | 34)
                 {
@@ -4193,26 +5502,26 @@ fn analyze(
                 if matches!(info.map_type, 12 | 13) {
                     map_nonnull(pc, map, steps, maps.unwrap())?;
                 }
-                if i.imm != 1 && matches!(info.map_type, 15 | 18) {
-                    if !(matches!(
+                if i.imm != 1
+                    && matches!(info.map_type, 15 | 18)
+                    && !(matches!(
                         profile.program_type,
                         1 | 3 | 4 | 6 | 21 | 22 | 30
                     ) || profile.program_type == 26 && attach_type == 28
                         || profile.program_type == 13 && i.imm == 3)
-                    {
-                        return Err(reject(
-                            pc,
-                            "socket map update attachment policy",
-                        ));
-                    }
+                {
+                    return Err(reject(
+                        pc,
+                        "socket map update attachment policy",
+                    ));
                 }
                 if i.imm != 1 && info.flags & (1 << 7) != 0 {
                     return Err(reject(pc, "map helper write permission"));
                 }
                 let constant_key = map_key_access(
-                    &state,
+                    &mut state,
                     key,
-                    info.key_size as usize,
+                    info.key_size.to_usize(),
                     profile,
                     &mut stack_depths,
                     maps.unwrap(),
@@ -4220,7 +5529,7 @@ fn analyze(
                 if i.imm == 2 {
                     if matches!(info.map_type, 15 | 18) {
                         if !matches!(
-                            read(3)?,
+                            read(&state.regs, 3)?,
                             Value::Socket {
                                 nullable: false,
                                 ..
@@ -4235,18 +5544,26 @@ fn analyze(
                             )?;
                         }
                     } else {
+                        let value = read(&state.regs, 3)?;
                         map_key_access(
-                            &state,
-                            read(3)?,
-                            info.value_size as usize,
+                            &mut state,
+                            value,
+                            info.value_size.to_usize(),
                             profile,
                             &mut stack_depths,
                             maps.unwrap(),
                         )?;
                     }
-                    if read(4)?.scalar().is_none() && !profile.privileged {
+                    if read(&state.regs, 4)?.scalar().is_none()
+                        && !profile.privileged
+                    {
                         return Err(reject(pc, "map update flag pointer"));
                     }
+                }
+                if i.imm == 1
+                    && let Some(owner) = owner
+                {
+                    state.map_origins.insert(steps, owner);
                 }
                 state.regs[1..6].fill(Value::Unset);
                 state.regs[0] = if i.imm != 1 {
@@ -4268,15 +5585,15 @@ fn analyze(
                 } else if profile.bpf_capable
                     && matches!(info.map_type, 2 | 6)
                     && constant_key
-                        .is_some_and(|key| key < info.max_entries as u64)
+                        .is_some_and(|key| key < u64::from(info.max_entries))
                 {
-                    Value::MapValue {
+                    Value::MapElement {
                         map,
                         offset: 0,
                         identity: steps,
                     }
                 } else {
-                    Value::MapValueOrNull {
+                    Value::MapElementOrNull {
                         map,
                         identity: steps,
                     }
@@ -4289,19 +5606,78 @@ fn analyze(
                 return Err(reject(pc, "reachable zero kernel function ID"));
             }
             if i.src == 2 {
+                let mut tree_callback = None;
                 let branch = kfunc::call(
                     &mut state,
                     i,
-                    profile,
+                    Inputs {
+                        profile,
+                        access,
+                        maps: maps.unwrap_or_default(),
+                        btf,
+                        kernel,
+                    },
                     expected_attach_type,
-                    access,
-                    maps.unwrap_or_default(),
-                    btf,
-                    kernel,
                     &mut stack_depths,
                     steps,
+                    &mut tree_callback,
                 )?;
+                if kfunc::throws(i, kernel) {
+                    if exception_entry.is_none()
+                        && state.frames[0].function == 0
+                    {
+                        program_return(
+                            pc,
+                            state.regs[1],
+                            profile,
+                            attach_type,
+                            kernel,
+                        )?;
+                    }
+                    completed += 1;
+                    continue;
+                }
                 state.pc = next;
+                if let Some(callback) = tree_callback {
+                    if state.frames.len() >= 8 {
+                        return Err(reject(pc, "call frame limit"));
+                    }
+                    let function =
+                        starts.binary_search(&callback.entry).map_err(
+                            |_| reject(pc, "tree comparison callback entry"),
+                        )?;
+                    if state
+                        .frames
+                        .iter()
+                        .any(|frame| frame.function == function)
+                    {
+                        return Err(reject(
+                            pc,
+                            "recursive tree comparison callback",
+                        ));
+                    }
+                    let from = state.frames.last().unwrap().function;
+                    if !calls[from].contains(&function) {
+                        calls[from].push(function);
+                    }
+                    let mut callee = state.clone();
+                    let mut frame = Frame::new(
+                        function,
+                        next,
+                        state.regs[6..10].try_into().unwrap(),
+                    );
+                    frame.tree_callback = true;
+                    let depth = callee.frames.len();
+                    callee.frames.push(frame);
+                    callee.regs.fill(Value::Unset);
+                    callee.regs[1..3].copy_from_slice(&callback.arguments);
+                    callee.regs[10] = Value::Stack {
+                        frame: depth,
+                        offset: 0,
+                    };
+                    callee.pc = callback.entry;
+                    pending.push((callee, parent));
+                }
                 if let Some(mut branch) = branch {
                     branch.pc = next;
                     pending.push((branch, parent));
@@ -4321,7 +5697,7 @@ fn analyze(
                         .find(|(name, _)| name == b"__BPF_FUNC_MAX_ID")
                         .map(|(_, limit)| limit);
                     if limit.is_some_and(|limit| {
-                        i.imm <= 0 || i.imm as i64 >= limit
+                        i.imm <= 0 || i64::from(i.imm) >= limit
                     }) {
                         return Err(reject(
                             pc,
@@ -4334,7 +5710,7 @@ fn analyze(
             if state.frames.len() >= 8 {
                 return Err(reject(pc, "call frame limit"));
             }
-            let destination = target(pc, i.imm as i64, n)?;
+            let destination = target(pc, i64::from(i.imm), n)?;
             if let Some(function) = functions
                 .as_ref()
                 .and_then(|table| table.get(function_at(destination)))
@@ -4391,17 +5767,18 @@ fn analyze(
                                 }
                             } else {
                                 let (pointer, may_be_null) = match value {
-                                    Value::MapValueOrNull { map, identity } => {
-                                        (
-                                            map_nonnull(
-                                                pc,
-                                                map,
-                                                identity,
-                                                maps.unwrap_or_default(),
-                                            )?,
-                                            true,
-                                        )
-                                    }
+                                    Value::MapElementOrNull {
+                                        map,
+                                        identity,
+                                    } => (
+                                        map_nonnull(
+                                            pc,
+                                            map,
+                                            identity,
+                                            maps.unwrap_or_default(),
+                                        )?,
+                                        true,
+                                    ),
                                     Value::Memory(mut region) => {
                                         let nullable = region.bounds.nullable;
                                         region.bounds.nullable = false;
@@ -4421,9 +5798,9 @@ fn analyze(
                                     ));
                                 }
                                 ring::read_memory(
-                                    &state,
+                                    &mut state,
                                     pointer,
-                                    size as usize,
+                                    size.to_usize(),
                                     profile,
                                     maps.unwrap_or_default(),
                                     &mut stack_depths,
@@ -4431,7 +5808,7 @@ fn analyze(
                                 memory::write_memory(
                                     &mut state,
                                     pointer,
-                                    Number::constant(size as u64),
+                                    Number::constant(u64::from(size)),
                                     profile,
                                     maps.unwrap_or_default(),
                                     &mut stack_depths,
@@ -4512,6 +5889,7 @@ fn analyze(
                             borrowed: true,
                             trusted: Some(trusted),
                             untrusted: !trusted,
+                            rcu: false,
                             reference: None,
                             null_releases: false,
                             identity,
@@ -4537,10 +5915,14 @@ fn analyze(
                     };
                 }
                 let inherited_irq = state.irq_disabled();
+                let inherited_rcu = state.explicit_rcu();
+                let inherited_preempt = state.preempt_disabled();
                 let asynchronous = state.frames[0].asynchronous;
                 if global_functions.insert((
                     destination,
                     inherited_irq,
+                    inherited_rcu,
+                    inherited_preempt,
                     asynchronous,
                 )) {
                     let mut callee = State {
@@ -4552,11 +5934,20 @@ fn analyze(
                             [Value::Unset; 4],
                         )],
                         references: BTreeSet::new(),
+                        context_references: BTreeMap::new(),
+                        object_layouts: state.object_layouts.clone(),
+                        map_origins: BTreeMap::new(),
                         modified_context: false,
                         may_goto_depth: 0,
                         locks: Vec::new(),
                         irq: Vec::new(),
                         inherited_irq,
+                        rcu_depth: 0,
+                        inherited_rcu,
+                        preempt_depth: 0,
+                        inherited_preempt,
+                        buffer_access: [0; 2],
+                        syscall_access: 0,
                     };
                     callee.regs[1..1 + count]
                         .copy_from_slice(&arguments[..count]);
@@ -4592,7 +5983,11 @@ fn analyze(
             };
             next = destination;
         } else if class == 3 {
-            let kind = if read(i.dst)? == Value::Arena { 3 } else { 2 };
+            let kind = if read(&state.regs, i.dst)? == Value::Arena {
+                3
+            } else {
+                2
+            };
             if access_kinds[pc] != 0 && access_kinds[pc] != kind {
                 return Err(reject(
                     pc,
@@ -4603,10 +5998,17 @@ fn analyze(
             atomic(
                 &mut state,
                 i,
-                profile,
+                Inputs {
+                    profile,
+                    access,
+                    maps: maps.unwrap_or_default(),
+                    btf,
+                    kernel,
+                },
                 &mut stack_depths,
                 maps,
                 steps << 4,
+                expected_attach_type,
             )?;
         } else if class == 0 {
             if !state.locks.is_empty() {
@@ -4633,11 +6035,11 @@ fn analyze(
                     }
                 }
             }
-            if read(6)? != Value::Context(0) {
+            if read(&state.regs, 6)? != Value::Context(0) {
                 return Err(reject(pc, "packet load context register"));
             }
             if i.code & 0xe0 == 0x40 {
-                read(i.src)?;
+                read(&state.regs, i.src)?;
             }
             state.regs[1..6].fill(Value::Unset);
             state.regs[0] = Value::numeric(Number::unknown(), steps << 4);
@@ -4715,7 +6117,10 @@ fn analyze(
             .filter_map(|(pc, entry)| entry.map(|_| pc))
             .collect(),
         kernel_loads.into_iter().collect(),
+        tracepoint_context_loads.into_iter().collect(),
         required_tracepoint_buffer,
+        required_iterator_buffers,
+        required_syscall_context,
     ))
 }
 
@@ -4750,7 +6155,7 @@ fn register_access(i: Instruction) -> (u16, u16) {
             if i.src == 0 && matches!(i.imm, 5 | 7) {
                 (0, 0x3f)
             } else {
-                (0x7ff, 0)
+                (0x3e, 0x3f)
             }
         }
         5 if i.code == 0x0d => (destination, 0),
@@ -4815,10 +6220,36 @@ fn rebase_numbers(state: &mut State) {
     });
 }
 
-fn widen_break_state(state: &mut State, previous: &State, live: u16) {
+fn widen_break_state(
+    state: &mut State,
+    previous: &State,
+    live: u16,
+    thresholds: &scalar::Thresholds,
+) {
     if state.frames.len() != previous.frames.len()
         || state.frames.iter().zip(&previous.frames).any(|(a, b)| {
             a.function != b.function || a.return_pc != b.return_pc
+        })
+    {
+        return;
+    }
+    // Keep induction values precise while a loop fills or drains pointer
+    // slots. Widening the index before those slots stabilize loses the
+    // relation between the initialized prefix and its length.
+    if state
+        .frames
+        .iter()
+        .zip(&previous.frames)
+        .any(|(current, old)| {
+            !current
+                .spills
+                .iter()
+                .filter_map(|(&at, value)| {
+                    value.number().is_none().then_some(at)
+                })
+                .eq(old.spills.iter().filter_map(|(&at, value)| {
+                    value.number().is_none().then_some(at)
+                }))
         })
     {
         return;
@@ -4880,7 +6311,7 @@ fn widen_break_state(state: &mut State, previous: &State, live: u16) {
         let (delta, wide) = offset.unwrap_or((0, true));
         let (base, base_wide, before) =
             *bases.entry(identity).or_insert((delta, wide, old));
-        let expected = delta as i64 - base as i64;
+        let expected = i64::from(delta) - i64::from(base);
         let same = match (old, before) {
             (
                 Value::Bounded {
@@ -4896,17 +6327,20 @@ fn widen_break_state(state: &mut State, previous: &State, live: u16) {
             ) if left != usize::MAX && left == right => {
                 let (lo, lw) = lo.unwrap_or((0, true));
                 let (ro, rw) = ro.unwrap_or((0, true));
-                lw == rw && lw == wide && lo as i64 - ro as i64 == expected
+                lw == rw
+                    && lw == wide
+                    && i64::from(lo) - i64::from(ro) == expected
             }
             _ => match (
                 old.number().and_then(Number::exact),
                 before.number().and_then(Number::exact),
             ) {
                 (Some(left), Some(right)) if wide => {
-                    left.wrapping_sub(right) == expected as u64
+                    left.wrapping_sub(right) == expected.cast_unsigned()
                 }
                 (Some(left), Some(right)) => {
-                    (left as u32).wrapping_sub(right as u32) == expected as u32
+                    left.low_half().wrapping_sub(right.low_half())
+                        == expected.cast_unsigned().low_half()
                 }
                 _ => false,
             },
@@ -4918,7 +6352,7 @@ fn widen_break_state(state: &mut State, previous: &State, live: u16) {
     let widen = |current: &mut Value, old: Value| {
         if let (Some(number), Some(before)) = (current.number(), old.number()) {
             if number != before {
-                let widened = number.widened(before);
+                let widened = number.widened(before, thresholds);
                 *current = match *current {
                     Value::Bounded {
                         identity, offset, ..
@@ -4959,10 +6393,10 @@ fn widen_break_state(state: &mut State, previous: &State, live: u16) {
             }
         }
         for (offset, (width, value)) in &mut current.scalar_slots {
-            if let Some(&(old_width, before)) = old.scalar_slots.get(offset) {
-                if *width == old_width {
-                    widen(value, before);
-                }
+            if let Some(&(old_width, before)) = old.scalar_slots.get(offset)
+                && *width == old_width
+            {
+                widen(value, before);
             }
         }
         for (offset, byte) in current.stack.iter_mut().enumerate() {
@@ -4987,6 +6421,8 @@ fn canonical_state(
         *identity = *names.entry(*identity).or_insert(next);
     }
     state.may_goto_depth = 0;
+    state.buffer_access = [0; 2];
+    state.syscall_access = 0;
     for (index, value) in state.regs.iter_mut().enumerate() {
         if live & (1 << index) == 0 {
             *value = Value::Unset;
@@ -5001,6 +6437,27 @@ fn canonical_state(
             frame.allocated_stack = 0;
         }
     }
+    let mut occurrences = BTreeMap::<usize, usize>::new();
+    visit_values(&mut state, |value| {
+        if let Value::Bounded { identity, .. } = value
+            && *identity != usize::MAX
+        {
+            *occurrences.entry(*identity).or_default() += 1;
+        }
+    });
+    visit_values(&mut state, |value| {
+        if let Value::Bounded {
+            identity, offset, ..
+        } = value
+            && occurrences.get(identity) == Some(&1)
+        {
+            // A single live occurrence carries bounds but no equality
+            // relation. Preserve identities shared by registers, spills,
+            // saved caller values and callback arguments.
+            *identity = usize::MAX;
+            *offset = None;
+        }
+    });
     let mut numbers = BTreeMap::new();
     let mut pointers = BTreeMap::new();
     let mut sockets = BTreeMap::new();
@@ -5008,7 +6465,11 @@ fn canonical_state(
     let mut packets = BTreeMap::from([(0, 0)]);
     let mut allocations = BTreeMap::new();
     let mut dynptrs = BTreeMap::new();
+    let mut map_objects = BTreeMap::new();
     let mut references = BTreeMap::new();
+    for reference in state.context_references.values_mut() {
+        name(reference, &mut references);
+    }
     let mut rename = |value: &mut Value| {
         let reference = match value {
             Value::Ring(allocation) => Some(&mut allocation.identity),
@@ -5034,14 +6495,18 @@ fn canonical_state(
             Value::Bounded { identity, .. } if *identity != usize::MAX => {
                 (identity, &mut numbers)
             }
-            Value::MapValueOrNull { identity, .. }
-            | Value::MapValue { identity, .. }
+            Value::MapElementOrNull { identity, .. }
+            | Value::MapElement { identity, .. }
             | Value::MapRange { identity, .. } => (identity, &mut pointers),
+            Value::InnerMap { identity, .. } => (identity, &mut map_objects),
             Value::Socket { identity, .. } => (identity, &mut sockets),
             Value::Kernel(KernelPointer { identity, .. }) => {
                 (identity, &mut kernels)
             }
             Value::PacketVariable { identity, .. } => (identity, &mut packets),
+            Value::Buffer(memory::Buffer { identity, .. }) => {
+                (identity, &mut allocations)
+            }
             _ => return,
         };
         name(identity, names);
@@ -5084,9 +6549,27 @@ fn canonical_state(
             reference
         })
         .collect();
-    for irq::Lock { identity, .. } in &mut state.locks {
-        name(identity, &mut pointers);
+    for irq::Lock {
+        identity, owner, ..
+    } in &mut state.locks
+    {
+        name(
+            identity,
+            match owner {
+                irq::LockOwner::Map(_) => &mut pointers,
+                irq::LockOwner::Allocated => &mut allocations,
+            },
+        );
     }
+    state.map_origins = state
+        .map_origins
+        .into_iter()
+        .filter_map(|(identity, mut owner)| {
+            let identity = *pointers.get(&identity)?;
+            name(&mut owner, &mut map_objects);
+            Some((identity, owner))
+        })
+        .collect();
     state
 }
 
@@ -5121,7 +6604,9 @@ fn refine_number(
             let wide = from_wide && to_wide;
             let translated = Number::arithmetic(
                 if wide { number } else { number.narrow() },
-                Number::constant((to as i64 - from as i64) as u64),
+                Number::constant(
+                    (i64::from(to) - i64::from(from)).cast_unsigned(),
+                ),
                 Instruction {
                     code: if wide { 0x07 } else { 0x04 },
                     dst: 0,
@@ -5158,7 +6643,7 @@ fn refine_number(
             if let Some(v) = value.scalar().flatten() {
                 for byte in 0..8 {
                     frame.stack[start + byte] =
-                        ((v >> (byte * 8)) & 255) as u16;
+                        (v >> (byte * 8)).low_half().low_half() & 255;
                 }
                 frame.scalar_slots.insert(start, (8, *value));
             }
@@ -5175,7 +6660,7 @@ fn map_nonnull(
     map: usize,
     identity: usize,
     maps: &[MapInfo],
-) -> Result<Value, Decision> {
+) -> Result<Value, Box<Decision>> {
     let info = maps
         .get(map)
         .ok_or_else(|| reject(pc, "map result metadata"))?;
@@ -5191,9 +6676,12 @@ fn map_nonnull(
             return Err(reject(pc, "inner map nesting"));
         }
         btf::map_fields(template)?;
-        Ok(Value::Map(inner))
+        Ok(Value::InnerMap {
+            map: inner,
+            identity,
+        })
     } else {
-        Ok(Value::MapValue {
+        Ok(Value::MapElement {
             map,
             offset: 0,
             identity,
@@ -5278,22 +6766,21 @@ fn stack_range_access(
     frame_index: usize,
     fixed: i64,
     offset: Number,
-    instruction: Instruction,
-    width: usize,
-    stored: Option<Value>,
+    operation: (Instruction, usize, Option<Value>),
     stack_depths: &mut [usize],
     identity: usize,
-) -> Result<Value, Decision> {
+) -> Result<Value, Box<Decision>> {
+    let (instruction, width, stored) = operation;
     let pc = state.pc;
     let fixed = fixed
-        .checked_add(instruction.off as i64)
+        .checked_add(i64::from(instruction.off))
         .ok_or_else(|| reject(pc, "stack offset overflow"))?;
     let address = offset.displaced(fixed);
     let (lo, hi) = address.signed_bounds();
-    if lo < -512 || hi > -(width as i64) {
+    if lo < -512 || hi > -width.to_i64() {
         return Err(reject(pc, "stack access bounds"));
     }
-    if (address.value | address.mask) & (width as u64 - 1) != 0 {
+    if (address.value | address.mask) & (width.to_u64() - 1) != 0 {
         return Err(reject(pc, "strict memory alignment"));
     }
     if stored.is_some_and(|value| value.stack_address().is_some())
@@ -5301,8 +6788,8 @@ fn stack_range_access(
     {
         return Err(reject(pc, "stack pointer spill into caller frame"));
     }
-    let start = (512 + lo) as usize;
-    let end = (512 + hi) as usize + width;
+    let start = (512 + lo).to_usize();
+    let end = (512 + hi).to_usize() + width;
     if stored.is_some() {
         dynptr::overwrite(state, frame_index, start, end, true)?;
     }
@@ -5311,11 +6798,11 @@ fn stack_range_access(
         .get_mut(frame_index)
         .ok_or_else(|| reject(pc, "expired stack frame"))?;
     stack_depths[frame.function] =
-        stack_depths[frame.function].max((-lo) as usize);
+        stack_depths[frame.function].max((-lo).to_usize());
     frame.allocated_stack =
-        frame.allocated_stack.max((-lo) as usize).div_ceil(8) * 8;
-    let start = (512 + lo) as usize;
-    let end = (512 + hi) as usize + width;
+        frame.allocated_stack.max((-lo).to_usize()).div_ceil(8) * 8;
+    let start = (512 + lo).to_usize();
+    let end = (512 + hi).to_usize() + width;
     if let Some(value) = stored {
         let zero = value == Value::Scalar(Some(0));
         // Every possible slot loses its spill type. Existing zero spills and
@@ -5360,13 +6847,13 @@ fn stack_range_access(
 /// Helper key reads span bytes, with the source region's access permission.
 /// The returned value follows Linux's scalar spill and zero-byte key tracking.
 fn map_key_access(
-    state: &State,
+    state: &mut State,
     key: Value,
     size: usize,
     profile: Profile,
     stack_depths: &mut [usize],
     maps: &[MapInfo],
-) -> Result<Option<u64>, Decision> {
+) -> Result<Option<u64>, Box<Decision>> {
     let pc = state.pc;
     if size == 0 {
         return Err(reject(pc, "empty map key"));
@@ -5376,9 +6863,7 @@ fn map_key_access(
         byte_profile.flags &= !1;
         map_range_access(
             pc,
-            &maps[map],
-            fixed,
-            offset,
+            (&maps[map], fixed, offset),
             size,
             false,
             byte_profile,
@@ -5387,8 +6872,12 @@ fn map_key_access(
         return Ok(None);
     }
     match key {
+        Value::Buffer(buffer) => {
+            buffer.access(state, 0, size, false, false)?;
+            Ok(None)
+        }
         Value::Memory(region) if !region.untrusted => {
-            region.access(pc, 0, size, false, false)?;
+            region.access(state, 0, size, false, false)?;
             Ok(None)
         }
         Value::Ring(allocation) => {
@@ -5396,11 +6885,11 @@ fn map_key_access(
             Ok(None)
         }
         Value::Stack { frame, offset } => {
-            if offset < -512 || offset > -(size as i64) {
+            if offset < -512 || offset > -size.to_i64() {
                 return Err(reject(pc, "map key stack bounds"));
             }
             let frame = &state.frames[frame];
-            let start = (512 + offset) as usize;
+            let start = (512 + offset).to_usize();
             let end = start + size;
             if frame.stack[start..end]
                 .iter()
@@ -5409,7 +6898,7 @@ fn map_key_access(
                 return Err(reject(pc, "opaque stack map key"));
             }
             stack_depths[frame.function] =
-                stack_depths[frame.function].max((-offset) as usize);
+                stack_depths[frame.function].max((-offset).to_usize());
             if !profile.privileged
                 && (frame.stack[start..end].contains(&257)
                     || frame.spills.iter().any(|(&p, v)| {
@@ -5435,7 +6924,10 @@ fn map_key_access(
             if key.packet_address().unwrap().3.signed_bounds().0 < 0 {
                 return Err(reject(pc, "negative packet key offset"));
             }
-            if offset < 0 || range < 0 || offset > range as i64 - size as i64 {
+            if offset < 0
+                || range < 0
+                || offset > i64::from(range) - size.to_i64()
+            {
                 return Err(reject(pc, "map key packet bounds"));
             }
             Ok(None)
@@ -5449,18 +6941,18 @@ fn map_key_access(
                 return Err(reject(pc, "variable stack helper privilege"));
             }
             let (lo, hi) = offset.displaced(fixed).signed_bounds();
-            if lo < -512 || hi >= 0 || size > 512 || hi > -(size as i64) {
+            if lo < -512 || hi >= 0 || size > 512 || hi > -size.to_i64() {
                 return Err(reject(pc, "variable stack helper bounds"));
             }
             let frame = &state.frames[frame];
-            if frame.stack[(512 + lo) as usize..(512 + hi) as usize + size]
+            if frame.stack[(512 + lo).to_usize()..(512 + hi).to_usize() + size]
                 .iter()
                 .any(|&byte| byte >= irq::SLOT)
             {
                 return Err(reject(pc, "opaque stack map key"));
             }
             stack_depths[frame.function] =
-                stack_depths[frame.function].max((-lo) as usize);
+                stack_depths[frame.function].max((-lo).to_usize());
             Ok(None)
         }
         Value::Context(_) => Err(unsupported(pc, "map key context conversion")),
@@ -5469,45 +6961,44 @@ fn map_key_access(
 }
 
 fn context_access(
-    state: &State,
+    state: &mut State,
     base: Value,
-    i: Instruction,
-    width: usize,
-    stored: Option<Value>,
-    profile: Profile,
+    operation: (Instruction, usize, Option<Value>),
+    inputs: Inputs<'_>,
     attach_type: u32,
     abi: Option<ContextAbi>,
-    kernel: Option<&KernelEnvironment<'_>>,
-) -> Result<Value, Decision> {
+) -> Result<Value, Box<Decision>> {
+    let (i, width, stored) = operation;
+    let Inputs {
+        profile, kernel, ..
+    } = inputs;
     let pc = state.pc;
-    if profile.program_type == 15 {
-        return Err(unsupported(pc, "program context field policy"));
-    }
     let write = stored.is_some();
     if let Some((_, offset, range, variable, _)) = base.packet_address() {
         if write && matches!(profile.program_type, 8 | 10 | 11 | 19 | 21 | 22) {
             return Err(reject(pc, "program packet write policy"));
         }
         let offset = offset
-            .checked_add(i.off as i64)
+            .checked_add(i64::from(i.off))
             .ok_or_else(|| reject(pc, "packet offset overflow"))?;
         if variable.signed_bounds().0 < 0
             || range < 0
             || offset < 0
-            || offset > range as i64 - width as i64
+            || offset > i64::from(range) - width.to_i64()
         {
             return Err(reject(pc, "packet access beyond established range"));
         }
         let address = variable.displaced(offset + 2);
         if profile.flags & 1 != 0
-            && (address.value | address.mask) & (width as u64 - 1) != 0
+            && (address.value | address.mask) & (width.to_u64() - 1) != 0
         {
             return Err(reject(pc, "strict packet alignment"));
         }
-        if let Some(value) = stored {
-            if value.scalar().is_none() && !profile.privileged {
-                return Err(reject(pc, "pointer leakage into packet"));
-            }
+        if let Some(value) = stored
+            && value.scalar().is_none()
+            && !profile.privileged
+        {
+            return Err(reject(pc, "pointer leakage into packet"));
         }
         return Ok(Value::Scalar(None));
     }
@@ -5529,8 +7020,8 @@ fn context_access(
     if !profile.privileged && stored.is_some_and(|v| v.scalar().is_none()) {
         return Err(reject(pc, "pointer leakage into context"));
     }
-    let offset = i.off as i64;
-    if offset % width as i64 != 0 {
+    let offset = i64::from(i.off);
+    if offset % width.to_i64() != 0 {
         return Err(reject(pc, "context offset or alignment"));
     }
     if profile.program_type == 5 && offset < 0 && !socket && !write {
@@ -5539,8 +7030,21 @@ fn context_access(
     if offset < 0 {
         return Err(reject(pc, "context offset or alignment"));
     }
-    let offset = offset as usize;
+    let offset = offset.to_usize();
     let signed = i.code & 0xe0 == 0x80;
+    if profile.program_type == 15 && !socket {
+        if write
+            || offset + width > 12
+            || if offset < 4 {
+                width > 4 || offset % 4 + width > 4
+            } else {
+                width != 4
+            }
+        {
+            return Err(reject(pc, "cgroup device context access"));
+        }
+        return Ok(Value::numeric(Number::loaded(width, signed), 0));
+    }
     if matches!(base, Value::Socket { xdp: true, .. }) {
         if write || offset != 0 || width != 4 {
             return Err(reject(pc, "XDP socket field access"));
@@ -5704,7 +7208,7 @@ fn context_access(
             .context_type(32)
             .map_err(|error| btf::type_error(pc, error))?;
         let kernel_types::Access::Pointer { target, .. } = types
-            .access(context, offset as i64, width)
+            .access(context, offset.to_i64(), width)
             .map_err(|error| btf::type_error(pc, error))?
         else {
             return Err(reject(pc, "netfilter context pointer field"));
@@ -5718,6 +7222,7 @@ fn context_access(
             borrowed: true,
             trusted: Some(true),
             untrusted: false,
+            rcu: false,
             reference: None,
             null_releases: false,
             identity: pc << 4,
@@ -5770,9 +7275,12 @@ fn context_access(
         };
     }
     if profile.program_type == 31 {
-        if offset >= u16::MAX as usize {
+        if offset >= u16::MAX.to_usize() {
             return Err(reject(pc, "syscall context bounds"));
         }
+        state.syscall_access = state
+            .syscall_access
+            .max((offset + width).to_u64().low_half());
         return Ok(Value::Scalar(None));
     }
     if profile.program_type == 16 {
@@ -6119,9 +7627,10 @@ fn packet_comparison(
     if (0..=65535).contains(&offset)
         && !(offset == 0 && strict)
         && variable.hi <= 65535
-        && variable.hi + offset as u64 <= 65535
+        && variable.hi + offset.cast_unsigned() <= 65535
     {
-        let bound = offset as i32 + i32::from(strict);
+        let bound =
+            offset.cast_unsigned().low_half().cast_signed() + i32::from(strict);
         let widen = |value: &mut Value| {
             if value.packet_address().is_some_and(|(kind, _, _, _, id)| {
                 kind == metadata && id == identity
@@ -6147,13 +7656,11 @@ fn packet_comparison(
             }
         }
     }
-    if !metadata {
-        if let Value::Packet { range, .. }
-        | Value::PacketVariable { range, .. } =
+    if !metadata
+        && let Value::Packet { range, .. } | Value::PacketVariable { range, .. } =
             &mut shorter.regs[if reversed { i.src } else { i.dst }]
-        {
-            *range = if strict { -1 } else { -2 };
-        }
+    {
+        *range = if strict { -1 } else { -2 };
     }
     true
 }
@@ -6161,7 +7668,7 @@ fn packet_comparison(
 fn call_order(
     calls: &[Vec<usize>],
     starts: &[usize],
-) -> Result<Vec<usize>, Decision> {
+) -> Result<Vec<usize>, Box<Decision>> {
     let mut color = vec![0u8; calls.len()];
     let mut order = Vec::with_capacity(calls.len());
     for root in 0..calls.len() {
@@ -6193,14 +7700,13 @@ fn call_order(
 
 fn map_range_access(
     pc: usize,
-    map: &MapInfo,
-    fixed: i64,
-    offset: Number,
+    address: (&MapInfo, i64, Number),
     width: usize,
     write: bool,
     profile: Profile,
     instruction: Option<(Instruction, Option<Value>)>,
-) -> Result<Option<btf::MapField>, Decision> {
+) -> Result<Option<btf::MapField>, Box<Decision>> {
+    let (map, fixed, offset) = address;
     if offset.hi >= 1 << 29 {
         return Err(reject(pc, "unbounded map offset"));
     }
@@ -6212,7 +7718,7 @@ fn map_range_access(
     let field = btf::map_access(pc, map, fixed, offset, width, instruction)?;
     if (profile.flags & 1 != 0 || map.map_type == 34) && {
         let address = offset.displaced(fixed);
-        (address.value | address.mask) & (width as u64 - 1) != 0
+        (address.value | address.mask) & (width.to_u64() - 1) != 0
     } {
         return Err(reject(pc, "strict map memory alignment"));
     }
@@ -6223,7 +7729,7 @@ fn instruction_table(
     pc: usize,
     map: &MapInfo,
     landing: &[bool],
-) -> Result<Vec<usize>, Decision> {
+) -> Result<Vec<usize>, Box<Decision>> {
     match map.frozen {
         Some(true) => {}
         Some(false) => {
@@ -6234,12 +7740,11 @@ fn instruction_table(
     let bytes = map
         .contents
         .as_deref()
-        .filter(|bytes| bytes.len() as u64 == map.max_entries as u64 * 4)
+        .filter(|bytes| bytes.len().to_u64() == u64::from(map.max_entries) * 4)
         .ok_or_else(|| unsupported(pc, "instruction table contents"))?;
     let mut targets = Vec::new();
-    for entry in bytes.chunks_exact(4) {
-        let destination =
-            u32::from_le_bytes(entry.try_into().unwrap()) as usize;
+    for entry in bytes.as_chunks::<4>().0 {
+        let destination = (u32::from_le_bytes(*entry)).to_usize();
         if !landing.get(destination).copied().unwrap_or(false) {
             return Err(reject(pc, "instruction table target"));
         }
@@ -6258,20 +7763,20 @@ fn map_access(
     width: usize,
     write: bool,
     profile: Profile,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let forbidden = if write { 1 << 7 } else { 1 << 8 };
     if map.flags & forbidden != 0 || (write && map.map_type == 34) {
         return Err(reject(pc, "map access permission"));
     }
     let size = if map.map_type == 34 {
-        map.max_entries as u64 * 8
+        u64::from(map.max_entries) * 8
     } else {
-        map.value_size as u64
+        u64::from(map.value_size)
     };
-    if offset < 0 || offset as u64 + width as u64 > size {
+    if offset < 0 || offset.cast_unsigned() + width.to_u64() > size {
         return Err(reject(pc, "map value access bounds"));
     }
-    if profile.flags & 1 != 0 && offset as usize % width != 0 {
+    if profile.flags & 1 != 0 && !offset.to_usize().is_multiple_of(width) {
         return Err(reject(pc, "strict map memory alignment"));
     }
     Ok(())
@@ -6280,11 +7785,15 @@ fn map_access(
 fn atomic(
     state: &mut State,
     i: Instruction,
-    profile: Profile,
+    inputs: Inputs<'_>,
     stack_depths: &mut [usize],
     maps: Option<&[MapInfo]>,
     identity: usize,
-) -> Result<(), Decision> {
+    attach: u32,
+) -> Result<(), Box<Decision>> {
+    let Inputs {
+        profile, kernel, ..
+    } = inputs;
     let pc = state.pc;
     if i.imm >= 0x100 {
         return Err(unsupported(pc, "acquire or release memory operation"));
@@ -6318,7 +7827,66 @@ fn atomic(
     }
     if let Value::Ring(allocation) = base {
         let width = if i.code & 0x18 == 0 { 4 } else { 8 };
-        allocation.access(pc, i.off as i64, width, true)?;
+        allocation.access(pc, i64::from(i.off), width, true)?;
+        if i.imm & 1 != 0 {
+            state.regs[if i.imm == 0xf1 { 0 } else { i.src }] =
+                Value::numeric(Number::loaded(width, false), identity);
+        }
+        return Ok(());
+    }
+    if let Value::Buffer(buffer) = base {
+        let width = if i.code & 0x18 == 0 { 4 } else { 8 };
+        buffer.access(state, i64::from(i.off), width, true, true)?;
+        if i.imm & 1 != 0 {
+            state.regs[if i.imm == 0xf1 { 0 } else { i.src }] =
+                Value::numeric(Number::loaded(width, false), identity);
+        }
+        return Ok(());
+    }
+    if let Value::Memory(region) = base {
+        if region.local_type.is_some() && !profile.privileged {
+            return Err(reject(pc, "local object access capability"));
+        }
+        let width = if i.code & 0x18 == 0 { 4 } else { 8 };
+        region.access(state, i64::from(i.off), width, true, true)?;
+        if i.imm & 1 != 0 {
+            state.regs[if i.imm == 0xf1 { 0 } else { i.src }] =
+                Value::numeric(Number::loaded(width, false), identity);
+        }
+        return Ok(());
+    }
+    if let Value::Kernel(pointer) = base {
+        let width = if i.code & 0x18 == 0 { 4 } else { 8 };
+        let offset = pointer
+            .offset
+            .checked_add(i64::from(i.off))
+            .ok_or_else(|| reject(pc, "atomic kernel pointer offset"))?;
+        if offset.rem_euclid(width.to_i64()) != 0 {
+            return Err(reject(pc, "atomic kernel pointer alignment"));
+        }
+        tracing::write(
+            pc,
+            pointer,
+            offset,
+            width,
+            Inputs {
+                maps: maps.unwrap_or_default(),
+                ..inputs
+            },
+            attach,
+        )?;
+        let types =
+            pointer
+                .owner
+                .catalog(pc, maps.unwrap_or_default(), kernel)?;
+        if !matches!(
+            types
+                .access(pointer.target, offset, width)
+                .map_err(|error| btf::type_error(pc, error))?,
+            kernel_types::Access::Scalar
+        ) {
+            return Err(reject(pc, "atomic kernel scalar field"));
+        }
         if i.imm & 1 != 0 {
             state.regs[if i.imm == 0xf1 { 0 } else { i.src }] =
                 Value::numeric(Number::loaded(width, false), identity);
@@ -6327,14 +7895,21 @@ fn atomic(
     }
     if let Some((map, fixed, offset)) = base.map_address() {
         let fixed = fixed
-            .checked_add(i.off as i64)
+            .checked_add(i64::from(i.off))
             .ok_or_else(|| reject(pc, "map offset overflow"))?;
         let width = if i.code & 0x18 == 0 { 4 } else { 8 };
         let map = &maps.unwrap()[map];
-        map_range_access(pc, map, fixed, offset, width, false, profile, None)?;
-        map_range_access(pc, map, fixed, offset, width, true, profile, None)?;
+        map_range_access(
+            pc,
+            (map, fixed, offset),
+            width,
+            false,
+            profile,
+            None,
+        )?;
+        map_range_access(pc, (map, fixed, offset), width, true, profile, None)?;
         let address = offset.displaced(fixed);
-        if (address.value | address.mask) & (width as u64 - 1) != 0 {
+        if (address.value | address.mask) & (width.to_u64() - 1) != 0 {
             return Err(reject(pc, "atomic map alignment"));
         }
         if i.imm & 1 != 0 {
@@ -6350,22 +7925,22 @@ fn atomic(
         Value::Stack { frame, offset } => (
             frame,
             offset
-                .checked_add(i.off as i64)
+                .checked_add(i64::from(i.off))
                 .ok_or_else(|| reject(pc, "stack offset overflow"))?,
         ),
         Value::Context(_) => return Err(reject(pc, "atomic context access")),
-        Value::Map(_) | Value::MapValue { .. } => {
+        Value::Map(_) | Value::InnerMap { .. } | Value::MapElement { .. } => {
             return Err(unsupported(pc, "atomic map access"));
         }
         _ => return Err(reject(pc, "scalar memory address")),
     };
     let width = if i.code & 0x18 == 0 { 4 } else { 8 };
-    if offset < -512 || offset > -(width as i64) {
+    if offset < -512 || offset > -width.to_i64() {
         return Err(reject(pc, "stack access bounds"));
     }
-    let start = (512 + offset) as usize;
+    let start = (512 + offset).to_usize();
     let end = start + width;
-    if start % width != 0 {
+    if !start.is_multiple_of(width) {
         return Err(reject(pc, "atomic memory alignment"));
     }
     let frame = state
@@ -6373,9 +7948,9 @@ fn atomic(
         .get_mut(frame_index)
         .ok_or_else(|| reject(pc, "expired stack frame"))?;
     stack_depths[frame.function] =
-        stack_depths[frame.function].max((-offset) as usize);
+        stack_depths[frame.function].max((-offset).to_usize());
     frame.allocated_stack =
-        frame.allocated_stack.max((-offset) as usize).div_ceil(8) * 8;
+        frame.allocated_stack.max((-offset).to_usize()).div_ceil(8) * 8;
     if !profile.privileged && frame.stack[start..end].contains(&257) {
         return Err(reject(pc, "uninitialized stack"));
     }
@@ -6406,11 +7981,11 @@ fn atomic(
         frame.stack[start..end]
             .iter()
             .enumerate()
-            .fold(0u64, |v, (n, &b)| v | ((b as u64) << (n * 8)))
+            .fold(0u64, |v, (n, &b)| v | (u64::from(b) << (n * 8)))
     });
     let truncate = |value: u64| {
         if width == 4 {
-            value as u32 as u64
+            u64::from(value.low_half())
         } else {
             value
         }
@@ -6442,8 +8017,8 @@ fn atomic(
         .retain(|&p, _| p >= end || p + 8 <= start);
     frame.zero_bytes[start..end].fill(false);
     for index in 0..width {
-        frame.stack[start + index] =
-            updated.map_or(256, |v| ((v >> (index * 8)) & 255) as u16);
+        frame.stack[start + index] = updated
+            .map_or(256, |v| (v >> (index * 8)).low_half().low_half() & 255);
     }
     if i.imm & 1 != 0 {
         state.regs[if i.imm == 0xf1 { 0 } else { i.src }] = old_value
@@ -6464,9 +8039,9 @@ fn arithmetic(a: u64, b: u64, i: Instruction) -> u64 {
     let a = if wide || (op == 0xd0 && i.imm == 64) {
         a
     } else {
-        a as u32 as u64
+        u64::from(a.low_half())
     };
-    let b = if wide { b } else { b as u32 as u64 };
+    let b = if wide { b } else { u64::from(b.low_half()) };
     let v = match op {
         0 => a.wrapping_add(b),
         0x10 => a.wrapping_sub(b),
@@ -6474,32 +8049,45 @@ fn arithmetic(a: u64, b: u64, i: Instruction) -> u64 {
         0x30 if b == 0 => 0,
         0x30 if i.off == 1 => {
             if wide {
-                (a as i64).wrapping_div(b as i64) as u64
+                a.to_i64().wrapping_div(b.cast_signed()).cast_unsigned()
             } else {
-                (a as i32).wrapping_div(b as i32) as u32 as u64
+                u64::from(
+                    (a.low_half()
+                        .cast_signed()
+                        .wrapping_div(b.low_half().cast_signed()))
+                    .cast_unsigned(),
+                )
             }
         }
         0x30 => a / b,
         0x40 => a | b,
         0x50 => a & b,
-        0x60 => a.wrapping_shl((b % bits) as u32),
-        0x70 => a.wrapping_shr((b % bits) as u32),
+        0x60 => a.wrapping_shl((b % bits).low_half()),
+        0x70 => a.wrapping_shr((b % bits).low_half()),
         0x80 => a.wrapping_neg(),
         0x90 if b == 0 => a,
         0x90 if i.off == 1 => {
             if wide {
-                (a as i64).wrapping_rem(b as i64) as u64
+                a.to_i64().wrapping_rem(b.cast_signed()).cast_unsigned()
             } else {
-                (a as i32).wrapping_rem(b as i32) as u32 as u64
+                u64::from(
+                    (a.low_half()
+                        .cast_signed()
+                        .wrapping_rem(b.low_half().cast_signed()))
+                    .cast_unsigned(),
+                )
             }
         }
         0x90 => a % b,
         0xa0 => a ^ b,
         0xc0 => {
             if wide {
-                ((a as i64) >> ((b % bits) as u32)) as u64
+                (a.to_i64() >> (b % bits).low_half()).cast_unsigned()
             } else {
-                ((a as i32) >> ((b % bits) as u32)) as u32 as u64
+                u64::from(
+                    (a.low_half().cast_signed() >> (b % bits).low_half())
+                        .cast_unsigned(),
+                )
             }
         }
         0xd0 => {
@@ -6507,16 +8095,16 @@ fn arithmetic(a: u64, b: u64, i: Instruction) -> u64 {
             match i.imm {
                 16 => {
                     if swap {
-                        (a as u16).swap_bytes() as u64
+                        u64::from(a.low_half().low_half().swap_bytes())
                     } else {
-                        a as u16 as u64
+                        u64::from(a.low_half().low_half())
                     }
                 }
                 32 => {
                     if swap {
-                        (a as u32).swap_bytes() as u64
+                        u64::from(a.low_half().swap_bytes())
                     } else {
-                        a as u32 as u64
+                        u64::from(a.low_half())
                     }
                 }
                 _ => {
@@ -6533,15 +8121,23 @@ fn arithmetic(a: u64, b: u64, i: Instruction) -> u64 {
     if wide || op == 0xd0 {
         v
     } else {
-        v as u32 as u64
+        u64::from(v.low_half())
     }
 }
 fn compare(a: u64, b: u64, i: Instruction) -> bool {
     let wide = i.code & 7 == 5;
-    let a = if wide { a } else { a as u32 as u64 };
-    let b = if wide { b } else { b as u32 as u64 };
-    let sa = if wide { a as i64 } else { a as i32 as i64 };
-    let sb = if wide { b as i64 } else { b as i32 as i64 };
+    let a = if wide { a } else { u64::from(a.low_half()) };
+    let b = if wide { b } else { u64::from(b.low_half()) };
+    let sa = if wide {
+        a.cast_signed()
+    } else {
+        i64::from(a.low_half().cast_signed())
+    };
+    let sb = if wide {
+        b.cast_signed()
+    } else {
+        i64::from(b.low_half().cast_signed())
+    };
     match i.code & 0xf0 {
         0x10 => a == b,
         0x20 => a > b,

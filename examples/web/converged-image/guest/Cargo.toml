@@ -20,7 +20,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-png = { version = "=0.18.1", default-features = false }
+png = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-clock",

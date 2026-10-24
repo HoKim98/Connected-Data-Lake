@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use wasm_direct_core::primitive::Primitive;
+use wasm_direct_core::primitive::{Primitive, U64Primitive};
 use wasm_direct_example_web_converged_nvme_websocket::protocol::*;
 
 use crate::consts::backend::FILE_BLOCK_SIZE;
@@ -41,11 +41,26 @@ fn attribute(name: &str, attribute: &str) -> io::Result<u64> {
         .map_err(io::Error::other)
 }
 
+/// The settings a connection's guest reads beside its device geometry.
+#[derive(Copy, Clone)]
+pub struct GuestSettings {
+    pub request_depth: u32,
+    pub incremental_mask: bool,
+    pub ready_replies: bool,
+    pub reuse_write_packet: bool,
+    pub receive_span_bytes: u32,
+    pub read_stream_bytes: u32,
+    pub read_stream_ranges: u32,
+    pub write_stream_bytes: u32,
+    pub write_stream_ranges: u32,
+    pub stripe_bytes: u64,
+}
+
 impl Backend {
     /// Creates a new file image at `path` and serves it read-write.
     pub fn file_new(path: &Path, capacity: u64) -> io::Result<Self> {
         if capacity < u64::from(FILE_BLOCK_SIZE)
-            || capacity % u64::from(FILE_BLOCK_SIZE) != 0
+            || !capacity.is_multiple_of(u64::from(FILE_BLOCK_SIZE))
         {
             return Err(io::Error::other(
                 "file capacity must contain complete 4096-byte blocks",
@@ -173,9 +188,9 @@ impl Backend {
             let bytes = file.seek(SeekFrom::End(0))?;
             let logical = attribute(name, "queue/logical_block_size")?;
             if bytes == 0
-                || bytes % IO_ALIGNMENT as u64 != 0
+                || !bytes.is_multiple_of(IO_ALIGNMENT.to_u64())
                 || logical == 0
-                || IO_ALIGNMENT as u64 % logical != 0
+                || !IO_ALIGNMENT.to_u64().is_multiple_of(logical)
             {
                 return Err(io::Error::other(
                     "direct geometry requires complete 4096-byte blocks",
@@ -191,7 +206,7 @@ impl Backend {
             file: None,
             devices,
             capacity,
-            block_size: IO_ALIGNMENT as u32,
+            block_size: u32::from_usize_or_max(IO_ALIGNMENT),
             nsid: 1,
             readonly: !writable,
         })
@@ -211,24 +226,27 @@ impl Backend {
     pub fn send_geometry(
         &self,
         socket: &mut UnixStream,
-        request_depth: u32,
-        incremental_mask: bool,
-        ready_replies: bool,
-        reuse_write_packet: bool,
-        receive_span_bytes: u32,
-        read_stream_bytes: u32,
-        read_stream_ranges: u32,
-        write_stream_bytes: u32,
-        write_stream_ranges: u32,
-        stripe_bytes: u64,
+        settings: GuestSettings,
     ) -> io::Result<()> {
+        let GuestSettings {
+            request_depth,
+            incremental_mask,
+            ready_replies,
+            reuse_write_packet,
+            receive_span_bytes,
+            read_stream_bytes,
+            read_stream_ranges,
+            write_stream_bytes,
+            write_stream_ranges,
+            stripe_bytes,
+        } = settings;
         let mut geometry = [0; 44];
         geometry[0..8].copy_from_slice(&self.capacity.to_le_bytes());
         geometry[8..12].copy_from_slice(&self.block_size.to_le_bytes());
         geometry[12..16].copy_from_slice(&self.nsid.to_le_bytes());
         geometry[16] = u8::from(self.readonly);
         geometry[17] = u8::from(self.direct());
-        geometry[18] = self.devices.len() as u8;
+        geometry[18] = u8::from_usize_or_max(self.devices.len());
         geometry[19] = u8::from(incremental_mask)
             | (u8::from(ready_replies) << 1)
             | (u8::from(reuse_write_packet) << 2);
@@ -358,16 +376,18 @@ impl Backend {
     pub fn bridge(&self, mut socket: UnixStream, conn: u32) -> io::Result<()> {
         self.send_geometry(
             &mut socket,
-            1,
-            false,
-            false,
-            false,
-            1048608,
-            0,
-            2,
-            0,
-            2,
-            STRIPE_BYTES,
+            GuestSettings {
+                request_depth: 1,
+                incremental_mask: false,
+                ready_replies: false,
+                reuse_write_packet: false,
+                receive_span_bytes: 1048608,
+                read_stream_bytes: 0,
+                read_stream_ranges: 2,
+                write_stream_bytes: 0,
+                write_stream_ranges: 2,
+                stripe_bytes: STRIPE_BYTES,
+            },
         )?;
         let mut last_id = 0;
         loop {

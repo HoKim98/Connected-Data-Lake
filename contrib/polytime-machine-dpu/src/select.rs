@@ -413,7 +413,7 @@ impl Selected {
 ///
 /// [`::polytime_core::capability::Banks::vector_over_floating`] is where a
 /// machine states the division,
-/// [`crate::options::DpuMachineOptions::vector_registers`] is where a caller
+/// [`crate::DpuMachine::vector_registers`] is where a caller
 /// decides it, and [`crate::vector::admits`] is where it reaches every packed
 /// register written. What stands here is the error a caller who asks for no
 /// packed bank receives, and it names the option rather than the capability,

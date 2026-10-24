@@ -1139,7 +1139,7 @@ pub fn jump(
 ) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("b ")?;
-    sink.label(&options.module_prefix, target)?;
+    sink.label(options.module_prefix, target)?;
     sink.newline()
 }
 
@@ -1167,7 +1167,7 @@ pub fn branch(
         sink.text("b.")?;
         sink.text(shape.condition.mnemonic())?;
         sink.text(" ")?;
-        sink.label(&options.module_prefix, target)?;
+        sink.label(options.module_prefix, target)?;
         return sink.newline();
     }
     sink.indent(BODY)?;
@@ -1187,7 +1187,7 @@ pub fn branch(
     sink.text("b.")?;
     sink.text(shape.condition.mnemonic())?;
     sink.text(" ")?;
-    sink.label(&options.module_prefix, target)?;
+    sink.label(options.module_prefix, target)?;
     sink.newline()
 }
 
@@ -1197,7 +1197,7 @@ pub fn landing(
     options: &DpuMachineOptions,
     step: u32,
 ) -> Result<()> {
-    sink.label(&options.module_prefix, step)?;
+    sink.label(options.module_prefix, step)?;
     sink.text(":")?;
     sink.newline()
 }
@@ -1543,7 +1543,7 @@ fn name(
     options: &DpuMachineOptions,
     record: u32,
 ) -> Result<()> {
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_r")?;
     sink.decimal(u64::from(record))
 }
@@ -1558,9 +1558,9 @@ pub fn table(
         bail!(InvalidInput, "no record is emitted")
     }
     sink.text(".section .rodata\n.balign 8\n.globl ")?;
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_records\n")?;
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_records:\n")?;
     let greatest = records.iter().copied().max().ok_or_else(|| {
         ::wasm_direct_core::error::error!(InvalidInput, "no record is emitted")
@@ -1575,6 +1575,6 @@ pub fn table(
         }
         sink.newline()?;
     }
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_records_end:\n.text\n")
 }

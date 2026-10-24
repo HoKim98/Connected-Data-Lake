@@ -7,7 +7,11 @@ use core::{
     task::Poll,
 };
 
-use wasm_direct_core::{error::Error, result::Result};
+use wasm_direct_core::{
+    error::Error,
+    primitive::{Primitive, U64Primitive},
+    result::Result,
+};
 
 use crate::{
     FrameReader, Incoming, close,
@@ -81,27 +85,61 @@ fn depends_on(request: Request, previous: Request) -> bool {
             && previous.lba < request.lba + u64::from(request.blocks))
 }
 
-fn execute(
-    direct: &Direct,
+/// One request a connection serves: the devices it reaches, its socket, its
+/// connection number and the request.
+#[derive(Copy, Clone)]
+struct Served<'a> {
+    direct: &'a Direct,
     fd: i32,
     conn: u32,
     request: Request,
+}
+
+/// The bytes and ranges each direction streams on one connection.
+#[derive(Copy, Clone)]
+pub(crate) struct Streams {
+    pub(crate) read_bytes: usize,
+    pub(crate) read_ranges: usize,
+    pub(crate) write_bytes: usize,
+    pub(crate) write_ranges: usize,
+}
+
+/// What one connection serves: its namespace geometry, its reply policy and
+/// its streams.
+pub(crate) struct Settings {
+    pub(crate) capacity: u64,
+    pub(crate) block_size: u32,
+    pub(crate) nsid: u32,
+    pub(crate) readonly: bool,
+    pub(crate) ready_replies: bool,
+    pub(crate) reuse_write_packet: bool,
+    pub(crate) streams: Streams,
+}
+
+fn execute(
+    served: Served<'_>,
     count: usize,
     mut packet: Packet,
-    read_stream_bytes: usize,
-    read_stream_ranges: usize,
     write_mask: Option<[u8; 4]>,
-    write_stream_bytes: usize,
-    write_stream_ranges: usize,
+    streams: Streams,
 ) -> Execute<'_> {
+    let Served {
+        direct,
+        conn,
+        request,
+        ..
+    } = served;
+    let Streams {
+        read_bytes: read_stream_bytes,
+        read_ranges: read_stream_ranges,
+        write_bytes: write_stream_bytes,
+        write_ranges: write_stream_ranges,
+    } = streams;
     Box::pin(async move {
         if let Some(mask) = write_mask {
             trace(conn, request.id, "guest-device-submit");
             let result = write_ring(
-                direct,
-                fd,
-                conn,
-                request,
+                served,
                 packet.payload_mut(count),
                 mask,
                 write_stream_bytes,
@@ -181,15 +219,18 @@ fn reject_write(
 
 /// Receives and unmasks each range at the address retained by its device write.
 async fn write_ring(
-    direct: &Direct,
-    fd: i32,
-    conn: u32,
-    request: Request,
+    served: Served<'_>,
     payload: &mut [u8],
     mask: [u8; 4],
     span: usize,
     ranges: usize,
 ) -> Result<()> {
+    let Served {
+        direct,
+        fd,
+        conn,
+        request,
+    } = served;
     let count = payload.len();
     let mut free: VecDeque<_> = payload.chunks_mut(span).take(ranges).collect();
     let mut active: Vec<PieceWork<'_>> = Vec::with_capacity(ranges);
@@ -229,8 +270,9 @@ async fn write_ring(
                 Ok(()) if terminal.is_some() => free.push_back(data),
                 Ok(()) => {
                     let mut next_request = request;
-                    next_request.lba += (offset / IO_ALIGNMENT) as u64;
-                    next_request.blocks = (length / IO_ALIGNMENT) as u32;
+                    next_request.lba += (offset / IO_ALIGNMENT).to_u64();
+                    next_request.blocks =
+                        u32::from_usize_or_max(length / IO_ALIGNMENT);
                     let mut work: PieceWork<'_> = Box::pin(async move {
                         let result = direct
                             .transfer(next_request, &mut data[..length])
@@ -332,15 +374,18 @@ async fn together(
 
 /// Reuses two separate guest ranges while preserving one complete WS frame.
 async fn read_stream(
-    direct: &Direct,
-    fd: i32,
-    conn: u32,
-    request: Request,
+    served: Served<'_>,
     count: usize,
     span: usize,
     ranges: usize,
     packet: &mut Packet,
 ) -> Result<()> {
+    let Served {
+        direct,
+        fd,
+        conn,
+        request,
+    } = served;
     let first_length = count.min(span);
     trace(conn, request.id, "guest-device-submit");
     if let Err(error) = direct
@@ -364,10 +409,7 @@ async fn read_stream(
     }
     let (header, payload) = packet.response_parts(count);
     if ranges > 2 {
-        return read_ring(
-            direct, fd, conn, request, header, payload, span, ranges,
-        )
-        .await;
+        return read_ring(served, header, payload, span, ranges).await;
     }
     let (mut current, remainder) = payload.split_at_mut(first_length);
     let spare_length = first_length.min(remainder.len());
@@ -387,8 +429,9 @@ async fn read_stream(
         }
         let next_length = span.min(count - completed - length);
         let mut next_request = request;
-        next_request.lba += ((completed + length) / IO_ALIGNMENT) as u64;
-        next_request.blocks = (next_length / IO_ALIGNMENT) as u32;
+        next_request.lba += ((completed + length) / IO_ALIGNMENT).to_u64();
+        next_request.blocks =
+            u32::from_usize_or_max(next_length / IO_ALIGNMENT);
         together(
             async {
                 if !prefix.is_empty() {
@@ -408,15 +451,18 @@ async fn read_stream(
 /// Keeps several independent device reads in flight and sends their ranges
 /// in logical byte order through one socket writer.
 async fn read_ring(
-    direct: &Direct,
-    fd: i32,
-    conn: u32,
-    request: Request,
+    served: Served<'_>,
     header: &[u8],
     payload: &mut [u8],
     span: usize,
     ranges: usize,
 ) -> Result<()> {
+    let Served {
+        direct,
+        fd,
+        conn,
+        request,
+    } = served;
     let count = payload.len();
     let mut free: VecDeque<_> = payload.chunks_mut(span).take(ranges).collect();
     let first = free.pop_front().unwrap();
@@ -468,8 +514,9 @@ async fn read_ring(
                 let length = span.min(count - offset);
                 planned += length;
                 let mut next_request = request;
-                next_request.lba += (offset / IO_ALIGNMENT) as u64;
-                next_request.blocks = (length / IO_ALIGNMENT) as u32;
+                next_request.lba += (offset / IO_ALIGNMENT).to_u64();
+                next_request.blocks =
+                    u32::from_usize_or_max(length / IO_ALIGNMENT);
                 let mut work: PieceWork<'_> = Box::pin(async move {
                     let result = direct
                         .transfer(next_request, &mut data[..length])
@@ -559,10 +606,12 @@ fn send_reply(
                 span,
                 ranges,
             } => read_stream(
-                direct,
-                fd,
-                conn,
-                request,
+                Served {
+                    direct,
+                    fd,
+                    conn,
+                    request,
+                },
                 count,
                 span,
                 ranges,
@@ -589,18 +638,19 @@ pub(crate) async fn serve(
     conn: u32,
     direct: &Direct,
     mut free: Vec<Packet>,
-    capacity: u64,
-    block_size: u32,
-    nsid: u32,
-    readonly: bool,
     reader: FrameReader,
-    ready_replies: bool,
-    reuse_write_packet: bool,
-    read_stream_bytes: usize,
-    read_stream_ranges: usize,
-    write_stream_bytes: usize,
-    write_stream_ranges: usize,
+    settings: Settings,
 ) -> Result<u32> {
+    let Settings {
+        capacity,
+        block_size,
+        nsid,
+        readonly,
+        ready_replies,
+        reuse_write_packet,
+        streams,
+    } = settings;
+    let read_stream_bytes = streams.read_bytes;
     let depth = free.len();
     let mut reader = Some(reader);
     let mut receiving: Option<Receive> = None;
@@ -732,17 +782,16 @@ pub(crate) async fn serve(
             if start {
                 let (packet, count) = entry.waiting.take().unwrap();
                 entry.active = Some(execute(
-                    direct,
-                    fd,
-                    conn,
-                    entry.request.unwrap(),
+                    Served {
+                        direct,
+                        fd,
+                        conn,
+                        request: entry.request.unwrap(),
+                    },
                     count,
                     packet,
-                    read_stream_bytes,
-                    read_stream_ranges,
                     entry.write_mask,
-                    write_stream_bytes,
-                    write_stream_ranges,
+                    streams,
                 ));
                 progressed = true;
             }

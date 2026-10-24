@@ -44,9 +44,8 @@
 //! Every buffer is a const-generic array or a slice the caller lends. There
 //! is no `extern crate alloc` here.
 //!
-//! The crate does name `std`, and for one reason: the policy is a `clap`
-//! struct, as every policy in this tree is. Nothing outside [`options`]
-//! touches it.
+//! The crate does name `std`, and for one reason: the policy is the `clap`
+//! fields of [`DpuMachine`], as every policy in this tree is.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
@@ -81,5 +80,4 @@ mod vector;
 pub use self::{
     consts::{ALLOCATED_REGISTERS, ARGUMENT_REGISTERS, KERNEL_CALLS},
     machine::DpuMachine,
-    options::DpuMachineOptions,
 };

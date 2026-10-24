@@ -1,43 +1,92 @@
-use polytime_machine_sigbpf::{Options, Rule, SigBpfImage, admit};
-use std::{env, fs, process::ExitCode};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use polytime_machine_sigbpf::{
+    Options, Rule, SigBpfImage, admit,
+    rtl::{self, Mapping},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+/// Signal relations over a raw eBPF image or an emitted scalar design.
+#[derive(Debug, Parser)]
+struct Arguments {
+    /// Directory the design analysis writes its scripts under.
+    #[arg(long, env = "TMPDIR", default_value = "/tmp")]
+    scratch: PathBuf,
+
+    #[command(subcommand)]
+    relation: Relation,
+}
+
+/// The signal relation and the representation it is established over.
+#[derive(Debug, Subcommand)]
+enum Relation {
+    /// The holding relation over a raw eBPF image.
+    Hold(Image),
+    /// The paired relation over a raw eBPF image.
+    Paired(Image),
+    /// The holding relation over an emitted Verilog design.
+    RtlHold(Design),
+    /// The paired relation over an emitted Verilog design.
+    RtlPaired(Design),
+}
+
+/// A raw eBPF image and the adapted scalar image it writes.
+#[derive(Debug, Args)]
+struct Image {
+    /// The raw eBPF image.
+    image: PathBuf,
+    /// Where the adapted scalar image is written.
+    output: Option<PathBuf>,
+}
+
+/// An emitted Verilog design and the bound it is read under.
+#[derive(Debug, Args)]
+struct Design {
+    /// The emitted Verilog design.
+    design: PathBuf,
+    /// The invocation bound in cycles.
+    cycles: u32,
+    /// The mapping the design is read through.
+    #[arg(value_enum)]
+    mapping: Mapping,
+    /// The record the relation selects.
+    #[arg(default_value_t = 0)]
+    record: u32,
+}
 
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args().collect();
-    if matches!(
-        args.get(1).map(String::as_str),
-        Some("rtl-hold" | "rtl-paired")
-    ) {
-        return rtl(&args);
-    }
-    if args.len() != 3 && args.len() != 4 {
-        eprintln!(
-            "usage: sigbpf <hold|paired> <raw-ebpf-image> [adapted-scalar-output]"
-        );
-        return ExitCode::from(64);
-    }
-    let rule = match args[1].as_str() {
-        "hold" => Rule::hold(),
-        "paired" => Rule::paired(),
-        _ => {
-            eprintln!("signal relation: hold or paired");
-            return ExitCode::from(64);
+    let Arguments { scratch, relation } = Arguments::parse();
+    match relation {
+        Relation::Hold(image) => scalar(Rule::hold(), image),
+        Relation::Paired(image) => scalar(Rule::paired(), image),
+        Relation::RtlHold(design) => {
+            design_relation(Rule::hold(), design, &scratch)
         }
-    };
-    let image = match fs::read(&args[2]) {
+        Relation::RtlPaired(design) => {
+            design_relation(Rule::paired(), design, &scratch)
+        }
+    }
+}
+
+fn scalar(rule: Rule, arguments: Image) -> ExitCode {
+    let image = match fs::read(&arguments.image) {
         Ok(image) => image,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(64);
         }
     };
-    let outcome = if args.len() == 4 {
+    let outcome = if let Some(output) = &arguments.output {
         match SigBpfImage::from_scalar_body(
             &image,
             vec![rule],
             Options::default(),
         ) {
             Ok(image) => {
-                if let Err(error) = fs::write(&args[3], image.bytes()) {
+                if let Err(error) = fs::write(output, image.bytes()) {
                     eprintln!("{error}");
                     return ExitCode::from(64);
                 }
@@ -62,44 +111,22 @@ fn main() -> ExitCode {
     ExitCode::from(u8::try_from(outcome.status).unwrap_or(64))
 }
 
-fn rtl(args: &[String]) -> ExitCode {
-    use polytime_machine_sigbpf::rtl::{Mapping, admit};
-    if args.len() != 5 && args.len() != 6 {
-        eprintln!(
-            "usage: sigbpf <rtl-hold|rtl-paired> <emitted-verilog> <cycles> <rtl|logic|xc7> [record]"
-        );
-        return ExitCode::from(64);
-    }
-    let Ok(cycles) = args[3].parse() else {
-        return ExitCode::from(64);
-    };
-    let mapping = match args[4].as_str() {
-        "rtl" => Mapping::Rtl,
-        "logic" => Mapping::Logic,
-        "xc7" => Mapping::Xilinx7,
-        _ => return ExitCode::from(64),
-    };
-    let record = if let Some(record) = args.get(5) {
-        let Ok(record) = record.parse() else {
-            return ExitCode::from(64);
-        };
-        record
-    } else {
-        0
-    };
-    let image = match fs::read(&args[2]) {
+fn design_relation(rule: Rule, arguments: Design, scratch: &Path) -> ExitCode {
+    let image = match fs::read(&arguments.design) {
         Ok(image) => image,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(64);
         }
     };
-    let rule = if args[1] == "rtl-paired" {
-        Rule::paired()
-    } else {
-        Rule::hold()
-    };
-    match admit(&image, record, &[rule], cycles, mapping) {
+    match rtl::admit(
+        scratch,
+        &image,
+        arguments.record,
+        &[rule],
+        arguments.cycles,
+        arguments.mapping,
+    ) {
         Ok(outcome) => {
             print!("{}", outcome.log);
             if let Some(counterexample) = outcome.counterexample {
@@ -107,7 +134,14 @@ fn rtl(args: &[String]) -> ExitCode {
             }
             println!(
                 "status={} cycles={} scope=reset_scalar_invocation mapping={}",
-                outcome.status, outcome.cycles, args[4]
+                outcome.status,
+                outcome.cycles,
+                arguments
+                    .mapping
+                    .to_possible_value()
+                    .map_or_else(String::new, |value| value
+                        .get_name()
+                        .to_owned())
             );
             ExitCode::from(u8::try_from(outcome.status).unwrap_or(64))
         }

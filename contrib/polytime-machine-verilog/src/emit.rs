@@ -570,7 +570,7 @@ fn divisor(at: Width, named: u64) -> Result<u64> {
 
 /// Writes the header of one record's module, up to its first arm.
 pub(crate) struct ModuleOpening<'a> {
-    pub options: &'a VerilogMachineOptions,
+    pub options: &'a VerilogMachineOptions<'a>,
     pub record: Option<u32>,
     pub registers: u32,
     pub stack_top: u64,
@@ -592,7 +592,7 @@ pub(crate) fn module_open(
     match record {
         Some(record) => name(sink, options, record)?,
         None => {
-            sink.text(&options.module_prefix)?;
+            sink.text(options.module_prefix)?;
             sink.text("_top")?;
         }
     }
@@ -757,7 +757,7 @@ fn name(
     options: &VerilogMachineOptions,
     record: u32,
 ) -> Result<()> {
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_r")?;
     sink.decimal(u64::from(record))
 }

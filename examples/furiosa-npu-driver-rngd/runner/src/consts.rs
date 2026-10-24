@@ -66,6 +66,11 @@ pub(crate) mod experiment {
     /// The VM memory in GiB a serve takes beyond the bytes it holds
     /// resident.
     pub(crate) const VM_BASE_GIB: u64 = 32;
+
+    /// The VM memory in GiB the gateway (goal 3) takes beyond the bytes it
+    /// holds resident: the GPT-OSS-20B gateway peaks at 16.9 GB in its
+    /// 28 GiB VM, one card's share of the node.
+    pub(crate) const GATEWAY_BASE_GIB: u64 = 15;
 }
 
 pub(crate) mod inspect {

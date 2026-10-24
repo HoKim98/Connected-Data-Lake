@@ -1,5 +1,6 @@
 [package]
 name = "wasm-direct-example-furiosa-inference"
+
 authors = { workspace = true }
 description = "Official Furiosa models through the workspace inference services and RNGD runner"
 edition = { workspace = true }
@@ -10,8 +11,18 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = ["tracing"]
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-io-uring",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
+
 [dependencies]
-clap = { workspace = true, features = ["derive", "std", "help", "usage", "error-context"] }
+clap = { workspace = true, features = ["derive", "error-context", "help", "std", "usage"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["clap", "edma-io-uring", "runtime", "std"] }
 wasm-direct-example-base = { workspace = true }

@@ -38,8 +38,12 @@ use ::polyasm_format::{
     register::{Banked, Register, RegisterSet},
     saved,
 };
-use ::polytime_core::{Result, machine::Labeled, portable::abi::STACK_POINTER};
-use ::polytime_machine_polyasm::{Body, Emitter, FrameWord, Retracted};
+use ::polytime_core::{
+    Result,
+    machine::{Emitter, Labeled},
+    portable::abi::STACK_POINTER,
+};
+use ::polytime_machine_polyasm::{Body, FrameWord, Retracted};
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::{Primitive, ShortPrimitive},

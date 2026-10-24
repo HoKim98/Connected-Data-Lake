@@ -63,6 +63,7 @@ clap = { workspace = true, optional = true, features = [
 ] }
 cranelift-codegen = { workspace = true, optional = true, features = [
     "core",
+    "pulley",
     "x86",
 ] }
 # The Cranelift the compiler's Cranelift lane vendors, whose module trait the

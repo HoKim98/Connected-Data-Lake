@@ -3,8 +3,77 @@
 #[cfg(target_arch = "x86_64")]
 use super::NativeHelper;
 use core::ffi::c_void;
-#[cfg(target_arch = "x86_64")]
-use std::string::String;
+use std::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+
+mod leaf;
+pub use leaf::{LEAF_CALL_BASE, LEAF_CALL_END, LeafFunction};
+
+pub const STORE_U32: u32 = 0x8000_0800;
+
+pub use crate::consts::native::linux::{
+    ITER_NUM_DESTROY, ITER_NUM_NEW, ITER_NUM_NEXT, SESSION_COOKIE,
+    SESSION_IS_RETURN, UNRESOLVED_CALL,
+};
+pub use crate::consts::native::strings::{
+    STRCASECMP, STRCASESTR, STRCHR, STRCHRNUL, STRCMP, STRCSPN, STRLEN,
+    STRNCASECMP, STRNCASESTR, STRNCHR, STRNLEN, STRNSTR, STRRCHR, STRSPN,
+    STRSTR,
+};
+
+#[derive(Copy, Clone)]
+pub struct KernelReadPolicy {
+    user_end: u64,
+    canonical_bits: u8,
+    excluded: (u64, u64),
+}
+
+impl KernelReadPolicy {
+    pub fn new(
+        user_end: u64,
+        canonical_bits: u8,
+        excluded: (u64, u64),
+    ) -> Result<Self, String> {
+        if user_end == 0 || canonical_bits > 64 || excluded.0 > excluded.1 {
+            return Err("kernel read address domain".into());
+        }
+        Ok(Self {
+            user_end,
+            canonical_bits,
+            excluded,
+        })
+    }
+
+    fn allows(self, address: u64) -> bool {
+        if address < self.user_end
+            || (self.excluded.0..self.excluded.1).contains(&address)
+        {
+            return false;
+        }
+        if self.canonical_bits == 0 || self.canonical_bits == 64 {
+            return true;
+        }
+        let shift = 64 - self.canonical_bits;
+        ((address << shift).cast_signed() >> shift).cast_unsigned() == address
+    }
+}
+
+#[derive(Clone)]
+pub struct UserRegion {
+    address: u64,
+    bytes: Arc<[u8]>,
+}
+
+impl UserRegion {
+    pub fn new(address: u64, bytes: Vec<u8>) -> Result<Self, String> {
+        if address.checked_add(bytes.len() as u64).is_none() {
+            return Err("user memory address extent".into());
+        }
+        Ok(Self {
+            address,
+            bytes: bytes.into(),
+        })
+    }
+}
 
 /// Explicit storage backing kernel-address operands in a native invocation.
 #[cfg(target_arch = "x86_64")]
@@ -13,8 +82,23 @@ pub struct MemoryContext {
     data_length: usize,
     stack: *mut u8,
     stack_length: usize,
+    stack_top: Option<u64>,
     helper: Option<NativeHelper>,
     helper_owner: *mut c_void,
+    user: Vec<UserRegion>,
+    kernel: Vec<UserRegion>,
+    kernel_aliases: Vec<(u64, usize, usize)>,
+    kernel_alias_base: *mut u8,
+    function: Option<(u64, Vec<u64>, Option<u64>)>,
+    function_ip: Option<(u64, u64)>,
+    attach_cookie: Option<(u64, u64)>,
+    per_cpu: Option<(Vec<u64>, Option<u32>, Vec<(u64, usize)>)>,
+    session_return: Option<(u64, bool)>,
+    session_cookie: Option<u64>,
+    read_policy: Option<KernelReadPolicy>,
+    current_task: Option<u64>,
+    leaf_calls: BTreeMap<u32, LeafFunction>,
+    sockets: BTreeMap<u64, usize>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -50,9 +134,263 @@ impl MemoryContext {
             data_length,
             stack,
             stack_length,
+            stack_top: None,
             helper,
             helper_owner,
+            user: Vec::new(),
+            kernel: Vec::new(),
+            kernel_aliases: Vec::new(),
+            kernel_alias_base: data,
+            function: None,
+            function_ip: None,
+            attach_cookie: None,
+            per_cpu: None,
+            session_return: None,
+            session_cookie: None,
+            read_policy: None,
+            current_task: None,
+            leaf_calls: BTreeMap::new(),
+            sockets: BTreeMap::new(),
         })
+    }
+
+    pub fn set_kernel_read_policy(&mut self, policy: KernelReadPolicy) {
+        self.read_policy = Some(policy);
+    }
+
+    pub fn set_stack_top(&mut self, top: u64) -> Result<(), String> {
+        if top.checked_sub(self.stack_length as u64).is_none()
+            || !top.is_multiple_of(8)
+        {
+            return Err("stack address extent or alignment".into());
+        }
+        self.stack_top = Some(top);
+        Ok(())
+    }
+
+    pub fn bind_leaf_call(
+        &mut self,
+        ordinal: u32,
+        function: LeafFunction,
+    ) -> Result<(), String> {
+        if !(LEAF_CALL_BASE..=LEAF_CALL_END).contains(&ordinal)
+            || self.leaf_calls.contains_key(&ordinal)
+        {
+            return Err("leaf function binding".into());
+        }
+        self.leaf_calls.insert(ordinal, function);
+        Ok(())
+    }
+
+    pub fn bind_socket(
+        &mut self,
+        address: u64,
+        length: usize,
+        state: usize,
+    ) -> Result<(), String> {
+        if address == 0
+            || state >= length
+            || self.kernel_address(address, length).is_none()
+            || self.sockets.contains_key(&address)
+        {
+            return Err("socket storage binding".into());
+        }
+        self.sockets.insert(address, state);
+        Ok(())
+    }
+
+    pub fn set_current_task(&mut self, address: u64) -> Result<(), String> {
+        if address == 0 || self.kernel_address(address, 1).is_none() {
+            return Err("current task memory domain".into());
+        }
+        self.current_task = Some(address);
+        Ok(())
+    }
+
+    pub fn set_user_regions(
+        &mut self,
+        mut regions: Vec<UserRegion>,
+    ) -> Result<(), String> {
+        regions.sort_by_key(|region| region.address);
+        if regions.windows(2).any(|pair| {
+            pair[0].address + pair[0].bytes.len() as u64 > pair[1].address
+        }) {
+            return Err("user memory overlap".into());
+        }
+        self.user = regions;
+        Ok(())
+    }
+
+    pub fn set_kernel_regions(
+        &mut self,
+        mut regions: Vec<UserRegion>,
+    ) -> Result<(), String> {
+        regions.sort_by_key(|region| region.address);
+        if regions.windows(2).any(|pair| {
+            pair[0].address + pair[0].bytes.len() as u64 > pair[1].address
+        }) {
+            return Err("kernel memory overlap".into());
+        }
+        self.kernel = regions;
+        Ok(())
+    }
+
+    pub fn set_kernel_aliases(
+        &mut self,
+        aliases: Vec<(u64, usize, usize)>,
+    ) -> Result<(), String> {
+        // SAFETY: new's caller retains this initialized allocation.
+        unsafe {
+            self.set_kernel_address_space(self.data, self.data_length, aliases)
+        }
+    }
+
+    /// Binds logical addresses to an invocation-owned allocation, including
+    /// packet storage outside the ordinary helper data region.
+    ///
+    /// # Safety
+    /// The allocation contains `length` initialized bytes, stays at the same
+    /// address, and remains exclusively owned throughout every synchronous
+    /// invocation using this context. It is disjoint from invocation metadata.
+    pub unsafe fn set_kernel_address_space(
+        &mut self,
+        data: *mut u8,
+        length: usize,
+        mut aliases: Vec<(u64, usize, usize)>,
+    ) -> Result<(), String> {
+        if length > isize::MAX as usize
+            || data.is_null() && length != 0
+            || (data as usize).checked_add(length).is_none()
+        {
+            return Err("kernel alias allocation extent".into());
+        }
+        aliases.sort_unstable_by_key(|alias| alias.0);
+        if aliases.iter().any(|&(address, offset, size)| {
+            address == 0
+                || size == 0
+                || address.checked_add(size as u64).is_none()
+                || offset.checked_add(size).is_none_or(|end| end > length)
+        }) || aliases
+            .windows(2)
+            .any(|pair| pair[0].0 + pair[0].2 as u64 > pair[1].0)
+        {
+            return Err("kernel alias storage extent".into());
+        }
+        self.kernel_alias_base = data;
+        self.kernel_aliases = aliases;
+        Ok(())
+    }
+
+    pub fn set_function_values(
+        &mut self,
+        context: u64,
+        arguments: Vec<u64>,
+        result: Option<u64>,
+    ) -> Result<(), String> {
+        if context == 0 || arguments.len() > 255 {
+            return Err("function context extent".into());
+        }
+        self.function = Some((context, arguments, result));
+        Ok(())
+    }
+
+    pub fn set_session_return(
+        &mut self,
+        context: u64,
+        returning: bool,
+    ) -> Result<(), String> {
+        if context == 0 {
+            return Err("session execution context".into());
+        }
+        self.session_return = Some((context, returning));
+        Ok(())
+    }
+
+    pub fn set_function_ip(
+        &mut self,
+        context: u64,
+        address: u64,
+    ) -> Result<(), String> {
+        if context == 0 {
+            return Err("function address binding".into());
+        }
+        self.function_ip = Some((context, address));
+        Ok(())
+    }
+
+    pub fn set_attach_cookie(
+        &mut self,
+        context: u64,
+        cookie: u64,
+    ) -> Result<(), String> {
+        if context == 0 {
+            return Err("attachment cookie context".into());
+        }
+        self.attach_cookie = Some((context, cookie));
+        Ok(())
+    }
+
+    pub fn set_session_cookie(&mut self, address: u64) -> Result<(), String> {
+        if self.address(address, 8).is_none() {
+            return Err("session cookie storage extent".into());
+        }
+        self.session_cookie = Some(address);
+        Ok(())
+    }
+
+    pub fn set_per_cpu_addresses(
+        &mut self,
+        offsets: Vec<u64>,
+        cpu: Option<u32>,
+        symbols: Vec<(u64, usize)>,
+    ) -> Result<(), String> {
+        if offsets.is_empty()
+            || cpu.is_some_and(|cpu| cpu as usize >= offsets.len())
+            || symbols.iter().any(|&(address, length)| {
+                length == 0 || address.checked_add(length as u64).is_none()
+            })
+        {
+            return Err("per CPU address extent".into());
+        }
+        self.per_cpu = Some((offsets, cpu, symbols));
+        Ok(())
+    }
+
+    pub(super) fn kernel_address(
+        &self,
+        address: u64,
+        length: usize,
+    ) -> Option<*const u8> {
+        if let Some(pointer) = self.address(address, length) {
+            return Some(pointer.cast_const());
+        }
+        Self::captured_address(&self.kernel, address, length)
+    }
+
+    pub(super) fn user_address(
+        &self,
+        address: u64,
+        length: usize,
+    ) -> Option<*const u8> {
+        Self::captured_address(&self.user, address, length)
+    }
+
+    fn captured_address(
+        regions: &[UserRegion],
+        address: u64,
+        length: usize,
+    ) -> Option<*const u8> {
+        for region in regions {
+            if let Some(offset) = address
+                .checked_sub(region.address)
+                .and_then(|value| usize::try_from(value).ok())
+                && offset <= region.bytes.len()
+                && length <= region.bytes.len() - offset
+            {
+                return Some(unsafe { region.bytes.as_ptr().add(offset) });
+            }
+        }
+        None
     }
 
     pub(super) fn address(
@@ -60,6 +398,29 @@ impl MemoryContext {
         address: u64,
         length: usize,
     ) -> Option<*mut u8> {
+        if let Some(pointer) = super::stack_memory_address(
+            self.stack,
+            self.stack_length,
+            self.stack_top,
+            address,
+            length,
+        ) {
+            return Some(pointer);
+        }
+        for &(base, offset, size) in &self.kernel_aliases {
+            if let Some(relative) = address
+                .checked_sub(base)
+                .and_then(|value| usize::try_from(value).ok())
+                && relative <= size
+                && length <= size - relative
+            {
+                // SAFETY: The binding checked the complete range. Its owner
+                // retains exclusive initialized storage for this invocation.
+                return Some(unsafe {
+                    self.kernel_alias_base.add(offset + relative)
+                });
+            }
+        }
         let address = usize::try_from(address).ok()?;
         for (base, size) in [
             (self.data, self.data_length),
@@ -68,15 +429,40 @@ impl MemoryContext {
             if base.is_null() {
                 continue;
             }
-            if let Some(offset) = address.checked_sub(base as usize) {
-                if offset <= size && length <= size - offset {
-                    // SAFETY: new's caller retains the full allocation.
-                    return Some(unsafe { base.add(offset) });
-                }
+            if let Some(offset) = address.checked_sub(base as usize)
+                && offset <= size
+                && length <= size - offset
+            {
+                // SAFETY: new's caller retains the full allocation.
+                return Some(unsafe { base.add(offset) });
             }
         }
         None
     }
+}
+
+/// # Safety
+/// Each successful read supplies a live, initialized byte for the duration
+/// of this synchronous comparison.
+pub(super) unsafe fn compare_strings(
+    first: u64,
+    second: u64,
+    length: u32,
+    read: impl Fn(u64, usize) -> Option<*const u8>,
+) -> Option<i64> {
+    for offset in 0..u64::from(length) {
+        let left = read(first.checked_add(offset)?, 1)?;
+        let right = read(second.checked_add(offset)?, 1)?;
+        // SAFETY: The caller supplies both readable byte bindings.
+        let (left, right) = unsafe { (*left, *right) };
+        if left != right {
+            return Some(if left < right { -1 } else { 1 });
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    Some(0)
 }
 
 /// Implements kernel reads over explicit owned storage and forwards other
@@ -99,6 +485,222 @@ pub unsafe extern "C" fn memory_helper(
         return 0;
     }
     let owner = unsafe { &*owner.cast::<MemoryContext>() };
+    if matches!(ordinal, 35 | 158) {
+        if let Some(address) = owner.current_task {
+            return address;
+        }
+        unsafe { *status = 4 };
+        return 0;
+    }
+    if ordinal == UNRESOLVED_CALL {
+        unsafe { *status = 4 };
+        return 0;
+    }
+    if ordinal == STORE_U32 {
+        let address = unsafe { *arguments };
+        let value = unsafe { *arguments.add(1) } as u32;
+        let Some(pointer) = owner.address(address, 4) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        unsafe { pointer.cast::<u32>().write_unaligned(value) };
+        return 0;
+    }
+    if (LEAF_CALL_BASE..=LEAF_CALL_END).contains(&ordinal) {
+        let Some(function) = owner.leaf_calls.get(&ordinal) else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        return function.execute(unsafe { &*arguments.cast::<[u64; 5]>() });
+    }
+    if ordinal == 95 {
+        let address = unsafe { *arguments };
+        let state = owner.sockets.get(&address).and_then(|&offset| {
+            owner.kernel_address(address.checked_add(offset as u64)?, 1)
+        });
+        let Some(state) = state else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let state = unsafe { *state };
+        if state >= 32 {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        return if matches!(state, 6 | 12) { 0 } else { address };
+    }
+    if let Some(pointers) = super::strings::pointer_arguments(ordinal) {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        for &index in pointers {
+            if owner.kernel_address(args[index], 0).is_some() {
+                continue;
+            }
+            let Some(policy) = owner.read_policy else {
+                unsafe { *status = 4 };
+                return 0;
+            };
+            if !policy.allows(args[index]) {
+                return (-i64::from(libc::ERANGE)).cast_unsigned();
+            }
+        }
+        return super::strings::execute(ordinal, args, |address| {
+            owner
+                .kernel_address(address, 1)
+                .map(|pointer| unsafe { *pointer })
+        })
+        .unwrap_or_else(|error| -i64::from(error))
+        .cast_unsigned();
+    }
+    if ordinal == 182 {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let result = unsafe {
+            compare_strings(
+                args[0],
+                args[2],
+                args[1] as u32,
+                |address, size| owner.kernel_address(address, size),
+            )
+        };
+        if let Some(value) = result {
+            return value.cast_unsigned();
+        }
+        unsafe { *status = 5 };
+        return 0;
+    }
+    if matches!(ordinal, 153 | 154) {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let Some((offsets, cpu, symbols)) = &owner.per_cpu else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        let cpu = if ordinal == 153 {
+            args[1] as u32
+        } else if let Some(cpu) = cpu {
+            *cpu
+        } else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        let Some(offset) = offsets.get(cpu as usize) else {
+            return 0;
+        };
+        if !symbols.iter().any(|&(address, length)| {
+            args[0].wrapping_sub(address) < length as u64
+        }) {
+            unsafe { *status = 4 };
+            return 0;
+        }
+        return args[0].wrapping_add(*offset);
+    }
+    if matches!(ordinal, 173 | 174) {
+        let binding = if ordinal == 173 {
+            owner.function_ip
+        } else {
+            owner.attach_cookie
+        };
+        let Some((context, value)) = binding else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        if unsafe { *arguments } != context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        return value;
+    }
+    if matches!(ordinal, SESSION_IS_RETURN | SESSION_COOKIE) {
+        let Some((bound, returning)) = owner.session_return else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        let context = unsafe { *arguments };
+        if bound != context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        if ordinal == SESSION_COOKIE {
+            return match owner.session_cookie {
+                Some(address) => address,
+                _ => {
+                    unsafe { *status = 4 };
+                    0
+                }
+            };
+        }
+        return u64::from(returning);
+    }
+    if matches!(ordinal, 183..=185) {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let Some((context, values, result)) = &owner.function else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        if args[0] != *context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        if ordinal == 185 {
+            return values.len() as u64;
+        }
+        let (value, output) = if ordinal == 183 {
+            let Some(&value) = values.get(args[1] as u32 as usize) else {
+                return (-i64::from(libc::EINVAL)) as u64;
+            };
+            (value, args[2])
+        } else {
+            let Some(value) = *result else {
+                return (-i64::from(libc::EOPNOTSUPP)) as u64;
+            };
+            (value, args[1])
+        };
+        let Some(destination) = owner.address(output, 8) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        unsafe { core::ptr::write_unaligned(destination.cast::<u64>(), value) };
+        return 0;
+    }
+    if matches!(ordinal, ITER_NUM_NEW..=ITER_NUM_DESTROY) {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let Some(storage) = owner.address(args[0], 8) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let storage = storage.cast::<i32>();
+        if ordinal == ITER_NUM_NEW {
+            let start = args[1] as i32;
+            let end = args[2] as i32;
+            let error = if start > end {
+                libc::EINVAL
+            } else if i64::from(end) - i64::from(start) > 8 * 1024 * 1024 {
+                libc::E2BIG
+            } else {
+                0
+            };
+            unsafe {
+                core::ptr::write_unaligned(
+                    storage,
+                    if error == 0 { start.wrapping_sub(1) } else { 0 },
+                );
+                core::ptr::write_unaligned(
+                    storage.add(1),
+                    if error == 0 { end } else { 0 },
+                );
+            }
+            return (-i64::from(error)) as u64;
+        }
+        if ordinal == ITER_NUM_NEXT {
+            let next =
+                unsafe { core::ptr::read_unaligned(storage) }.wrapping_add(1);
+            let end = unsafe { core::ptr::read_unaligned(storage.add(1)) };
+            if next < end {
+                unsafe { core::ptr::write_unaligned(storage, next) };
+                return args[0];
+            }
+        }
+        unsafe { core::ptr::write_unaligned(storage.cast::<u64>(), 0) };
+        return 0;
+    }
     if matches!(ordinal, 105 | 106) {
         let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
         let Some(destination) = owner.address(args[3], 8) else {
@@ -141,8 +743,8 @@ pub unsafe extern "C" fn memory_helper(
             }
             Err(errno) => (-errno as i64) as u64,
         }
-    } else if ordinal != 113 {
-        return match owner.helper {
+    } else if !matches!(ordinal, 112..=115 | 148) {
+        match owner.helper {
             Some(helper) => unsafe {
                 helper(owner.helper_owner, ordinal, arguments, status)
             },
@@ -152,63 +754,155 @@ pub unsafe extern "C" fn memory_helper(
                 }
                 0
             }
-        };
+        }
     } else {
         let size = unsafe { *arguments.add(1) } as u32 as usize;
         let destination = unsafe { *arguments };
         let source = unsafe { *arguments.add(2) };
-        let Some(mut destination) = owner.address(destination, size) else {
+        let destination = if size == 0 {
+            Some(core::ptr::NonNull::<u8>::dangling().as_ptr())
+        } else {
+            owner.address(destination, size)
+        };
+        let Some(destination) = destination else {
             unsafe {
                 *status = 5;
             }
             return 0;
         };
-        if source == 0 {
-            // x86-64 rejects the user address range before touching source
-            // bytes.
-            unsafe {
-                core::ptr::write_bytes(destination, 0, size);
+        let user = matches!(ordinal, 112 | 114 | 148);
+        match unsafe {
+            probe_copy(
+                destination,
+                source,
+                size,
+                matches!(ordinal, 114 | 115),
+                user,
+                |address, length| {
+                    if user {
+                        owner.user_address(address, length)
+                    } else {
+                        owner.kernel_address(address, length)
+                    }
+                },
+            )
+        } {
+            Ok(value) => {
+                if (value as i64) < 0 {
+                    unsafe { core::ptr::write_bytes(destination, 0, size) };
+                }
+                value
             }
-            return (-libc::ERANGE as i64) as u64;
+            Err(()) => {
+                unsafe { *status = 4 };
+                0
+            }
         }
-        let Some(mut source) = owner.address(source, size) else {
-            // An external kernel address requires a backing region from the
-            // owner.
-            unsafe {
-                *status = 4;
-            }
-            return 0;
-        };
-        let mut remaining = size;
-        // x86-64 kernel nofault copies proceed forward in 8/4/2/1-byte units.
-        // Reading each unit before writing also preserves overlapping-source
-        // effects.
-        for width in [8, 4, 2, 1] {
-            while remaining >= width {
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) unsafe fn probe_copy(
+    destination: *mut u8,
+    source: u64,
+    length: usize,
+    string: bool,
+    user: bool,
+    address: impl Fn(u64, usize) -> Option<*const u8>,
+) -> Result<u64, ()> {
+    if string && length == 0 {
+        return Ok(0);
+    }
+    if user {
+        if source >= 1 << 63
+            || source
+                .checked_add(length as u64)
+                .is_none_or(|end| end > 1 << 63)
+        {
+            return Ok((-i64::from(libc::EFAULT)) as u64);
+        }
+        if length == 0 {
+            return Ok(0);
+        }
+    }
+    if source == 0 {
+        return Ok(
+            (-i64::from(if user { libc::EFAULT } else { libc::ERANGE })) as u64,
+        );
+    }
+    if string {
+        let mut offset = 0;
+        if user {
+            while length - offset >= 8 {
+                let source = source.checked_add(offset as u64).ok_or(())?;
+                let pointer = address(source, 8).ok_or(())?;
+                let mut bytes =
+                    unsafe { core::ptr::read_unaligned(pointer.cast::<u64>()) }
+                        .to_le_bytes();
+                if let Some(end) = bytes.iter().position(|&byte| byte == 0) {
+                    bytes[end..].fill(0);
+                    unsafe {
+                        core::ptr::write_unaligned(
+                            destination.add(offset).cast::<u64>(),
+                            u64::from_le_bytes(bytes),
+                        );
+                    }
+                    return Ok((offset + end + 1) as u64);
+                }
                 unsafe {
+                    core::ptr::write_unaligned(
+                        destination.add(offset).cast::<u64>(),
+                        u64::from_le_bytes(bytes),
+                    );
+                }
+                offset += 8;
+            }
+            if offset == length {
+                unsafe { *destination.add(length - 1) = 0 };
+                return Ok(length as u64);
+            }
+        }
+        for offset in offset..length {
+            let source = source.checked_add(offset as u64).ok_or(())?;
+            let pointer = address(source, 1).ok_or(())?;
+            let byte = unsafe { *pointer };
+            let done = byte == 0 || offset + 1 == length;
+            unsafe { *destination.add(offset) = if done { 0 } else { byte } };
+            if done {
+                return Ok((offset + 1) as u64);
+            }
+        }
+    } else {
+        let source = address(source, length).ok_or(())?;
+        let mut offset = 0;
+        // Kernel nofault copies read each unit before writing, including
+        // overlapping source and destination regions.
+        for width in [8, 4, 2, 1] {
+            while length - offset >= width {
+                unsafe {
+                    let src = source.add(offset);
+                    let dst = destination.add(offset);
                     match width {
                         8 => core::ptr::write_unaligned(
-                            destination.cast::<u64>(),
-                            core::ptr::read_unaligned(source.cast::<u64>()),
+                            dst.cast::<u64>(),
+                            core::ptr::read_unaligned(src.cast::<u64>()),
                         ),
                         4 => core::ptr::write_unaligned(
-                            destination.cast::<u32>(),
-                            core::ptr::read_unaligned(source.cast::<u32>()),
+                            dst.cast::<u32>(),
+                            core::ptr::read_unaligned(src.cast::<u32>()),
                         ),
                         2 => core::ptr::write_unaligned(
-                            destination.cast::<u16>(),
-                            core::ptr::read_unaligned(source.cast::<u16>()),
+                            dst.cast::<u16>(),
+                            core::ptr::read_unaligned(src.cast::<u16>()),
                         ),
-                        _ => *destination = *source,
+                        _ => *dst = *src,
                     }
-                    source = source.add(width);
-                    destination = destination.add(width);
                 }
-                remaining -= width;
+                offset += width;
             }
         }
-        0
     }
+    Ok(0)
 }
 
 fn parse_number(
@@ -307,18 +1001,29 @@ pub(super) fn checksum_difference(from: &[u8], to: &[u8], seed: u32) -> u64 {
     ((folded & 0xffff) + (folded >> 16)) as u64
 }
 
+#[derive(Copy, Clone)]
+pub struct TaskIdentity {
+    pub pid: u32,
+    pub tgid: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
 pub struct ScalarContext {
     pub program_type: u32,
     pub context_address: u64,
     pub cgroup_classid: Option<u32>,
+    pub cpu: Option<u32>,
+    pub task: Option<TaskIdentity>,
 }
 
 /// Supplies Linux scalar helpers from the invocation and operating system.
 ///
 /// # Safety
 /// The dispatcher supplies live arguments and a writable status cell. For
-/// helper 17, a non-null owner points to a live `ScalarContext`. The caller
-/// supplies its task or socket class ID for the selected execution context.
+/// helpers 8, 14, 15 and 17, a non-null owner points to a live `ScalarContext`.
+/// The caller supplies its task or socket class ID for the selected execution
+/// context.
 pub unsafe extern "C" fn scalar_helper(
     owner: *mut c_void,
     ordinal: u32,
@@ -326,6 +1031,11 @@ pub unsafe extern "C" fn scalar_helper(
     status: *mut u32,
 ) -> u64 {
     if ordinal == 8 {
+        if !owner.is_null()
+            && let Some(cpu) = unsafe { &*owner.cast::<ScalarContext>() }.cpu
+        {
+            return u64::from(cpu);
+        }
         #[cfg(target_os = "linux")]
         {
             let cpu = unsafe { libc::sched_getcpu() };
@@ -339,10 +1049,20 @@ pub unsafe extern "C" fn scalar_helper(
         return 0;
     }
     if ordinal == 14 {
+        if !owner.is_null()
+            && let Some(task) = unsafe { &*owner.cast::<ScalarContext>() }.task
+        {
+            return u64::from(task.tgid) << 32 | u64::from(task.pid);
+        }
         return (unsafe { libc::getpid() } as u64) << 32
             | (unsafe { libc::syscall(libc::SYS_gettid) } as u32 as u64);
     }
     if ordinal == 15 {
+        if !owner.is_null()
+            && let Some(task) = unsafe { &*owner.cast::<ScalarContext>() }.task
+        {
+            return u64::from(task.gid) << 32 | u64::from(task.uid);
+        }
         return (unsafe { libc::getgid() } as u64) << 32
             | unsafe { libc::getuid() } as u64;
     }
@@ -361,10 +1081,10 @@ pub unsafe extern "C" fn scalar_helper(
                     .ok()
                     .and_then(|s| n.checked_add(s))
             });
-        if outcome == 0 {
-            if let Some(value) = value {
-                return value;
-            }
+        if outcome == 0
+            && let Some(value) = value
+        {
+            return value;
         }
         unsafe {
             *status = 5;

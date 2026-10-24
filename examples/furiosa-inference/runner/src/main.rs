@@ -5,10 +5,12 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Official Furiosa models through the workspace inference services and the
+/// RNGD runner
 #[derive(Parser)]
 struct Cli {
     #[arg(long, default_value = "furiosa-npu-sandbox")]
@@ -27,6 +29,9 @@ struct Cli {
     work: PathBuf,
     #[arg(long, default_value_t = 16)]
     jobs: usize,
+    /// eDMA and event output of the runner.
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
     #[command(subcommand)]
     command: Action,
 }
@@ -41,35 +46,38 @@ enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    Run {
-        #[arg(long = "model")]
-        models: Vec<String>,
-        #[arg(long, default_value = "polyasm-stage1-llvm")]
-        toolchain: String,
-        #[arg(long)]
-        target: Option<String>,
-        #[arg(long, default_value_t = 8)]
-        blocks: usize,
-        #[arg(long, default_value_t = 2)]
-        warmup_blocks: usize,
-        #[arg(long, default_value_t = 8)]
-        requests: usize,
-        #[arg(long, default_value_t = 2)]
-        warmup: usize,
-        #[arg(long, default_value = "32,128")]
-        prompt_length: String,
-        #[arg(long, default_value = "4,16")]
-        max_tokens: String,
-        #[arg(long, default_value = "1,2")]
-        concurrency: String,
-        #[arg(long = "gateway-argument", allow_hyphen_values = true)]
-        gateway_arguments: Vec<String>,
-        /// Disjoint card numbers per concurrent model, repeatable (e.g. 0,1).
-        #[arg(long = "npu-group")]
-        npu_groups: Vec<String>,
-        #[arg(long)]
-        out: PathBuf,
-    },
+    Run(Box<Run>),
+}
+
+#[derive(Args)]
+struct Run {
+    #[arg(long = "model")]
+    models: Vec<String>,
+    #[arg(long, default_value = "polyasm-stage1-llvm")]
+    toolchain: String,
+    #[arg(long)]
+    target: Option<String>,
+    #[arg(long, default_value_t = 8)]
+    blocks: usize,
+    #[arg(long, default_value_t = 2)]
+    warmup_blocks: usize,
+    #[arg(long, default_value_t = 8)]
+    requests: usize,
+    #[arg(long, default_value_t = 2)]
+    warmup: usize,
+    #[arg(long, default_value = "32,128")]
+    prompt_length: String,
+    #[arg(long, default_value = "4,16")]
+    max_tokens: String,
+    #[arg(long, default_value = "1,2")]
+    concurrency: String,
+    #[arg(long = "gateway-argument", allow_hyphen_values = true)]
+    gateway_arguments: Vec<String>,
+    /// Disjoint card numbers per concurrent model, repeatable (e.g. 0,1).
+    #[arg(long = "npu-group")]
+    npu_groups: Vec<String>,
+    #[arg(long)]
+    out: PathBuf,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -482,7 +490,7 @@ fn npu_serving(result: &Value, logs: &Path) -> io::Result<bool> {
                 line.split_once("Polytime phase ")
                     .and_then(|(_, tail)| tail.split_whitespace().next())
             })
-            .last();
+            .next_back();
         let device_calls = block["shapes"].as_array().is_some_and(|shapes| {
             !shapes.is_empty()
                 && shapes.iter().all(|shape| {
@@ -542,7 +550,10 @@ fn partial_measurement(
 }
 
 fn execute(cli: &Cli) -> io::Result<bool> {
-    let Action::Run {
+    let Action::Run(arguments) = &cli.command else {
+        unreachable!()
+    };
+    let Run {
         models: selected,
         toolchain,
         target,
@@ -556,10 +567,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
         gateway_arguments,
         npu_groups,
         out,
-    } = &cli.command
-    else {
-        unreachable!()
-    };
+    } = arguments.as_ref();
     let repository = wasm_direct_example_base::repository();
     fs::create_dir_all(&cli.work)?;
     let catalog = remote_catalog(cli)?;
@@ -800,7 +808,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                         })?,
                     );
                     let mut result: Value =
-                        serde_json::from_slice(&fs::read(&result_path)?)?;
+                        serde_json::from_slice(&fs::read(result_path)?)?;
                     result["npu_serving"] = json!(npu_serving(&result, &logs)?);
                     Ok::<_, io::Error>(result)
                 })();
@@ -843,6 +851,10 @@ fn execute(cli: &Cli) -> io::Result<bool> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(
+        cli.runtime.edma.openark.clone(),
+    );
     let result = match &cli.command {
         Action::Catalog {
             local,
@@ -862,17 +874,20 @@ fn main() -> ExitCode {
             if let Some(path) = out {
                 write(path, &value)?;
             } else {
-                println!("{}", serde_json::to_string_pretty(&value)?);
+                ::wasm_direct_core::tracing::info!(
+                    "{}",
+                    serde_json::to_string_pretty(&value)?
+                );
             }
             Ok(true)
         })(),
-        Action::Run { .. } => execute(&cli),
+        Action::Run(_) => execute(&cli),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(2),
         Err(error) => {
-            eprintln!("{error}");
+            ::wasm_direct_core::tracing::error!("{error}");
             ExitCode::FAILURE
         }
     }

@@ -356,7 +356,7 @@ impl Options {
         let source = directory.path().join("module.ptx");
         let output = directory.path().join("module.cubin");
         std::fs::write(&source, execution.artifact)?;
-        let options = polytime_machine_gpu::GpuMachineOptions::default();
+        let options = <polytime_machine_gpu::GpuMachine>::default();
         let tools = self.cuda_tools();
         let module = self.assemble_cuda(&source, &output)?;
         let devices = tools.devices().map_err(device_error)?;
@@ -393,7 +393,7 @@ impl Options {
         source: &Path,
         output: &Path,
     ) -> Result<polytime_machine_device::gpu::CudaModule> {
-        let options = polytime_machine_gpu::GpuMachineOptions::default();
+        let options = <polytime_machine_gpu::GpuMachine>::default();
         let capability = capability(&options.target)?;
         self.cuda_tools()
             .assemble(PtxAssemble {
@@ -424,7 +424,7 @@ impl Options {
         let memory = directory.path().join("memory.bin");
         let object = directory.path().join("image.o");
         let executable = directory.path().join("image.elf");
-        let options = polytime_machine_dpu::DpuMachineOptions::default();
+        let options = <polytime_machine_dpu::DpuMachine>::default();
         let mut assembly = String::from_utf8(execution.artifact.to_vec())
             .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
         std::fs::write(&memory, execution.memory)?;

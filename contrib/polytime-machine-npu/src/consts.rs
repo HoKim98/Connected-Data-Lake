@@ -3578,6 +3578,35 @@ pub(crate) mod compiler {
 
         pub(crate) const DECODE_PIECES: u64 = 3 * MAIN_STEP;
 
+        /// The vector unit's transposition of BF16 rows
+        /// ([`transpose_images`]): the rows enter a slice at
+        /// `TRANSPOSE_IN`, its transpose engine writes their transpose at
+        /// `TRANSPOSE_OUT`; each area holds `TRANSPOSE_BYTES`.
+        pub(crate) const TRANSPOSE_IN: u32 = 0x4_0000;
+
+        pub(crate) const TRANSPOSE_OUT: u32 = 0x5_0000;
+
+        pub(crate) const TRANSPOSE_BYTES: u64 = 0x1_0000;
+
+        /// The softmax pass's added run (`schedule::Added`): the score rows
+        /// enter a slice at `ADDED_SCORES`, the run's rows at
+        /// `ADDED_TABLE`; each area holds `ADDED_BYTES`.
+        pub(crate) const ADDED_SCORES: u32 = 0x1_0000;
+
+        pub(crate) const ADDED_TABLE: u32 = 0x2_0000;
+
+        pub(crate) const ADDED_BYTES: u64 = 0x8000;
+
+        /// The probability rows a softmax pass keeps in slice SRAM for the
+        /// `P·V` product past it (`schedule::softmax` with `keep`): past
+        /// that product's input rows, ahead of the transposition's areas.
+        pub(crate) const KEPT: u32 = 0x3_0000;
+
+        /// The added run's rows a kept softmax pass adds (`schedule::softmax`
+        /// with `keep`): past the transposition's areas, apart from the
+        /// commit area the gather of the kept score rows reads.
+        pub(crate) const KEPT_TABLE: u32 = 0x6_0000;
+
         // Probabilities of the dense attention path on the slices of the fused
         // PEs. A chunk of at most VECTOR_TOKENS tokens per fused PE
         // spreads over the PEs in runs of ceil(n / PEs) tokens, the
@@ -4710,6 +4739,14 @@ pub(crate) mod runtime {
         /// session's staging pages first.
         pub(crate) const STAGE_MIN: u64 = 16 << 10;
 
+        /// Device-to-host spans whose device ranges follow one another
+        /// within this many bytes land in the staging pages as one run.
+        pub(crate) const STAGE_GAP: u64 = 4 << 10;
+
+        /// Bytes one direct scatter carries at most: the staged runs keep
+        /// a call inside them.
+        pub(crate) const STAGE_TOTAL: u64 = 4 << 20;
+
         /// Staging bytes: four 2 MiB pages.
         pub(crate) const STAGE_BYTES: usize = 8 << 20;
 
@@ -4779,6 +4816,16 @@ pub(crate) mod runtime {
         pub(crate) const TASK_STACK: u64 = 0x36_0000;
 
         pub(crate) const CACHED_TASKS: u64 = TASKS + 0x1_0000;
+
+        /// Per task, u32: the runs whose streamed program bytes went back to
+        /// the task's HBM image.
+        pub(crate) const PATCHED_TASKS: u64 =
+            CACHED_TASKS + wire::TASK_LIMIT as u64 * 4;
+
+        /// Runs of a streamed task whose program bytes go back to its HBM
+        /// image: the relocation groups of later streams hold the bases of
+        /// the last of them.
+        pub(crate) const PATCHED_RUNS: u64 = 8;
 
         pub(crate) const COMMAND_CACHE: u64 =
             INPUT - wire::COMMAND_CACHE_BYTES as u64;
@@ -4975,6 +5022,15 @@ pub(crate) mod runtime {
         /// Runs since a stage's last call up to which the stage takes the
         /// ranges they reach alone.
         pub(crate) const QUIET_RUNS: usize = 4096;
+
+        /// A read-only input range of at most [`HOT_BYTES`] the watch meets
+        /// written at this many calls in a row leaves the watch: its pages
+        /// stay writable and every later call compares its bytes.
+        pub(crate) const HOT_CALLS: u32 = 3;
+
+        /// The widest read-only input range that leaves the watch: a call
+        /// compares its bytes in less time than a write fault takes.
+        pub(crate) const HOT_BYTES: u64 = 1 << 20;
 
         pub(crate) const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610;
 

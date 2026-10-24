@@ -291,7 +291,9 @@ fn runtime_words(callee: &CalleeSnapshot, all: &[CalleeSnapshot]) -> Vec<u32> {
 /// region with the captured host bytes (file-backed bytes from the live guest
 /// memory, zeros past the capture), every structure the call reads fields of
 /// at its own region, and the argument words naming the regions: an argument
-/// array, or a private stack under the argument registers.
+/// array, or a private stack under the argument registers. A replica for a
+/// device replay leaves the regions of file-backed ports untouched: the
+/// replay reads those bytes at their live guest addresses.
 pub(super) struct Replica {
     pub(crate) memory: GuestMemory,
     pub(crate) protocol: Protocol,
@@ -404,13 +406,15 @@ impl Replica {
 }
 
 /// Build the replica of `observation` with `sizes` bytes per port region and
-/// the runtime word, when given, at its value.
+/// the runtime word, when given, at its value; `live` leaves the regions of
+/// file-backed ports to the live guest bytes.
 pub(super) fn replica(
     data_end: u64,
     observation: &Observation,
     sizes: &[u64],
     runtime: Option<(u32, u64)>,
     fresh_bytes: u64,
+    live: bool,
 ) -> Result<Replica, String> {
     let plan = &observation.plan;
     let original = &observation.bucket.words;
@@ -525,6 +529,7 @@ pub(super) fn replica(
                 .get(index)
                 .and_then(Option::as_ref),
         ) {
+            (PortKind::Constant, _) if live => {}
             (PortKind::Constant, _) => {
                 let address =
                     usize::try_from(super::port_address(original, port))
@@ -941,7 +946,7 @@ fn classes_of(
         .chain(&base.plan.outputs)
         .map(|port| port.bytes)
         .collect::<Vec<_>>();
-    let copy = replica(data_end, base, &sizes, None, 0)?;
+    let copy = replica(data_end, base, &sizes, None, 0, false)?;
     let workers = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
         .clamp(1, 32);

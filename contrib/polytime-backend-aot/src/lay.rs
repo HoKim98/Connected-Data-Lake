@@ -489,7 +489,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             plugin,
             capabilities,
         } = measuring;
-        let placed = self.jit().placed()?;
+        let placed = self.jit.placed()?;
         let here = ::polytime_core::consts::DEFAULT_MACHINE.to_usize();
         let strict = self.strict;
         let mut scratch = Vec::new();
@@ -520,7 +520,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
                 capabilities: *capabilities,
                 ..Counting::default()
             };
-            match self.jit().open(Opening {
+            match self.jit.open(Opening {
                 bodies,
                 body,
                 plugin: &watched,
@@ -681,7 +681,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
         }
         if watched.strict {
             keeping.opening(record, machine)?;
-            let directives = self.jit().open(Opening {
+            let directives = self.jit.open(Opening {
                 bodies,
                 body,
                 plugin: &watched,
@@ -699,7 +699,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             capabilities: machine.capabilities(),
             ..Counting::default()
         };
-        let mut spelled = self.jit().open(Opening {
+        let mut spelled = self.jit.open(Opening {
             bodies,
             body,
             plugin: &watched,
@@ -711,7 +711,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
         if spelled.is_ok()
             && let Some(mut attempt) = trial.fresh()?
         {
-            spelled = self.jit().open(Opening {
+            spelled = self.jit.open(Opening {
                 bodies,
                 body,
                 plugin: &watched,
@@ -726,7 +726,7 @@ impl<M, L> AotBackend<JitBackend<M, L>> {
             return Ok(());
         }
         keeping.opening(record, machine)?;
-        let directives = self.jit().open(Opening {
+        let directives = self.jit.open(Opening {
             bodies,
             body,
             plugin,

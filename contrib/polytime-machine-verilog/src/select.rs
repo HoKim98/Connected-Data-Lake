@@ -103,7 +103,7 @@ macro retained_rows($($name:ident = $tag:literal => $layout:ident $(($named:tt))
 /// are the same fact about the *parameters* instead.
 ///
 /// The module is generated at one data width,
-/// [`crate::options::VerilogMachineOptions::register_bits`], and every
+/// [`crate::VerilogMachine::register_bits`], and every
 /// declaration in it is `XLEN` wide: the file, the memory port's read and
 /// write data, the status word. A packed step is a second width, and a
 /// hundred-and-twenty-eight-bit lane layout driven onto a thirty-two-bit port

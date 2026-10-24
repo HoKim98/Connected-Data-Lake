@@ -1,24 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    Decision, Instruction, KernelEnvironment, KernelFunction, MapInfo, Number,
-    Profile, State, Value, btf, memory, reject, unsupported,
+    Box, Decision, Instruction, KernelEnvironment, KernelFunction, MapInfo,
+    Number, Profile, State, Value, btf, memory, object, reject, unsupported,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
-pub(super) const SLOT: u16 = 258;
+pub(super) use crate::consts::linux::irq::SLOT;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum LockKind {
     Spin,
     Resource,
     ResourceIrq,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LockOwner {
+    Map(usize),
+    Allocated,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Lock {
-    pub map: usize,
+    pub owner: LockOwner,
     pub identity: usize,
     pub kind: LockKind,
+}
+
+pub(super) fn lock_pointer(
+    state: &State,
+    pointer: Value,
+    maps: &[MapInfo],
+    kind: LockKind,
+) -> Result<Lock, Box<Decision>> {
+    let (owner, identity, address, fields) =
+        object::location(state, pointer, maps)?;
+    let offset = fields
+        .iter()
+        .rev()
+        .find(|field| {
+            if kind == LockKind::Spin {
+                field.lock
+            } else {
+                field.opaque == Some(btf::Opaque::ResourceLock)
+            }
+        })
+        .map(|field| field.offset.to_u64());
+    if offset != Some(address) {
+        return Err(reject(state.pc, "lock field offset"));
+    }
+    Ok(Lock {
+        owner,
+        identity,
+        kind,
+    })
 }
 
 pub(super) fn spin_allowed(
@@ -52,7 +88,7 @@ pub(super) fn call(
     profile: Profile,
     maps: &[MapInfo],
     depths: &mut [usize],
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     transition(state, 1, save, false, profile, maps, depths)?;
     state.regs[..6].fill(Value::Unset);
     Ok(())
@@ -66,7 +102,7 @@ fn transition(
     profile: Profile,
     maps: &[MapInfo],
     depths: &mut [usize],
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let pc = state.pc;
     let pointer = state.regs[register];
     let (frame, fixed, offset) = pointer
@@ -75,12 +111,12 @@ fn transition(
     let offset = offset
         .displaced(fixed)
         .exact()
-        .map(|offset| offset as i64)
+        .map(|offset| offset.cast_signed())
         .ok_or_else(|| reject(pc, "IRQ flag variable offset"))?;
     if !(-512..=-8).contains(&offset) || offset % 8 != 0 {
         return Err(reject(pc, "IRQ flag stack extent"));
     }
-    let start = (512 + offset) as usize;
+    let start = (512 + offset).to_usize();
     let stack = state
         .frames
         .get(frame)
@@ -127,7 +163,7 @@ pub(super) fn resource_lock(
     maps: &[MapInfo],
     depths: &mut [usize],
     identity: usize,
-) -> Result<Option<State>, Decision> {
+) -> Result<Option<State>, Box<Decision>> {
     let pc = state.pc;
     let acquire =
         matches!(name, b"bpf_res_spin_lock" | b"bpf_res_spin_lock_irqsave");
@@ -140,31 +176,19 @@ pub(super) fn resource_lock(
     {
         return Err(unsupported(pc, "resource lock registration effects"));
     }
-    let pointer = state.regs[1];
-    let (map, fixed, offset) = pointer
-        .map_address()
-        .ok_or_else(|| unsupported(pc, "resource lock allocated object"))?;
-    let address = offset
-        .displaced(fixed)
-        .exact()
-        .ok_or_else(|| reject(pc, "resource lock variable offset"))?;
-    if btf::opaque_offset(&maps[map], btf::Opaque::ResourceLock)?
-        != Some(address)
-    {
-        return Err(reject(pc, "resource lock field offset"));
-    }
-    let lock = Lock {
-        map,
-        identity: pointer.map_identity().unwrap(),
-        kind: if irq {
+    let lock = lock_pointer(
+        state,
+        state.regs[1],
+        maps,
+        if irq {
             LockKind::ResourceIrq
         } else {
             LockKind::Resource
         },
-    };
+    )?;
     let failed = if acquire {
         if state.locks.iter().any(|held| {
-            held.map == map
+            held.owner == lock.owner
                 && held.identity == lock.identity
                 && held.kind != LockKind::Spin
         }) {
@@ -183,6 +207,7 @@ pub(super) fn resource_lock(
             return Err(reject(pc, "resource unlock identity or order"));
         }
         state.locks.pop();
+        object::expire_borrows(state, profile.privileged);
         None
     };
     if irq {

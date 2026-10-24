@@ -20,7 +20,7 @@
 
 ## 상수 입력의 쓰기 감시
 
-`ReadOnly` 입력은 host byte에 쓰기가 닿기 전까지 장치 allocation을 그대로 쓴다. `runtime/write_watch.rs::WriteWatch::take_written_many`가 한 호출의 모든 `ReadOnly` 범위에 대해 그 범위의 앞 관찰 뒤 쓰기를 답하고, 쓰기가 닿은 입력은 `HostUpdated` 비교로 간다. 범위의 첫 관찰은 쓰기로 답한다. `ResidentProgram::load`는 통지형 감시를 먼저 열고, full userfaultfd 권한을 가진 process가 그 감시를 쓴다. 그 밖의 process는 page walk 감시를 연다.
+`ReadOnly` 입력은 host byte에 쓰기가 닿기 전까지 장치 allocation을 그대로 쓴다. `runtime/write_watch.rs::WriteWatch::take_written_many`가 한 호출의 모든 `ReadOnly` 범위에 대해 그 범위의 앞 관찰 뒤 쓰기를 답하고, 쓰기가 닿은 입력은 `HostUpdated` 비교로 간다. 범위의 첫 관찰은 쓰기로 답한다. 적재의 재실행이 파일 상수의 live 범위를 처음 관찰하므로([GATEWAY_ADMISSION.md](GATEWAY_ADMISSION.md)), 서빙의 첫 호출은 그 범위의 장치 allocation을 그대로 쓴다. `ResidentProgram::load`는 통지형 감시를 먼저 열고, full userfaultfd 권한을 가진 process가 그 감시를 쓴다. 그 밖의 process는 page walk 감시를 연다.
 
 | 감시                     | 보호                                                      | 쓰기의 기록                                                                                                                                | 쓰기 0개 호출의 비용                                                           |
 | ------------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
@@ -30,6 +30,8 @@
 통지형 감시의 take는 기록된 page run에 새 epoch를 찍고 그 page를 다시 보호한다. 감시 thread는 page를 기록한 뒤 writer를 깨우므로, take가 비운 기록 밖에 쓰기 가능한 page는 0개다.
 
 통지형 감시는 take가 찍은 page run을 epoch과 함께 `STAMPS`개까지 보관한다. stage는 앞 호출의 감시 범위와 그 호출이 쓰기로 답한 범위를 기록하고(`Quiet`), 다음 호출에서 그 뒤에 찍힌 run(`WriteWatch::runs_since`, `QUIET_RUNS`개까지)이 page에 닿은 범위와 앞 호출이 쓰기로 답한 범위만 take한다. 나머지 범위는 쓰기 0개로 답한다. mapping이 떠난 run이 있거나 run이 `QUIET_RUNS`개를 넘으면 모든 범위를 take한다.
+
+`HOT_CALLS`번 연속한 호출에서 쓰기로 답한 범위는 감시를 떠난다(`WriteWatch::release`): 그 page는 쓰기 가능한 채로 남아 token마다의 fault와 다시 보호가 0번이고, 그 입력은 호출마다 `HostUpdated` 비교로 간다. 다른 관찰 범위가 닿는 page는 보호를 유지하고, 풀린 page에 닿는 범위의 take는 그 page를 다시 보호하고 그 호출을 쓰기로 답한다.
 
 ```sh
 rg -n 'enum InputResidency|fn can_reuse_device_input|fn can_defer_output|fn holds_output|fn record_device_outputs|fn record_host_contents|zero_tail_after|fn clear_chunks' contrib/polytime-machine-npu/src/runtime/resident.rs

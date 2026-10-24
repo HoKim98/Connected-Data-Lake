@@ -677,10 +677,11 @@ const fn constant(opcode: Opcode) -> bool {
 /// it close it once. Folding them here is what keeps a machine from having to
 /// guess whether a push it is given will be followed by a reservation.
 ///
-/// It names zero [`JitOptions`]. What a step is directed as is the step's, the
-/// check's and the machine's answer; the one thing a policy decides here is the
-/// code a stopped site is closed with, and that is read where the stop is
-/// issued. Every parameter this takes is one the function reads.
+/// It names zero [`crate::JitBackend`] setting. What a step is directed as is
+/// the step's, the check's and the machine's answer; the one thing a policy
+/// decides here is the code a stopped site is closed with, and that is read
+/// where the stop is issued. Every parameter this takes is one the function
+/// reads.
 pub(crate) fn plan<G>(named: Planning<'_, '_, G>) -> Result<()>
 where
     G: Guard + ?Sized,

@@ -8,7 +8,7 @@ use core::{future::poll_fn, pin::Pin, ptr::NonNull, slice, task::Poll};
 use wasm_direct_core::{
     builtins::{fs, pipe},
     error::{ErrorKind, bail},
-    primitive::{Primitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 
@@ -53,16 +53,18 @@ impl Packet {
         }
         let stride = MAX_DATA + IO_ALIGNMENT;
         let bytes = depth.checked_mul(stride).ok_or(ErrorKind::InvalidInput)?;
-        if base as usize % IO_ALIGNMENT != 0
-            || bytes > length as usize
+        if !base.to_usize().is_multiple_of(IO_ALIGNMENT)
+            || bytes > length.to_usize()
             || u64::from(base) + u64::from(length) > u64::from(u32::MAX)
         {
             bail!(InvalidInput, "guest packet arena requires aligned capacity");
         }
         for index in 0..depth {
             let pointer =
-                NonNull::new((base as usize + index * stride) as *mut u8)
-                    .ok_or(ErrorKind::InvalidInput)?;
+                NonNull::new(core::ptr::with_exposed_provenance_mut::<u8>(
+                    base.to_usize() + index * stride,
+                ))
+                .ok_or(ErrorKind::InvalidInput)?;
             packets.push(Self {
                 pointer,
                 layout: None,
@@ -175,7 +177,8 @@ impl Packet {
         header[12..16].copy_from_slice(&r.nsid.to_le_bytes());
         header[16..24].copy_from_slice(&r.lba.to_le_bytes());
         header[24..28].copy_from_slice(&r.blocks.to_le_bytes());
-        header[28..32].copy_from_slice(&(length as u32).to_le_bytes());
+        header[28..32]
+            .copy_from_slice(&u32::from_usize_or_max(length).to_le_bytes());
     }
 }
 
@@ -212,7 +215,7 @@ impl Direct {
             );
             if descriptors[index] < 0
                 || capacities[index] == 0
-                || capacities[index] % IO_ALIGNMENT as u64 != 0
+                || !capacities[index].is_multiple_of(IO_ALIGNMENT.to_u64())
             {
                 bail!(
                     InvalidData,
@@ -256,11 +259,12 @@ impl Direct {
                 bail!(InvalidInput, "request offset exceeds device capacities");
             }
             if rows > 0 {
-                let row_bytes = count as u64 * self.stripe;
+                let row_bytes = count.to_u64() * self.stripe;
                 let span = rows * row_bytes;
                 if offset < span {
-                    let index = active
-                        [((offset / self.stripe) % count as u64) as usize];
+                    let index = active[((offset / self.stripe)
+                        % count.to_u64())
+                    .to_usize_or_max()];
                     let within = offset % self.stripe;
                     return Ok((
                         self.descriptors[index],
@@ -311,15 +315,17 @@ impl Direct {
         request: Request,
         data: &mut [u8],
     ) -> Result<()> {
-        if data.len() <= self.stripe as usize {
+        if data.len() <= self.stripe.to_usize_or_max() {
             return self.transfer_segments(request, data).await;
         }
         type Operation<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
         let mut operations: Vec<Option<Operation<'_>>> = Vec::new();
-        for (index, part) in data.chunks_mut(self.stripe as usize).enumerate() {
+        for (index, part) in
+            data.chunks_mut(self.stripe.to_usize_or_max()).enumerate()
+        {
             let mut next = request;
-            next.lba += index as u64 * self.stripe / IO_ALIGNMENT as u64;
-            next.blocks = (part.len() / IO_ALIGNMENT) as u32;
+            next.lba += index.to_u64() * self.stripe / IO_ALIGNMENT.to_u64();
+            next.blocks = u32::from_usize_or_max(part.len() / IO_ALIGNMENT);
             operations.push(Some(Box::pin(self.transfer_segments(next, part))));
         }
         let mut failure = None;
@@ -353,11 +359,11 @@ impl Direct {
         data: &mut [u8],
     ) -> Result<()> {
         let mut moved = 0usize;
-        let offset = request.lba * IO_ALIGNMENT as u64;
+        let offset = request.lba * IO_ALIGNMENT.to_u64();
         while moved < data.len() {
             let (descriptor, position, available) =
-                self.segment(offset + moved as u64)?;
-            let length = available.min((data.len() - moved) as u64);
+                self.segment(offset + moved.to_u64())?;
+            let length = available.min((data.len() - moved).to_u64());
             let pointer = unsafe { data.as_mut_ptr().add(moved) };
             let position =
                 i64::try_from(position).map_err(|_| ErrorKind::InvalidInput)?;

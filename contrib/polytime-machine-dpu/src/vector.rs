@@ -13,7 +13,7 @@
 //!
 //! # The division is a policy rather than a derivation
 //!
-//! [`DpuMachineOptions::vector_registers`] says how many of the thirty-two the
+//! [`crate::DpuMachine::vector_registers`] says how many of the thirty-two the
 //! packed bank takes, and the floating bank takes the rest. It is an
 //! `Option` rather than a count with a reserved zero: a machine asked for no
 //! packed registers holds none of that bank, which is a different answer from

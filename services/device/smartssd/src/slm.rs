@@ -1,19 +1,18 @@
 //! Byte-addressed NVMe subsystem local memory over endpoint-owned storage.
 
-use crate::{
-    wire::{u32_at, u64_at, Command, Completion, Status},
-    Memory,
+use wasm_direct_core::primitive::{
+    Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-pub const CSI: u8 = 3;
-pub const COPY_BYTES: u64 = 1024 * 1024;
-pub const COPY_RANGES: usize = 128;
-const ADDRESS: Status = Status(0x080);
-const COPY_LIMIT: Status = Status(0x183);
-const FAST_COPY: Status = Status(0x186);
-const OVERLAP: Status = Status(0x187);
-const UNREACHABLE: Status = Status(0x188);
-const FORMAT: Status = Status(0x10a);
+use crate::{
+    Memory,
+    wire::{Command, Completion, Status, u32_at, u64_at},
+};
+
+use crate::consts::slm::{
+    ADDRESS, COPY_LIMIT, FAST_COPY, FORMAT, OVERLAP, UNREACHABLE,
+};
+pub use crate::consts::slm::{COPY_BYTES, COPY_RANGES, CSI};
 
 pub struct Namespace {
     id: u32,
@@ -87,8 +86,8 @@ impl Namespace {
                     output[..8].copy_from_slice(&length.to_le_bytes());
                     output[13..21].copy_from_slice(&COPY_BYTES.to_le_bytes());
                     output[21..25]
-                        .copy_from_slice(&(COPY_BYTES as u32).to_le_bytes());
-                    output[25] = (COPY_RANGES - 1) as u8;
+                        .copy_from_slice(&COPY_BYTES.low_half().to_le_bytes());
+                    output[25] = u8::from_usize_or_max(COPY_RANGES - 1);
                     output[527] = 0x80;
                 }
                 6 => output[..4].copy_from_slice(&0x0001_0300u32.to_le_bytes()),
@@ -145,7 +144,7 @@ impl Namespace {
         data: &[u8],
         memory: &mut M,
     ) -> Result<u64, Status> {
-        let count = (command.0[12] & 255) as usize + 1;
+        let count = (command.0[12] & 255).to_usize() + 1;
         let format = (command.0[12] >> 8) & 15;
         if format != 4 {
             return Err(Status::FIELD);
@@ -157,7 +156,7 @@ impl Namespace {
         let target = command.qword(10);
         Self::extent(memory, self.id, target, command.qword(2))?;
         let mut total = 0u64;
-        for entry in ranges.chunks_exact(32) {
+        for entry in ranges.as_chunks::<32>().0 {
             let source = u32_at(entry, 0);
             let start = u64_at(entry, 8);
             let length = u64::from(u32_at(entry, 16));
@@ -188,12 +187,12 @@ impl Namespace {
             return Err(Status::FIELD);
         }
         let mut at = target;
-        for entry in ranges.chunks_exact(32) {
-            let length = u32_at(entry, 16) as usize;
+        for entry in ranges.as_chunks::<32>().0 {
+            let length = u32_at(entry, 16).to_usize();
             memory
                 .copy(u32_at(entry, 0), u64_at(entry, 8), self.id, at, length)
                 .ok_or(ADDRESS)?;
-            at += length as u64;
+            at += length.to_u64();
         }
         Ok(0)
     }

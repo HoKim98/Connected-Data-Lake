@@ -51,9 +51,9 @@
 //!   that expanded them would report the wider flag and then run at a fraction
 //!   of the rate a caller reading it had planned for.
 //! * There is no vector step at all where the module declares no vector file.
-//!   That is [`WasmMachineOptions::simd`]'s answer rather than the step's,
-//!   because an engine without the proposal fails a module with a `v128` global
-//!   *whole*, taking every record in the module down with it.
+//!   That is [`WasmMachine::simd`]'s answer rather than the step's, because an
+//!   engine without the proposal fails a module with a `v128` global *whole*,
+//!   taking every record in the module down with it.
 //! * The fence, and every byte and little-endian load, store, addition,
 //!   subtraction, conjunction, disjunction, exclusive disjunction, exchange and
 //!   compare-exchange row, use the threads proposal's sequentially consistent
@@ -75,9 +75,9 @@
 //! the caller lends. There is no `extern crate alloc` here and nothing in the
 //! [`Machine`] implementation reaches for a heap, a `Vec` or a `String`.
 //!
-//! The crate does name `std`, and for exactly one reason: the policy is a
-//! `clap` struct, as every policy in this tree is, and `clap`'s derive spells
-//! `std` paths. Nothing outside [`options`] touches it.
+//! The crate does name `std`, and for exactly one reason: the policy is the
+//! `clap` fields of [`WasmMachine`], as every policy in this tree is, and
+//! `clap`'s derive spells `std` paths.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Every span goes through [`::wasm_direct_core::tracing`], which the
@@ -102,5 +102,4 @@ pub use self::{
     consts::{LINEAR_BYTES, PAGE_BYTES},
     emit::WasmMachine,
     module::LinkedModule,
-    options::WasmMachineOptions,
 };

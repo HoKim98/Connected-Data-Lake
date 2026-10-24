@@ -24,6 +24,11 @@ use crate::compiler::{
         ELEMENTWISE_EXP, HALF, LSB, exp_constants, exp8, narrow8, three,
     },
 };
+pub(crate) use crate::consts::compiler::native_softmax::{
+    ADDED_BYTES, ADDED_SCORES, ADDED_TABLE, DECODE_IMAGE_BYTES,
+    DECODE_MAIN_STEP, DECODE_PIECES, KEPT, KEPT_TABLE, TRANSPOSE_BYTES,
+    TRANSPOSE_IN, TRANSPOSE_OUT,
+};
 use crate::consts::compiler::native_softmax::{
     BATCH, BATCH_TOKENS, BOUNDED, BOUNDS_OFFSET, CHUNK_ROWS, DC_CIVAC, DC_CVAC,
     DC_IVAC, DESCRIPTOR_OFFSET, DMC, DMW, DS, DV, DZERO, E_FRAME, E_GROUP,
@@ -37,9 +42,6 @@ use crate::consts::compiler::native_softmax::{
     ROWS, ROWS_LEFT, RUN, S_BYTES, S_PTR, SCALE, SET_COUNT, SET_NB, SET_T0,
     SLICE_STRIDE, SLICE_WINDOW, T_OFFSET, TOKEN, VECTOR, VECTOR_TOKENS,
     ZERO_OFFSET,
-};
-pub(crate) use crate::consts::compiler::native_softmax::{
-    DECODE_IMAGE_BYTES, DECODE_MAIN_STEP, DECODE_PIECES,
 };
 pub(crate) use crate::consts::compiler::native_softmax::{
     DENSE_STACK_BYTES, STACK_BYTES, VECTOR_HEADS,
@@ -712,6 +714,89 @@ pub(crate) fn decode_probability_images(
     bytes[pieces + 128 + 0x10] = register_rows as u8;
     bytes[pieces + 128 + 0x12] = register_rows as u8;
     Ok(bytes)
+}
+
+/// Main image of the vector unit's transposition of `width` rows of `row`
+/// bytes at slice SRAM `input`: the transpose engine turns each block of
+/// four rows by 16 BF16 columns into 16 entries of four (8-byte commits),
+/// and entry (column c, row group g) lands at `output + c·2·width + 8g`, the
+/// row-major transpose (fields of `native_stream`'s RMSNorm transposition).
+pub(crate) fn transpose_images(
+    width: u64,
+    row: u64,
+    input: u32,
+    output: u32,
+) -> Result<crate::compiler::isa::MainSfrImage, String> {
+    let small = |value: u64| {
+        u16::try_from(value).map_err(|_| "transpose field exceeds u16")
+    };
+    let blocks = small(row / 32)?;
+    let groups = small(width / 4)?;
+    let mut main = crate::compiler::isa::MainSfrImage::zeroed();
+    for offset in 0x10..0x18 {
+        main.set_u8(offset, 0xff)?;
+    }
+    for offset in 0x140..0x160 {
+        main.set_u8(offset, 0xff)?;
+    }
+    for axis in 0..8 {
+        main.set_u16(0x20 + 2 * axis, 1)?;
+        main.set_u16(0x110 + 2 * axis, 1)?;
+        main.set_u16(0x3c0 + 2 * axis, 1)?;
+    }
+    main.set_u8(0x59, 8)?;
+    main.set_u8(0x5c, 1)?;
+    main.set_u32(0x0c, 0x80)?;
+    main.set_u32(0x18, input)?;
+    main.set_u8(0x1c, 16)?;
+    // [16-byte access, 2 per block row, 4 rows, column blocks, row groups].
+    for (axis, limit) in [(1, 2), (2, 4), (3, blocks), (4, groups)] {
+        main.set_u16(0x20 + 2 * axis, limit)?;
+    }
+    let row_stride = i32::try_from(row).map_err(|e| e.to_string())?;
+    for (axis, stride) in [
+        (0, 16),
+        (1, 16),
+        (2, row_stride),
+        (3, 32),
+        (4, 4 * row_stride),
+    ] {
+        main.set_i32(0x30 + 4 * axis, stride)?;
+    }
+    main.set_u32(
+        0x50,
+        u32::try_from(width * row / 16).map_err(|e| e.to_string())?,
+    )?;
+    main.set_u16(0x54, 2)?;
+    main.set_u8(0x80, 12)?;
+    for (offset, value) in
+        [(0xf8, 0x10), (0xf9, 0x04), (0xfa, 0x10), (0xfb, 0x02)]
+    {
+        main.set_u8(offset, value)?;
+    }
+    main.set_u32(0x108, output)?;
+    main.set_u8(0x10c, 8)?;
+    main.set_u8(0x10d, 8)?;
+    main.set_u16(0x110, 16)?;
+    main.set_u16(0x112, blocks)?;
+    main.set_u16(0x114, groups)?;
+    let pitch = i32::try_from(2 * width).map_err(|e| e.to_string())?;
+    for (axis, stride) in [(0, pitch), (1, 16 * pitch), (2, 8)] {
+        main.set_i32(0x120 + 4 * axis, stride)?;
+    }
+    main.set_u16(0x160, 0x1005)?;
+    main.set_u8(0x164, 0xff)?;
+    main.set_u32(0x1c8, 0x0005_0000)?;
+    main.set_u32(0x250, 0x0060_0000)?;
+    main.set_u32(0x2d0, 0x0005_0000)?;
+    main.set_u32(0x338, 0x0020_0060)?;
+    main.set_u32(0x360, 0xf000_0102)?;
+    main.set_u32(0x3d8, 0xf000_0121)?;
+    main.set_u32(0x3e0, 0x3f80_0000)?;
+    main.set_u8(0x3f2, 1)?;
+    main.set_u8(0x3f3, 1)?;
+    main.set_u32(0x3f8, 0x4000)?;
+    Ok(main)
 }
 
 /// Descriptor at X{at} between OUT-layout rows (`kv` blocks of `positions`

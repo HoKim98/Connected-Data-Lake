@@ -4,7 +4,7 @@
 //! QEMU retains ownership of requests, scatter lists, and QOM objects. Each
 //! synchronous endpoint call borrows its payload through a scoped DMA owner.
 
-use crate::{ffi, INVALID_FIELD, NAMESPACES};
+use crate::{INVALID_FIELD, NAMESPACES, ffi};
 use ffi::{
     DeviceState, NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest, NvmeResetType,
     NvmeSg,
@@ -262,7 +262,7 @@ impl Payload {
 impl Drop for Payload {
     fn drop(&mut self) {
         // SAFETY: This owner holds exactly one allocation or DMA mapping;
-            // QEMU retains its address space throughout request ownership.
+        // QEMU retains its address space throughout request ownership.
         unsafe {
             match self.storage {
                 Storage::Dma {

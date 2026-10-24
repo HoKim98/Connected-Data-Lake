@@ -5,7 +5,7 @@
 //! endpoint invocation and retained RAM. A controller gate serializes memory
 //! commands while program management observes the invocation's live loans.
 
-use crate::{copy, dispatch, ffi, End, Endpoint, Mapping, Run, NAMESPACES};
+use crate::{End, Endpoint, Mapping, NAMESPACES, Run, copy, dispatch, ffi};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 

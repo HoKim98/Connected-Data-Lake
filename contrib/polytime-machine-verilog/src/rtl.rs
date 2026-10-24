@@ -56,7 +56,7 @@ pub(crate) macro right {
             &mut $sink,
             $operands.$field.register,
             $bits,
-            $machine.options.register_bits,
+            $machine.register_bits,
             $signed,
         )
     },
@@ -123,7 +123,7 @@ pub(crate) macro branch($method:ident, $opcode:ident, $left:ident, $right:ident(
             )
         })?;
         let width: u32 = $width;
-        let bits = width.min(self.options.register_bits);
+        let bits = width.min(self.register_bits);
         let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
             ::wasm_direct_core::error::error!(
                 StorageFull,
@@ -132,10 +132,7 @@ pub(crate) macro branch($method:ident, $opcode:ident, $left:ident, $right:ident(
         })?;
         let mut sink = $crate::sink::Sink::new(room);
         sink.indent($crate::consts::ARM)?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
         sink.indent($crate::consts::ARM + 1)?;
         sink.text("pc <= (")?;
@@ -143,7 +140,7 @@ pub(crate) macro branch($method:ident, $opcode:ident, $left:ident, $right:ident(
             &mut sink,
             operands.$left.register,
             bits,
-            self.options.register_bits,
+            self.register_bits,
             $signed,
         )?;
         sink.text($operator)?;
@@ -151,15 +148,9 @@ pub(crate) macro branch($method:ident, $opcode:ident, $left:ident, $right:ident(
             $right, self, sink, operands, $field, bits, $signed
         )?;
         sink.text(") ? ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(operands.target),
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(operands.target))?;
         sink.text(" : ")?;
-        sink.sized_decimal(
-            self.options.address_bits,
-            u64::from(self.position) + 1,
-        )?;
+        sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
         sink.text(";\n")?;
         sink.indent($crate::consts::ARM)?;
         sink.text("end\n")?;
@@ -344,7 +335,7 @@ pub(crate) macro load($method:ident, $opcode:ident, $bits:literal, $signed:liter
                     )
                 })?;
         }
-        if $bits > self.options.register_bits {
+        if $bits > self.register_bits {
             ::wasm_direct_core::error::bail!(
                 Unsupported,
                 "the memory value is wider than the register file"
@@ -422,7 +413,7 @@ pub(crate) macro store($method:ident, $opcode:ident, $bits:literal, $signed:lite
                     )
                 })?;
         }
-        if $bits > self.options.register_bits {
+        if $bits > self.register_bits {
             ::wasm_direct_core::error::bail!(
                 Unsupported,
                 "the memory value is wider than the register file"
@@ -760,7 +751,7 @@ pub(crate) macro atomic_load($method:ident, $opcode:ident, $bits:literal, $big_e
                     )
                 })?;
         }
-        if $bits > self.options.register_bits {
+        if $bits > self.register_bits {
             ::wasm_direct_core::error::bail!(
                 Unsupported,
                 "the atomic value is wider than the register file"
@@ -862,7 +853,7 @@ pub(crate) macro atomic_store($method:ident, $opcode:ident, $bits:literal, $big_
                     )
                 })?;
         }
-        if $bits > self.options.register_bits {
+        if $bits > self.register_bits {
             ::wasm_direct_core::error::bail!(
                 Unsupported,
                 "the atomic value is wider than the register file"
@@ -969,7 +960,7 @@ pub(crate) macro atomic($method:ident, $opcode:ident, $bits:literal, $big_endian
                     )
                 })?;
         }
-        if $bits > self.options.register_bits {
+        if $bits > self.register_bits {
             ::wasm_direct_core::error::bail!(
                 Unsupported,
                 "the atomic value is wider than the register file"

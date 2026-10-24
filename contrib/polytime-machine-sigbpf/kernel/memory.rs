@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Synchronous signal rows over writable, short-term pinned user pages.
 
-use crate::types::{memory_span, MemoryRequest};
+use crate::types::{MemoryRequest, memory_span};
 use core::{
     alloc::Layout,
     ffi::c_void,
@@ -9,7 +9,7 @@ use core::{
 };
 use kernel::{
     alloc::{
-        allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, NumaNode,
+        Allocator, NumaNode, allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT,
     },
     bindings,
     prelude::*,
@@ -106,7 +106,8 @@ struct LocalWord {
 impl LocalWord {
     fn read(&self) -> u64 {
         // SAFETY: The writable pin and scoped mapping retain this aligned word.
-        // User aliases may change it; each load observes one scalar snapshot.
+        // User aliases change it at any moment; each load observes one scalar
+        // snapshot.
         u64::from_le(unsafe { ptr::read_volatile(self.word) })
     }
 

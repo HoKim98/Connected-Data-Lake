@@ -20,131 +20,39 @@
 //! would make two modules with different memory semantics.
 //!
 //! Every option is a number or a flag: a machine allocates nothing, and the
-//! few strings the format needs are constants.
-
-use ::clap::Parser;
-use ::std::string::String;
+//! few strings the format needs are constants. Every option is a field of
+//! [`crate::WasmMachine`]; this module holds the view of them the lowering
+//! reads.
 
 use crate::consts::{
-    ADDRESS_BITS, LINEAR_BYTES, PAGE_BYTES_WIDE, REGISTER_BANKS,
-    REGISTER_BANKS_NARROW, REGISTER_BANKS_VECTOR, REGISTER_BANKS_VECTOR_NARROW,
-    STACK_BASE, STACK_BYTES, WIDE_ADDRESS_BITS,
+    PAGE_BYTES_WIDE, REGISTER_BANKS, REGISTER_BANKS_NARROW,
+    REGISTER_BANKS_VECTOR, REGISTER_BANKS_VECTOR_NARROW, WIDE_ADDRESS_BITS,
 };
 
-/// The policy one WebAssembly emission is asked for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
-#[command(next_help_heading = "Polytime WebAssembly machine")]
-pub struct WasmMachineOptions {
+/// The policy one WebAssembly emission is asked for, lent from the fields of
+/// [`crate::WasmMachine`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WasmMachineOptions {
     /// How wide an address the module is written against.
-    ///
-    /// Thirty-two is `wasm32` and sixty-four is `wasm64`. Nothing else is a
-    /// WebAssembly architecture, so any other answer ends with an error and
-    /// stays unrounded.
-    #[arg(
-        long = "machine-wasm-address-bits",
-        env = "POLYTIME_MACHINE_WASM_ADDRESS_BITS",
-        default_value_t = ADDRESS_BITS
-    )]
-    pub address_bits: u32,
+    pub(crate) address_bits: u32,
 
     /// Whether every record is exported under its ordinal.
-    ///
-    /// The runtime that instantiates this module has to reach the record a
-    /// run begins at, and an export is the only handle a module offers.
-    #[arg(
-        long = "machine-wasm-export-records",
-        env = "POLYTIME_MACHINE_WASM_EXPORT_RECORDS",
-        default_value = "true",
-        action = ::clap::ArgAction::Set
-    )]
-    pub export_records: bool,
+    pub(crate) export_records: bool,
 
     /// Bytes of linear memory the module declares.
-    ///
-    /// Rounded up to whole pages when the memory is declared, because
-    /// [`PAGE_BYTES`] is the only granularity the format has.
-    #[arg(
-        long = "machine-wasm-linear-bytes",
-        env = "POLYTIME_MACHINE_WASM_LINEAR_BYTES",
-        default_value_t = LINEAR_BYTES
-    )]
-    pub linear_bytes: u64,
+    pub(crate) linear_bytes: u64,
 
     /// Whether the module declares a vector file and spells vector steps.
-    ///
-    /// On by default. `simd128` is part of the language rather than a
-    /// proposal and every engine in general use carries it, and
-    /// PolyASM's own vector instruction set is one this target spells
-    /// one-for-one: a splat, a byte compare, an and, an or, a bitmask, a
-    /// swizzle, three shifts and a shuffle are twelve steps and twelve
-    /// instructions.
-    ///
-    /// Turning it off writes a different module rather than a different
-    /// policy. The vector file is `v128` globals, and an engine without the
-    /// proposal fails to load a module declaring one *whole*, so a body free
-    /// of vector steps fails to load beside one that holds them. That is why
-    /// the option exists at all rather than the machine simply spelling what
-    /// the format has.
-    #[arg(
-        long = "machine-wasm-simd",
-        env = "POLYTIME_MACHINE_WASM_SIMD",
-        default_value = "true",
-        action = ::clap::ArgAction::Set
-    )]
-    pub simd: bool,
+    pub(crate) simd: bool,
 
     /// Lowest address the guest stack pointer names.
-    #[arg(
-        long = "machine-wasm-stack-base",
-        env = "POLYTIME_MACHINE_WASM_STACK_BASE",
-        default_value_t = STACK_BASE
-    )]
-    pub stack_base: u64,
+    pub(crate) stack_base: u64,
 
     /// Bytes of stack above that base.
-    ///
-    /// The guest stack lives in the same linear memory as everything else,
-    /// because WebAssembly gives a module no second address space to put it
-    /// in: the value stack is the engine's and holds no guest data.
-    #[arg(
-        long = "machine-wasm-stack-bytes",
-        env = "POLYTIME_MACHINE_WASM_STACK_BYTES",
-        default_value_t = STACK_BYTES
-    )]
-    pub stack_bytes: u64,
-}
-
-impl Default for WasmMachineOptions {
-    /// Answers the policy an empty command line answers: a `wasm32` module.
-    #[inline]
-    fn default() -> Self {
-        Self::wasm32()
-    }
+    pub(crate) stack_bytes: u64,
 }
 
 impl WasmMachineOptions {
-    /// The policy that writes a `wasm32` module.
-    #[inline]
-    pub const fn wasm32() -> Self {
-        Self {
-            address_bits: ADDRESS_BITS,
-            export_records: true,
-            linear_bytes: LINEAR_BYTES,
-            simd: true,
-            stack_base: STACK_BASE,
-            stack_bytes: STACK_BYTES,
-        }
-    }
-
-    /// The policy that writes a `wasm64` module.
-    #[inline]
-    pub const fn wasm64() -> Self {
-        Self {
-            address_bits: WIDE_ADDRESS_BITS,
-            ..Self::wasm32()
-        }
-    }
-
     /// Whether an address is a sixty-four-bit value on the operand stack.
     #[inline]
     pub(crate) const fn wide(&self) -> bool {

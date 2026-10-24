@@ -2,7 +2,7 @@
 use super::*;
 use polytime_machine_sigbpf::{Rule, SigBpfImage};
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Copy, Clone, Debug, ValueEnum)]
 enum Relation {
     Hold,
     Paired,
@@ -36,6 +36,9 @@ pub(super) struct Options {
     /// Completion bound for the signal relation on the FPGA representation.
     #[arg(long, default_value_t = 64)]
     sigbpf_rtl_cycles: u32,
+    /// Directory the signal analysis writes its scripts and images under.
+    #[arg(long, env = "TMPDIR", default_value = "/tmp")]
+    sigbpf_scratch: PathBuf,
 }
 
 impl Options {
@@ -69,6 +72,7 @@ impl Options {
             ),
         };
         let outcome = polytime_machine_sigbpf::rtl::admit(
+            &self.sigbpf_scratch,
             &rtl()?,
             program.entry,
             image.rules(),
@@ -82,7 +86,7 @@ impl Options {
                 .rev()
                 .find(|line| {
                     line.contains("ERROR:")
-                        || line.contains("SAT proof finished")
+                        || line.contains("model found: ")
                         || line.contains("timeout")
                 })
                 .unwrap_or("RTL signal analysis completed");
@@ -144,7 +148,7 @@ impl Options {
                 outcome.rule
             )
         })?;
-        let file = tempfile::NamedTempFile::new()?;
+        let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
         std::fs::write(file.path(), image.bytes())?;
         let mut elapsed = Vec::with_capacity(samples);
         for _ in 0..samples {

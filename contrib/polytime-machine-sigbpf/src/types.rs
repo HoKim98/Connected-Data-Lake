@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Signal declarations shared by the host and Linux admission paths.
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C)]
 pub struct Condition {
     pub mask: u64,
@@ -10,7 +10,7 @@ pub struct Condition {
     pub reserved: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C)]
 pub struct Projection {
     pub mask: u64,
@@ -19,7 +19,7 @@ pub struct Projection {
     pub shift: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C)]
 pub struct Rule {
     pub conditions: [Condition; 4],
@@ -65,9 +65,9 @@ impl Rule {
         let mut rule = Self::default();
         for (index, projection) in rule.projections.iter_mut().enumerate() {
             *projection = Projection {
-                mask: u32::MAX as u64,
+                mask: u64::from(u32::MAX),
                 value: if index < 2 { 5 } else { 0 },
-                shift: (index as u32 & 1) * 32,
+                shift: u32::from(index & 1 != 0) * 32,
             };
         }
         rule.projection_count = 4;
@@ -75,7 +75,7 @@ impl Rule {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 #[repr(C)]
 pub struct Options {
     pub nodes: u32,
@@ -95,7 +95,7 @@ impl Default for Options {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C)]
 pub struct Outcome {
     /// 0 accepted, 1 signal violation, 2 unsupported instruction/effect,
@@ -112,7 +112,7 @@ pub struct Outcome {
 
 /// One synchronous invocation over borrowed rows of five inputs and one output.
 /// Row words use little endian; this ioctl record uses native endian.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C)]
 pub struct MemoryRequest {
     pub address: u64,
@@ -130,15 +130,17 @@ pub const MEMORY_ROW_BYTES: usize = 48;
 
 /// Bound work and pinned storage before any row is accessed.
 pub fn memory_span(count: u32, stride: u32) -> Option<usize> {
+    let count = usize::try_from(count).ok()?;
+    let stride = usize::try_from(stride).ok()?;
     if count == 0
         || count > 4096
-        || stride < MEMORY_ROW_BYTES as u32
+        || stride < MEMORY_ROW_BYTES
         || stride & 7 != 0
     {
         return None;
     }
-    let length = (count as usize - 1)
-        .checked_mul(stride as usize)?
+    let length = (count - 1)
+        .checked_mul(stride)?
         .checked_add(MEMORY_ROW_BYTES)?;
     (length <= 1024 * 1024).then_some(length)
 }

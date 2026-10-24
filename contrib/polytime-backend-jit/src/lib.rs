@@ -63,7 +63,6 @@ pub mod allocation;
 pub mod analysis;
 mod consts;
 mod global;
-pub mod options;
 mod rows;
 mod schema;
 #[cfg(all(feature = "std", target_arch = "x86_64", target_os = "linux"))]
@@ -72,13 +71,13 @@ pub mod walk;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
-    string::String,
+    string::{String, ToString},
     sync::Arc,
     vec::Vec,
 };
 use core::{any::Any, marker::PhantomData};
 
-use self::analysis::{Bodies, Metrics, steps::Body};
+use self::analysis::{Bodies, Metrics, ShapeOptions, steps::Body};
 use ::polyasm_format::{
     ir::{Program, Site},
     operands::OpCode,
@@ -98,7 +97,7 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
-use self::options::JitOptions;
+use self::consts::NAME;
 pub use self::walk::Counting;
 
 /// The backend that opens a record when something first enters it.
@@ -109,13 +108,48 @@ pub use self::walk::Counting;
 /// set to be handed one. Both default to `()` (the empty set and the policy
 /// that keeps every record where it stands), so a caller that drives one
 /// machine through the directive road still spells `JitBackend`.
+///
+/// What a pass does to a body is [`ShapeOptions`]' to decide and is flattened
+/// in here rather than restated, so two backends in one binary name the same
+/// flag for the same decision. What is left is this backend's alone: when it
+/// reaches a body, and the few things a walk needs that PolyASM leaves to the
+/// compiler.
 #[derive(Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Args))]
 pub struct JitBackend<M = (), L = ()> {
-    /// How this backend reaches.
-    pub options: JitOptions,
+    /// What the passes are asked to decide before anything is directed.
+    #[cfg_attr(feature = "clap", command(flatten))]
+    pub shape: ShapeOptions,
+
+    /// Names how this backend reaches a body.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-jit-name",
+            env = "POLYTIME_JIT_NAME",
+            default_value = NAME
+        )
+    )]
+    pub name: String,
+
+    /// Whether the record a program names its entry is opened at load.
+    ///
+    /// Opening it costs one compilation that nothing has asked for yet, and
+    /// saves the first entry the wait. Everything past it is still opened
+    /// only when something enters it.
+    #[cfg_attr(feature = "clap", arg(
+        long = "polytime-jit-open-entry-at-load",
+        env = "POLYTIME_JIT_OPEN_ENTRY_AT_LOAD",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    ))]
+    pub open_entry_at_load: bool,
+
     /// The set of machines this backend is built to drive.
+    #[cfg_attr(feature = "clap", arg(skip))]
     pub machines: PhantomData<M>,
     /// The placement that decides which machine takes which record.
+    #[cfg_attr(feature = "clap", arg(skip))]
     pub placement: PhantomData<L>,
     /// Where every record of the program last compiled goes.
     ///
@@ -123,6 +157,7 @@ pub struct JitBackend<M = (), L = ()> {
     /// every record stands on the default machine, which is what a backend
     /// reaches before any placement is settled. Held behind a lock, so one
     /// backend serves reaches on many threads at once.
+    #[cfg_attr(feature = "clap", arg(skip))]
     pub settled: ::spin::RwLock<Vec<Placed>>,
 }
 
@@ -135,7 +170,9 @@ impl<M, L> Clone for JitBackend<M, L> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            options: self.options.clone(),
+            shape: self.shape,
+            name: self.name.clone(),
+            open_entry_at_load: self.open_entry_at_load,
             machines: PhantomData,
             placement: PhantomData,
             settled: ::spin::RwLock::new(self.settled.read().clone()),
@@ -152,17 +189,19 @@ impl Default for JitBackend {
     /// and the policy a compilation drives.
     #[inline]
     fn default() -> Self {
-        Self::new(JitOptions::default())
+        Self::new()
     }
 }
 
 impl JitBackend {
-    /// Opens a backend that reaches with `options`, over the empty set and
-    /// the placement that keeps every record where it stands.
+    /// Opens a backend that reaches under the declared defaults, over the
+    /// empty set and the placement that keeps every record where it stands.
     #[inline]
-    const fn new(options: JitOptions) -> Self {
+    fn new() -> Self {
         Self {
-            options,
+            shape: ShapeOptions::default(),
+            name: NAME.to_string(),
+            open_entry_at_load: false,
             machines: PhantomData,
             placement: PhantomData,
             settled: ::spin::RwLock::new(Vec::new()),
@@ -179,13 +218,17 @@ impl<M, L> JitBackend<M, L> {
     #[inline]
     pub fn composed<N, K>(self) -> JitBackend<N, K> {
         let Self {
-            options,
+            shape,
+            name,
+            open_entry_at_load,
             machines: _,
             placement: _,
             settled,
         } = self;
         JitBackend {
-            options,
+            shape,
+            name,
+            open_entry_at_load,
             machines: PhantomData,
             placement: PhantomData,
             settled,
@@ -210,7 +253,7 @@ impl<M, L> JitBackend<M, L> {
     /// Shapes one container's bytes under this backend's policy.
     #[inline]
     pub fn shape(&self, program: &[u8]) -> Result<Bodies> {
-        analysis::shape(program, &self.options.shape, &mut Metrics::default())
+        analysis::shape(program, &self.shape, &mut Metrics::default())
     }
 
     /// Shapes one decoded program under this backend's policy.
@@ -219,17 +262,13 @@ impl<M, L> JitBackend<M, L> {
     where
         P: Program + ?Sized,
     {
-        analysis::shape_ir(
-            program,
-            &self.options.shape,
-            &mut Metrics::default(),
-        )
+        analysis::shape_ir(program, &self.shape, &mut Metrics::default())
     }
 
     /// Directs one record of a shaped program into one machine.
     ///
     /// The one place this backend's policy meets [`walk::direct`]: the four
-    /// walk choices are read off [`JitOptions::shape`] here and here alone, so
+    /// walk choices are read off [`JitBackend::shape`] here and here alone, so
     /// every caller that opens a record (this backend, the ahead-of-time one,
     /// and a trial against a throwaway machine) opens it the same way. Answers
     /// how many directives the record took.
@@ -248,7 +287,7 @@ impl<M, L> JitBackend<M, L> {
             placed,
             here,
         } = opening;
-        let shape = &self.options.shape;
+        let shape = &self.shape;
         walk::direct(walk::Directing {
             bodies,
             body,
@@ -273,9 +312,7 @@ impl<M, L> JitBackend<M, L> {
             entry,
         } = named;
         match reach {
-            Reach::Loaded => {
-                self.options.open_entry_at_load && entry == Some(record)
-            }
+            Reach::Loaded => self.open_entry_at_load && entry == Some(record),
             Reach::Entered(wanted) => wanted == record,
         }
     }
@@ -652,7 +689,7 @@ impl<M, L> Reacher for JitBackend<M, L> {
     /// Names how this backend reaches a body.
     #[inline]
     fn name(&self) -> &str {
-        &self.options.name
+        &self.name
     }
 
     /// Answers exactly what [`Self::reach`] would ask of a machine.

@@ -25,6 +25,7 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     path::Path,
 };
+use wasm_direct_core::primitive::{Primitive, SplitPrimitive};
 
 pub mod attach;
 
@@ -61,7 +62,8 @@ impl Kernel {
         memory[8..12].copy_from_slice(b"SIGM");
         memory[12] = 5;
         memory[13] = 1;
-        memory[14] = polytime_machine_sigbpf::MEMORY_ROW_BYTES as u8;
+        memory[14] =
+            u8::from_usize_or_max(polytime_machine_sigbpf::MEMORY_ROW_BYTES);
         memory[15] = 3;
         Ok(Self {
             device: Arc::new(device),
@@ -77,6 +79,7 @@ impl Kernel {
 
     /// An invocation owns its diagnostics while sharing the open kernel
     /// device. Admitted program descriptors remain owned by Execution.
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
     pub(crate) fn worker(&self) -> Self {
         Self {
             device: self.device.clone(),
@@ -116,7 +119,10 @@ impl Runtime for Kernel {
             return Err(Status::PROGRAM_TYPE);
         }
         let magic = if memory { b"SIGM" } else { b"SIGB" };
-        if bytes.len() < 16 || bytes.len() % 8 != 0 || &bytes[..4] != magic {
+        if bytes.len() < 16
+            || !bytes.len().is_multiple_of(8)
+            || &bytes[..4] != magic
+        {
             return Err(Status::PROGRAM_DATA);
         }
         let member =
@@ -154,7 +160,9 @@ impl Runtime for Kernel {
                 // Activation reserves kernel execution resources. The 8Ah
                 // command-specific status belongs to Load Program; resource
                 // failures here use the common Internal Error status.
-                libc::EINVAL | libc::EACCES | libc::E2BIG => Status::PROGRAM_DATA,
+                libc::EINVAL | libc::EACCES | libc::E2BIG => {
+                    Status::PROGRAM_DATA
+                }
                 _ => Status::INTERNAL,
             });
         }
@@ -171,22 +179,23 @@ impl Runtime for Kernel {
             if memory.length(0) != Some(0) {
                 return Err(Status::FIELD);
             }
-            let range = parameters[0] as u32;
+            let range = parameters[0].low_half();
             if range == 0 {
                 return Err(Status::FIELD);
             }
             if (parameters[0] >> 32) & 7 != 0 {
                 return Err(Status::FIELD);
             }
-            let count = parameters[1] as u32;
-            let stride = (parameters[1] >> 32) as u32;
+            let count = parameters[1].low_half();
+            let stride = parameters[1].high_half();
             let length = polytime_machine_sigbpf::memory_span(count, stride)
                 .ok_or(Status::FIELD)?;
             // CPARAM1 selects a range within an already admitted range set.
             // Its bounds are program parameters, distinct from the SQE RSID.
-            let rows = memory.bytes(range, parameters[0] >> 32, length)
+            let rows = memory
+                .bytes(range, parameters[0] >> 32, length)
                 .map_err(|_| Status::FIELD)?;
-            if rows.as_ptr() as usize & 7 != 0 {
+            if rows.as_ptr().addr() & 7 != 0 {
                 return Err(Status::FIELD);
             }
             return attach::invoke_memory(
@@ -207,10 +216,10 @@ impl Runtime for Kernel {
             return Err(Status::FIELD);
         }
         let mut input = [0; 24];
-        input[..length as usize].copy_from_slice(memory.bytes(
+        input[..length.to_usize_or_max()].copy_from_slice(memory.bytes(
             0,
             0,
-            length as usize,
+            length.to_usize_or_max(),
         )?);
         let arguments = [
             parameters[0],

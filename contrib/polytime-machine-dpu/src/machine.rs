@@ -28,7 +28,7 @@
 //!   [`::polytime_core::capability::Windows`] carries a size and a base and
 //!   nothing about registration, so a placement decision sees the same window
 //!   whether this machine reaches it or stays outside it. It is stated in
-//!   [`crate::options::DpuMachineOptions`] instead.
+//!   [`DpuMachine::registered_window`] instead.
 //! * **There are many units and one register file in the trait.** The same
 //!   disagreement the GPU machine has, arriving from a device with tens of
 //!   threads rather than thousands.
@@ -36,6 +36,7 @@
 //! Nothing here allocates: the object buffer is a slice the caller lends and
 //! the record table is a const-generic array.
 
+use ::std::string::String;
 use polyasm_format::{executable::Opcode, ir::Program, register::Register};
 use polytime_core::{
     Result,
@@ -57,7 +58,7 @@ use wasm_direct_core::{
 use crate::{
     consts::{FLOAT_REGISTERS, REGISTERS as CONVENTION},
     emit,
-    options::{Configuration, DpuMachineOptions},
+    options::DpuMachineOptions,
     select::{self, Selected},
     sink::Sink,
     vector,
@@ -69,22 +70,96 @@ use crate::{
 /// the procedure call standard. `RECORDS` is how many records the table
 /// holds, because the table an indirect call reads is written once they have
 /// all been closed and has to know what they are.
+///
+/// The fields a caller reads and sets are the policy one emission is asked
+/// for. [`Default`] reads the machine under the default policy with zero
+/// bytes of room, and [`TryFrom`] over that policy and a lent buffer reads
+/// the machine that writes into the buffer.
+#[derive(::clap::Parser)]
+#[command(next_help_heading = "Polytime DPU machine")]
 pub struct DpuMachine<
     'a,
     const REGISTERS: usize = { crate::consts::OFFER_REGISTERS },
     const RECORDS: usize = { crate::consts::OFFER_RECORDS },
 > {
+    /// How many bytes of frame one record reserves.
+    ///
+    /// A data-path unit runs many threads over a small memory, so a frame is
+    /// spent once for each of them. A body reserving more than this ends
+    /// with an error here, where the error says the number.
+    #[arg(
+        long = "machine-dpu-frame-bytes",
+        env = "POLYTIME_MACHINE_DPU_FRAME_BYTES",
+        default_value_t = crate::consts::FRAME_BYTES
+    )]
+    pub frame_bytes: u32,
+
+    /// The name every emitted body and the table that reaches them carries.
+    #[arg(
+        long = "machine-dpu-module-prefix",
+        env = "POLYTIME_MACHINE_DPU_MODULE_PREFIX",
+        default_value = crate::consts::MODULE_PREFIX
+    )]
+    pub module_prefix: String,
+
+    /// Whether the window a guest addresses is registered for the bus.
+    ///
+    /// A data-path unit reads host memory through a translation the driver
+    /// set up, and an address outside it is unreachable.
+    /// [`::polytime_core::capability::Windows`] carries zero registration
+    /// state, so a placement decision sees the same window whether this
+    /// machine reaches it or stays outside it. The caller states it here.
+    #[arg(
+        long = "machine-dpu-registered-window",
+        env = "POLYTIME_MACHINE_DPU_REGISTERED_WINDOW",
+        default_value_t = crate::consts::REGISTERED_WINDOW,
+        action = ::clap::ArgAction::Set
+    )]
+    pub registered_window: bool,
+
+    /// How many of the part's thirty-two vector registers the packed bank
+    /// takes, and nothing where this machine is to hold no packed bank.
+    ///
+    /// `v0` through `v31` are the whole of the file, and the floating bank is
+    /// the `s` and `d` views of exactly those registers. PolyASM declares the
+    /// floating and the packed banks as two a guest indexes from its own
+    /// zero, so a machine writing both has to divide one file between them
+    /// and nothing derives where the division falls. It is a caller's
+    /// decision, which is why it is here.
+    ///
+    /// Absent, the whole file is the floating bank and every packed step ends
+    /// with an error. A width of zero ends with an error of its own, apart
+    /// from the absence: the two are different answers and leaving this unset
+    /// spells the absence alone.
+    #[arg(
+        long = "machine-dpu-vector-registers",
+        env = "POLYTIME_MACHINE_DPU_VECTOR_REGISTERS"
+    )]
+    pub vector_registers: Option<u8>,
+
+    #[arg(skip)]
     emitted: usize,
+    #[arg(skip)]
     finalized: bool,
-    frame_bytes: u32,
+    #[arg(skip)]
+    frame_held: u32,
+    #[arg(skip)]
     linear: [u8; 0],
+    #[arg(skip)]
     object: &'a mut [u8],
+    #[arg(skip)]
     open: Option<u32>,
+    #[arg(skip = [0; RECORDS])]
     opened: [u32; RECORDS],
+    #[arg(skip)]
     opened_at: usize,
+    #[arg(skip)]
     opened_count: usize,
-    options: Configuration<'a>,
+    #[arg(skip = [0; REGISTERS])]
     registers: [u64; REGISTERS],
+    /// The policy a selected body borrows from the machine that selected it.
+    #[arg(skip)]
+    selected: Option<DpuMachineOptions<'a>>,
 }
 
 impl<const REGISTERS: usize, const RECORDS: usize> Default
@@ -94,7 +169,81 @@ impl<const REGISTERS: usize, const RECORDS: usize> Default
     /// answers what this machine is, and every write into it stops.
     #[inline]
     fn default() -> Self {
-        Self::opened(&mut [], DpuMachineOptions::default())
+        Self::opened(Opening {
+            object: &mut [],
+            frame_bytes: crate::consts::FRAME_BYTES,
+            module_prefix: crate::consts::MODULE_PREFIX,
+            registered_window: crate::consts::REGISTERED_WINDOW,
+            vector_registers: None,
+        })
+    }
+}
+
+/// What [`DpuMachine::opened`] reads a machine from.
+struct Opening<'a, 'p> {
+    /// The bytes the machine writes into.
+    object: &'a mut [u8],
+    /// How many bytes of frame one record reserves.
+    frame_bytes: u32,
+    /// The name every emitted body and the table that reaches them carries.
+    module_prefix: &'p str,
+    /// Whether the window a guest addresses is registered for the bus.
+    registered_window: bool,
+    /// How many vector registers the packed bank takes.
+    vector_registers: Option<u8>,
+}
+
+impl<'a, const REGISTERS: usize, const RECORDS: usize>
+    TryFrom<(&DpuMachine<'_, REGISTERS, RECORDS>, &'a mut [u8])>
+    for DpuMachine<'a, REGISTERS, RECORDS>
+{
+    type Error = ::wasm_direct_core::error::Error;
+
+    /// Reads a machine that writes into `object` and spells the policy
+    /// `settings` holds.
+    fn try_from(
+        (settings, object): (&DpuMachine<'_, REGISTERS, RECORDS>, &'a mut [u8]),
+    ) -> Result<Self> {
+        if REGISTERS > CONVENTION.to_usize() {
+            bail!(
+                InvalidInput,
+                "this convention leaves {CONVENTION} registers to a guest \
+                and is asked for a file of {REGISTERS}"
+            )
+        }
+        let Some((first, rest)) =
+            settings.module_prefix.as_bytes().split_first()
+        else {
+            bail!(InvalidInput, "the DPU module prefix is empty")
+        };
+        if !(*first == b'_' || first.is_ascii_alphabetic())
+            || !rest
+                .iter()
+                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+        {
+            bail!(
+                InvalidInput,
+                "the DPU module prefix lies outside the assembler identifiers"
+            )
+        }
+        if !settings.registered_window {
+            bail!(
+                InvalidInput,
+                "a DPU emits accesses for a registered host window alone"
+            )
+        }
+        let _ = vector::division(&settings.options())?;
+        let mut machine = Self::opened(Opening {
+            object,
+            frame_bytes: settings.frame_bytes,
+            module_prefix: &settings.module_prefix,
+            registered_window: settings.registered_window,
+            vector_registers: settings.vector_registers,
+        });
+        let mut sink = Sink::new(&mut *machine.object);
+        emit::header(&mut sink)?;
+        machine.emitted = sink.written();
+        Ok(machine)
     }
 }
 
@@ -115,62 +264,31 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         unsafe { u32::from_usize_unchecked(REGISTERS) }
     }
 
-    /// Reads a machine that writes into `object` and spells what `options`
-    /// asks for.
-    pub fn new(
-        object: &'a mut [u8],
-        options: DpuMachineOptions,
-    ) -> Result<Self> {
-        if REGISTERS > CONVENTION.to_usize() {
-            bail!(
-                InvalidInput,
-                "this convention leaves {CONVENTION} registers to a guest \
-                and is asked for a file of {REGISTERS}"
-            )
-        }
-        let Some((first, rest)) =
-            options.module_prefix.as_bytes().split_first()
-        else {
-            bail!(InvalidInput, "the DPU module prefix is empty")
-        };
-        if !(*first == b'_' || first.is_ascii_alphabetic())
-            || !rest
-                .iter()
-                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
-        {
-            bail!(
-                InvalidInput,
-                "the DPU module prefix lies outside the assembler identifiers"
-            )
-        }
-        if !options.registered_window {
-            bail!(
-                InvalidInput,
-                "a DPU emits accesses for a registered host window alone"
-            )
-        }
-        let _ = vector::division(&options)?;
-        let mut machine = Self::opened(object, options);
-        let mut sink = Sink::new(&mut *machine.object);
-        emit::header(&mut sink)?;
-        machine.emitted = sink.written();
-        Ok(machine)
-    }
-
     /// Reads a machine over `object` that has written nothing yet.
-    fn opened(object: &'a mut [u8], options: DpuMachineOptions) -> Self {
+    fn opened(opening: Opening<'a, '_>) -> Self {
+        let Opening {
+            object,
+            frame_bytes,
+            module_prefix,
+            registered_window,
+            vector_registers,
+        } = opening;
         Self {
+            frame_bytes,
+            module_prefix: module_prefix.into(),
+            registered_window,
+            vector_registers,
             emitted: 0,
             finalized: false,
-            frame_bytes: 0,
+            frame_held: 0,
             linear: [],
             object,
             open: None,
             opened: [0; RECORDS],
             opened_at: 0,
             opened_count: 0,
-            options: Configuration::Owned(options),
             registers: [0; REGISTERS],
+            selected: None,
         }
     }
 
@@ -182,14 +300,19 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
 
     /// Answers every record that is emitted, in the order it is emitted.
     #[inline]
-    pub fn records(&self) -> &[u32] {
+    fn records(&self) -> &[u32] {
         self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
-    /// Answers the policy this machine spells by.
+    /// Answers the policy this machine spells by: the one the machine
+    /// that selected it lends, or its own fields.
     #[inline]
-    pub const fn options(&self) -> &DpuMachineOptions {
-        self.options.value()
+    fn options(&self) -> DpuMachineOptions<'_> {
+        self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        })
     }
 
     /// Writes the table an indirect call reads.
@@ -205,9 +328,17 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             object,
             opened,
             opened_count,
-            options,
+            frame_bytes,
+            module_prefix,
+            vector_registers,
+            selected,
             ..
         } = self;
+        let options = &selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: *frame_bytes,
+            module_prefix,
+            vector_registers: *vector_registers,
+        });
         let before = *emitted;
         let (Some(rest), Some(records)) =
             (object.get_mut(before..), opened.get(..*opened_count))
@@ -228,7 +359,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// Writes one instruction of the record being emitted.
     fn write(
         &mut self,
-        write: impl FnOnce(&mut Sink<'_>, &DpuMachineOptions) -> Result<()>,
+        write: impl FnOnce(&mut Sink<'_>, &DpuMachineOptions<'_>) -> Result<()>,
     ) -> Result<()> {
         if self.open.is_none() {
             bail!(InvalidInput, "a directive arrived with no record open")
@@ -236,9 +367,17 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         let Self {
             emitted,
             object,
-            options,
+            frame_bytes,
+            module_prefix,
+            vector_registers,
+            selected,
             ..
         } = self;
+        let options = &selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: *frame_bytes,
+            module_prefix,
+            vector_registers: *vector_registers,
+        });
         let Some(rest) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is already full")
         };
@@ -277,7 +416,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             ground: Ground::Bare,
             heap: false,
             held_registers: ::core::num::NonZeroU32::new(Self::held_registers()),
-            banks: match vector::division(&self.options) {
+            banks: match vector::division(&self.options()) {
                 Ok(Some(division)) => Banks {
                     floating: Some(u32::from(division)),
                     vector: Some(u32::from(
@@ -299,7 +438,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
             windows: Windows {
                 linear_bytes: 0,
                 stack_base: 0,
-                stack_bytes: u64::from(self.options.frame_bytes),
+                stack_bytes: u64::from(self.options().frame_bytes),
                 read_only_bytes: 0,
                 max_access_bytes: {
                     // SAFETY: the widest access this machine builds a check at
@@ -398,7 +537,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             ),
             _ => {}
         }
-        select::banked(opcode.opcode(), &self.options)?;
+        select::banked(opcode.opcode(), &self.options())?;
         let Some(slot) = into.first_mut() else {
             bail!(
                 OutOfMemory,
@@ -413,17 +552,23 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
         let mut writer = DpuMachine::<REGISTERS, RECORDS> {
+            frame_bytes: self.frame_bytes,
+            // The prefix is lent through `selected`; this unused string
+            // allocates no writer buffer.
+            module_prefix: ::std::string::String::new(),
+            registered_window: self.registered_window,
+            vector_registers: self.vector_registers,
             emitted: 0,
             finalized: false,
-            frame_bytes: 0,
+            frame_held: 0,
             linear: [],
             object: into,
             open: Some(0),
             opened: [0; RECORDS],
             opened_at: 0,
             opened_count: 0,
-            options: Configuration::Borrowed(&self.options),
             registers: [0; REGISTERS],
+            selected: Some(self.options()),
         };
         let mut frame_bytes = 0_u32;
         for (index, selected) in emits.iter().enumerate() {
@@ -466,11 +611,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                         )?
                     }
                 };
-                if frame_bytes > self.options.frame_bytes {
+                if frame_bytes > self.options().frame_bytes {
                     bail!(
                         InvalidInput,
                         "a selected frame reserves {frame_bytes} bytes from a {} byte frame",
-                        self.options.frame_bytes
+                        self.options().frame_bytes
                     )
                 }
             }
@@ -510,13 +655,21 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further record")
         }
         self.opened_at = self.emitted;
-        self.frame_bytes = 0;
+        self.frame_held = 0;
         let Self {
             emitted,
             object,
-            options,
+            frame_bytes,
+            module_prefix,
+            vector_registers,
+            selected,
             ..
         } = self;
+        let options = &selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: *frame_bytes,
+            module_prefix,
+            vector_registers: *vector_registers,
+        });
         let Some(rest) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is already full")
         };
@@ -538,9 +691,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let Self {
             emitted,
             object,
-            options,
+            frame_bytes,
+            module_prefix,
+            vector_registers,
+            selected,
             ..
         } = self;
+        let options = &selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: *frame_bytes,
+            module_prefix,
+            vector_registers: *vector_registers,
+        });
         let Some(rest) = object.get_mut(*emitted..) else {
             bail!(StorageFull, "the object buffer is already full")
         };
@@ -658,9 +819,13 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    bl ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_r")?;
         sink.decimal(u64::from(operands.record))?;
         sink.newline()?;
@@ -695,13 +860,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    mov x0, ")?;
         sink.text("x")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
         sink.text("\n")?;
         sink.text("    bl ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_r")?;
         sink.decimal(u64::from(operands.record))?;
         sink.newline()?;
@@ -744,7 +913,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
         sink.text("x")?;
@@ -758,7 +931,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             "    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    add sp, sp, #32\n",
         )?;
         sink.text("    bl ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_r")?;
         sink.decimal(u64::from(operands.record))?;
         sink.newline()?;
@@ -809,7 +982,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
         sink.text("x")?;
@@ -825,7 +1002,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(", [sp, #16]\n")?;
         sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    add sp, sp, #32\n")?;
         sink.text("    bl ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_r")?;
         sink.decimal(u64::from(operands.record))?;
         sink.newline()?;
@@ -884,7 +1061,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
         sink.text("x")?;
@@ -904,7 +1085,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(", [sp, #24]\n")?;
         sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    ldr x3, [sp, #24]\n    add sp, sp, #32\n")?;
         sink.text("    bl ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_r")?;
         sink.decimal(u64::from(operands.record))?;
         sink.newline()?;
@@ -939,15 +1120,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             })?,
         );
-        let options = &self.options;
+        let options = self.selected.unwrap_or(DpuMachineOptions {
+            frame_bytes: self.frame_bytes,
+            module_prefix: &self.module_prefix,
+            vector_registers: self.vector_registers,
+        });
         sink.text("    adrp x20, ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_records\n    add x20, x20, :lo12:")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_records\n    adrp x21, ")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_records_end\n    add x21, x21, :lo12:")?;
-        sink.text(&options.module_prefix)?;
+        sink.text(options.module_prefix)?;
         sink.text("_records_end\n    sub x21, x21, x20\n    lsr x21, x21, #3\n    cmp ")?;
         sink.text("x")?;
         sink.decimal(u64::from(operands.target.register.number()))?;
@@ -5991,14 +6176,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             .extent
             .map(::core::num::NonZeroU32::get)
             .unwrap_or(0);
-        let Some(frame_bytes) = self.frame_bytes.checked_add(bytes) else {
+        let Some(frame_bytes) = self.frame_held.checked_add(bytes) else {
             bail!(InvalidInput, "the open frame byte count overflowed")
         };
-        if frame_bytes > self.options.frame_bytes {
+        if frame_bytes > self.options().frame_bytes {
             bail!(
                 InvalidInput,
                 "PushFrameSave reserves {frame_bytes} bytes from a {} byte frame",
-                self.options.frame_bytes
+                self.options().frame_bytes
             )
         }
         let selected = Selected {
@@ -6021,7 +6206,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
         })?;
-        self.frame_bytes = frame_bytes;
+        self.frame_held = frame_bytes;
         Ok(())
     }
 
@@ -6034,7 +6219,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             .extent
             .map(::core::num::NonZeroU32::get)
             .unwrap_or(0);
-        let Some(frame_bytes) = self.frame_bytes.checked_sub(bytes) else {
+        let Some(frame_bytes) = self.frame_held.checked_sub(bytes) else {
             bail!(
                 InvalidInput,
                 "PopFrameRestore releases beyond the open frame"
@@ -6060,7 +6245,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
         })?;
-        self.frame_bytes = frame_bytes;
+        self.frame_held = frame_bytes;
         Ok(())
     }
 
@@ -6069,15 +6254,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()> {
-        let Some(frame_bytes) = self.frame_bytes.checked_add(operands.word)
+        let Some(frame_bytes) = self.frame_held.checked_add(operands.word)
         else {
             bail!(InvalidInput, "the open frame byte count overflowed")
         };
-        if frame_bytes > self.options.frame_bytes {
+        if frame_bytes > self.options().frame_bytes {
             bail!(
                 InvalidInput,
                 "StackAlloc32 reserves {frame_bytes} bytes from a {} byte frame",
-                self.options.frame_bytes
+                self.options().frame_bytes
             )
         }
         let selected = Selected {
@@ -6100,7 +6285,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
         })?;
-        self.frame_bytes = frame_bytes;
+        self.frame_held = frame_bytes;
         Ok(())
     }
 
@@ -6109,7 +6294,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
-        let Some(frame_bytes) = self.frame_bytes.checked_sub(operands.word)
+        let Some(frame_bytes) = self.frame_held.checked_sub(operands.word)
         else {
             bail!(InvalidInput, "StackFree32 releases beyond the open frame")
         };
@@ -6133,7 +6318,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
         })?;
-        self.frame_bytes = frame_bytes;
+        self.frame_held = frame_bytes;
         Ok(())
     }
 

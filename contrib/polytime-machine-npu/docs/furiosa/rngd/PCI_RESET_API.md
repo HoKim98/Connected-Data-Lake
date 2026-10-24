@@ -46,20 +46,33 @@ FLR(`reset_method`의 `flr`)은 관리 firmware의 상태를 그대로 둔다. `
 
 VFIO는 guest의 DevCtl2 쓰기를 물리 함수에 그대로 옮기고, Max_Read_Request_Size 쓰기를 `pcie_set_readrq`로 물리 함수에 옮긴다. guest 모듈이 두 값을 boot 열거의 값(`0x595f`, `0x0006`)으로 다시 게시한 함수에서도 아래 PE 완료 정지는 같은 모습으로 남는다.
 
-## hot reset 뒤의 PE 완료 정지
+## 첫 PEOS 실행 전 PE의 pending FIQ
 
-reboot reason `0x1`(hot reset으로 다시 시작한 관리 firmware)을 보이는 카드는 관리 명령에 답하고 PE group을 lead PE의 loop 단계(boot stage `0x6`)까지 올린다. 그 카드에서 group의 첫 device stage는 아래 모습으로 멈추고, admission은 `no PE completion within 120 s`로 그 stage를 CPU 본문에 둔다. reboot reason `0x0`(BMC chassis power cycle 뒤의 cold boot)을 보이는 카드는 같은 guest·gateway·모듈로 서빙한다.
+관리 firmware가 시작된 뒤(BMC chassis power cycle의 cold boot, hot reset, 관리 명령 121의 SoC reboot) 첫 공식 PEOS 실행 전의 PE는 FIQ와 IRQ를 pending으로 둔다(`ISR_EL1` = `0xc0`). 그 PE에서 task 진입이 DAIF.F를 해제하면 FIQ handler가 연이어 다시 들어가고(120 s에 1.5억–4.5억 회), task 본문은 진입 지점에 머문다. lead PE는 SQ record를 모두 받고 boot stage `0x6`에 머물며, admission은 `no PE completion within 120 s`로 그 stage를 CPU 본문에 둔다. 공식 PEOS가 한 번 돈 PE는 그 pending을 지우고, 그 상태는 FLR, VM 교체, 자체 bring-up을 지나 다음 관리 firmware 시작까지 이어진다.
 
-| 읽기                                   | hot reset 뒤 카드                                 | cold boot 카드            |
-| -------------------------------------- | ------------------------------------------------- | ------------------------- |
-| lead PE SQ head/tail                   | 같은 값: lead PE가 SQ record를 모두 받음          | 같은 값                   |
-| host coherent CQ                       | 빈 상태                                           | stage마다 완료 record     |
-| TUC head/tail                          | `0x0`/`0x0`                                       | stage의 명령 수만큼 전진  |
-| lead PE tensor-DMA `+0x40..+0x58`      | engine마다 `4`, `+0x310..+0x31c` `0x9c4`/`0x9c5`  | stage의 descriptor 수     |
-| 관리 명령 102(NPU_INIT)                | 5 s 한도 `-110`, 이어지는 명령 0은 `-16`(owner)   | 완료                      |
-| OATU·IATU·PE-ATU dump                  | cold boot 카드와 같은 값(PE CQ IOVA 차이)         |                           |
+| 읽기                                                  | 첫 PEOS 실행 전 PE                                | PEOS가 돈 PE              |
+| ----------------------------------------------------- | ------------------------------------------------- | ------------------------- |
+| lead PE SQ head/tail                                  | 같은 값: lead PE가 SQ record를 모두 받음          | 같은 값                   |
+| host coherent CQ                                      | 빈 상태                                           | stage마다 완료 record     |
+| TUC head/tail                                         | `0x0`/`0x0`                                       | stage의 명령 수만큼 전진  |
+| lead PE tensor-DMA `+0x40..+0x58`                     | engine마다 `4`, `+0x310..+0x31c` `0x9c4`/`0x9c5`  | stage의 descriptor 수     |
+| FIQ handler 안의 `ISR_EL1`                            | `0xc0`                                            |                           |
+| FIQ handler 안의 TUC event head/tail(`0x0c000050/58`) | `0`/`0`                                           |                           |
+| FIQ handler 안의 PEC `c30`/`c34`/`c38`/`c0c`/`c10`    | `0x00ffffef`/`0`/`0x10`/`0xf`/`0x50010`           |                           |
+| `CNTP_CTL_EL0`/`CNTV_CTL_EL0`                         | `0`/`0`                                           |                           |
+| OATU·IATU·PE-ATU dump                                 | PEOS가 돈 PE와 같은 값(PE CQ IOVA 차이)           |                           |
 
-같은 카드가 hot reset 전(reboot reason `0x0`)에 서빙한 binary 묶음(runner, 자체 모듈, gateway, guest image)도 hot reset 뒤에는 같은 정지에 닿는다. PE group bring-up 시점의 NEC 값(`+0x10` clock, `+0x14` reset, `+0x2400..` idle)이 cold boot 카드와 같은 카드(`[21f, 3de0, …, f, f, f, 0]`)도 같은 정지를 보인다. 이 상태의 카드는 BMC chassis power cycle이 cold boot으로 되돌린다. 노드의 chassis power cycle은 아래 절의 hardware lock 순서를 따른다.
+pending FIQ의 출처는 TUC event ring, PEC `c34`, generic timer 밖에 있다. 공식 PEOS의 FIQ handler(SDK3 PEOS image `0xfc0`)는 끝에서 TUC event head에 tail을 쓰고(`0x11bc`), 완료 경로에서 PEC `0x800c18`에 `0xa001`·`0xa601`을 쓴다. 자체 bootstrap의 task는 DAIF.F를 둔 채 TUC head를 polling하고 firmware cell(`0xfffc0`)로 양보하므로, pending FIQ를 지닌 PE에서도 진행한다(`runtime/pe_bootstrap.rs::enter_task`).
+
+| 카드·PE(cold boot 뒤)                                     | 자체 gateway의 첫 device stage                            |
+| --------------------------------------------------------- | --------------------------------------------------------- |
+| 공식 goal 1 serve가 PE 0–3을 돌린 카드 0, 8 PE group      | PE 0–3 group 완료(TUC `8`/`8`), PE 4–7 group FIQ 반복     |
+| 카드 1, 4 PE group                                        | FIQ 반복, `ISR_EL1` `0xc0`                                |
+| HBM PE span 50465865728 B를 0으로 채운 카드 0·1(1.3 s)    | 같은 정지                                                 |
+| 카드 1이 PEOS 실행 뒤에 서빙한 binary 묶음의 byte 같은 사본 | 같은 정지                                                 |
+| DAIF.F를 둔 task의 저장소 tree, 카드 0·1, 8 PE group      | stage 17개 admitted, 공식 ids 8/8, e2e 120.6 ms·111.2 ms  |
+
+멈춘 gateway VM을 손으로 끝낸 카드는 자체 image가 돌던 PE group을 그대로 두고, 이어지는 공식 serve의 관리 명령 102(NPU_INIT)는 5 s 한도에서 `-110`(관리 SQ head·tail 14, CQ 5/5)으로, vendor module의 PE open은 `-16`(EBUSY)으로 답한다. 자체 module은 그 PE group을 되찾는다. 노드의 chassis power cycle은 아래 절의 hardware lock 순서를 따른다.
 
 ## BMC chassis power cycle
 
@@ -75,7 +88,7 @@ BMC chassis power cycle(`ipmitool -I lanplus -H <BMC> -U <user> -P <password> ch
 | link                                      | Gen5 x16                          | Gen5 x16                         |
 | card 0 power sense(HW error bit2)         | `ERR`                             | `ERR`                            |
 
-노드는 power off 뒤 약 180–190 s에 ssh에 답한다. vendor module은 boot 열거에서 네 카드를 `rngd is ready`로 bind하고, polylogy lease가 각 카드를 `vfio-pci`로 옮긴다. 측정: `benchmarks/rngd-npu-cards-coldboot-*`.
+노드는 power off 뒤 약 180–190 s에 ssh에 답한다. vendor module은 boot 열거에서 네 카드를 `rngd is ready`로 bind하고, polylogy lease가 각 카드를 `vfio-pci`로 옮긴다. cycle 뒤 모든 PE는 첫 PEOS 실행 전 상태(pending FIQ, 위 절)로 돌아온다. 측정: `benchmarks/rngd-npu-cards-coldboot-*`, `benchmarks/rngd-npu-cards-serve-*`.
 
 ## 관리 명령 121과 SoC reboot
 
@@ -85,10 +98,10 @@ BMC chassis power cycle(`ipmitool -I lanplus -H <BMC> -U <user> -P <password> ch
 | ------------------------- | ---------------------------------------------------------------- |
 | reboot reason / heartbeat | `0x2` / 0부터 전진                                               |
 | `device_state`            | 0                                                                |
-| goal 3 첫 device stage    | hot reset 뒤 카드와 같은 정지: lead PE SQ 60/60, TUC `0x0`/`0x0` |
+| goal 3 첫 device stage    | 첫 PEOS 실행 전 PE와 같은 정지: lead PE SQ 60/60, TUC `0x0`/`0x0` |
 | lead PE tensor-DMA        | `+0x40..+0x58` `4`, `+0x310..+0x31c` `0x9c4`                     |
 
-reboot reason `0x2` 카드는 `0x1` 카드와 같은 PE 쪽 상태를 유지하고, cold boot(`0x0`)이 PE 쪽 상태를 다시 시작한다.
+reboot reason `0x2` 카드의 PE도 `0x1` 카드와 cold boot(`0x0`) 카드처럼 첫 PEOS 실행 전 상태로 돌아온다.
 
 관리 kernel의 `renegade_npu_deinit`(`Image+0x370130`)은 owner가 남은 PE의 stop이 실패한 명령 103에서 `npu deinit failed with ret %d, reset furiosa top by soc`를 기록하고, 500 jiffies 뒤 top reset work(`Image+0x36f9d0` → `stop_machine` → `Image+0x36fda4`의 SMC `0x82000000`)를 boot마다 한 번 실행한다. 명령 102 `{mask, vid 0, size 0, addr 0}`은 flash PE FW 적재(`pe_sram: Load PE FW from flash`)에서 약 3 s 뒤 ret `-2`로 답하고, 이어지는 103은 4–8 ms에 ret 0으로 답한다. top reset work는 PE stop 실패에서만 대기열에 오른다.
 

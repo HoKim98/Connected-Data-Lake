@@ -13,7 +13,7 @@ use wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
 pub fn header(sink: &mut Sink<'_>, options: &GpuMachineOptions) -> Result<()> {
     sink.text(".version 8.0\n.target ")?;
-    sink.text(&options.target)?;
+    sink.text(options.target)?;
     sink.text("\n.address_size 64\n\n")
 }
 
@@ -134,7 +134,7 @@ fn name(
     options: &GpuMachineOptions,
     record: u32,
 ) -> Result<()> {
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_r")?;
     sink.decimal(u64::from(record))
 }
@@ -149,7 +149,7 @@ pub fn entry(
         bail!(InvalidInput, "no record is emitted")
     }
     sink.text(".visible .entry ")?;
-    sink.text(&options.module_prefix)?;
+    sink.text(options.module_prefix)?;
     sink.text("_entry (\n")?;
     sink.indent(BODY)?;
     sink.text(".param .b64 memory,\n")?;

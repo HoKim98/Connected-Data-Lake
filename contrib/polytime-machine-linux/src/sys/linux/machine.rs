@@ -30,30 +30,21 @@ pub struct LinuxMachine<'a, const WIDTH: usize, const STEPS: usize> {
 }
 
 impl<'a, const WIDTH: usize, const STEPS: usize>
-    LinuxMachine<'a, WIDTH, STEPS>
+    From<(BpfMachine<WIDTH, STEPS>, LinuxEnvironment<'a>)>
+    for LinuxMachine<'a, WIDTH, STEPS>
 {
     /// Holds one eBPF emitter beside the loaded program it writes for.
     #[inline]
-    pub const fn new(
-        machine: BpfMachine<WIDTH, STEPS>,
-        environment: LinuxEnvironment<'a>,
+    fn from(
+        (machine, environment): (
+            BpfMachine<WIDTH, STEPS>,
+            LinuxEnvironment<'a>,
+        ),
     ) -> Self {
         Self {
             environment,
             machine,
         }
-    }
-
-    /// Answers the loaded program the kernel steps.
-    #[inline]
-    pub const fn environment(&self) -> &LinuxEnvironment<'a> {
-        &self.environment
-    }
-
-    /// Answers the emitter that writes the instruction words.
-    #[inline]
-    pub const fn machine(&self) -> &BpfMachine<WIDTH, STEPS> {
-        &self.machine
     }
 }
 

@@ -10,7 +10,7 @@ use core::{
 };
 use kernel::{
     alloc::{
-        allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, NumaNode,
+        Allocator, NumaNode, allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT,
     },
     bindings,
     prelude::*,
@@ -38,9 +38,9 @@ module! {
     license: "GPL",
 }
 
-// The function fields have the C BTF representation. Kernel-owned instances may
-// have null members, so invocation reads these fields as Option<Step> through
-// raw pointers, and never constructs a reference to a complete instance.
+// The function fields have the C BTF representation. A kernel-owned instance
+// holds null members where an operation is absent, so invocation reads these
+// fields as Option<Step> through raw pointers, one field at a time.
 static CHANNELS: [AtomicPtr<sigbpf_ops>; 65536] =
     [const { AtomicPtr::new(ptr::null_mut()) }; 65536];
 

@@ -29,26 +29,16 @@ pub struct QemuMachine<'a, M, E, R: ?Sized> {
     machine: M,
 }
 
-impl<'a, M, E, R: ?Sized> QemuMachine<'a, M, E, R> {
+impl<'a, M, E, R: ?Sized> From<(M, Launched<'a, E, R>)>
+    for QemuMachine<'a, M, E, R>
+{
     /// Holds one machine beside the launched executable it writes for.
     #[inline]
-    pub const fn new(machine: M, environment: Launched<'a, E, R>) -> Self {
+    fn from((machine, environment): (M, Launched<'a, E, R>)) -> Self {
         Self {
             environment,
             machine,
         }
-    }
-
-    /// Answers the launched executable the engine runs.
-    #[inline]
-    pub const fn environment(&self) -> &Launched<'a, E, R> {
-        &self.environment
-    }
-
-    /// Answers the machine that writes the executable.
-    #[inline]
-    pub const fn machine(&self) -> &M {
-        &self.machine
     }
 }
 

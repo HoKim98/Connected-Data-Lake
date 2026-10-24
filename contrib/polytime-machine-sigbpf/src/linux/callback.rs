@@ -1,10 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    Allocation, Decision, Frame, KernelEnvironment, KernelOwner, KernelPointer,
-    MapInfo, Number, Profile, State, Value, btf, dynptr, memory, reject,
-    unsupported,
+    Allocation, Box, Decision, Frame, KernelEnvironment, KernelOwner,
+    KernelPointer, MapInfo, Number, Profile, State, Value, btf, dynptr, memory,
+    reject, unsupported,
 };
+
+pub(super) fn private_scalars(state: &mut State) {
+    // A null callback context leaves caller-local scalars inaccessible.
+    // The caller continuation is explored separately for every input state.
+    let forget = |value: &mut Value| {
+        if value.number().is_some() {
+            *value = Value::numeric(Number::unknown(), usize::MAX);
+        }
+    };
+    for value in &mut state.regs[6..10] {
+        forget(value);
+    }
+    for frame in &mut state.frames {
+        for value in &mut frame.saved {
+            forget(value);
+        }
+        for value in frame.spills.values_mut() {
+            forget(value);
+        }
+        for (_, value) in frame.scalar_slots.values_mut() {
+            forget(value);
+        }
+        for (byte, zero) in frame.stack.iter_mut().zip(&mut frame.zero_bytes) {
+            if *byte <= 256 {
+                *byte = 256;
+                *zero = false;
+            }
+        }
+    }
+}
 
 pub(super) fn enter(
     state: &State,
@@ -14,7 +44,7 @@ pub(super) fn enter(
     maps: &[MapInfo],
     kernel: Option<&KernelEnvironment<'_>>,
     identity: usize,
-) -> Result<Option<State>, Decision> {
+) -> Result<Option<State>, Box<Decision>> {
     let pc = state.pc;
     if !profile.bpf_capable {
         return Err(reject(pc, "callback helper requires BPF capability"));
@@ -48,6 +78,7 @@ pub(super) fn enter(
         }
     }
     let mut arguments = [Value::Unset; 5];
+    let mut map_owner = None;
     let limit = match ordinal {
         181 => {
             arguments[0] = Value::numeric(Number::unknown(), identity << 4);
@@ -55,7 +86,7 @@ pub(super) fn enter(
             state.regs[1].number().map_or(u64::MAX, |n| n.hi)
         }
         164 | 209 => {
-            let Value::Map(map) = state.regs[1] else {
+            let Some((map, owner)) = state.regs[1].map_handle() else {
                 return Err(reject(pc, "callback helper map argument"));
             };
             let info = &maps[map];
@@ -71,7 +102,8 @@ pub(super) fn enter(
                 if !matches!(info.map_type, 1 | 2 | 5 | 6 | 9 | 10) {
                     return Err(reject(pc, "map traversal callback kind"));
                 }
-                arguments[0] = Value::Map(map);
+                arguments[0] = state.regs[1];
+                map_owner = owner;
                 arguments[1] = Value::Memory(memory::Region {
                     bounds: Allocation {
                         identity,
@@ -87,13 +119,13 @@ pub(super) fn enter(
                     dynptr: None,
                     local_type: None,
                 });
-                arguments[2] = Value::MapValue {
+                arguments[2] = Value::MapElement {
                     map,
                     offset: 0,
                     identity,
                 };
                 arguments[3] = context;
-                info.max_entries as u64
+                u64::from(info.max_entries)
             }
         }
         180 => {
@@ -117,6 +149,7 @@ pub(super) fn enter(
                 borrowed: true,
                 trusted: Some(false),
                 untrusted: false,
+                rcu: false,
                 reference: None,
                 null_releases: false,
                 identity,
@@ -139,6 +172,9 @@ pub(super) fn enter(
         return Err(reject(pc, "recursive callback call"));
     }
     let mut callee = state.clone();
+    if let Some(owner) = map_owner {
+        callee.map_origins.insert(identity, owner);
+    }
     callee.frames.last_mut().unwrap().callback_depth += 1;
     let mut frame =
         Frame::new(function, pc, state.regs[6..10].try_into().unwrap());
@@ -155,7 +191,7 @@ pub(super) fn enter(
     Ok(Some(callee))
 }
 
-pub(super) fn leave(state: &mut State) -> Result<(), Decision> {
+pub(super) fn leave(state: &mut State) -> Result<(), Box<Decision>> {
     let number = state.regs[0]
         .number()
         .ok_or_else(|| reject(state.pc, "callback return scalar"))?;

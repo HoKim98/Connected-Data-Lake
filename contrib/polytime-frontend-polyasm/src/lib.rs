@@ -4,9 +4,8 @@
 //! It is reached through [`::polytime_core::frontend::Frontend`], the one
 //! name a caller holds, and [`PolyasmFrontend`] is the item it exposes:
 //! every setting is a field of that struct, built through its `clap` derive
-//! or through [`Default`]. `polytime` names [`PolyasmFrontend::new`] and
-//! [`PolyasmFrontendOptions`] where it composes the frontend with a heap
-//! ceiling, and both stand for that composition.
+//! or through [`Default`]. `polytime` names the heap ceiling field where it
+//! composes the frontend with a heap ceiling.
 //!
 //! As a source it reads PolyASM bytecode into PolyASM IR. The source a
 //! caller hands it is a finished `.poly` container, so the translation is the
@@ -34,9 +33,9 @@ extern crate std;
 
 mod consts;
 mod global;
-mod options;
 
 use ::alloc::vec::Vec;
+use ::polyasm_format::syscall::PointerWidth;
 use ::polytime_core::{
     Result,
     frontend::Frontend,
@@ -44,36 +43,45 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-pub use self::options::PolyasmFrontendOptions;
-use self::options::TargetOptions;
 use crate::consts::LANGUAGE;
 
 /// The PolyASM implementation of the source-to-target boundary.
 ///
 /// Every field is a setting, read through the `clap` derive (each with a long
-/// flag, an environment variable and a default) or through [`Default`].
+/// flag, an environment variable and a default) or through [`Default`]. The
+/// figure a `.poly` reading takes from its caller is the extent the heap
+/// boundary records are placed against, and the figure the target direction
+/// takes is the pointer width the target reads. A runner flattens the
+/// frontend into its top-level command line, and its clap parse fills the
+/// fields; a caller without one holds the defaults, the unstated extent and
+/// the bytecode as it is read.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ::clap::Parser)]
 #[command(name = "polytime-frontend-polyasm")]
 pub struct PolyasmFrontend {
-    /// How a container is read into PolyASM IR.
-    #[command(flatten)]
-    options: PolyasmFrontendOptions,
+    /// The extent the heap boundary records are placed against.
+    ///
+    /// The caller states what it built the image against, the way a frontend
+    /// that writes the container states the linear memory it asked for, and
+    /// an image carrying a heap boundary record links only against a stated
+    /// extent. `None` leaves the extent unstated, and an image free of
+    /// boundary records links the same way under both answers.
+    #[arg(long = "polyasm-heap-end", env = "POLYTIME_POLYASM_HEAP_END")]
+    pub heap_end: Option<u64>,
 
-    /// How PolyASM IR is carried on into the target's bytecode.
-    #[command(flatten)]
-    target: TargetOptions,
-}
-
-impl PolyasmFrontend {
-    /// Opens a frontend that reads under the given options and carries the
-    /// bytecode at the width it is read at.
-    #[inline]
-    pub const fn new(options: PolyasmFrontendOptions) -> Self {
-        Self {
-            options,
-            target: TargetOptions { width: None },
-        }
-    }
+    /// The pointer width the target reads, absent where the bytecode is
+    /// carried at the width it is read at: the last arrow of
+    /// `source -> PolyASM IR -> target`.
+    ///
+    /// A width-unfixed image carries one port per width, and the target
+    /// direction answers the port of this width; a fixed-width image answers
+    /// itself.
+    #[arg(
+        id = "polyasm-target-width",
+        long = "polyasm-target-width",
+        env = "POLYTIME_POLYASM_TARGET_WIDTH",
+        value_enum
+    )]
+    pub width: Option<PointerWidth>,
 }
 
 impl Frontend for PolyasmFrontend {
@@ -92,7 +100,7 @@ impl Frontend for PolyasmFrontend {
     /// The port is `polyasm-format`'s, and the link and the decode are the
     /// loader's own, so the answer is what the runtime reads, and the heap
     /// boundary records are placed against the extent
-    /// [`PolyasmFrontendOptions::heap_end`] states.
+    /// [`PolyasmFrontend::heap_end`] states.
     #[::wasm_direct_core::tracing::instrument(
         name = "polyasm_translate",
         level = Level::INFO,
@@ -100,7 +108,7 @@ impl Frontend for PolyasmFrontend {
     )]
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        let bytes = match self.target.width {
+        let bytes = match self.width {
             None => source,
             Some(width) => match ::polyasm_format::port::port(source, width) {
                 Ok(ported) => ported,
@@ -113,7 +121,7 @@ impl Frontend for PolyasmFrontend {
         };
         Image::try_linked(LinkedBytes {
             bytes: Vec::from(bytes),
-            heap_end: self.options.heap_end,
+            heap_end: self.heap_end,
         })
     }
 }

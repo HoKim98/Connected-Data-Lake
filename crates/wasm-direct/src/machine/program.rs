@@ -18,7 +18,6 @@ use polytime::{
         JitBackend,
         allocation::{self, Allocated, Allocating, RegisterMap},
         analysis::{Bodies, ShapeOptions},
-        options::JitOptions,
     },
     core::{
         ir::Image,
@@ -179,12 +178,9 @@ fn polyasm(heap_end: Option<u64>) -> Lane<PolyasmFrontend, ()> {
 /// first record a machine stops.
 fn backend() -> AotBackend<JitBackend> {
     let jit = JitBackend {
-        options: JitOptions {
-            shape: ShapeOptions {
-                spread_at_an_ending: false,
-                ..ShapeOptions::inert()
-            },
-            ..JitOptions::default()
+        shape: ShapeOptions {
+            spread_at_an_ending: false,
+            ..ShapeOptions::inert()
         },
         ..JitBackend::default()
     };

@@ -518,6 +518,10 @@ end
 /// The Cargo profile the benchmarker and the guest build under by default.
 pub(crate) const PROFILE: &str = "release";
 
+/// The target the compose command carries the polysrc units to through the
+/// Cranelift frontend: Pulley bytecode of a 64-bit host.
+pub(crate) const PULLEY_TARGET: &str = "pulley64";
+
 /// The benchmarker's working directory, under the build root.
 pub(crate) const RUN_DIR: &str = "run";
 

@@ -42,17 +42,6 @@ pub struct AdmissionPlugin {
     denied: BTreeSet<u32>,
 }
 
-impl AdmissionPlugin {
-    /// Names the check that denies exactly `denied`.
-    ///
-    /// `polytime` names this where it narrows a lane's guard for a capture;
-    /// every other caller names [`From`].
-    #[inline]
-    pub const fn denying(denied: BTreeSet<u32>) -> Self {
-        Self { denied }
-    }
-}
-
 impl From<BTreeSet<u32>> for AdmissionPlugin {
     /// Answers the check that denies exactly `denied`.
     #[inline]

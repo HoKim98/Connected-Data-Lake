@@ -29,7 +29,7 @@ use ffi::{
     Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,
 };
 use std::{
-    ffi::{c_void, CStr},
+    ffi::{CStr, c_void},
     ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -39,7 +39,7 @@ const INVALID_FIELD: u16 = 2 | (1 << 14);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Mapping {
     namespace: u32,
     group: u32,
@@ -64,7 +64,13 @@ type Command = unsafe extern "C" fn(
     *mut u64,
 ) -> u16;
 type Begin = unsafe extern "C" fn(
-    *mut c_void, *const u8, *mut u8, usize, *const Mapping, usize, u32,
+    *mut c_void,
+    *const u8,
+    *mut u8,
+    usize,
+    *const Mapping,
+    usize,
+    u32,
     *mut *mut c_void,
 ) -> u16;
 type Run = unsafe extern "C" fn(*mut c_void, *mut u64) -> u16;

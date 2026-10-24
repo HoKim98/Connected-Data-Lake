@@ -361,7 +361,7 @@ impl<
     /// declaring one unasked would take every record down with it.
     fn globals(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_GLOBAL)?;
-        let count = register_globals::<REGISTERS>(self.options())?;
+        let count = register_globals::<REGISTERS>(&self.options())?;
         let width = register_width::<REGISTERS>()?;
         at = leb::unsigned(into, at, count)?;
         let top = self

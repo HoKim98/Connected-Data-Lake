@@ -414,12 +414,12 @@ impl Selection {
         })
     }
 
-    /// The Verilog machine options, with the selected board.
+    /// The Verilog machine settings, with the selected board.
     fn verilog_options(
         &self,
-    ) -> polytime_machine_verilog::VerilogMachineOptions {
+    ) -> polytime_machine_verilog::VerilogMachine<'static, 32> {
         let mut options =
-            polytime_machine_verilog::VerilogMachineOptions::default();
+            polytime_machine_verilog::VerilogMachine::<32>::default();
         if let Some(board) = &self.machine_board {
             options.target.clone_from(board);
         }
@@ -528,28 +528,27 @@ impl Selection {
                 "a Verilog design reads the record table of a linked container"
             )
         };
-        let table = polytime_machine_verilog::RecordTable::of(image)?;
         let mut object = vec![0; OBJECT_BYTES];
         let mut memory = program.memory.clone();
-        let mut machine = polytime_machine_verilog::VerilogMachine::<32>::new(
-            ::polytime_machine_verilog::Creating {
-                code: &table.code,
-                bodies: &table.bodies,
-                linear: &mut memory,
-                object: &mut object,
-                options: self.verilog_options(),
-            },
-        )?;
+        let mut machine =
+            polytime_machine_verilog::VerilogMachine::<32>::try_from((
+                &self.verilog_options(),
+                image,
+                &mut memory[..],
+                &mut object[..],
+            ))?;
         body(&mut machine)
     }
 
     /// Admits one source through the eBPF and FPGA signal representations.
     fn emit_sigbpf(&self, program: &Program) -> Result<Vec<u8>> {
-        self.sigbpf.artifact(program, || self.verilog(program, |machine| {
-            program.emit(machine)?;
-            machine.emit_top()?;
-            Ok(machine.emitted().to_vec())
-        }))
+        self.sigbpf.artifact(program, || {
+            self.verilog(program, |machine| {
+                program.emit(machine)?;
+                machine.emit_top()?;
+                Ok(machine.emitted().to_vec())
+            })
+        })
     }
 
     /// Emits the artifact `target` executes for one program.
@@ -566,8 +565,8 @@ impl Selection {
             }),
             Target::Ptx | Target::Cuda => {
                 let mut object = vec![0; OBJECT_BYTES];
-                let mut options =
-                    polytime_machine_gpu::GpuMachineOptions::default();
+                let mut settings =
+                    polytime_machine_gpu::GpuMachine::<32, 1024>::default();
                 let frame_bytes = program.frame_bytes()?;
                 let memory_bytes = u64::try_from(program.memory.len())
                     .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
@@ -583,12 +582,12 @@ impl Selection {
                          call frames"
                     )
                 }
-                options.frame_bytes = options.frame_bytes.max(frame_bytes);
+                settings.frame_bytes = settings.frame_bytes.max(frame_bytes);
                 let mut machine =
-                    polytime_machine_gpu::GpuMachine::<32, 1024>::new(
-                        &mut object,
-                        options,
-                    )?;
+                    polytime_machine_gpu::GpuMachine::<32, 1024>::try_from((
+                        &settings,
+                        &mut object[..],
+                    ))?;
                 let stack_pointer = polyasm_format::frame::frames_cell(
                     polyasm_format::executable::Opcode::PushFrame,
                 )
@@ -609,10 +608,10 @@ impl Selection {
                 )?;
                 let mut object = vec![0; OBJECT_BYTES];
                 let mut machine =
-                    polytime_machine_dpu::DpuMachine::<19, 1024>::new(
-                        &mut object,
-                        polytime_machine_dpu::DpuMachineOptions::default(),
-                    )?;
+                    polytime_machine_dpu::DpuMachine::<19, 1024>::try_from((
+                        &polytime_machine_dpu::DpuMachine::default(),
+                        &mut object[..],
+                    ))?;
                 program.emit_bodies(program::Emission {
                     bodies: &allocated.program,
                     machine: &mut machine,
@@ -674,8 +673,12 @@ impl Selection {
                 continue;
             }
             if target == Target::Sigbpf && raw_bpf(source) {
-                self.sigbpf.execute(&std::fs::read(source)?, &self.machine_register,
-                    &self.machine_expect, 1)?;
+                self.sigbpf.execute(
+                    &std::fs::read(source)?,
+                    &self.machine_register,
+                    &self.machine_expect,
+                    1,
+                )?;
                 continue;
             }
             #[cfg(feature = "polyverse")]
@@ -794,8 +797,12 @@ impl Selection {
                 samples,
                 expected: &self.machine_expect,
             }),
-            Target::Sigbpf => self.sigbpf.execute(&self.emit_sigbpf(program)?,
-                &self.machine_register, &self.machine_expect, samples),
+            Target::Sigbpf => self.sigbpf.execute(
+                &self.emit_sigbpf(program)?,
+                &self.machine_register,
+                &self.machine_expect,
+                samples,
+            ),
             Target::Ptx | Target::Cuda | Target::Dpu => {
                 bail!(InvalidInput, "external device dispatch was bypassed")
             }
@@ -996,8 +1003,12 @@ impl Selection {
                 )
             } else if target == Target::Sigbpf && raw_bpf(source) {
                 (
-                    self.sigbpf.execute(&std::fs::read(source)?, &self.machine_register,
-                        &self.machine_expect, samples)?,
+                    self.sigbpf.execute(
+                        &std::fs::read(source)?,
+                        &self.machine_register,
+                        &self.machine_expect,
+                        samples,
+                    )?,
                     String::from("sigbpf-kernel-load-attach-invoke"),
                 )
             } else if matches!(target, Target::Ebpf | Target::Xdp)

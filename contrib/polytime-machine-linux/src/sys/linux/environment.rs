@@ -44,10 +44,12 @@ pub struct LinuxEnvironment<'a> {
     registers: Vec<u64>,
 }
 
-impl<'a> LinuxEnvironment<'a> {
+impl<'a> TryFrom<Opening<'a>> for LinuxEnvironment<'a> {
+    type Error = ::wasm_direct_core::error::Error;
+
     /// Opens the environment over one loaded program, its linked entry and
     /// the context bytes every run is handed.
-    pub fn open(opening: Opening<'a>) -> Result<Self> {
+    fn try_from(opening: Opening<'a>) -> Result<Self> {
         let Opening {
             program,
             entry,
@@ -65,12 +67,6 @@ impl<'a> LinuxEnvironment<'a> {
             linear,
             registers: vec![0; usize::from(REGISTERS)],
         })
-    }
-
-    /// Answers the context bytes the last run left.
-    #[inline]
-    pub fn context(&self) -> &[u8] {
-        &self.context
     }
 }
 

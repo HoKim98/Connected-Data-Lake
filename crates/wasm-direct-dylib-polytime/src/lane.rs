@@ -1043,6 +1043,21 @@ impl PolytimeModule {
         }
     }
 
+    /// Answers what this container's lane is called where a report names it.
+    ///
+    /// The mode's own name, and on a compiled lane the settings carry through
+    /// the Cranelift frontend, that name with the frontend beside it, so a row
+    /// of each frontend's code names the code it measured.
+    #[inline]
+    #[must_use]
+    pub fn lane(&self) -> &'static str {
+        match (self.mode(), crate::settings::settings().cranelift_target) {
+            (PolytimeMode::Aot, true) => "aot-cranelift",
+            (PolytimeMode::Jit, true) => "jit-cranelift",
+            (mode, _) => mode.name(),
+        }
+    }
+
     /// Answers every work this container publishes, ordered by name.
     ///
     /// By name, apart from position. An ordinal into this table reads as a

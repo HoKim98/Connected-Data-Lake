@@ -79,7 +79,14 @@ impl From<Arc<dyn TargetIsa>> for CraneliftFrontend {
             #[cfg(feature = "polysrc")]
             options: crate::options::CraneliftFrontendOptions::default(),
             #[cfg(feature = "polysrc")]
-            target: crate::options::TargetOptions::default(),
+            target: None,
+            #[cfg(feature = "polysrc")]
+            target_opt_level: String::from(crate::consts::target::OPT_LEVEL),
+            #[cfg(feature = "polysrc")]
+            target_flags: crate::consts::target::ISA_FLAGS
+                .iter()
+                .map(|flag| String::from(*flag))
+                .collect(),
             heap_end: None,
             library: false,
             width,

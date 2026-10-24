@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    Allocation, Arc, Decision, KernelEnvironment, KernelFunction, MapInfo,
-    Number, Profile, State, Value, btf, memory, reject, unsupported,
+    Allocation, Arc, Box, Decision, Inputs, KernelEnvironment, KernelFunction,
+    MapInfo, Number, Profile, State, Value, btf, memory, reject, unsupported,
+};
+use ::wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-const SLOT: u16 = 260;
-const SIZE: usize = 16;
+use crate::consts::linux::dynptr::{SIZE, SLOT};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
     Local,
     Ring,
     Skb,
+    SkbMetadata,
     Xdp,
+    File,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Object {
     kind: Kind,
     pub(super) identity: usize,
@@ -47,30 +51,33 @@ impl Object {
             reference: self.reference,
             dynptr: Some((
                 self.identity,
-                matches!(self.kind, Kind::Skb | Kind::Xdp),
+                matches!(self.kind, Kind::Skb | Kind::SkbMetadata | Kind::Xdp),
             )),
             local_type: None,
         })
     }
 }
 
-fn location(state: &State, value: Value) -> Result<(usize, usize), Decision> {
+fn location(
+    state: &State,
+    value: Value,
+) -> Result<(usize, usize), Box<Decision>> {
     let pc = state.pc;
     let (frame, fixed, offset) = value
         .stack_address()
         .ok_or_else(|| reject(pc, "dynamic pointer stack argument"))?;
-    let offset = offset
+    let offset = (offset
         .displaced(fixed)
         .exact()
-        .ok_or_else(|| reject(pc, "dynamic pointer variable offset"))?
-        as i64;
-    if offset < -512 || offset > -(SIZE as i64) || offset % 8 != 0 {
+        .ok_or_else(|| reject(pc, "dynamic pointer variable offset"))?)
+    .cast_signed();
+    if offset < -512 || offset > -SIZE.to_i64() || offset % 8 != 0 {
         return Err(reject(pc, "dynamic pointer stack extent"));
     }
     if frame >= state.frames.len() {
         return Err(reject(pc, "dynamic pointer expired frame"));
     }
-    Ok((frame, (512 + offset) as usize))
+    Ok((frame, (512 + offset).to_usize()))
 }
 
 pub(super) fn get(
@@ -78,7 +85,7 @@ pub(super) fn get(
     value: Value,
     mutable: bool,
     depths: &mut [usize],
-) -> Result<Object, Decision> {
+) -> Result<Object, Box<Decision>> {
     if let Value::Dynptr(object) = value {
         return if mutable {
             Err(reject(state.pc, "immutable dynamic pointer argument"))
@@ -154,7 +161,7 @@ pub(super) fn overwrite(
     start: usize,
     end: usize,
     privileged: bool,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let objects = state
         .frames
         .get(frame)
@@ -185,17 +192,17 @@ fn initialize(
     maps: &[MapInfo],
     depths: &mut [usize],
     identity: usize,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let (frame, start) = location(state, value)?;
     memory::write_memory(
         state,
         value,
-        Number::constant(SIZE as u64),
+        Number::constant(SIZE.to_u64()),
         profile,
         maps,
         depths,
     )?;
-    let reference = (kind == Kind::Ring).then_some(identity);
+    let reference = matches!(kind, Kind::Ring | Kind::File).then_some(identity);
     if let Some(reference) = reference {
         state.references.insert(reference);
     }
@@ -211,11 +218,41 @@ fn initialize(
     Ok(())
 }
 
+fn release(
+    state: &mut State,
+    object: Object,
+    profile: Profile,
+) -> Result<(), Box<Decision>> {
+    let pc = state.pc;
+    let reference = object
+        .reference
+        .ok_or_else(|| reject(pc, "dynamic pointer release ownership"))?;
+    if !state.references.remove(&reference) {
+        return Err(reject(pc, "dynamic pointer released reference"));
+    }
+    for frame in &mut state.frames {
+        let starts = frame
+            .dynptrs
+            .iter()
+            .filter(|(_, object)| object.reference == Some(reference))
+            .map(|(&at, _)| at)
+            .collect::<alloc::vec::Vec<_>>();
+        for at in starts {
+            frame.dynptrs.remove(&at);
+            frame.stack[at..at + SIZE].fill(257);
+            frame.zero_bytes[at..at + SIZE].fill(false);
+        }
+    }
+    btf::release(state, reference, profile.privileged);
+    invalidate(state, object.identity, profile.privileged);
+    Ok(())
+}
+
 fn anything(
     state: &State,
     register: usize,
     profile: Profile,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let value = state.regs[register];
     if value == Value::Unset || value.scalar().is_none() && !profile.privileged
     {
@@ -224,7 +261,7 @@ fn anything(
     Ok(())
 }
 
-fn length(state: &State, register: usize) -> Result<u32, Decision> {
+fn length(state: &State, register: usize) -> Result<u32, Box<Decision>> {
     let size = state.regs[register]
         .number()
         .and_then(Number::exact)
@@ -232,7 +269,7 @@ fn length(state: &State, register: usize) -> Result<u32, Decision> {
     if size >= 1 << 29 {
         return Err(reject(state.pc, "dynamic pointer size bounds"));
     }
-    Ok(size as u32)
+    Ok(size.low_half())
 }
 
 pub(super) fn helper(
@@ -242,7 +279,7 @@ pub(super) fn helper(
     maps: &[MapInfo],
     depths: &mut [usize],
     identity: usize,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
     let pc = state.pc;
     if !profile.bpf_capable {
         return Err(reject(pc, "dynamic pointer helper capability"));
@@ -274,7 +311,7 @@ pub(super) fn helper(
             Value::numeric(Number::unknown(), identity << 4)
         }
         198 => {
-            let Value::Map(map) = state.regs[1] else {
+            let Some((map, _)) = state.regs[1].map_handle() else {
                 return Err(reject(pc, "dynamic pointer ring map argument"));
             };
             if maps.get(map).is_none_or(|map| map.map_type != 27) {
@@ -299,27 +336,7 @@ pub(super) fn helper(
                 return Err(reject(pc, "dynamic pointer release kind"));
             }
             anything(state, 2, profile)?;
-            let reference = object.reference.ok_or_else(|| {
-                reject(pc, "dynamic pointer release ownership")
-            })?;
-            if !state.references.remove(&reference) {
-                return Err(reject(pc, "dynamic pointer released reference"));
-            }
-            for frame in &mut state.frames {
-                let starts = frame
-                    .dynptrs
-                    .iter()
-                    .filter(|(_, object)| object.reference == Some(reference))
-                    .map(|(&at, _)| at)
-                    .collect::<alloc::vec::Vec<_>>();
-                for at in starts {
-                    frame.dynptrs.remove(&at);
-                    frame.stack[at..at + SIZE].fill(257);
-                    frame.zero_bytes[at..at + SIZE].fill(false);
-                }
-            }
-            btf::release(state, reference, profile.privileged);
-            invalidate(state, object.identity, profile.privileged);
+            release(state, object, profile)?;
             Value::Unset
         }
         201 => {
@@ -347,12 +364,12 @@ pub(super) fn helper(
             super::ring::read_memory(
                 state,
                 state.regs[3],
-                size.hi as usize,
+                size.hi.to_usize(),
                 profile,
                 maps,
                 depths,
             )?;
-            if object.kind == Kind::Skb {
+            if matches!(object.kind, Kind::Skb | Kind::SkbMetadata) {
                 memory::invalidate_packet(state, profile, identity);
             }
             Value::numeric(Number::unknown(), identity << 4)
@@ -374,24 +391,52 @@ pub(super) fn kfunc(
     state: &mut State,
     name: &[u8],
     function: &KernelFunction,
-    profile: Profile,
-    maps: &[MapInfo],
+    inputs: Inputs<'_>,
     kernel: &KernelEnvironment<'_>,
     depths: &mut [usize],
     identity: usize,
-) -> Result<(), Decision> {
+) -> Result<(), Box<Decision>> {
+    let Inputs { profile, maps, .. } = inputs;
     let pc = state.pc;
     if function.allowed.is_none() || function.flags & !4 != 0 {
         return Err(unsupported(pc, "dynamic pointer registration effects"));
     }
-    let result = if name == b"bpf_dynptr_clone" {
+    let result = if name == b"bpf_dynptr_from_file" {
+        memory::object_argument(state, 1, b"file", maps, Some(kernel))?;
+        let Value::Kernel(pointer) = state.regs[1] else {
+            return Err(reject(pc, "dynamic pointer file argument"));
+        };
+        if pointer.trusted != Some(true) && pointer.reference.is_none() {
+            return Err(reject(pc, "dynamic pointer trusted file argument"));
+        }
+        if state.regs[2].scalar().is_none() {
+            return Err(reject(pc, "dynamic pointer constructor flags"));
+        }
+        initialize(
+            state,
+            state.regs[3],
+            Kind::File,
+            profile,
+            maps,
+            depths,
+            identity,
+        )?;
+        Value::numeric(Number::unknown(), identity << 4)
+    } else if name == b"bpf_dynptr_file_discard" {
+        let object = get(state, state.regs[1], true, depths)?;
+        if object.kind != Kind::File {
+            return Err(reject(pc, "dynamic pointer file release kind"));
+        }
+        release(state, object, profile)?;
+        Value::numeric(Number::unknown(), identity << 4)
+    } else if name == b"bpf_dynptr_clone" {
         let source = state.regs[1];
         let object = get(state, source, false, depths)?;
         let (frame, start) = location(state, state.regs[2])?;
         memory::write_memory(
             state,
             state.regs[2],
-            Number::constant(SIZE as u64),
+            Number::constant(SIZE.to_u64()),
             profile,
             maps,
             depths,
@@ -416,17 +461,17 @@ pub(super) fn kfunc(
             memory::write_memory(
                 state,
                 state.regs[3],
-                Number::constant(size as u64),
+                Number::constant(u64::from(size)),
                 profile,
                 maps,
                 depths,
             )?;
-            // The buffer can overlap the opaque object; it must survive the
-            // call.
+            // The buffer overlaps the opaque object in some calls; it must
+            // survive the call.
             get(state, state.regs[1], false, depths)?;
         }
         let writable = name == b"bpf_dynptr_slice_rdwr";
-        if writable && object.kind == Kind::Skb {
+        if writable && matches!(object.kind, Kind::Skb | Kind::SkbMetadata) {
             memory::invalidate_packet(state, profile, identity);
         }
         object.slice(identity, size, !writable)
@@ -473,7 +518,13 @@ pub(super) fn kfunc(
         initialize(
             state,
             state.regs[3],
-            if xdp { Kind::Xdp } else { Kind::Skb },
+            if xdp {
+                Kind::Xdp
+            } else if name == b"bpf_dynptr_from_skb_meta" {
+                Kind::SkbMetadata
+            } else {
+                Kind::Skb
+            },
             profile,
             maps,
             depths,

@@ -328,7 +328,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 {
     /// Reads a machine that spells what `options` asks for.
     #[inline]
-    pub const fn new(options: crate::options::PolyasmMachineOptions) -> Self {
+    pub(crate) const fn new(
+        options: crate::options::PolyasmMachineOptions,
+    ) -> Self {
         Self {
             options,
             code: [0; CODE],
@@ -356,21 +358,15 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         }
     }
 
-    /// Answers every operand byte written, in the order it is written.
-    #[inline]
-    pub fn bytes(&self) -> &[u8] {
-        self.code.get(..self.written).unwrap_or(&[])
-    }
-
     /// Answers every instruction written, in the order it is written.
     #[inline]
-    pub fn frames(&self) -> &[Frame] {
+    pub(crate) fn frames(&self) -> &[Frame] {
         self.frames.get(..self.frame_count).unwrap_or(&[])
     }
 
     /// Answers every call whose distance a linker still owes.
     #[inline]
-    pub fn relocations(&self) -> &[Called] {
+    pub(crate) fn relocations(&self) -> &[Called] {
         self.relocations.get(..self.relocation_count).unwrap_or(&[])
     }
 
@@ -383,7 +379,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Answers every record that is opened, in the order it is opened.
     #[inline]
-    pub fn opened(&self) -> &[Opened] {
+    pub(crate) fn opened(&self) -> &[Opened] {
         self.opened.get(..self.opened_count).unwrap_or(&[])
     }
 
@@ -439,7 +435,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Answers one instruction's operand bytes.
     #[inline]
-    pub fn operands(&self, frame: &Frame) -> &[u8] {
+    pub(crate) fn operands(&self, frame: &Frame) -> &[u8] {
         let Ok(start) = usize::try_from(frame.operands) else {
             return &[];
         };
@@ -449,7 +445,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 
     /// Answers one record's instructions.
     #[inline]
-    pub fn record(&self, record: u32) -> Option<&[Frame]> {
+    pub(crate) fn record(&self, record: u32) -> Option<&[Frame]> {
         let opened = self
             .opened()
             .iter()
@@ -459,25 +455,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.frames().get(first..first.checked_add(count)?)
     }
 
-    /// Forgets everything written, keeping the policy it is built with.
-    pub fn forget(&mut self) {
-        self.written = 0;
-        self.frame_count = 0;
-        self.fixup_count = 0;
-        self.relocation_count = 0;
-        self.address_relocation_count = 0;
-        self.opened_count = 0;
-        self.marked_count = 0;
-        self.steps = 0;
-        self.pc = 0;
-        self.open = None;
-        self.record_frame = 0;
-        self.record_byte = 0;
-    }
-
     /// Answers the policy this machine spells by.
     #[inline]
-    pub const fn options(&self) -> &crate::options::PolyasmMachineOptions {
+    pub(crate) const fn options(
+        &self,
+    ) -> &crate::options::PolyasmMachineOptions {
         &self.options
     }
 

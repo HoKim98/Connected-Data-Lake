@@ -3,17 +3,18 @@
 //! [`::polytime_core::backend::Backend`] asks two things of an environment:
 //! what it would ask of a machine, and that it go and ask it. This
 //! environment answers zero to both, and that is the correct and finished
-//! answer. It opens zero records, issues zero directives and leaves the
-//! machine it is handed untouched, because it steps a body in place of
-//! lowering one, and stepping reaches the guest's state alone.
+//! answer. It opens zero records and issues zero directives, because it
+//! steps a body in place of lowering one, and stepping reaches the guest's
+//! state alone.
 //!
-//! What the trait carries, then, is the one decision an interpreter shares
-//! with every compiler: whether the body is admitted at all.
+//! What the trait carries beside that is the one decision an interpreter
+//! shares with every compiler: whether the body is admitted at all.
 //! [`PulleyBackend::reach`] walks the shaped program and puts every question
 //! a [`Guard`] answers to it, stops what the check stops, and answers that it
-//! opened zero records. A caller that wants the body *run* composes
-//! `polytime-backend-interpret`'s backend into a `polytime::Runtime`, whose
-//! form is stepping.
+//! opened zero records. Where the container carries Pulley bytecode, a reach
+//! that enters a record then steps that record's bytecode over the
+//! environment of the machine it is handed: the guest state the record
+//! leaves is the run's answer, and the machine spells zero instructions.
 
 use ::polyasm_format::{
     access::{Direction, Run, RunExtent, access, run},
@@ -28,7 +29,9 @@ use ::polytime_backend_jit::analysis::{
 };
 use ::polytime_core::{
     Result,
-    backend::{Backend, Compiling, Directing, Extending, Extent, Reacher},
+    backend::{
+        Backend, Compiling, Directing, Extending, Extent, Reach, Reacher,
+    },
     machine::Machine,
     plugin::{
         Admitting, Counted, Guard, Stop, Stopped, Stretch, Touched, admitted,
@@ -49,6 +52,18 @@ pub struct PulleyBackend {
     /// What every pass is asked to do to a body before it is admitted.
     #[command(flatten)]
     shape: ShapeOptions,
+
+    /// Where the guest's stack pointer stands when a run begins.
+    ///
+    /// The stack grows down from here, so this is an offset into the linear
+    /// memory the machine holds. A caller that leaves it unset puts the stack
+    /// at the end of that memory; `None` spells the unset case, because zero
+    /// is itself an offset a caller names.
+    #[arg(
+        long = "polytime-pulley-stack-top",
+        env = "POLYTIME_PULLEY_STACK_TOP"
+    )]
+    pub stack_top: Option<u64>,
 }
 
 impl PulleyBackend {
@@ -97,6 +112,46 @@ impl PulleyBackend {
             &mut metrics,
         )?;
         Ok((bodies, metrics))
+    }
+
+    /// Steps the record `reach` enters on the container's Pulley bytecode,
+    /// over the machine's environment, where the container carries one.
+    ///
+    /// A container free of a Pulley section is admitted alone, the answer a
+    /// loaded reach gives as well.
+    fn stepped<D>(&self, stepped: Stepped<'_, D>) -> Result<()>
+    where
+        D: Machine + ?Sized,
+    {
+        let Stepped {
+            program,
+            reach,
+            machine,
+        } = stepped;
+        let Reach::Entered(record) = reach else {
+            return Ok(());
+        };
+        let sections =
+            match ::polytime_core::portable::container::decode(program) {
+                Err(error) => {
+                    bail!(InvalidData, "the bytes hold no container: {error}")
+                }
+                Ok(container) => container.sections,
+            };
+        let image = match ::polyasm_format::pulley::decode_for_module(&sections)
+        {
+            Err(error) => {
+                bail!(InvalidData, "the Pulley section stops decoding: {error}")
+            }
+            Ok(None) => return Ok(()),
+            Ok(Some(image)) => image,
+        };
+        crate::step::step(crate::step::Stepping {
+            image: &image,
+            record,
+            stack_top: self.stack_top,
+            environment: machine,
+        })
     }
 
     /// Puts every question a check answers to one shaped body.
@@ -196,6 +251,16 @@ impl PulleyBackend {
         }
         Ok(())
     }
+}
+
+/// One program and the record a reach enters, and the machine it runs over.
+struct Stepped<'a, D: ?Sized> {
+    /// The program, spelled as its container's bytes.
+    program: &'a [u8],
+    /// What the reach names.
+    reach: Reach,
+    /// The machine whose environment the record runs over.
+    machine: &'a mut D,
 }
 
 /// Tells the check which of its answers stopped the body at the site named,
@@ -300,11 +365,13 @@ impl Reacher for PulleyBackend {
         Ok(Extent::default())
     }
 
-    /// Admits the body and answers that zero records are opened.
+    /// Admits the body, steps the record an entered reach names on the
+    /// container's Pulley bytecode, and answers that zero records are opened.
     ///
-    /// The machine stays untouched on every path. That is the whole
-    /// difference between this environment and the three that compile, and
-    /// it is visible here as an argument that goes unread.
+    /// The machine spells zero instructions on every path. That is the whole
+    /// difference between this environment and the three that compile: a
+    /// step reads and writes the guest state the machine's environment holds,
+    /// and a container free of Pulley bytecode is admitted alone.
     #[::wasm_direct_core::tracing::instrument(
         name = "pulley_reach",
         level = Level::INFO,
@@ -319,11 +386,16 @@ impl Reacher for PulleyBackend {
         let Directing {
             program,
             plugin,
-            reach: _,
-            machine: _,
+            reach,
+            machine,
         } = directing;
         let (bodies, _metrics) = self.open(program)?;
         self.admit(&bodies, plugin)?;
+        self.stepped(Stepped {
+            program,
+            reach,
+            machine,
+        })?;
         Ok(0)
     }
 }
@@ -361,11 +433,13 @@ impl<P: Program + ?Sized> Backend<P> for PulleyBackend {
         Ok(Extent::default())
     }
 
-    /// Admits a program handed over as an IR and answers that zero records
-    /// are opened.
+    /// Admits a program handed over as an IR, steps the record an entered
+    /// reach names on its Pulley bytecode, and answers that zero records are
+    /// opened.
     ///
     /// The walk [`Reacher::reach`] runs over bytes, run over the IR, so a
-    /// program held as an IR alone reaches the same admission.
+    /// program held as an IR alone reaches the same admission, and a program
+    /// that carries its container steps the same bytecode.
     #[::wasm_direct_core::tracing::instrument(
         name = "pulley_reach_ir",
         level = Level::INFO,
@@ -380,11 +454,18 @@ impl<P: Program + ?Sized> Backend<P> for PulleyBackend {
         let Directing {
             program,
             plugin,
-            reach: _,
-            machine: _,
+            reach,
+            machine,
         } = directing;
         let (bodies, _metrics) = self.open_ir(program)?;
         self.admit(&bodies, plugin)?;
+        if let Some(encoded) = program.encoded() {
+            self.stepped(Stepped {
+                program: encoded,
+                reach,
+                machine,
+            })?;
+        }
         Ok(0)
     }
 }

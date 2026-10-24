@@ -5,15 +5,16 @@
 //! context's scalar fields and the packet and metadata starting offsets.
 
 use super::skb::SkbBuffer;
-use super::xdp::{XdpBuffer, XdpLayout};
+use super::xdp::{XdpBuffer, XdpFragment, XdpFragments, XdpLayout};
 use core::{ffi::c_void, ptr::NonNull};
 use polytime_machine_ebpf::Insn;
-use std::{format, string::String, vec::Vec};
+use std::{boxed::Box, format, string::String, vec::Vec};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum NetworkContext {
     Skb,
     Xdp,
+    Raw,
 }
 
 pub struct NetworkMemory {
@@ -24,24 +25,39 @@ pub struct NetworkMemory {
     data_offset: usize,
     tail: usize,
     xdp: Option<XdpBuffer>,
+    xdp_fragments: Option<Box<XdpFragments>>,
     skb: Option<SkbBuffer>,
 }
 
 /// One map value inside the owned mapping's tail storage.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct MapRegion {
     pub fd: i32,
     pub offset: usize,
     pub length: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct MapHandle {
     pub fd: i32,
     pub handle: u64,
 }
 
+#[derive(Copy, Clone, Debug)]
+pub struct KernelSymbol {
+    pub fd: i32,
+    pub id: u32,
+    pub address: u64,
+}
+
 impl NetworkMemory {
+    pub fn with_raw_context(
+        fields: &[u8],
+        tail: &[u8],
+    ) -> Result<Self, String> {
+        Self::with_tail(NetworkContext::Raw, fields, &[], 0, 0, tail)
+    }
+
     pub fn new(
         kind: NetworkContext,
         fields: &[u8],
@@ -69,8 +85,7 @@ impl NetworkMemory {
             data_offset,
             metadata_offset,
             tail,
-            None,
-            None,
+            (None, None, None),
         )
     }
 
@@ -89,8 +104,27 @@ impl NetworkMemory {
             data_offset,
             metadata_offset,
             tail,
-            Some(layout),
-            None,
+            (Some(layout), None, None),
+        )
+    }
+
+    pub fn with_xdp_fragments(
+        fields: &[u8],
+        packet: &[u8],
+        data_offset: usize,
+        metadata_offset: usize,
+        linear_length: usize,
+        tail: &[u8],
+        layout: XdpLayout,
+    ) -> Result<Self, String> {
+        Self::allocate(
+            NetworkContext::Xdp,
+            fields,
+            packet,
+            data_offset,
+            metadata_offset,
+            tail,
+            (Some(layout), None, Some(linear_length)),
         )
     }
 
@@ -107,8 +141,7 @@ impl NetworkMemory {
             0,
             0,
             tail,
-            None,
-            Some(headroom),
+            (None, Some(headroom), None),
         )
     }
 
@@ -119,16 +152,24 @@ impl NetworkMemory {
         data_offset: usize,
         metadata_offset: usize,
         tail: &[u8],
-        layout: Option<XdpLayout>,
-        skb_headroom: Option<usize>,
+        frame: (Option<XdpLayout>, Option<usize>, Option<usize>),
     ) -> Result<Self, String> {
+        let (layout, skb_headroom, linear_length) = frame;
         let context_bytes = match kind {
             NetworkContext::Skb => 192,
             NetworkContext::Xdp => 24,
+            NetworkContext::Raw => fields.len(),
         };
+        let linear_length = linear_length.unwrap_or(packet.len());
         if fields.len() != context_bytes
             || metadata_offset > data_offset
-            || data_offset > packet.len()
+            || data_offset > linear_length
+            || linear_length > packet.len()
+            || linear_length != packet.len() && layout.is_none()
+            || matches!(kind, NetworkContext::Raw)
+                && (!packet.is_empty()
+                    || layout.is_some()
+                    || skb_headroom.is_some())
         {
             return Err(format!(
                 "network context dimensions: {} / {context_bytes}",
@@ -136,7 +177,13 @@ impl NetworkMemory {
             ));
         }
         let hard_start = 66usize;
-        let packet_offset = if let Some(layout) = layout {
+        let packet_offset = if matches!(kind, NetworkContext::Raw) {
+            context_bytes
+                .max(1)
+                .checked_add(7)
+                .map(|n| n & !7)
+                .ok_or("raw context extent")?
+        } else if let Some(layout) = layout {
             hard_start
                 .checked_add(
                     layout
@@ -151,8 +198,8 @@ impl NetworkMemory {
                 .ok_or("skb headroom extent")?
         };
         let packet_end = packet_offset
-            .checked_add(packet.len())
-            .ok_or_else(|| format!("network packet extent"))?;
+            .checked_add(linear_length)
+            .ok_or_else(|| String::from("network packet extent"))?;
         let frame = if let Some(layout) = layout {
             let end = hard_start
                 .checked_add(layout.frame_bytes)
@@ -166,7 +213,7 @@ impl NetworkMemory {
             if lower > packet_offset + metadata_offset
                 || packet_end > upper
                 || data_offset - metadata_offset > layout.metadata_limit
-                || (data_offset - metadata_offset) % 4 != 0
+                || !(data_offset - metadata_offset).is_multiple_of(4)
             {
                 return Err("XDP frame geometry".into());
             }
@@ -174,15 +221,30 @@ impl NetworkMemory {
         } else {
             None
         };
-        let tail_offset = frame
+        let fragment_offset = frame
             .map_or(packet_end, |(_, _, end)| end)
             .checked_add(7)
             .map(|n| n & !7)
-            .ok_or_else(|| format!("network tail alignment"))?;
+            .ok_or_else(|| String::from("network tail alignment"))?;
+        let fragment_length = packet.len() - linear_length;
+        let fragment_capacity = if fragment_length == 0 {
+            0
+        } else {
+            let page = layout.ok_or("XDP fragment layout")?.frame_bytes;
+            if page == 0 {
+                return Err("XDP fragment page size".into());
+            }
+            fragment_length
+                .checked_next_multiple_of(page)
+                .ok_or("XDP fragment allocation")?
+        };
+        let tail_offset = fragment_offset
+            .checked_add(fragment_capacity)
+            .ok_or("XDP fragment tail extent")?;
         let length = tail_offset
             .checked_add(tail.len())
             .filter(|&n| n <= i32::MAX as usize)
-            .ok_or_else(|| format!("network address extent"))?;
+            .ok_or_else(|| String::from("network address extent"))?;
         // SAFETY: This creates a fresh, private RW mapping with an OS-selected
         // address. Its complete extent belongs to this owner until Drop.
         let raw = unsafe {
@@ -209,31 +271,36 @@ impl NetworkMemory {
             unsafe {
                 libc::munmap(raw, length);
             }
-            return Err(format!("network mapping exceeds UAPI address width"));
+            return Err("network mapping exceeds UAPI address width".into());
         };
         let mut memory = Self {
             address,
             length,
             packet: packet_offset,
-            packet_length: packet.len(),
+            packet_length: linear_length,
             data_offset,
             tail: tail_offset,
             xdp: None,
+            xdp_fragments: None,
             skb: None,
         };
         let start = address.as_ptr() as usize + packet_offset;
         let data = (start + data_offset) as u32;
         let metadata = (start + metadata_offset) as u32;
-        let end = (start + packet.len()) as u32;
+        let end = (start + linear_length) as u32;
         let bytes = memory.memory_mut();
         bytes[..context_bytes].copy_from_slice(fields);
-        bytes[packet_offset..packet_end].copy_from_slice(packet);
+        bytes[packet_offset..packet_end]
+            .copy_from_slice(&packet[..linear_length]);
+        bytes[fragment_offset..fragment_offset + fragment_length]
+            .copy_from_slice(&packet[linear_length..]);
         bytes[tail_offset..].copy_from_slice(tail);
-        let offsets = match kind {
-            NetworkContext::Skb => [76, 80, 140],
-            NetworkContext::Xdp => [0, 4, 8],
+        let offsets: &[usize] = match kind {
+            NetworkContext::Skb => &[76, 80, 140],
+            NetworkContext::Xdp => &[0, 4, 8],
+            NetworkContext::Raw => &[],
         };
-        for (offset, value) in offsets.into_iter().zip([data, end, metadata]) {
+        for (&offset, value) in offsets.iter().zip([data, end, metadata]) {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         if let (Some(layout), Some((lower, upper, _))) = (layout, frame) {
@@ -247,6 +314,31 @@ impl NetworkMemory {
                     layout.metadata_limit,
                 )
             }?);
+            if fragment_length != 0 {
+                let mut entries = Vec::new();
+                let mut consumed = 0;
+                while consumed < fragment_length {
+                    let count =
+                        (fragment_length - consumed).min(layout.frame_bytes);
+                    entries.push(XdpFragment {
+                        data: address.as_ptr() as usize
+                            + fragment_offset
+                            + consumed,
+                        length: count,
+                        capacity: layout.frame_bytes,
+                    });
+                    consumed += count;
+                }
+                let mut fragments = Box::new(XdpFragments { entries });
+                unsafe {
+                    memory
+                        .xdp
+                        .as_mut()
+                        .unwrap()
+                        .attach_fragments(&mut *fragments)?;
+                }
+                memory.xdp_fragments = Some(fragments);
+            }
         }
         if skb_headroom.is_some() {
             memory.skb = Some(unsafe {
@@ -278,16 +370,21 @@ impl NetworkMemory {
         })
     }
 
-    pub fn xdp_output(&self) -> Result<&[u8], String> {
+    pub fn xdp_output(&self) -> Result<Vec<u8>, String> {
         let buffer = self.xdp.ok_or("XDP frame owner")?;
         // SAFETY: This owner retains the complete allocation and immutable
         // access excludes a concurrent native invocation through memory_mut.
         let (data, end, metadata) =
             unsafe { buffer.positions() }.ok_or("XDP output geometry")?;
         let start = metadata.min(data);
-        Ok(unsafe {
+        let mut output = unsafe {
             core::slice::from_raw_parts(start as *const u8, end - start)
-        })
+        }
+        .to_vec();
+        unsafe {
+            buffer.append_fragments(&mut output);
+        }
+        Ok(output)
     }
 
     /// Resolves pseudo-map-value operands into this owner's live allocation.
@@ -308,6 +405,16 @@ impl NetworkMemory {
         regions: &[MapRegion],
         handles: &[MapHandle],
     ) -> Result<Vec<Insn>, String> {
+        self.map_image_with_symbols(image, regions, handles, &[])
+    }
+
+    pub fn map_image_with_symbols(
+        &self,
+        image: &[Insn],
+        regions: &[MapRegion],
+        handles: &[MapHandle],
+        symbols: &[KernelSymbol],
+    ) -> Result<Vec<Insn>, String> {
         let mut words = image.to_vec();
         let mut pc = 0;
         while pc < words.len() {
@@ -317,25 +424,43 @@ impl NetworkMemory {
                 continue;
             }
             if pc + 1 == words.len() {
-                return Err(format!("map image continuation"));
+                return Err("map image continuation".into());
             }
             let source = word.registers >> 4;
             if matches!(source, 0 | 4) {
                 pc += 2;
                 continue;
             }
+            if source == 3 {
+                let fd = words[pc + 1].immediate;
+                let mut matches = symbols.iter().filter(|symbol| {
+                    symbol.fd == fd && symbol.id == word.immediate as u32
+                });
+                let address = matches
+                    .next()
+                    .ok_or("native kernel symbol binding")?
+                    .address;
+                if address == 0 || matches.next().is_some() {
+                    return Err("native kernel symbol ambiguity".into());
+                }
+                words[pc].registers &= 15;
+                words[pc].immediate = address as i32;
+                words[pc + 1].immediate = (address >> 32) as i32;
+                pc += 2;
+                continue;
+            }
             if source == 1 {
                 if words[pc + 1].immediate != 0 {
-                    return Err(format!("native map handle continuation"));
+                    return Err("native map handle continuation".into());
                 }
                 let mut matches =
                     handles.iter().filter(|m| m.fd == word.immediate);
                 let handle = matches
                     .next()
-                    .ok_or_else(|| format!("native map handle"))?
+                    .ok_or_else(|| String::from("native map handle"))?
                     .handle;
                 if handle == 0 || matches.next().is_some() {
-                    return Err(format!("native map handle ambiguity"));
+                    return Err("native map handle ambiguity".into());
                 }
                 words[pc].registers &= 15;
                 words[pc].immediate = handle as i32;
@@ -352,7 +477,7 @@ impl NetworkMemory {
                 format!("native map descriptor {}", word.immediate)
             })?;
             if candidates.next().is_some() {
-                return Err(format!("native map descriptor ambiguity"));
+                return Err("native map descriptor ambiguity".into());
             }
             let offset = words[pc + 1].immediate as u32 as usize;
             if offset >= region.length
@@ -361,7 +486,7 @@ impl NetworkMemory {
                     .checked_add(region.length)
                     .is_none_or(|n| n > self.length - self.tail)
             {
-                return Err(format!("native map storage bounds"));
+                return Err("native map storage bounds".into());
             }
             let address = self.address.as_ptr() as usize
                 + self.tail

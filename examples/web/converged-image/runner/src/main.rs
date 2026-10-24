@@ -17,7 +17,7 @@ use wasm_direct_core::{
         handle::{GuestWorkHandleExt, TypedGuestWork},
         wasmtime::{WasmWorkTemplate, WasmtimeEngineBuilder},
     },
-    primitive::U64Primitive,
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     runtime::LocalRuntime,
 };
 use wasm_direct_example_web::{
@@ -33,14 +33,15 @@ use wasm_direct_example_web_converged_nvme_websocket::{
 /// Selects a dataset and the image-processing module applied to it.
 #[derive(Parser)]
 struct Args {
-    /// Dataset category directory containing train, test, and ground_truth.
+    /// Dataset category directory holding the MVTec AD split directories and
+    /// ground_truth.
     #[arg(long)]
     dataset: PathBuf,
     /// Fresh directory receiving tensors, masks, previews, and the manifest.
     #[arg(long)]
     output: PathBuf,
-    /// Dataset split to select.
-    #[arg(long, default_value = "all", value_parser = ["all", "train", "test"])]
+    /// Dataset split directory to select, or all of them.
+    #[arg(long, default_value = "all")]
     split: String,
     /// Select one category such as good, broken_large, or contamination.
     #[arg(long)]
@@ -109,11 +110,21 @@ struct InputConnection {
 /// Reads stable image ordering within the requested dataset selection.
 fn selected(args: &Args) -> io::Result<Vec<Selected>> {
     let mut images = Vec::new();
-    for split in ["train", "test"] {
+    let mut splits = fs::read_dir(&args.dataset)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    splits.retain(|path| path.is_dir() && !path.ends_with("ground_truth"));
+    splits.sort();
+    for directory in splits {
+        let split = directory
+            .file_name()
+            .ok_or_else(|| io::Error::other("split name"))?
+            .to_string_lossy()
+            .into_owned();
         if args.split != "all" && args.split != split {
             continue;
         }
-        let mut classes = fs::read_dir(args.dataset.join(split))?
+        let mut classes = fs::read_dir(&directory)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()?;
         classes.sort();
@@ -150,7 +161,7 @@ fn selected(args: &Args) -> io::Result<Vec<Selected>> {
                 images.push(Selected {
                     id: format!("{split}_{class}_{stem}"),
                     path,
-                    split: split.into(),
+                    split: split.clone(),
                     class: class.clone(),
                     mask: mask.is_file().then_some(mask),
                 });
@@ -202,7 +213,11 @@ fn preprocess(
     }
     let next_id = source
         .next_id
-        .checked_add(stored.blocks.div_ceil((MAX_DATA / 4096) as u32))
+        .checked_add(
+            stored
+                .blocks
+                .div_ceil(u32::from_usize_or_max(MAX_DATA / 4096)),
+        )
         .ok_or_else(|| io::Error::other("CNV1 request ID range exhausted"))?;
     let metadata = [
         stored.lba,
@@ -326,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path.clone(),
         None => NvmeDemo::runner(&workspace)?,
     };
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "{}",
         json!({
             "event":"preparation-start","dataset":args.dataset,"output":args.output,
@@ -357,7 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage_runtime: Value = json::from_slice(&fs::read(
         namespace_path.with_extension("listening.json"),
     )?)?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "{}",
         json!({"event":"storage-ready","runtime":storage_runtime})
     );
@@ -405,7 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_local()
         .map_err(io::Error::other)?;
     let mut records = Vec::new();
-    let pixels = args.width as usize * args.height as usize;
+    let pixels = args.width.to_usize() * args.height.to_usize();
     for (image, (picture, annotation)) in images.iter().zip(&stored) {
         let (output, stages) = preprocess(
             &template,
@@ -468,7 +483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "storageLba":picture.lba,"storageBlocks":picture.blocks,
             "stages":stages,"maskStages":mask_stages,
         });
-        println!(
+        ::wasm_direct_core::tracing::info!(
             "{}",
             json!({"event":"image-ready","id":image.id,"tensor":tensor_path,"sourceBytes":picture.bytes})
         );
@@ -507,7 +522,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.keep_namespace {
         fs::remove_file(&namespace_path)?;
     }
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "{}",
         json!({"event":"dataset-ready","images":records.len(),"manifest":args.output.join("manifest.json")})
     );

@@ -486,7 +486,7 @@ impl EngineSet {
 
         // get symbols
         let id = filename.file_name().unwrap_or_default().to_string_lossy();
-        let lane = module.mode().name();
+        let lane = module.lane();
         for symbol in module.symbols() {
             // filter
             if !self.accepts(&symbol.namespace, &symbol.name) {

@@ -282,6 +282,57 @@ fn maximum_bf16(start: u16, logits: &[u16]) -> Option<f32> {
     Some(f32::from_bits(u32::from(maximum_bits) << 16))
 }
 
+/// The first largest BF16 pattern of `logits[..extent]` (`torch.argmax`)
+/// with the largest of it and the patterns past `extent`, from one scan
+/// that marks every pattern of `logits` in `seen`; a NaN pattern or an
+/// infinite largest pattern answers `None` with every mark at zero.
+fn marked_maximum(
+    seen: &mut [u8],
+    logits: &[u16],
+    extent: usize,
+) -> Option<(usize, f32)> {
+    let mut selected = 0;
+    // 원문 PARAMS:121 torch.argmax; NATIVE3:0x290243b 앞의 최대값.
+    // CPU: 첫 BF16 pattern에서 시작한다.
+    let mut maximum_bits = *logits.first()?;
+    // 원문 PARAMS:121 torch.argmax; NATIVE3:0x290243b 앞의 최대값.
+    // CPU: BF16 argmax·최대값·pattern 표시를 한 번의 scan으로.
+    let mut maximum_key = ordered_bf16(maximum_bits);
+    let mut nan = false;
+    // 원문 PARAMS:121 torch.argmax; NATIVE3:0x290243b-0x2902733
+    // CPU: logits 전체를 원소 순서로 한 번 읽는다.
+    for (index, &bits) in logits.iter().enumerate() {
+        // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+        // CPU: pattern마다 표시 byte 하나.
+        seen[usize::from(bits)] = 1;
+        nan |= bits & 0x7fff > 0x7f80;
+        // 원문 PARAMS:121 torch.argmax; NATIVE3:0x290243b 앞의 최대값.
+        // CPU: BF16 argmax·최대값·pattern 표시를 한 번의 scan으로.
+        let key = ordered_bf16(bits);
+        if key > maximum_key {
+            maximum_key = key;
+            maximum_bits = bits;
+            if index < extent {
+                selected = index;
+            }
+        }
+    }
+    // 원문 PARAMS:119-121; NATIVE3:0x290243b 앞의 최대값 기준 softmax.
+    // CPU: BF16 최대값과 NaN 처리.
+    let maximum = f32::from_bits(u32::from(maximum_bits) << 16);
+    // 원문 PARAMS:119-121; NATIVE3:0x290243b 앞의 최대값 기준 softmax.
+    // CPU: NaN·무한대 최대값·빈 선택 범위에서 표시를 지우고 None을 답한다.
+    if nan || !maximum.is_finite() || extent == 0 {
+        for &bits in logits {
+            // 원문 NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: pattern마다 표시 byte를 0으로.
+            seen[usize::from(bits)] = 0;
+        }
+        return None;
+    }
+    Some((selected, maximum))
+}
+
 /// Restores the min-heap order of `values` below `parent`.
 fn sift_min(values: &mut [(usize, u32)], mut parent: usize) {
     loop {
@@ -364,51 +415,57 @@ impl Bf16Table {
         let maximum = maximum_bf16(0xff80, logits)?;
         // 원문 PARAMS:149-155; NATIVE3:0x290243b-0x2902733의 확률 계산.
         // CPU: 전체 vocabulary의 확률과 선택 토큰 보고.
-        self.with_maximum(logits, selected, count, maximum)?;
+        self.with_maximum(logits, selected, count, maximum, false)?;
         // 원문 PARAMS:149-155; NATIVE3:0x290243b-0x2902733의 확률 계산.
         // CPU: 전체 vocabulary의 확률과 선택 토큰 보고.
         self.take()
     }
 
-    /// Reports the BF16 softmax of `logits` around `selected`, a greedy pick
-    /// over `logits[..selection_extent]`.
+    /// The greedy pick over `logits[..selection_extent]` (`torch.argmax`,
+    /// the first likeliest) and the BF16 softmax report of `logits` around
+    /// it.
     pub fn greedy(
         &mut self,
         logits: &[u16],
-        selected: usize,
         count: usize,
         selection_extent: usize,
-    ) -> Option<Sample> {
+    ) -> Option<(usize, Sample)> {
         // PARAMS:121 Zero means greedy sampling.; NATIVE3:0x290243b-0x2902733
         // CPU: the greedy policy and the BF16 probability report.
-        self.rank(logits, selected, count, selection_extent)?;
+        let selected = self.rank(logits, count, selection_extent)?;
         // PARAMS:121 Zero means greedy sampling.; NATIVE3:0x290243b-0x2902733
         // CPU: the greedy policy and the BF16 probability report.
-        self.take()
+        Some((selected, self.take()?))
     }
 
-    /// The passes of [`Bf16Table::greedy`] over `logits`: probabilities and
-    /// the ranked heap stay in this table until [`Bf16Table::take`].
+    /// The passes of [`Bf16Table::greedy`] over `logits`: one scan for the
+    /// pick, the maximum and the pattern marks, then the probabilities and
+    /// the ranked heap, which stay in this table until [`Bf16Table::take`].
     pub fn rank(
         &mut self,
         logits: &[u16],
-        selected: usize,
         count: usize,
         selection_extent: usize,
-    ) -> Option<()> {
+    ) -> Option<usize> {
         self.ranked = None;
         // 원문 PARAMS:149-155; NATIVE3:0x290243b-0x2902733의 확률 계산.
         // CPU: 선택 범위와 정규화 vocabulary를 유지한다.
-        if selected >= selection_extent || selection_extent > logits.len() {
+        if selection_extent > logits.len() {
             return None;
         }
-        let maximum =
-            // 원문 PARAMS:149-155; NATIVE3:0x290243b-0x2902733의 확률 계산.
-            // CPU: 선택 범위와 정규화 vocabulary를 유지한다.
-            maximum_bf16(*logits.get(selected)?, &logits[selection_extent..])?;
+        // 원문 NATIVE3:0x290243b-0x2902733; Rust 확률 표 어댑터.
+        // CPU: 입력·버퍼 관리 후 fill의 수치 경계를 실행한다.
+        if self.seen.len() < PATTERNS {
+            self.seen = vec![0u8; PATTERNS];
+        }
+        let (selected, maximum) =
+            // 원문 PARAMS:121 torch.argmax; NATIVE3:0x290243b 앞의 최대값.
+            // CPU: BF16 argmax·최대값·pattern 표시를 한 번의 scan으로.
+            marked_maximum(&mut self.seen, logits, selection_extent)?;
         // 원문 PARAMS:149-155; NATIVE3:0x290243b-0x2902733의 확률 계산.
         // CPU: 선택 범위와 정규화 vocabulary를 유지한다.
-        self.with_maximum(logits, selected, count, maximum)
+        self.with_maximum(logits, selected, count, maximum, true)?;
+        Some(selected)
     }
 
     /// The report the latest [`Bf16Table::rank`] holds.
@@ -448,13 +505,14 @@ impl Bf16Table {
     }
 
     /// Runs [`Bf16Table::fill`] around `maximum` and clears the values it
-    /// set.
+    /// set; `marked` names logits whose patterns a scan already marked.
     fn with_maximum(
         &mut self,
         logits: &[u16],
         selected: usize,
         count: usize,
         maximum: f32,
+        marked: bool,
     ) -> Option<()> {
         // 원문 NATIVE3:0x290243b-0x2902733; Rust 확률 표 어댑터.
         // CPU: 입력·버퍼 관리 후 fill의 수치 경계를 실행한다.
@@ -473,7 +531,7 @@ impl Bf16Table {
         }
         // 원문 NATIVE3:0x290243b-0x2902733; Rust 확률 표 어댑터.
         // CPU: 입력·버퍼 관리 후 fill의 수치 경계를 실행한다.
-        let sample = self.fill(logits, selected, count, maximum);
+        let sample = self.fill(logits, selected, count, maximum, marked);
         for &bits in &self.used {
             // 원문 NATIVE3:0x290243b-0x2902733; Rust 확률 표 어댑터.
             // CPU: 입력·버퍼 관리 후 fill의 수치 경계를 실행한다.
@@ -486,13 +544,15 @@ impl Bf16Table {
     }
 
     /// The exponential of every pattern the logits hold, then the lane sums
-    /// in element order and the BF16 probabilities.
+    /// in element order and the BF16 probabilities; `marked` names logits
+    /// whose patterns a scan already marked.
     fn fill(
         &mut self,
         logits: &[u16],
         selected: usize,
         count: usize,
         maximum: f32,
+        marked: bool,
     ) -> Option<()> {
         // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
         // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
@@ -506,10 +566,12 @@ impl Bf16Table {
         } = self;
         // One mark byte per pattern the logits hold; the pattern list comes
         // from the marked blocks, and the scan leaves every mark at zero.
-        for &bits in logits {
-            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
-            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-            seen[usize::from(bits)] = 1;
+        if !marked {
+            for &bits in logits {
+                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
+                seen[usize::from(bits)] = 1;
+            }
         }
         // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
         // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
@@ -598,21 +660,23 @@ impl Bf16Table {
         // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
         // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         heap.clear();
-        // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
-        // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-        heap.extend(
-            logits[..count]
-                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
-                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-                .iter()
-                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
-                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-                .enumerate()
-                // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
-                // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-                .map(|(index, &bits)| (index, values[usize::from(bits)])),
-        );
-        if count > 0 {
+        // The report leads with the selected token, so a report of one
+        // alternative reads zero heap entries.
+        if count > 1 {
+            // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+            // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
+            heap.extend(
+                logits[..count]
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
+                    .iter()
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
+                    .enumerate()
+                    // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
+                    // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
+                    .map(|(index, &bits)| (index, values[usize::from(bits)])),
+            );
             // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
             // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
             for parent in (0..=count / 2).rev() {

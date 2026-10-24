@@ -514,6 +514,15 @@ pub(crate) mod target {
     /// The status a record answers where it returned.
     pub(crate) const STATUS_RETURNED: u32 = 0;
 
+    /// Where the host operation's index stands in one Pulley
+    /// `call_indirect_host` instruction: past its opcode byte and its
+    /// two-byte extended opcode.
+    pub(crate) const HOST_CALL_IMMEDIATE: usize = 3;
+
+    /// The namespace Cranelift's module trait names every declared function
+    /// under, which a Pulley relocation names its callee in.
+    pub(crate) const PULLEY_FUNCTION_NAMESPACE: u32 = 0;
+
     /// The status a record answers where it stopped.
     pub(crate) const STATUS_TRAPPED: u32 = 1;
 

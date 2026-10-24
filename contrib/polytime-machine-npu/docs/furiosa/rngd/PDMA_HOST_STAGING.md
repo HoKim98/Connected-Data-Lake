@@ -13,7 +13,7 @@ Guest 출력 버퍼는 guest allocator의 16 B 정렬과 4 KiB page 위에 놓�
 
 ## Staging
 
-`driver.rs::Staging`은 session마다 2 MiB page 4개(8 MiB)를 `MADV_HUGEPAGE`·`MADV_COLLAPSE`로 확보한다. `RngdSession::scatter`는 16 KiB 이상 D2H span을 staging의 `device 주소 mod 4096` 자리에서 받고, CQE 뒤 CPU 복사 한 번으로 지정 목적지에 옮긴다. staging에 남은 자리를 넘는 span은 목적지로 직접 간다. Gateway 48 token 입력·16 token 생성 요청의 D2H는 16회 0.64 ms(전송당 40 µs, 복사를 더한 command wall 82 µs)다.
+`driver.rs::Staging`은 session마다 2 MiB page 4개(8 MiB)를 `MADV_HUGEPAGE`·`MADV_COLLAPSE`로 확보한다. `RngdSession::scatter`는 16 KiB 이상 D2H span을 staging의 `device 주소 mod 4096` 자리에서 받고, CQE 뒤 CPU 복사 한 번으로 지정 목적지에 옮긴다. staging에 남은 자리를 넘는 span은 목적지로 직접 간다. device 주소 순서로 앞 run의 끝에서 `STAGE_GAP`(4 KiB) 안에서 시작하는 span은 그 run에 들어간다. span 둘 이상의 run과 `STAGE_MIN` 이상 span 하나의 run은 staging에서 전송 하나로 받고, 각 span은 run 안의 자기 자리에서 목적지로 복사된다. 한 scatter의 합은 `STAGE_TOTAL`(4 MiB) 안에 남는다. Gateway 48 token 입력·16 token 생성 요청의 D2H는 16회 0.64 ms(전송당 40 µs, 복사를 더한 command wall 82 µs)다.
 
 ```sh
 rg -n 'struct Staging|STAGE_MIN|STAGE_BYTES|fn scatter' contrib/polytime-machine-npu/src/runtime/driver.rs

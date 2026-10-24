@@ -12,7 +12,7 @@ use super::{
     driver::{DeviceBuffer, DmaDirection, DmaTransfer, RngdSession},
     write_watch::WriteWatch,
 };
-use crate::consts::runtime::write_watch::QUIET_RUNS;
+use crate::consts::runtime::write_watch::{HOT_BYTES, HOT_CALLS, QUIET_RUNS};
 use crate::layout::{CopyFragment, CopySlice, TaskTensorBinding};
 use crate::stage::{DeviceStage, PublicPort, StageSet};
 
@@ -221,6 +221,10 @@ pub(crate) struct ResidentProgram {
     /// their host bytes change. Without it every read-only input compares its
     /// host bytes on each call.
     watch: Option<WriteWatch>,
+    /// Read-only input ranges of at most [`HOT_BYTES`] the watch met written
+    /// at consecutive calls, with the count; from [`HOT_CALLS`] on a range
+    /// leaves the watch and every call compares its bytes.
+    hot: BTreeMap<(u64, u64), u32>,
     moved: Moved,
 }
 
@@ -593,6 +597,7 @@ impl ResidentProgram {
                 ))
             .then(ResidentTiming::default),
             watch,
+            hot: BTreeMap::new(),
             moved: Moved::default(),
         })
     }
@@ -1370,7 +1375,7 @@ impl ResidentProgram {
         let mut occupied = Vec::new();
         // Host writes since each read-only input's last call, observed for
         // the whole call at once.
-        let watched = inputs
+        let candidates = inputs
             .iter()
             .filter(|input| {
                 input.identity != 0
@@ -1383,8 +1388,11 @@ impl ResidentProgram {
                     input.ordinal,
                     (input.bytes.as_ptr() as u64, input.bytes.len() as u64),
                 )
-            })
-            .collect::<Vec<_>>();
+            });
+        let (hot, watched): (Vec<_>, Vec<_>) =
+            candidates.partition(|(_, range)| {
+                self.hot.get(range).is_some_and(|&calls| calls >= HOT_CALLS)
+            });
         let ranges =
             watched.iter().map(|(_, range)| *range).collect::<Vec<_>>();
         // A range this stage's last call met unwritten stays unwritten
@@ -1432,8 +1440,22 @@ impl ResidentProgram {
                     written: written.clone(),
                 });
         let mut watched_written = vec![false; stage.compiled.inputs.len()];
-        for (&(ordinal, _), written) in watched.iter().zip(written) {
+        for (&(ordinal, range), written) in watched.iter().zip(written) {
             watched_written[ordinal] = written;
+            if written && range.1 <= HOT_BYTES {
+                let calls = self.hot.entry(range).or_default();
+                *calls += 1;
+                if *calls == HOT_CALLS
+                    && let Some(watch) = &self.watch
+                {
+                    watch.release(range);
+                }
+            } else {
+                self.hot.remove(&range);
+            }
+        }
+        for &(ordinal, _) in &hot {
+            watched_written[ordinal] = true;
         }
         let written = watched_written;
         let mut cleared = Vec::new();
@@ -2786,21 +2808,35 @@ fn allocate_block(
     }
 }
 
-/// Device buffers for `layout`: a spare set of the same kind wide enough,
-/// else new ones from the arena.
+/// Device buffers for `layout`: the earliest retired spare set of the same
+/// kind and size, else the earliest one of the same kind wide enough, else
+/// new ones from the arena. The spare sets keep their retire order: a
+/// request's tensors the guest allocates in the order it freed the last
+/// request's (its KV cache) take the buffers their predecessors held, and
+/// the stage texts' invocation words for them hold.
 fn allocate_tensor(
     sessions: &mut [RngdSession],
     spare: &mut Vec<(bool, Vec<DeviceBuffer>)>,
     layout: &TensorLayout,
 ) -> Result<Vec<DeviceBuffer>, String> {
-    if let Some(at) = spare.iter().position(|(shared, buffers)| {
+    let (chips, size) = (sessions.len(), layout.size.max(1));
+    let fits = |(shared, buffers): &(bool, Vec<DeviceBuffer>), exact: bool| {
         *shared == layout.shared
-            && buffers.len() == sessions.len()
-            && buffers
-                .iter()
-                .all(|buffer| buffer.size >= layout.size.max(1))
-    }) {
-        return Ok(spare.swap_remove(at).1);
+            && buffers.len() == chips
+            && buffers.iter().all(|buffer| {
+                if exact {
+                    buffer.size == size
+                } else {
+                    buffer.size >= size
+                }
+            })
+    };
+    if let Some(at) = spare
+        .iter()
+        .position(|held| fits(held, true))
+        .or_else(|| spare.iter().position(|held| fits(held, false)))
+    {
+        return Ok(spare.remove(at).1);
     }
     sessions
         .iter_mut()

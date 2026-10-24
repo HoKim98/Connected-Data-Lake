@@ -78,9 +78,9 @@ use crate::{
     consts::{
         experiment::{
             CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
-            FS_WORKS_TARGET, GATEWAY_FEATURES, LAGS, LEASE_TTL_MS, LOCK,
-            NORMAL_95, OWNER, POLL_SECONDS, POLYLOGY, PORT, TICK_NS,
-            VM_BASE_GIB,
+            FS_WORKS_TARGET, GATEWAY_BASE_GIB, GATEWAY_FEATURES, LAGS,
+            LEASE_TTL_MS, LOCK, NORMAL_95, OWNER, POLL_SECONDS, POLYLOGY, PORT,
+            TICK_NS, VM_BASE_GIB,
         },
         kbuild::MODULE,
     },
@@ -295,6 +295,10 @@ pub struct Experiment {
     /// for the serve itself.
     #[arg(long)]
     pub vm_memory: Option<u64>,
+    /// Seconds the node role waits, ahead of its lease, for four fifths of
+    /// the node's available memory to hold the VM memory the run asks for.
+    #[arg(long, default_value_t = 0)]
+    pub vm_memory_seconds: u64,
     /// VM processors.
     #[arg(long, default_value_t = 64)]
     pub vm_cpus: usize,
@@ -426,6 +430,7 @@ impl Experiment {
         if let Some(memory) = self.vm_memory {
             put("vm-memory", memory.to_string());
         }
+        put("vm-memory-seconds", self.vm_memory_seconds.to_string());
         put("vm-cpus", self.vm_cpus.to_string());
         put("load-seconds", self.load_seconds.to_string());
         put("request-seconds", self.request_seconds.to_string());
@@ -1237,6 +1242,7 @@ fn node_locked(arguments: &Experiment) -> Outcome<()> {
     plan["class"] = class.clone();
     plan["npus"] = json!(npus);
     (|| {
+        memory_room(arguments, &run_directory);
         let report = acquire(arguments, &class, npus, &exclude)?;
         let lease = report["lease"]["id"].clone();
         let booted = (|| {
@@ -1935,7 +1941,12 @@ fn vm_memory(arguments: &Experiment, run_directory: &Path) -> u64 {
         bytes += tree_bytes(&run_directory.join("guest.poly"));
     }
     bytes += tree_bytes(&run_directory.join("files"));
-    bytes.div_ceil(1 << 30) + VM_BASE_GIB
+    let base = if arguments.goal == Goal::Gateway {
+        GATEWAY_BASE_GIB
+    } else {
+        VM_BASE_GIB
+    };
+    bytes.div_ceil(1 << 30) + base
 }
 
 fn available_vm_memory() -> u64 {
@@ -1948,6 +1959,17 @@ fn available_vm_memory() -> u64 {
                 .and_then(|kib| kib.parse::<u64>().ok())
         })
         .map_or(u64::MAX, |kib| kib / (1 << 20) * 4 / 5)
+}
+
+/// Waits up to `--vm-memory-seconds` for four fifths of the node's available
+/// memory to hold the VM memory the run asks for, so the VM boots with it.
+fn memory_room(arguments: &Experiment, run_directory: &Path) {
+    let asked = vm_memory(arguments, run_directory);
+    let deadline =
+        Instant::now() + Duration::from_secs(arguments.vm_memory_seconds);
+    while available_vm_memory() < asked && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(POLL_SECONDS));
+    }
 }
 
 /// Boots the VM of the lease through polylogy; the guest role runs inside

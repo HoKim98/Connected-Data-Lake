@@ -1,35 +1,48 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use ::wasm_direct_core::primitive::{
+    ShortPrimitive, SplitPrimitive, U64Primitive,
+};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
-const MAX_OBJECT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_CATALOG_BYTES: usize = 256 * 1024 * 1024;
-const MAX_TYPES: usize = 0x000f_ffff;
-const MAX_DEPTH: usize = 32;
-const MAX_WALK_STEPS: usize = 1_048_576;
-const POINTER_BYTES: u32 = 8;
+use crate::consts::linux::kernel_types::{
+    MAX_CATALOG_BYTES, MAX_DEPTH, MAX_OBJECT_BYTES, MAX_TYPES, MAX_WALK_STEPS,
+    POINTER_BYTES,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KernelType {
     pub object: usize,
     pub id: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TypeError {
     Rejected(&'static str),
     Unsupported(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Access {
     Scalar,
+    UntrustedMemory,
     Pointer {
         target: KernelType,
+        address_space: u8,
+        untrusted: bool,
         stable_nonnull: bool,
         stable_nullable: bool,
+        rcu_nonnull: bool,
+        rcu_nullable: bool,
     },
+}
+
+#[derive(Copy, Clone, Debug)]
+pub(super) enum SymbolStorage {
+    Kernel(KernelType),
+    PerCpu(KernelType),
+    Memory(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +64,7 @@ pub struct KernelTypes {
     structs: BTreeMap<Vec<u8>, Option<KernelType>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Endian {
     Little,
     Big,
@@ -66,7 +79,7 @@ struct Table {
     endian: Endian,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Record {
     at: usize,
     name: u32,
@@ -86,7 +99,7 @@ struct SizedType {
 
 enum Walk {
     Scalar,
-    Pointer(KernelType, bool, usize, u32),
+    Pointer(KernelType, u8, usize, u32),
     OpaquePointer,
     Struct(KernelType),
 }
@@ -119,7 +132,7 @@ impl Table {
             Some([0xeb, 0x9f, 1, 0]) => Endian::Big,
             _ => return Err(TypeError::Rejected("kernel BTF header encoding")),
         };
-        let header = endian.word(&bytes, 4)? as usize;
+        let header = (endian.word(&bytes, 4)?).to_usize();
         if !(24..=bytes.len()).contains(&header) {
             return Err(TypeError::Rejected("kernel BTF header bounds"));
         }
@@ -127,12 +140,11 @@ impl Table {
             return Err(TypeError::Unsupported("kernel BTF extended header"));
         }
         let section = |at| -> Result<Range<usize>, TypeError> {
-            let start =
-                header
-                    .checked_add(endian.word(&bytes, at)? as usize)
-                    .ok_or(TypeError::Rejected("kernel BTF section offset"))?;
+            let start = header
+                .checked_add((endian.word(&bytes, at)?).to_usize())
+                .ok_or(TypeError::Rejected("kernel BTF section offset"))?;
             let end = start
-                .checked_add(endian.word(&bytes, at + 4)? as usize)
+                .checked_add((endian.word(&bytes, at + 4)?).to_usize())
                 .ok_or(TypeError::Rejected("kernel BTF section length"))?;
             if end > bytes.len() {
                 return Err(TypeError::Rejected("kernel BTF section bounds"));
@@ -157,7 +169,7 @@ impl Table {
         while at < types.end {
             let info = endian.word(&bytes, at + 4)?;
             let kind = info >> 24 & 31;
-            let count = info as u16 as usize;
+            let count = info.low_half().to_usize();
             if info & 0x60ff_0000 != 0 {
                 return Err(TypeError::Rejected("kernel BTF type information"));
             }
@@ -190,11 +202,11 @@ impl Table {
             offsets,
             endian,
         };
-        for id in 1..=result.offsets.len() as u32 {
+        for id in 1..=result.offsets.len().to_u64().low_half() {
             let record = result.record(id)?;
             result.name(record.name)?;
             let reference = |id: u32| -> Result<(), TypeError> {
-                if id as usize > result.offsets.len() {
+                if id.to_usize() > result.offsets.len() {
                     Err(TypeError::Rejected("kernel BTF type reference"))
                 } else {
                     Ok(())
@@ -244,7 +256,7 @@ impl Table {
     fn record(&self, id: u32) -> Result<Record, TypeError> {
         let at = id
             .checked_sub(1)
-            .and_then(|index| self.offsets.get(index as usize))
+            .and_then(|index| self.offsets.get(index.to_usize()))
             .copied()
             .ok_or(TypeError::Rejected("kernel BTF type reference"))?;
         let info = self.word(at + 4)?;
@@ -252,7 +264,7 @@ impl Table {
             at,
             name: self.word(at)?,
             kind: info >> 24 & 31,
-            count: info as u16 as usize,
+            count: info.low_half().to_usize(),
             flag: info >> 31 != 0,
             size: self.word(at + 8)?,
         })
@@ -260,7 +272,7 @@ impl Table {
 
     fn name(&self, offset: u32) -> Result<&[u8], TypeError> {
         let bytes = self.bytes[self.strings.clone()]
-            .get(offset as usize..)
+            .get(offset.to_usize()..)
             .ok_or(TypeError::Rejected("kernel BTF name offset"))?;
         let length = bytes
             .iter()
@@ -271,6 +283,17 @@ impl Table {
 }
 
 impl KernelTypes {
+    pub fn has_vmlinux_function(&self, name: &[u8]) -> Result<bool, TypeError> {
+        let table = &self.objects[0];
+        for id in 1..=self.base_count {
+            let record = table.record(id)?;
+            if record.kind == 12 && table.name(record.name)? == name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn named_types(
         &self,
         kind: u32,
@@ -278,7 +301,7 @@ impl KernelTypes {
         let mut result = Vec::new();
         for (object, table) in self.objects.iter().enumerate() {
             let first = if object == 0 { 1 } else { self.base_count + 1 };
-            for id in first..=table.offsets.len() as u32 {
+            for id in first..=table.offsets.len().to_u64().low_half() {
                 let record = table.record(id)?;
                 if record.kind == kind {
                     result.push((
@@ -297,7 +320,7 @@ impl KernelTypes {
     ) -> Result<Vec<(Vec<u8>, i64)>, TypeError> {
         let mut found = None;
         for table in &self.objects {
-            for id in 1..=table.offsets.len() as u32 {
+            for id in 1..=table.offsets.len().to_u64().low_half() {
                 let record = table.record(id)?;
                 if !matches!(record.kind, 6 | 19)
                     || table.name(record.name)? != name
@@ -311,14 +334,14 @@ impl KernelTypes {
                         + index * if record.kind == 6 { 8 } else { 12 };
                     let value = if record.kind == 6 {
                         if record.flag {
-                            table.word(at + 4)? as i32 as i64
+                            i64::from((table.word(at + 4)?).cast_signed())
                         } else {
-                            table.word(at + 4)? as i64
+                            i64::from(table.word(at + 4)?)
                         }
                     } else {
-                        (table.word(at + 4)? as u64
-                            | ((table.word(at + 8)? as u64) << 32))
-                            as i64
+                        (u64::from(table.word(at + 4)?)
+                            | (u64::from(table.word(at + 8)?) << 32))
+                            .cast_signed()
                     };
                     values.push((table.name(table.word(at)?)?.to_vec(), value));
                 }
@@ -370,7 +393,7 @@ impl KernelTypes {
             }
             members.push((
                 table.name(table.word(at)?)?.to_vec(),
-                (bits / 8) as u32,
+                (bits / 8).low_half(),
                 KernelType {
                     object: target.object,
                     id: table.word(at + 4)?,
@@ -387,7 +410,7 @@ impl KernelTypes {
     ) -> Result<Prototype, TypeError> {
         let members = self.members(target)?;
         let (_, _, member) = members
-            .get(index as usize)
+            .get(index.to_usize())
             .ok_or(TypeError::Rejected("operator member index"))?;
         let (member, kind, id) = self.kind(*member)?;
         if kind != 2 {
@@ -462,6 +485,24 @@ impl KernelTypes {
         })
     }
 
+    pub fn array(
+        &self,
+        target: KernelType,
+    ) -> Result<(KernelType, u32), TypeError> {
+        let (target, kind, _) = self.kind(target)?;
+        if kind != 3 {
+            return Err(TypeError::Rejected("kernel BTF array kind"));
+        }
+        let (table, record) = self.record(target)?;
+        Ok((
+            KernelType {
+                object: target.object,
+                id: table.word(record.at + 12)?,
+            },
+            table.word(record.at + 20)?,
+        ))
+    }
+
     pub fn kind(
         &self,
         target: KernelType,
@@ -472,7 +513,7 @@ impl KernelTypes {
         let mut target = self.canonical(target)?;
         for _ in 0..MAX_DEPTH {
             let (_, record) = self.record(target)?;
-            if matches!(record.kind, 8..=11) {
+            if matches!(record.kind, 8..=11 | 18) {
                 if record.size == 0 {
                     return Ok((
                         KernelType {
@@ -494,6 +535,71 @@ impl KernelTypes {
         Err(TypeError::Rejected("kernel BTF modifier chain"))
     }
 
+    pub(super) fn extension_signature(
+        &self,
+        source: KernelType,
+        target_types: &Self,
+        target: KernelType,
+    ) -> Result<bool, TypeError> {
+        let (_, source_record) = self.record(source)?;
+        let (_, target_record) = target_types.record(target)?;
+        if source_record.kind != 12
+            || target_record.kind != 12
+            || source_record.count != 1
+            || target_record.count != 1
+        {
+            return Ok(false);
+        }
+        let source = self.prototype(source)?;
+        let target = target_types.prototype(target)?;
+        if source.parameters.len() != target.parameters.len() {
+            return Ok(false);
+        }
+        let info = |types: &Self, target: KernelType| {
+            let (target, kind, _) = types.kind(target)?;
+            if kind == 0 {
+                return Ok((0, 0, false));
+            }
+            let (_, record) = types.record(target)?;
+            Ok::<_, TypeError>((record.kind, record.count, record.flag))
+        };
+        if info(self, source.result)? != info(target_types, target.result)? {
+            return Ok(false);
+        }
+        for (source, target) in source.parameters.iter().zip(&target.parameters)
+        {
+            let (source, kind, size) = self.kind(source.target)?;
+            let (target, _, target_size) = target_types.kind(target.target)?;
+            if info(self, source)? != info(target_types, target)? {
+                return Ok(false);
+            }
+            if matches!(kind, 1 | 6 | 19) {
+                if size != target_size {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if kind != 2 {
+                return Ok(false);
+            }
+            let (source, source_kind, _) = self.kind(KernelType {
+                object: source.object,
+                id: size,
+            })?;
+            let (target, target_kind, _) = target_types.kind(KernelType {
+                object: target.object,
+                id: target_size,
+            })?;
+            if source_kind != 4
+                || target_kind != 4
+                || self.type_name(source)? != target_types.type_name(target)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn type_name(&self, target: KernelType) -> Result<&[u8], TypeError> {
         let (target, _, _) = self.kind(target)?;
         let (table, record) = self.record(target)?;
@@ -513,29 +619,74 @@ impl KernelTypes {
         target: KernelType,
         name: &[u8],
     ) -> Result<(u32, KernelType), TypeError> {
+        self.field_at(target, name, 0, &mut 4096)?
+            .ok_or(TypeError::Rejected("kernel field name"))
+    }
+
+    fn field_at(
+        &self,
+        target: KernelType,
+        name: &[u8],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<Option<(u32, KernelType)>, TypeError> {
+        if depth == 32 || *remaining == 0 {
+            return Err(TypeError::Unsupported("kernel field search extent"));
+        }
+        *remaining -= 1;
         let (target, kind, _) = self.kind(target)?;
         let (table, record) = self.record(target)?;
-        if kind != 4 {
+        if !matches!(kind, 4 | 5) {
             return Err(TypeError::Rejected("kernel field aggregate kind"));
         }
+        let mut found = None;
         for index in 0..record.count {
             let at = record.at + 12 + index * 12;
-            if table.name(table.word(at)?)? != name {
+            let member_name = table.name(table.word(at)?)?;
+            if member_name != name && !member_name.is_empty() {
+                continue;
+            }
+            let member = KernelType {
+                object: target.object,
+                id: table.word(at + 4)?,
+            };
+            if member_name != name && !matches!(self.kind(member)?.1, 4 | 5) {
                 continue;
             }
             let bits = table.word(at + 8)?;
             if record.flag && bits >> 24 != 0 || bits % 8 != 0 {
                 return Err(TypeError::Unsupported("kernel field bit extent"));
             }
-            return Ok((
-                bits / 8,
-                KernelType {
-                    object: target.object,
-                    id: table.word(at + 4)?,
-                },
-            ));
+            let candidate = if member_name == name {
+                Some((bits / 8, member))
+            } else {
+                self.field_at(member, name, depth + 1, remaining)?
+                    .map(|(offset, member)| {
+                        (bits / 8)
+                            .checked_add(offset)
+                            .map(|offset| (offset, member))
+                            .ok_or(TypeError::Rejected(
+                                "kernel field offset overflow",
+                            ))
+                    })
+                    .transpose()?
+            };
+            if let Some(candidate) = candidate
+                && found.replace(candidate).is_some()
+            {
+                return Err(TypeError::Rejected("ambiguous kernel field name"));
+            }
         }
-        Err(TypeError::Rejected("kernel field name"))
+        Ok(found)
+    }
+
+    pub(super) fn field_extent(
+        &self,
+        target: KernelType,
+        name: &[u8],
+    ) -> Result<(u32, u32), TypeError> {
+        let (offset, field) = self.field(target, name)?;
+        Ok((offset, self.sized(field)?.size))
     }
 
     pub fn scalar_size(
@@ -545,17 +696,68 @@ impl KernelTypes {
         self.scalar_size_at(target, 0)
     }
 
+    pub(super) fn object_size(
+        &self,
+        target: KernelType,
+    ) -> Result<u32, TypeError> {
+        Ok(self.sized(target)?.size)
+    }
+
     pub fn context_type(&self, program: u32) -> Result<KernelType, TypeError> {
+        self.context_variant(program, b"_kern")
+    }
+
+    pub fn context_user_type(
+        &self,
+        program: u32,
+    ) -> Result<KernelType, TypeError> {
+        self.context_variant(program, b"_prog")
+    }
+
+    fn context_variant(
+        &self,
+        program: u32,
+        suffix: &[u8],
+    ) -> Result<KernelType, TypeError> {
+        let target = self.context_declaration(program, suffix)?;
+        self.kind(target).map(|(target, _, _)| target)
+    }
+
+    pub(super) fn context_user_names(
+        &self,
+        program: u32,
+    ) -> Result<Vec<Vec<u8>>, TypeError> {
+        let mut target = self.context_declaration(program, b"_prog")?;
+        let mut names = Vec::new();
+        for _ in 0..32 {
+            let (table, record) = self.record(target)?;
+            let name = table.name(record.name)?;
+            if matches!(record.kind, 4 | 8) && !name.is_empty() {
+                names.push(name.to_vec());
+            }
+            if !matches!(record.kind, 8..=11 | 18) {
+                return Ok(names);
+            }
+            target.id = record.size;
+        }
+        Err(TypeError::Rejected("kernel context type depth"))
+    }
+
+    fn context_declaration(
+        &self,
+        program: u32,
+        suffix: &[u8],
+    ) -> Result<KernelType, TypeError> {
         let mut name = self
             .enum_values(b"bpf_prog_type")?
             .into_iter()
-            .find(|(_, value)| *value == program as i64)
+            .find(|(_, value)| *value == i64::from(program))
             .map(|(name, _)| name)
             .ok_or(TypeError::Rejected("kernel context program kind"))?;
-        name.extend_from_slice(b"_kern");
+        name.extend_from_slice(suffix);
         let conversion = self.resolve_struct(b"bpf_ctx_convert")?;
         let (_, target) = self.field(conversion, &name)?;
-        self.kind(target).map(|(target, _, _)| target)
+        Ok(target)
     }
 
     pub fn has_pointer_trust_rules(
@@ -692,25 +894,24 @@ impl KernelTypes {
         let mut tables: Vec<Table> = Vec::with_capacity(objects.len());
         for bytes in objects {
             let table = Table::read(bytes)?;
-            if let Some(base) = tables.first() {
-                if table.endian != base.endian
+            if let Some(base) = tables.first()
+                && (table.endian != base.endian
                     || !table.bytes[table.types.clone()]
                         .starts_with(&base.bytes[base.types.clone()])
                     || !table.bytes[table.strings.clone()]
-                        .starts_with(&base.bytes[base.strings.clone()])
-                {
-                    return Err(TypeError::Rejected(
-                        "kernel BTF module base prefix",
-                    ));
-                }
+                        .starts_with(&base.bytes[base.strings.clone()]))
+            {
+                return Err(TypeError::Rejected(
+                    "kernel BTF module base prefix",
+                ));
             }
             tables.push(table);
         }
-        let base_count = tables[0].offsets.len() as u32;
+        let base_count = tables[0].offsets.len().to_u64().low_half();
         let mut structs = BTreeMap::new();
         for (object, table) in tables.iter().enumerate() {
             let first = if object == 0 { 1 } else { base_count + 1 };
-            for id in first..=table.offsets.len() as u32 {
+            for id in first..=table.offsets.len().to_u64().low_half() {
                 let record = table.record(id)?;
                 if record.kind != 4 || record.size == 0 || record.count == 0 {
                     continue;
@@ -733,18 +934,78 @@ impl KernelTypes {
         })
     }
 
+    pub fn symbol_extent(
+        &self,
+        target: KernelType,
+    ) -> Result<(u32, bool), TypeError> {
+        match self.symbol(target)? {
+            SymbolStorage::Memory(size) => Ok((size, false)),
+            SymbolStorage::Kernel(value) => Ok((self.byte_size(value)?, false)),
+            SymbolStorage::PerCpu(value) => Ok((self.byte_size(value)?, true)),
+        }
+    }
+
+    pub(super) fn symbol(
+        &self,
+        target: KernelType,
+    ) -> Result<SymbolStorage, TypeError> {
+        let target = self.canonical(target)?;
+        let (table, record) = self.record(target)?;
+        if record.kind == 12 {
+            return Ok(SymbolStorage::Memory(0));
+        }
+        if record.kind != 14 {
+            return Err(TypeError::Rejected("kernel symbol BTF kind"));
+        }
+        let value = self.strip(KernelType {
+            object: target.object,
+            id: record.size,
+        })?;
+        for id in 1..=table.offsets.len().to_u64().low_half() {
+            let section = table.record(id)?;
+            if section.kind != 15
+                || table.name(section.name)? != b".data..percpu"
+            {
+                continue;
+            }
+            if (0..section.count).any(|index| {
+                table.word(section.at + 12 + index * 12).ok() == Some(target.id)
+            }) {
+                return Ok(SymbolStorage::PerCpu(value));
+            }
+        }
+        if self.kind(value)?.1 == 4 {
+            Ok(SymbolStorage::Kernel(value))
+        } else {
+            Ok(SymbolStorage::Memory(self.byte_size(value)?))
+        }
+    }
+
+    pub(super) fn byte_size(
+        &self,
+        target: KernelType,
+    ) -> Result<u32, TypeError> {
+        Ok(self.sized(target)?.size)
+    }
+
     pub fn resolve_struct(&self, name: &[u8]) -> Result<KernelType, TypeError> {
+        self.find_struct(name)?
+            .ok_or(TypeError::Unsupported("kernel struct name unavailable"))
+    }
+
+    pub fn find_struct(
+        &self,
+        name: &[u8],
+    ) -> Result<Option<KernelType>, TypeError> {
         if name.is_empty() || name.contains(&0) {
             return Err(TypeError::Rejected("kernel struct name"));
         }
         match self.structs.get(name) {
-            Some(Some(target)) => Ok(*target),
+            Some(Some(target)) => Ok(Some(*target)),
             Some(None) => {
                 Err(TypeError::Unsupported("ambiguous kernel struct name"))
             }
-            None => {
-                Err(TypeError::Unsupported("kernel struct name unavailable"))
-            }
+            None => Ok(None),
         }
     }
 
@@ -763,19 +1024,16 @@ impl KernelTypes {
             match self.walk(
                 target,
                 offset,
-                width as u64,
+                width.to_u64(),
                 &mut untrusted,
                 &mut steps,
             )? {
                 Walk::Scalar => return Ok(Access::Scalar),
                 Walk::Pointer(target, tagged, field_object, field_name) => {
-                    if tagged || untrusted {
-                        return Err(TypeError::Unsupported(
-                            "kernel pointer field flags",
-                        ));
-                    }
                     return Ok(Access::Pointer {
                         target,
+                        address_space: (tagged & 3),
+                        untrusted,
                         stable_nonnull: self.stable_pointer_field(
                             owner,
                             target,
@@ -790,12 +1048,25 @@ impl KernelTypes {
                             field_name,
                             b"__safe_trusted_or_null",
                         )?,
+                        rcu_nonnull: self.stable_pointer_field(
+                            owner,
+                            target,
+                            field_object,
+                            field_name,
+                            b"__safe_rcu",
+                        )?,
+                        rcu_nullable: tagged & 4 != 0
+                            || self.stable_pointer_field(
+                                owner,
+                                target,
+                                field_object,
+                                field_name,
+                                b"__safe_rcu_or_null",
+                            )?,
                     });
                 }
                 Walk::OpaquePointer => {
-                    return Err(TypeError::Unsupported(
-                        "kernel pointer to memory field",
-                    ));
+                    return Ok(Access::UntrustedMemory);
                 }
                 Walk::Struct(inner) => {
                     target = inner;
@@ -818,10 +1089,10 @@ impl KernelTypes {
         if offset == 0 && source == target {
             return Ok(true);
         }
-        if strict || offset < 0 || offset > i32::MAX as i64 {
+        if strict || offset < 0 || offset > i64::from(i32::MAX) {
             return Ok(false);
         }
-        let mut offset = offset as u64;
+        let mut offset = offset.cast_unsigned();
         let mut untrusted = false;
         let mut steps = MAX_WALK_STEPS;
         for _ in 0..MAX_DEPTH {
@@ -863,6 +1134,22 @@ impl KernelTypes {
         let target = self.canonical(target)?;
         let table = &self.objects[target.object];
         Ok((table, table.record(target.id)?))
+    }
+
+    pub(super) fn address_space(
+        &self,
+        target: KernelType,
+    ) -> Result<u8, TypeError> {
+        let (table, record) = self.record(target)?;
+        if record.kind == 18 && !record.flag {
+            Ok(match table.name(record.name)? {
+                b"user" => 1,
+                b"percpu" => 2,
+                _ => 0,
+            })
+        } else {
+            Ok(0)
+        }
     }
 
     fn strip(&self, mut target: KernelType) -> Result<KernelType, TypeError> {
@@ -925,15 +1212,15 @@ impl KernelTypes {
     }
 
     fn offset(offset: i64, width: usize) -> Result<u64, TypeError> {
-        if offset < 0 || offset > i32::MAX as i64 || width == 0 {
+        if offset < 0 || offset > i64::from(i32::MAX) || width == 0 {
             return Err(TypeError::Rejected("kernel BTF access dimensions"));
         }
-        if width > i32::MAX as usize
-            || offset as u64 + width as u64 > i32::MAX as u64
+        if width > i32::MAX.to_usize()
+            || offset.cast_unsigned() + width.to_u64() > i32::MAX.to_u64()
         {
             return Err(TypeError::Unsupported("kernel BTF access extent"));
         }
-        Ok(offset as u64)
+        Ok(offset.cast_unsigned())
     }
 
     fn step(remaining: &mut usize) -> Result<(), TypeError> {
@@ -1079,12 +1366,17 @@ impl KernelTypes {
                     };
                     let (pointee_table, pointee_record) =
                         self.record(pointee)?;
-                    let tagged = pointee_record.kind == 18
-                        && !pointee_record.flag
-                        && matches!(
-                            pointee_table.name(pointee_record.name)?,
-                            b"user" | b"percpu" | b"rcu"
-                        );
+                    let tagged =
+                        if pointee_record.kind == 18 && !pointee_record.flag {
+                            match pointee_table.name(pointee_record.name)? {
+                                b"user" => 1,
+                                b"percpu" => 2,
+                                b"rcu" => 4,
+                                _ => 0,
+                            }
+                        } else {
+                            0
+                        };
                     let pointee = self.strip(pointee)?;
                     if pointee.id == 0 {
                         return Ok(Walk::OpaquePointer);
