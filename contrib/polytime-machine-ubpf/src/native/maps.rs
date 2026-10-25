@@ -192,6 +192,60 @@ impl MapTable {
         &self.maps
     }
 
+    /// Returns the callback key storage associated with a live value slot.
+    /// Keyed maps retain this address through deletion and slot reuse. Array
+    /// callbacks use their owner's scratch word because their index is fixed.
+    pub fn callback_key_offset(
+        &self,
+        handle: u64,
+        value_offset: usize,
+        scratch: usize,
+        memory: &mut [u8],
+    ) -> Result<usize, String> {
+        let map = self
+            .maps
+            .iter()
+            .find(|map| map.handle == handle)
+            .ok_or("callback key map owner")?;
+        let entry = map
+            .entries
+            .iter()
+            .find(|entry| entry.value_offset == value_offset)
+            .ok_or("callback key value owner")?;
+        let offset =
+            if let Some(iteration) = self.dictionary_iterations.get(&handle) {
+                iteration
+                    .key_offset(value_offset)
+                    .ok_or("callback key slot owner")?
+            } else if self
+                .mutations
+                .get(&handle)
+                .is_some_and(|policy| policy.kind == MapKind::Array)
+            {
+                let end = scratch
+                    .checked_add(map.key_size)
+                    .ok_or("callback key extent")?;
+                if self
+                    .storage_extents()?
+                    .iter()
+                    .any(|&(start, limit)| scratch < limit && start < end)
+                {
+                    return Err("callback key scratch overlap".into());
+                }
+                scratch
+            } else {
+                return Err("callback key allocation storage".into());
+            };
+        let end = offset
+            .checked_add(map.key_size)
+            .ok_or("callback key extent")?;
+        memory
+            .get_mut(offset..end)
+            .ok_or("callback key memory extent")?
+            .copy_from_slice(&entry.key);
+        Ok(offset)
+    }
+
     pub fn bind_cgroup_storage(
         &mut self,
         handle: u64,
@@ -681,6 +735,36 @@ impl MapTable {
         fuel: u64,
         packet: *const PacketGeometry,
     ) -> Result<NativeOutcome, String> {
+        unsafe {
+            self.execute_selected_with_helpers(
+                image,
+                entry,
+                memory,
+                stack,
+                helper,
+                helper_owner,
+                fuel,
+                packet,
+                None,
+            )
+        }
+    }
+
+    /// # Safety
+    /// The caller supplies execute_packet_geometry_with_helpers's ownership
+    /// and the live admitted objects designated by callback arguments.
+    pub unsafe fn execute_selected_with_helpers(
+        &mut self,
+        image: &NativeImage,
+        entry: *const u8,
+        memory: &mut [u8],
+        stack: &mut [u8],
+        helper: Option<NativeHelper>,
+        helper_owner: *mut c_void,
+        fuel: u64,
+        packet: *const PacketGeometry,
+        callback: Option<super::CallbackEntry>,
+    ) -> Result<NativeOutcome, String> {
         if !self.queues.is_empty()
             || !self.cgroup_storage.is_empty()
             || !self.lru.is_empty()
@@ -740,7 +824,7 @@ impl MapTable {
         // accesses. This stack-local owner and its bounded storage outlive the
         // synchronous entry; lookup retains neither keys nor borrowed values.
         let outcome = unsafe {
-            image.execute_packet_geometry_at(
+            image.execute_selected_at(
                 entry,
                 memory,
                 stack,
@@ -748,6 +832,7 @@ impl MapTable {
                 (&mut owner as *mut MapInvocation<'_>).cast(),
                 fuel,
                 packet,
+                callback,
             )
         };
         Ok(outcome)
@@ -800,6 +885,63 @@ unsafe extern "C" fn dispatch(
     // SAFETY: NativeImage supplies five live arguments and a live status cell;
     // MapTable::execute_at supplies this synchronous invocation owner.
     let owner = unsafe { &mut *owner.cast::<MapInvocation<'_>>() };
+    if ordinal == super::objects::TIMER_KEY {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let answer = (|| -> Result<u64, String> {
+            let value = usize::try_from(
+                args[1]
+                    .checked_sub(owner.memory as u64)
+                    .ok_or("timer key value address")?,
+            )
+            .map_err(|_| "timer key value extent")?;
+            if let Some(iteration) = owner.table.array_iterations.get(&args[0])
+            {
+                let frame =
+                    usize::try_from(args[2]).map_err(|_| "timer key frame")?;
+                if frame >= iteration.frames {
+                    return Err("timer key frame extent".into());
+                }
+                let map = owner
+                    .table
+                    .maps
+                    .iter()
+                    .find(|map| map.handle == args[0])
+                    .ok_or("timer key array")?;
+                let entry = map
+                    .entries
+                    .iter()
+                    .find(|entry| entry.value_offset == value)
+                    .ok_or("timer key array value")?;
+                if entry.key.len() != 4 {
+                    return Err("timer key array width".into());
+                }
+                let offset = iteration.key_offset + frame * 8;
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        entry.key.as_ptr(),
+                        owner.memory.add(offset),
+                        4,
+                    );
+                }
+                return Ok(unsafe { owner.memory.add(offset) } as u64);
+            }
+            let memory = unsafe {
+                core::slice::from_raw_parts_mut(owner.memory, owner.length)
+            };
+            let offset =
+                owner.table.callback_key_offset(args[0], value, 0, memory)?;
+            Ok(unsafe { owner.memory.add(offset) } as u64)
+        })();
+        return match answer {
+            Ok(value) => value,
+            Err(_) => {
+                unsafe {
+                    *status = 5;
+                }
+                0
+            }
+        };
+    }
     if ordinal == 81 {
         let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
         if let Some(&(offset, end)) = owner.table.cgroup_storage.get(&args[0]) {

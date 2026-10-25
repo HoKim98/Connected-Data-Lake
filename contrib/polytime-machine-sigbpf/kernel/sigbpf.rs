@@ -6,7 +6,6 @@ use core::{
     ffi::c_void,
     mem,
     ptr::{self, NonNull},
-    sync::atomic::{AtomicPtr, Ordering},
 };
 use kernel::{
     alloc::{
@@ -15,7 +14,10 @@ use kernel::{
     },
     bindings,
     prelude::*,
-    sync::rcu,
+    sync::{
+        atomic::{Acquire, Atomic, Full},
+        rcu,
+    },
     types::Opaque,
     uaccess::{UserPtr, UserSlice},
 };
@@ -42,8 +44,7 @@ module! {
 // The function fields have the C BTF representation. A kernel-owned instance
 // holds null members where an operation is absent, so invocation reads these
 // fields as Option<Step> through raw pointers, one field at a time.
-static CHANNELS: [AtomicPtr<sigbpf_ops>; 65536] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; 65536];
+static CHANNELS: [Atomic<usize>; 65536] = [const { Atomic::new(0) }; 65536];
 
 struct KernelMemory;
 
@@ -361,12 +362,7 @@ unsafe extern "C" fn register(
     let Some(slot) = CHANNELS.get(channel) else {
         return EINVAL.to_errno();
     };
-    match slot.compare_exchange(
-        ptr::null_mut(),
-        data.cast(),
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
+    match slot.cmpxchg(0, data.expose_provenance(), Full) {
         Ok(_) => 0,
         Err(_) => EBUSY.to_errno(),
     }
@@ -376,12 +372,7 @@ unsafe extern "C" fn unregister(data: *mut c_void, _: *mut bindings::bpf_link) {
     // SAFETY: BPF retains this allocation through the entire callback.
     let channel = unsafe { (*data.cast::<sigbpf_ops>()).channel } as usize;
     if let Some(slot) = CHANNELS.get(channel) {
-        let _ = slot.compare_exchange(
-            data.cast(),
-            ptr::null_mut(),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let _ = slot.cmpxchg(data.expose_provenance(), 0, Full);
     }
     // SAFETY: This callback runs in process context outside an RCU read-side
     // critical section. The grace period completes all invocations of data.
@@ -397,7 +388,8 @@ fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
     };
     let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
     let _guard = rcu::read_lock();
-    let operations = slot.load(Ordering::Acquire);
+    let operations =
+        ptr::with_exposed_provenance_mut::<sigbpf_ops>(slot.load(Acquire));
     if operations.is_null() {
         return Err(ENODEV);
     }

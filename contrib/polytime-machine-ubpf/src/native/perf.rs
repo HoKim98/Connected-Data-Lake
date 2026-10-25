@@ -1,11 +1,16 @@
 //! Synchronous PERF_SAMPLE_RAW output with owned per-event circular storage.
 
+pub use super::sockets::LookupSocket;
 use super::{
     NativeHelper,
     linux::{MemoryContext, memory_helper},
 };
 use core::{ffi::c_void, ptr};
-use std::{collections::BTreeSet, string::String, vec::Vec};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 
 pub struct PerfMap {
     pub handle: u64,
@@ -34,9 +39,44 @@ pub struct PerfEvent {
     producer: u64,
     lost: u64,
     total_lost: u64,
+    counter: Option<PerfCounter>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PerfCounter {
+    pub task: Option<u32>,
+    pub cpu: Option<u32>,
+    pub active_cpu: Option<u32>,
+    pub inherit: bool,
+    pub pinned: bool,
+    pub values: [u64; 3],
 }
 
 impl PerfEvent {
+    pub fn with_counter(
+        id: u64,
+        kind: u32,
+        config: u64,
+        counter: PerfCounter,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            config,
+            cpu: counter.active_cpu,
+            bytes: Vec::new(),
+            consumer: 0,
+            producer: 0,
+            lost: 0,
+            total_lost: 0,
+            counter: Some(counter),
+        }
+    }
+
+    pub fn counter(&self) -> Option<&PerfCounter> {
+        self.counter.as_ref()
+    }
+
     /// Creates an ordinary forward ring with PERF_SAMPLE_RAW and sample_id_all
     /// cleared. Other sample layouts use a separate output owner.
     pub fn new(
@@ -67,6 +107,7 @@ impl PerfEvent {
             producer: 0,
             lost: 0,
             total_lost: 0,
+            counter: None,
         })
     }
 
@@ -179,6 +220,9 @@ impl PerfEvent {
         packet_length: usize,
         packet: impl Iterator<Item = &'a [u8]>,
     ) -> Result<u64, ()> {
+        if self.bytes.is_empty() {
+            return Err(());
+        }
         let raw_size = data.len().checked_add(packet_length).ok_or(())?;
         let size = raw_size.checked_add(19).ok_or(())? & !7;
         // The native owner preserves an explicit coverage outcome for records
@@ -245,8 +289,12 @@ pub struct PerfContext<'a> {
     netfilter_skb: Option<u64>,
     network_namespaces: Option<BTreeSet<i32>>,
     network_cookies: Option<(u64, u64)>,
+    network_devices: Option<BTreeMap<u32, (u32, u16)>>,
+    sockets: Option<super::sockets::SocketTable>,
+    transport_header: Option<bool>,
     flow: Option<(FlowLayout, [u64; 2])>,
     effects: PacketEffects,
+    counter_task: Option<u32>,
 }
 
 impl<'a> PerfContext<'a> {
@@ -298,13 +346,70 @@ impl<'a> PerfContext<'a> {
             netfilter_skb: None,
             network_namespaces: None,
             network_cookies: None,
+            network_devices: None,
+            sockets: None,
+            transport_header: None,
             flow: None,
             effects: PacketEffects::default(),
+            counter_task: None,
         })
     }
 
     pub fn replace_effects(&mut self, effects: PacketEffects) -> PacketEffects {
         core::mem::replace(&mut self.effects, effects)
+    }
+
+    pub fn set_counter_task(&mut self, pid: u32) {
+        self.counter_task = Some(pid);
+    }
+
+    pub fn trace_messages(&self) -> &[Vec<u8>] {
+        self.memory.trace_messages()
+    }
+
+    pub fn formatted_outputs(&self) -> Option<&[(u64, Vec<u8>)]> {
+        self.memory.formatted_outputs()
+    }
+
+    fn counter_read(
+        &self,
+        handle: u64,
+        flags: u64,
+    ) -> Result<Result<[u64; 3], i32>, ()> {
+        if flags >> 32 != 0 {
+            return Ok(Err(libc::EINVAL));
+        }
+        let map = self
+            .maps
+            .iter()
+            .find(|map| map.handle == handle)
+            .ok_or(())?;
+        let index = if flags as u32 == u32::MAX {
+            self.cpu
+        } else {
+            flags as u32
+        };
+        let Some(entry) = map.entries.get(index as usize) else {
+            return Ok(Err(libc::E2BIG));
+        };
+        let Some(index) = *entry else {
+            return Ok(Err(libc::ENOENT));
+        };
+        let counter = self.events[index].counter.as_ref().ok_or(())?;
+        if counter.inherit {
+            return Ok(Err(libc::EOPNOTSUPP));
+        }
+        if let Some(task) = counter.task {
+            if self.counter_task.ok_or(())? != task {
+                return Ok(Err(libc::EINVAL));
+            }
+        } else if counter.cpu != Some(self.cpu) {
+            return Ok(Err(libc::EINVAL));
+        }
+        if counter.pinned && counter.active_cpu != Some(self.cpu) {
+            return Ok(Err(libc::EBUSY));
+        }
+        Ok(Ok(counter.values))
     }
 
     pub fn set_network_namespaces(
@@ -320,6 +425,45 @@ impl<'a> PerfContext<'a> {
 
     pub fn set_network_cookies(&mut self, initial: u64, packet: u64) {
         self.network_cookies = Some((initial, packet));
+    }
+
+    pub fn set_sockets(
+        &mut self,
+        sockets: Vec<LookupSocket>,
+    ) -> Result<(), String> {
+        if sockets.iter().any(|socket| {
+            self.memory.kernel_address(socket.address, 1).is_none()
+        }) {
+            return Err("socket lookup memory ownership".into());
+        }
+        self.sockets = Some(super::sockets::SocketTable::new(sockets)?);
+        Ok(())
+    }
+
+    pub fn finish_sockets(&self) -> Result<(), String> {
+        self.sockets
+            .as_ref()
+            .map_or(Ok(()), |sockets| sockets.finish())
+    }
+
+    pub fn set_skb_transport_header(&mut self, present: bool) {
+        self.transport_header = Some(present);
+    }
+
+    pub fn set_network_devices(
+        &mut self,
+        devices: BTreeMap<u32, (u32, u16)>,
+    ) -> Result<(), String> {
+        if devices.iter().any(|(&index, &(mtu, header))| {
+            index == 0
+                || mtu
+                    .checked_add(u32::from(header))
+                    .is_none_or(|length| length > i32::MAX as u32)
+        }) {
+            return Err("network device dimensions".into());
+        }
+        self.network_devices = Some(devices);
+        Ok(())
     }
 
     pub fn set_flow(&mut self, layout: FlowLayout, key: [u64; 2]) {
@@ -459,6 +603,52 @@ pub unsafe extern "C" fn perf_helper(
     }
     let owner = unsafe { &mut *owner.cast::<PerfContext<'_>>() };
     let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+    if matches!(ordinal, 22 | 55) {
+        let output = if ordinal == 55 {
+            let length = args[3] as u32 as usize;
+            let Some(pointer) = owner.memory.address(args[2], length) else {
+                unsafe { *status = 5 };
+                return 0;
+            };
+            if length != 24 {
+                unsafe { ptr::write_bytes(pointer, 0, length) };
+                return (-i64::from(libc::EINVAL)) as u64;
+            }
+            Some(pointer)
+        } else {
+            None
+        };
+        let reading = match owner.counter_read(args[0], args[1]) {
+            Ok(reading) => reading,
+            Err(()) => {
+                unsafe { *status = 4 };
+                return 0;
+            }
+        };
+        return match reading {
+            Ok(values) => {
+                if let Some(output) = output {
+                    for (index, value) in values.into_iter().enumerate() {
+                        unsafe {
+                            ptr::write_unaligned(
+                                output.add(index * 8).cast::<u64>(),
+                                value,
+                            )
+                        };
+                    }
+                    0
+                } else {
+                    values[0]
+                }
+            }
+            Err(error) => {
+                if let Some(output) = output {
+                    unsafe { ptr::write_bytes(output, 0, 24) };
+                }
+                (-i64::from(error)) as u64
+            }
+        };
+    }
     if ordinal == 34 && matches!(owner.program, 3 | 4 | 10 | 11 | 12) {
         if args[0] != owner.context {
             unsafe { *status = 5 };
@@ -528,6 +718,103 @@ pub unsafe extern "C" fn perf_helper(
         owner.effects.checksum.set(Some(sum));
         return u64::from(sum);
     }
+    if ordinal == 163 && matches!(owner.program, 3 | 4 | 6) {
+        if args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let flags = args[4];
+        if flags & !1 != 0 || owner.program == 6 && flags != 0 {
+            return (-i64::from(libc::EINVAL)) as u64;
+        }
+        let Some(output) = owner.memory.address(args[2], 4) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let input = unsafe { ptr::read_unaligned(output.cast::<u32>()) };
+        let difference = args[3] as u32 as i32;
+        if flags == 1 && (input != 0 || difference != 0) {
+            return (-i64::from(libc::EINVAL)) as u64;
+        }
+        let Some(devices) = &owner.network_devices else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        let index = if args[1] as u32 == 0 {
+            unsafe {
+                ptr::read_unaligned(
+                    (owner.context as *const u8)
+                        .add(if owner.program == 6 { 12 } else { 40 })
+                        .cast::<u32>(),
+                )
+            }
+        } else {
+            args[1] as u32
+        };
+        let Some(&(mtu, header)) = devices.get(&index) else {
+            return (-i64::from(libc::ENODEV)) as u64;
+        };
+        let Some((_, data, _, _, end)) = owner.packet_span() else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let length = if input == 0 {
+            (end - data) as u32
+        } else {
+            input.wrapping_add(u32::from(header))
+        };
+        let length = (length as i32).wrapping_add(difference);
+        let mut result = u64::from(length > (mtu + u32::from(header)) as i32);
+        if result != 0 && owner.program != 6 {
+            let gso = unsafe {
+                ptr::read_unaligned(
+                    (owner.context as *const u8).add(176).cast::<u32>(),
+                )
+            };
+            if gso != 0 {
+                if flags == 1 {
+                    if owner.transport_header == Some(false) {
+                        return (-i64::from(libc::EINVAL)) as u64;
+                    }
+                    unsafe { *status = 4 };
+                    return 0;
+                }
+                result = 0;
+            }
+        }
+        unsafe { ptr::write_unaligned(output.cast::<u32>(), mtu) };
+        return result;
+    }
+    if ordinal == 135 && matches!(owner.program, 3 | 4) {
+        if args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        match args[1] {
+            0 => {
+                return owner
+                    .effects
+                    .checksum_level
+                    .map_or((-i64::from(libc::EACCES)) as u64, u64::from);
+            }
+            1 => {
+                if let Some(level) = &mut owner.effects.checksum_level {
+                    *level = level.saturating_add(1).min(3);
+                } else if owner.effects.checksum.get().is_none() {
+                    owner.effects.checksum_level = Some(0);
+                }
+            }
+            2 => {
+                owner.effects.checksum_level = owner
+                    .effects
+                    .checksum_level
+                    .and_then(|level| level.checked_sub(1));
+            }
+            3 => owner.effects.checksum_level = None,
+            _ => return (-i64::from(libc::EINVAL)) as u64,
+        }
+        return 0;
+    }
     if matches!(ordinal, 84 | 85 | 99) && matches!(owner.program, 3 | 4) {
         if args[0] != owner.context {
             unsafe { *status = 5 };
@@ -548,6 +835,47 @@ pub unsafe extern "C" fn perf_helper(
         {
             return 0;
         }
+        if namespace >= 0 {
+            unsafe { *status = 4 };
+            return 0;
+        }
+        let length = args[2] as u32 as usize;
+        let Some(pointer) = owner.read_address(args[1], length) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let tuple = unsafe { core::slice::from_raw_parts(pointer, length) };
+        let device = unsafe {
+            ptr::read_unaligned(
+                (owner.context as *const u8).add(40).cast::<u32>(),
+            )
+        };
+        let Some(sockets) = &mut owner.sockets else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        return match sockets.lookup(
+            tuple,
+            ordinal != 85,
+            ordinal == 99,
+            device,
+            owner.cpu,
+        ) {
+            Ok(address) => address,
+            Err(()) => {
+                unsafe { *status = 4 };
+                0
+            }
+        };
+    }
+    if ordinal == 86 && owner.sockets.is_some() {
+        return match owner.sockets.as_mut().unwrap().release(args[0]) {
+            Ok(()) => 0,
+            Err(()) => {
+                unsafe { *status = 5 };
+                0
+            }
+        };
     }
     if ordinal == 69 {
         if !matches!(owner.program, 3 | 4 | 6) || args[0] != owner.context {
@@ -819,6 +1147,10 @@ pub unsafe extern "C" fn perf_helper(
             }
             return 0;
         };
+        if owner.program == 22 && owner.skb.is_none() {
+            unsafe { ptr::write_bytes(destination, 0, length) };
+            return (-i64::from(libc::EFAULT)) as u64;
+        }
         let Some((_, data, network, link, end)) = owner.packet_span() else {
             unsafe {
                 *status = 5;

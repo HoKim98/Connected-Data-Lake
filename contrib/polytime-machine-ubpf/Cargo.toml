@@ -18,7 +18,7 @@ workspace = true
 
 [features]
 default = []
-native = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:libc", "std"]
+native = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:libc", "dep:polytime-machine-sigbpf", "std"]
 # The options struct is a `clap` one, so the crate reads `std` in every
 # configuration; this feature forwards the choice to the crates below.
 std = ["polytime-core/std", "polytime-machine-ebpf/std", "wasm-direct-core/std"]
@@ -31,6 +31,7 @@ libc = { workspace = true, optional = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-ebpf = { workspace = true }
+polytime-machine-sigbpf = { workspace = true, optional = true }
 # `clap` above links `std`, which owns `panic_impl` and the global allocator
 # in every configuration of this crate. `foreign-lang-items` hands both over
 # to it, here on the dependency itself, so the empty default feature set

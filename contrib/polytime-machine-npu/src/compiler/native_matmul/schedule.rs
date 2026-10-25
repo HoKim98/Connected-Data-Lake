@@ -56,8 +56,9 @@ use crate::consts::compiler::native_matmul::schedule::{
     EPILOGUE_STAGE, EPILOGUE_SUMS, FAR_PANELS, FAR_TAG, FILL_FRAGMENT,
     HANDED_TAG, MAIN_BYTES, MAX_BLOCK_ROWS, NARROW_TARGET, OPCODE_DMA,
     OPCODE_IMM, OPCODE_WAIT, PANEL_TAG, RING_HIGH, RING_SLOT, RING_TAG,
-    ROW_SPLIT_ROWS, SLICE_STRIDE, SUB_END, SUB_SFR, WIDE_ENTRIES,
-    WIDE_ENTRY_COLUMNS, WIDE_ENTRY_ROWS, WIDEST_FRAGMENT, ZERO_BYTES,
+    ROW_SPLIT_ROWS, SLICE_STRIDE, SPREAD_AXES, SPREAD_BYTES, SUB_END, SUB_SFR,
+    WIDE_ENTRIES, WIDE_ENTRY_COLUMNS, WIDE_ENTRY_ROWS, WIDEST_FRAGMENT,
+    ZERO_BYTES,
 };
 
 /// One row-major matrix of a product: its first element, the bytes
@@ -342,6 +343,60 @@ impl Transfer {
         self
     }
 
+    /// The [`SPREAD_AXES`] walk axes with the widest destination strides
+    /// first, right inside the fragment axis, the other axes after them in
+    /// their order: a stream from device memory into slice SRAM of
+    /// [`SPREAD_BYTES`] or more moves consecutive fragments into distant
+    /// slices from distant source bytes. Every byte keeps its source and
+    /// destination; a walk with an index or a destination axis of stride 0
+    /// keeps its order.
+    fn spread(self) -> Self {
+        let walked = (1..8)
+            .filter(|&axis| self.limits[axis] > 1)
+            .collect::<Vec<_>>();
+        let bytes =
+            walked.iter().fold(self.source_strides[0], |bytes, &axis| {
+                bytes.saturating_mul(self.limits[axis])
+            });
+        if self.destination.base != Base::Zero
+            || self.source.base == Base::Zero
+            || self.source.index.is_some()
+            || self.destination.index.is_some()
+            || bytes < SPREAD_BYTES
+            || walked
+                .iter()
+                .any(|&axis| self.destination_strides[axis] == 0)
+        {
+            return self;
+        }
+        let mut first = walked.clone();
+        first.sort_by_key(|&axis| {
+            core::cmp::Reverse(self.destination_strides[axis])
+        });
+        first.truncate(SPREAD_AXES);
+        let order = first
+            .iter()
+            .copied()
+            .chain(walked.iter().copied().filter(|axis| !first.contains(axis)))
+            .collect::<Vec<_>>();
+        let mut spread = Self {
+            limits: [1; 8],
+            source_strides: [0; 8],
+            destination_strides: [0; 8],
+            ..self
+        };
+        spread.limits[0] = self.limits[0];
+        spread.source_strides[0] = self.source_strides[0];
+        spread.destination_strides[0] = self.destination_strides[0];
+        for (place, &axis) in order.iter().enumerate() {
+            spread.limits[place + 1] = self.limits[axis];
+            spread.source_strides[place + 1] = self.source_strides[axis];
+            spread.destination_strides[place + 1] =
+                self.destination_strides[axis];
+        }
+        spread
+    }
+
     /// Axes 0 and 1: `bytes` in fragments of `fragment` bytes.
     fn fragments(self, fragment: u64, bytes: u64) -> Self {
         self.axis(0, 1, fragment, fragment).axis(
@@ -394,7 +449,8 @@ impl Schedule {
             source: reach(transfer.source),
             destination: reach(transfer.destination),
             ..*transfer
-        };
+        }
+        .spread();
         let narrow = |value: u64, what: &str| {
             u16::try_from(value)
                 .map_err(|_| format!("DMA {what} {value} exceeds its field"))

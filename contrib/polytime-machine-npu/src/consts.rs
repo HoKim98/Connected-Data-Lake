@@ -2520,6 +2520,16 @@ pub(crate) mod compiler {
             /// at most this many contiguous bytes.
             pub(crate) const WIDEST_FRAGMENT: u64 = 8192;
 
+            /// Walk axes of a weight stream that walk first, right inside its
+            /// fragment axis: the axes with the widest destination strides,
+            /// so consecutive fragments land in distant slices and leave
+            /// distant source bytes, as the supplied tasks' weight transfers
+            /// do.
+            pub(crate) const SPREAD_AXES: usize = 1;
+
+            /// Bytes from which a weight stream spreads its fragments.
+            pub(crate) const SPREAD_BYTES: u64 = 64 << 10;
+
             /// Fragment and pattern block of a filled run: one PE-local block
             /// of this many bytes serves every fragment.
             pub(crate) const FILL_FRAGMENT: u64 = 256;
@@ -4515,7 +4525,6 @@ pub(crate) mod offload {
     pub(crate) const HOT_PAGES: usize = 256;
 
     /// Stepped guest accesses the host-visibility trace reports.
-    #[cfg(feature = "tracing")]
     pub(crate) const TRACED_STEPS: u64 = 4000;
 
     /// Answered works the observation spans at most.

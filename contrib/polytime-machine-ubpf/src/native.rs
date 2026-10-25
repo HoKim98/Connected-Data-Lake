@@ -27,6 +27,8 @@ pub mod ring;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod skb;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sockets;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod strings;
 pub mod tail;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -54,7 +56,7 @@ use cranelift_frontend::{
 };
 use polytime_machine_ebpf::{Insn, consts::*};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     io::Read,
     string::{String, ToString},
@@ -159,6 +161,8 @@ pub struct NativeOptions {
     pub defer_missing_helpers: bool,
     /// Linux pseudo-function operands and synchronous loop callbacks.
     pub linux_callbacks: bool,
+    /// Explicit timer delivery inputs at native helper boundaries.
+    pub linux_timer_interrupts: bool,
     pub linux_tail_calls: bool,
     /// Call sites selected by independent Linux admission for loop inlining.
     /// Linux applies a full-register bound there and the helper's u32 ABI at
@@ -195,6 +199,7 @@ impl Default for NativeOptions {
             helpers: None,
             defer_missing_helpers: false,
             linux_callbacks: false,
+            linux_timer_interrupts: false,
             linux_tail_calls: false,
             linux_loop_inline: Vec::new(),
             linux_kernel_loads: Vec::new(),
@@ -224,9 +229,11 @@ struct Invocation {
     fuel: u64,
     tail_target: *const tail::Target,
     tail_calls: u64,
+    callback: u64,
     status: u32,
     packet: *const PacketGeometry,
     arguments: [u64; 5],
+    interrupt: [u64; 6],
     frames: [[u64; 10]; 32],
 }
 
@@ -240,11 +247,18 @@ pub struct NativeOutcome {
     pub status: u32,
 }
 
+#[derive(Copy, Clone, Debug)]
+pub struct CallbackEntry {
+    pub token: u64,
+    pub arguments: [u64; 5],
+}
+
 /// Immutable CPU code together with its immediate blinding key.
 pub struct NativeImage {
     code: Vec<u8>,
     nonce: u64,
     pub(super) stack_top: Option<u64>,
+    callbacks: Vec<u64>,
 }
 impl NativeImage {
     pub fn compile(
@@ -344,7 +358,23 @@ impl NativeImage {
             code: compiled.code_buffer().to_vec(),
             nonce,
             stack_top: options.stack_top,
+            callbacks: words
+                .iter()
+                .enumerate()
+                .filter_map(|(pc, word)| {
+                    (options.linux_callbacks
+                        && word.opcode == 0x18
+                        && word.source() == 4)
+                        .then(|| {
+                            (pc as i64 + 2 + i64::from(word.immediate)) as u64
+                        })
+                })
+                .collect(),
         })
+    }
+
+    pub fn has_callback(&self, token: u64) -> bool {
+        self.callbacks.contains(&token)
     }
 
     /// Position-independent CPU code with the invocation ABI of this module.
@@ -426,8 +456,30 @@ impl NativeImage {
         fuel: u64,
         packet: *const PacketGeometry,
     ) -> NativeOutcome {
+        unsafe {
+            self.execute_selected_at(
+                entry, memory, stack, helper, owner, fuel, packet, None,
+            )
+        }
+    }
+
+    /// # Safety
+    /// The caller supplies execute_packet_geometry_at's memory ownership.
+    /// Callback arguments designate the admitted function's live objects.
+    pub unsafe fn execute_selected_at(
+        &self,
+        entry: *const u8,
+        memory: &mut [u8],
+        stack: &mut [u8],
+        helper: Option<NativeHelper>,
+        owner: *mut c_void,
+        fuel: u64,
+        packet: *const PacketGeometry,
+        callback: Option<CallbackEntry>,
+    ) -> NativeOutcome {
         if packet.is_null()
             || unsafe { (*packet).memory_length } != memory.len()
+            || callback.is_some_and(|call| !self.has_callback(call.token))
         {
             return NativeOutcome {
                 value: 0,
@@ -449,9 +501,11 @@ impl NativeImage {
             fuel,
             tail_target: core::ptr::null(),
             tail_calls: 0,
+            callback: callback.map_or(0, |call| call.token),
             status: 0,
             packet,
-            arguments: [0; 5],
+            arguments: callback.map_or([0; 5], |call| call.arguments),
+            interrupt: [0; 6],
             frames: [[0; 10]; 32],
         };
         let mut entry: unsafe extern "C" fn(*mut Invocation) -> u64 =
@@ -467,6 +521,7 @@ impl NativeImage {
             invocation.nonce = target.nonce;
             invocation.tail_target = core::ptr::null();
             invocation.tail_calls += 1;
+            invocation.callback = 0;
             entry = unsafe { core::mem::transmute(target.entry) };
         };
         NativeOutcome {
@@ -1380,7 +1435,38 @@ fn lower(
         b.ins().iadd(stack, stack_length)
     };
     b.def_var(regs[10], top);
-    b.ins().jump(blocks[0], &[]);
+    if options.linux_callbacks {
+        let callback = load(&mut b, env, offset_of!(Invocation, callback));
+        let ordinary = b.ins().icmp_imm(IntCC::Equal, callback, 0);
+        let invoke = b.create_block();
+        b.ins().brif(ordinary, blocks[0], &[], invoke, &[]);
+        b.switch_to_block(invoke);
+        for (index, &register) in regs.iter().enumerate().take(6).skip(1) {
+            let argument = load(
+                &mut b,
+                env,
+                offset_of!(Invocation, arguments) + (index - 1) * 8,
+            );
+            b.def_var(register, argument);
+        }
+        let mut dispatch = Switch::new();
+        let mut callbacks = BTreeSet::new();
+        for (pc, word) in words.iter().enumerate() {
+            if word.opcode == 0x18 && word.source() == 4 {
+                callbacks.insert(target(
+                    pc,
+                    i64::from(word.immediate),
+                    words.len(),
+                )?);
+            }
+        }
+        for at in callbacks {
+            dispatch.set_entry((at + 1) as u128, blocks[at]);
+        }
+        dispatch.emit(&mut b, callback, failures[3]);
+    } else {
+        b.ins().jump(blocks[0], &[]);
+    }
     let mut helper_signature = Signature::new(CallConv::SystemV);
     helper_signature.params.extend([
         AbiParam::new(types::I64),
@@ -2367,6 +2453,27 @@ fn lower(
                                 b.ins().icmp_imm(IntCC::Equal, answer, 0);
                             let unwind = b.ins().band(chosen, empty);
                             guarded(&mut b, unwind, finish);
+                        }
+                        if options.linux_timer_interrupts {
+                            callback::emit_timer(
+                                &mut b,
+                                callback::Site {
+                                    env,
+                                    regs: &regs,
+                                    depth,
+                                    image_words: words.len(),
+                                    entries: &entries,
+                                    blocks: &blocks,
+                                    options,
+                                    failures: &failures,
+                                },
+                                pc,
+                                &mut return_switch,
+                                helper_signature,
+                                helper_failed,
+                                break_count,
+                            )?;
+                            continue;
                         }
                     }
                     _ => {

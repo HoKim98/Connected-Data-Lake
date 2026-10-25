@@ -195,6 +195,7 @@ pub(super) fn call(
     depths: &mut [usize],
     identity: usize,
     callback: &mut Option<super::object::Callback>,
+    asynchronous: &mut Option<super::AsyncCallback>,
 ) -> Result<Option<State>, Box<Decision>> {
     let Inputs {
         profile,
@@ -591,7 +592,7 @@ pub(super) fn call(
             }
             if state.frames.iter().any(|frame| {
                 frame.callback.is_some()
-                    || frame.asynchronous
+                    || frame.asynchronous.is_some()
                     || frame.tree_callback
             }) {
                 return Err(reject(pc, "exception from callback"));
@@ -652,6 +653,37 @@ pub(super) fn call(
         && types
             .type_name(function.target)
             .is_ok_and(|name| name == b"bpf_get_kmem_cache");
+    let async_kind = if function.target.object == 0 {
+        match types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?
+        {
+            b"bpf_wq_set_callback" => Some(super::Asynchronous::WorkQueue),
+            b"bpf_task_work_schedule_resume"
+            | b"bpf_task_work_schedule_signal" => {
+                Some(super::Asynchronous::TaskWork)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let async_registers = async_kind.map(|kind| match kind {
+        super::Asynchronous::WorkQueue => (1, 2, 4),
+        _ => (2, 4, 5),
+    });
+    if let Some((_, _, implicit)) = async_registers {
+        if function.flags != 1 << 16
+            || !(implicit - 1..=implicit).contains(&prototype.parameters.len())
+        {
+            return Err(unsupported(
+                pc,
+                "asynchronous kernel function signature",
+            ));
+        }
+    }
+    let mut async_value = None;
+    let mut async_entry = None;
     let mut released = None;
     let mut argument_reference = None;
     let mut return_buffer_size = 0u64;
@@ -660,6 +692,26 @@ pub(super) fn call(
     let mut constant = false;
     for (index, parameter) in prototype.parameters.iter().enumerate() {
         if parameter.name.ends_with(b"__ign") {
+            continue;
+        }
+        if async_registers.is_some_and(|(_, _, implicit)| index + 1 == implicit)
+        {
+            let (pointer, kind, id) = types
+                .kind(parameter.target)
+                .map_err(|error| btf::type_error(pc, error))?;
+            if kind != 2
+                || !types
+                    .type_name(KernelType {
+                        object: pointer.object,
+                        id,
+                    })
+                    .is_ok_and(|name| name == b"bpf_prog_aux")
+            {
+                return Err(unsupported(
+                    pc,
+                    "asynchronous implicit program argument",
+                ));
+            }
             continue;
         }
         let value = state.regs[index + 1];
@@ -749,6 +801,51 @@ pub(super) fn call(
                 .type_name(pointee)
                 .map_err(|error| btf::type_error(pc, error))?
         };
+        if async_registers.is_some_and(|(_, callback, _)| index + 1 == callback)
+        {
+            let Value::Function(entry) = value else {
+                return Err(reject(pc, "asynchronous callback function"));
+            };
+            if pointee_kind != 13 {
+                return Err(unsupported(pc, "asynchronous callback signature"));
+            }
+            async_entry = Some(entry);
+            continue;
+        }
+        if async_registers.is_some_and(|(field, _, _)| index + 1 == field) {
+            let expected = match async_kind {
+                Some(super::Asynchronous::WorkQueue) if name == b"bpf_wq" => {
+                    btf::Opaque::WorkQueue
+                }
+                Some(super::Asynchronous::TaskWork)
+                    if name == b"bpf_task_work" =>
+                {
+                    btf::Opaque::TaskWork
+                }
+                _ => {
+                    return Err(unsupported(
+                        pc,
+                        "asynchronous map field signature",
+                    ));
+                }
+            };
+            let (map, fixed, offset) = value
+                .map_address()
+                .ok_or_else(|| reject(pc, "asynchronous map value argument"))?;
+            if offset.exact() != Some(0)
+                || fixed < 0
+                || btf::opaque_offset(&maps[map], expected)?
+                    != Some(fixed.cast_unsigned())
+            {
+                return Err(reject(pc, "asynchronous map field identity"));
+            }
+            let owner = state.map_owner(value);
+            if maps[map].fd < 0 && owner.is_none() {
+                return Err(unsupported(pc, "asynchronous inner map identity"));
+            }
+            async_value = Some((value, map, owner));
+            continue;
+        }
         if name == b"bpf_dynptr" {
             if parameter.name.ends_with(b"__uninit") {
                 return Err(unsupported(
@@ -797,6 +894,14 @@ pub(super) fn call(
             continue;
         }
         let pointee = if parameter.name.ends_with(b"__map") {
+            if async_kind == Some(super::Asynchronous::TaskWork) {
+                if async_value
+                    .is_none_or(|(field, _, _)| !state.same_map(value, field))
+                {
+                    return Err(reject(pc, "asynchronous map object identity"));
+                }
+                continue;
+            }
             if value.map_handle().is_some() {
                 continue;
             }
@@ -970,6 +1075,7 @@ pub(super) fn call(
         && !arena_call
         && !filesystem_write
         && !untrusted_cache
+        && async_kind.is_none()
         || function.flags
             & !((1 << 0)
                 | (1 << 1)
@@ -978,6 +1084,7 @@ pub(super) fn call(
                 | (1 << 7)
                 | (1 << 11)
                 | (1 << 12)
+                | if async_kind.is_some() { 1 << 16 } else { 0 }
                 | if arena_call {
                     (1 << 13) | (1 << 14) | (1 << 15)
                 } else {
@@ -986,6 +1093,18 @@ pub(super) fn call(
             != 0
     {
         return Err(unsupported(pc, "specialized kernel function effects"));
+    }
+    if let Some(kind) = async_kind {
+        let (_, map, owner) = async_value
+            .ok_or_else(|| unsupported(pc, "asynchronous map argument"))?;
+        let entry = async_entry
+            .ok_or_else(|| unsupported(pc, "asynchronous function argument"))?;
+        *asynchronous = Some(super::AsyncCallback {
+            entry,
+            map,
+            owner,
+            kind,
+        });
     }
     if function.flags & 2 != 0 && released.is_none() {
         return Err(reject(pc, "kernel release ownership"));

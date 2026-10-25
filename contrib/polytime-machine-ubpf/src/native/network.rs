@@ -28,6 +28,13 @@ pub struct NetworkMemory {
     xdp_fragments: Option<Box<XdpFragments>>,
     skb: Option<SkbBuffer>,
     skb_headers: Option<Box<SkbHeaders>>,
+    flow: Option<FlowInput>,
+}
+
+struct FlowInput {
+    network_offset: u16,
+    protocol: [u8; 2],
+    flags: u32,
 }
 
 /// One map value inside the owned mapping's tail storage.
@@ -52,6 +59,65 @@ pub struct KernelSymbol {
 }
 
 impl NetworkMemory {
+    pub fn with_flow_dissector(
+        packet: &[u8],
+        network_offset: u16,
+        protocol: [u8; 2],
+        flags: u32,
+        tail: &[u8],
+    ) -> Result<Self, String> {
+        if usize::from(network_offset) > packet.len()
+            || packet.len() > usize::from(u16::MAX)
+        {
+            return Err("flow packet extent".into());
+        }
+        let mut memory = Self::with_tail(
+            NetworkContext::Skb,
+            &[0; 192],
+            packet,
+            0,
+            0,
+            tail,
+        )?;
+        let keys = memory.address.as_ptr() as u64 + 192;
+        memory.memory_mut()[144..152].copy_from_slice(&keys.to_ne_bytes());
+        memory.flow = Some(FlowInput {
+            network_offset,
+            protocol,
+            flags,
+        });
+        memory.reset_flow_dissector()?;
+        Ok(memory)
+    }
+
+    pub fn reset_flow_dissector(&mut self) -> Result<(), String> {
+        let input = self.flow.as_ref().ok_or("flow invocation owner")?;
+        let mut keys = [0; 56];
+        keys[..2].copy_from_slice(&input.network_offset.to_ne_bytes());
+        keys[2..4].copy_from_slice(&input.network_offset.to_ne_bytes());
+        keys[10..12].copy_from_slice(&input.protocol);
+        keys[48..52].copy_from_slice(&input.flags.to_ne_bytes());
+        self.memory_mut()[192..248].copy_from_slice(&keys);
+        Ok(())
+    }
+
+    pub fn flow_keys_output(&mut self) -> Result<[u8; 56], String> {
+        let lower = self
+            .flow
+            .as_ref()
+            .ok_or("flow invocation owner")?
+            .network_offset;
+        let upper = self.packet_length as u16;
+        let keys = &mut self.memory_mut()[192..248];
+        let network =
+            u16::from_ne_bytes([keys[0], keys[1]]).clamp(lower, upper);
+        let transport =
+            u16::from_ne_bytes([keys[2], keys[3]]).clamp(network, upper);
+        keys[..2].copy_from_slice(&network.to_ne_bytes());
+        keys[2..4].copy_from_slice(&transport.to_ne_bytes());
+        Ok(keys.try_into().unwrap())
+    }
+
     pub fn with_raw_context(
         fields: &[u8],
         tail: &[u8],
@@ -372,6 +438,7 @@ impl NetworkMemory {
             xdp_fragments: None,
             skb: None,
             skb_headers: None,
+            flow: None,
         };
         let start = address.as_ptr() as usize + packet_offset;
         let data = (start + data_offset) as u32;

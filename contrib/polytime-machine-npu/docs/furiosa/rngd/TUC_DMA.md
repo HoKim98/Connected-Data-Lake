@@ -69,6 +69,8 @@ Byte delta 형식(bit8=0)에서 indirect 쪽 선택 축 원소 i의 주소는 `b
 | slice SRAM → lead SCM, PE마다 160 B fragment 64개 | 4 PE 3.9 µs                                                       |
 | slice SRAM → HBM Y, 64 B fragment(row당 PE 448 B) | fragment당 약 37 ns                                               |
 
+행렬 weight 흐름은 목적지 stride가 가장 큰 축을 fragment 축 바로 안에서 먼저 돈다(`native_matmul/schedule.rs::Transfer::spread`, 64 KiB 이상의 HBM → slice SRAM 전송): 연속 fragment가 32 MB 떨어진 slice 묶음으로 가고 256 KiB 떨어진 source에서 온다. runner goal 2의 cluster 0 dpe gemm 시간은 Llama-3.1-8B decode token에서 17.97 ms가 14.77 ms로, GPT-OSS-20B에서 4.93 ms가 4.67 ms로 줄고 token과 logprob bit는 같다(`benchmarks/rngd-compiler-*`).
+
 SCM·HBM 쓰기의 작은 fragment 비용은 fragment 수에 비례한다. 행렬 본문은 연속 run 전체를 fragment 하나(8 KiB 이하, 32 B 단위)로 옮긴다(`native_matmul/stationary.rs::run_fragment`).
 
 ## TUC 완료·양보·FIQ

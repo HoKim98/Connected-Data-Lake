@@ -33,6 +33,7 @@ pub struct NativeLru {
     current: usize,
     target: usize,
     scans: usize,
+    lockless_local_free: bool,
 }
 
 impl NativeLru {
@@ -124,7 +125,15 @@ impl NativeLru {
             current,
             target,
             scans,
+            lockless_local_free: false,
         })
+    }
+
+    /// Selects the llist-based per-CPU free pool. A harvested batch is moved
+    /// through a temporary doubly linked list, then pushed onto the llist.
+    pub fn with_lockless_local_free(mut self) -> Self {
+        self.lockless_local_free = true;
+        self
     }
 
     pub(super) fn offsets(&self) -> impl Iterator<Item = usize> + '_ {
@@ -317,6 +326,9 @@ impl NativeLru {
             }
             if count < self.target {
                 self.shrink(0, self.target - count, cpu, 3, &mut removed);
+            }
+            if self.lockless_local_free {
+                self.locals[cpu].lists[0].reverse();
             }
         }
         if let Some(offset) = self.locals[cpu].lists[0].first().copied() {

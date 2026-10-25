@@ -56,7 +56,7 @@ prefill stage의 step 구성(cluster 0): vector chain 1925, barrier 814, DMA `Co
 | 규칙        | 내용                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 안쪽 먼저   | `offload.rs::defers`: 선택된 row 후보를 감싸는 후보는 첫 호출을 안쪽 호출의 관측에 넘기고, 안쪽에서 들어온 후보가 bucket이나 판정을 얻을 때까지 CPU 본문으로 돈다                                                                                                                                                                                                                                                     |
-| 카드 메모리 | 안쪽 관측 호출이 이름 붙인 파일 상수는 열린 바깥 후보마다 host 구간 합집합으로 쌓인다(`note_enclosed`); 합이 카드 한 장의 `device_bytes`(50465865728 B, `runtime::backend::classes`)를 넘는 후보와, trace한 plan의 상수가 그 값을 넘는 bucket은 CPU 본문을 지킨다                                                                                                                                                     |
+| 카드 메모리 | 안쪽 관측 호출이 이름 붙인 파일 상수는 열린 바깥 후보마다 host 구간 합집합으로 쌓인다(`note_enclosed`); 합이 카드 한 장의 `device_bytes`(50465865728 B, `runtime::backend::classes`)를 넘는 후보와, trace한 plan의 상수가 그 값을 넘는 bucket은 CPU 본문을 지키고, 그 callee의 모든 bucket이 같은 상수를 이름 붙이므로 이후 호출도 trace 없이 CPU 본문을 지킨다                                                       |
 | call data   | key가 같은 variant의 모든 bucket과 서로 다른 이동량 `CALL_DATA_WORDS`(2)개 이상의 value word에서 다른 callee는 CPU 본문으로 물러난다: 한 위치가 정하는 word(끝, mask extent·stride)는 같은 양으로 움직여 하나로 센다; trace 전에 known variant의 key로 먼저 본다; class는 runtime word 하나(위치)를 읽으므로 위치 word만 다른 bucket이 class로 묶이고, 위치와 token id가 함께 다른 callee는 안쪽 호출에 관측을 넘긴다 |
 | 상수 목록   | warm-up 상수는 서로 떨어진 host 구간으로 쌓인다(`note_constants`); 물러난 callee가 이름 붙인 구간은 목록에서 빠지고 안쪽 호출이 task로 다시 이름 붙인다; group home도 구간이고 `groups.rs::place`는 겹친 byte로 카드를 고른다                                                                                                                                                                                         |
 | 덮기        | capture한 bucket의 이후 호출은 안쪽 호출을 각자의 관측에 남긴다: guard가 trap하는 호출에서 CPU 본문의 안쪽 호출이 자기 stage로 돈다                                                                                                                                                                                                                                                                                   |
@@ -69,5 +69,22 @@ prefill stage의 step 구성(cluster 0): vector chain 1925, barrier 814, DMA `Co
 ## VM 메모리
 
 GPT VM(92 GiB)은 카드 NUMA node 한 개(64 GiB)보다 크다. `polylogy-control/src/vm.rs::memory`는 node의 `MemFree`+`FilePages`가 guest 메모리를 담는 VM에 `policy=bind`를, 그보다 큰 VM에 `policy=preferred`와 cpuset `mems` = online node 전체를 쓴다. bind 배치의 92 GiB VM은 `CONSTRAINT_MEMORY_POLICY` OOM으로 qemu가 끝난다. runner `--polylogy`는 이 정책을 담은 `polylogy_control.poly`가 있는 디렉터리를 가리킨다.
+
+## Decode stage 분해
+
+runner goal 2(`benchmarks/rngd-compiler-*`)는 stage마다 cluster 0의 종류별 PE 시간을 profile slot으로 읽는다(앞선 step을 기다리는 시간 포함).
+
+| 종류                                        | GPT-OSS-20B-v2026.3 (prompt 1, 카드 1) | Llama-3.1-8B-v2026.3 (prompt 8, 카드 2) |
+| ------------------------------------------- | -------------------------------------- | --------------------------------------- |
+| stage 한 호출                               | 10.06 ms                               | 21.46 ms                                |
+| dpe gemm                                    | 4.93 ms                                | 17.97 ms                                |
+| vector-maps Convert                         | 0.96 ms                                | 0.16 ms                                 |
+| dma Fill                                    | 0.42 ms                                | 0.04 ms                                 |
+| vector chain (Convert, MapBinary, MapUnary) | 0.85 ms                                | 0.76 ms                                 |
+| dpe attend                                  | 0.34 ms                                | 1.87 ms                                 |
+| vector-normalize                            | 0.25 ms                                | 0.42 ms                                 |
+| 공식 serve ITL(같은 VM)                     | 8.69 ms                                | 14.46 ms                                |
+
+Llama dpe gemm은 cluster 0의 weight 절반 8 GB를 445 GB/s(PE당 111 GB/s)로 읽는다. 공식 Llama는 token마다 16 GB를 1.1 TB/s 넘게 읽는다.
 
 카드 배치는 [GATEWAY_CARDS](GATEWAY_CARDS.md)에 있다.

@@ -7,13 +7,22 @@ use std::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 
 mod leaf;
 pub use leaf::{LEAF_CALL_BASE, LEAF_CALL_END, LeafFunction};
+mod slab;
+pub use slab::{PageDescriptor, SlabMemory};
+#[cfg(target_arch = "x86_64")]
+mod format;
+#[cfg(target_arch = "x86_64")]
+pub use format::{
+    PointerEncoding, PrintContext, PrintSymbol, RestrictedPointer,
+};
 
 pub const STORE_U32: u32 = 0x8000_0800;
 pub const MEMORY_ADDRESS: u32 = 0x8000_0801;
 
 pub use crate::consts::native::linux::{
     ITER_BITS_DESTROY, ITER_BITS_NEW, ITER_BITS_NEXT, ITER_NUM_DESTROY,
-    ITER_NUM_NEW, ITER_NUM_NEXT, SESSION_COOKIE, SESSION_IS_RETURN,
+    ITER_NUM_NEW, ITER_NUM_NEXT, ITER_SLAB_DESTROY, ITER_SLAB_NEW,
+    ITER_SLAB_NEXT, SESSION_COOKIE, SESSION_IS_RETURN, SLAB_CACHE,
     UNRESOLVED_CALL,
 };
 pub use crate::consts::native::strings::{
@@ -99,12 +108,18 @@ pub struct MemoryContext {
     session_cookie: Option<u64>,
     read_policy: Option<KernelReadPolicy>,
     current_task: Option<u64>,
+    slab: Option<SlabMemory>,
+    slab_catalog: Option<(Vec<u64>, usize)>,
     leaf_calls: BTreeMap<u32, LeafFunction>,
     sockets: BTreeMap<u64, usize>,
     socket_protocols: BTreeMap<u64, (usize, usize)>,
     bit_iterators: BTreeMap<usize, Vec<u64>>,
     kernel_holes: Vec<(u64, usize)>,
     ticks: Option<u64>,
+    trace: Vec<Vec<u8>>,
+    printing: Option<PrintContext>,
+    printing_types: Option<Arc<polytime_machine_sigbpf::linux::KernelTypes>>,
+    formatted_outputs: Option<Vec<(u64, Vec<u8>)>>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -155,17 +170,46 @@ impl MemoryContext {
             session_cookie: None,
             read_policy: None,
             current_task: None,
+            slab: None,
+            slab_catalog: None,
             leaf_calls: BTreeMap::new(),
             sockets: BTreeMap::new(),
             socket_protocols: BTreeMap::new(),
             bit_iterators: BTreeMap::new(),
             kernel_holes: Vec::new(),
             ticks: None,
+            trace: Vec::new(),
+            printing: None,
+            printing_types: None,
+            formatted_outputs: None,
         })
     }
 
     pub fn set_kernel_read_policy(&mut self, policy: KernelReadPolicy) {
         self.read_policy = Some(policy);
+    }
+
+    pub fn trace_messages(&self) -> &[Vec<u8>] {
+        &self.trace
+    }
+
+    pub fn set_print_context(&mut self, context: PrintContext) {
+        self.printing = Some(context);
+    }
+
+    pub fn capture_formatted_outputs(&mut self) {
+        self.formatted_outputs = Some(Vec::new());
+    }
+
+    pub fn formatted_outputs(&self) -> Option<&[(u64, Vec<u8>)]> {
+        self.formatted_outputs.as_deref()
+    }
+
+    pub fn set_print_types(
+        &mut self,
+        types: Arc<polytime_machine_sigbpf::linux::KernelTypes>,
+    ) {
+        self.printing_types = Some(types);
     }
 
     pub fn set_kernel_holes(
@@ -278,6 +322,59 @@ impl MemoryContext {
             return Err("current task memory domain".into());
         }
         self.current_task = Some(address);
+        Ok(())
+    }
+
+    pub fn set_slab_memory(&mut self, memory: SlabMemory) {
+        self.slab = Some(memory);
+    }
+
+    pub fn set_slab_catalog(
+        &mut self,
+        caches: Vec<u64>,
+        reference_offset: usize,
+    ) -> Result<(), String> {
+        let mut addresses = std::collections::BTreeSet::new();
+        for &address in &caches {
+            if address == 0
+                || address & 7 != 0
+                || !addresses.insert(address)
+                || address
+                    .checked_add(reference_offset as u64)
+                    .and_then(|address| self.address(address, 4))
+                    .is_none()
+            {
+                return Err("slab cache reference storage".into());
+            }
+        }
+        self.slab_catalog = Some((caches, reference_offset));
+        Ok(())
+    }
+
+    fn slab_reference(
+        &self,
+        address: u64,
+        offset: usize,
+        acquire: bool,
+    ) -> Result<(), u32> {
+        let pointer = address
+            .checked_add(offset as u64)
+            .and_then(|address| self.address(address, 4))
+            .ok_or(5u32)?
+            .cast::<i32>();
+        // SAFETY: The invocation owns the complete cache reference field.
+        let count = unsafe { pointer.read_unaligned() };
+        let next = if count <= 0 {
+            count
+        } else if acquire {
+            count.checked_add(1).ok_or(4u32)?
+        } else if count > 1 {
+            count - 1
+        } else {
+            // A final release also needs allocator and external owner state.
+            return Err(4);
+        };
+        unsafe { pointer.write_unaligned(next) };
         Ok(())
     }
 
@@ -559,6 +656,37 @@ pub unsafe extern "C" fn memory_helper(
         return 0;
     }
     let owner = unsafe { &mut *owner.cast::<MemoryContext>() };
+    if ordinal == 149 {
+        return format::snprintf_btf(
+            owner,
+            unsafe { &*arguments.cast::<[u64; 5]>() },
+            status,
+        );
+    }
+    if ordinal == 165 {
+        return format::snprintf(
+            owner,
+            unsafe { &*arguments.cast::<[u64; 5]>() },
+            status,
+        );
+    }
+    if matches!(ordinal, 6 | 177) {
+        return format::trace(
+            owner,
+            ordinal,
+            unsafe { &*arguments.cast::<[u64; 5]>() },
+            status,
+        );
+    }
+    if ordinal == SLAB_CACHE {
+        if let Some(memory) = &owner.slab
+            && let Ok(cache) = memory.cache(unsafe { *arguments })
+        {
+            return cache;
+        }
+        unsafe { *status = 4 };
+        return 0;
+    }
     if ordinal == 118 {
         if let Some(value) = owner.ticks {
             return value;
@@ -774,6 +902,65 @@ pub unsafe extern "C" fn memory_helper(
         };
         unsafe { core::ptr::write_unaligned(destination.cast::<u64>(), value) };
         return 0;
+    }
+    if matches!(ordinal, ITER_SLAB_NEW..=ITER_SLAB_DESTROY) {
+        let address = unsafe { *arguments };
+        let Some(storage) = owner.address(address, 8) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let storage = storage.cast::<u64>();
+        if ordinal == ITER_SLAB_NEW {
+            unsafe { storage.write_unaligned(1) };
+            return 0;
+        }
+        let previous = unsafe { storage.read_unaligned() };
+        if previous == 0 || ordinal == ITER_SLAB_DESTROY && previous == 1 {
+            return 0;
+        }
+        let Some((caches, reference_offset)) = &owner.slab_catalog else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        if ordinal == ITER_SLAB_DESTROY {
+            if !caches.contains(&previous) {
+                unsafe { *status = 5 };
+            } else if let Err(error) =
+                owner.slab_reference(previous, *reference_offset, false)
+            {
+                unsafe { *status = error };
+            }
+            return 0;
+        }
+        if caches.is_empty() {
+            return 0;
+        }
+        let next = if previous == 1 {
+            caches[0]
+        } else if let Some(index) =
+            caches.iter().position(|&address| address == previous)
+        {
+            caches.get(index + 1).copied().unwrap_or(0)
+        } else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        if next != 0
+            && let Err(error) =
+                owner.slab_reference(next, *reference_offset, true)
+        {
+            unsafe { *status = error };
+            return 0;
+        }
+        if previous != 1
+            && let Err(error) =
+                owner.slab_reference(previous, *reference_offset, false)
+        {
+            unsafe { *status = error };
+            return 0;
+        }
+        unsafe { storage.write_unaligned(next) };
+        return next;
     }
     if matches!(ordinal, ITER_BITS_NEW..=ITER_BITS_DESTROY) {
         let args = unsafe { core::slice::from_raw_parts(arguments, 5) };

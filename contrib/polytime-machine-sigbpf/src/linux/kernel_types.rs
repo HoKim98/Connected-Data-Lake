@@ -6,6 +6,9 @@ use ::wasm_direct_core::primitive::{
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
+mod display;
+pub use display::Displayed;
+
 use crate::consts::linux::kernel_types::{
     MAX_CATALOG_BYTES, MAX_DEPTH, MAX_OBJECT_BYTES, MAX_TYPES, MAX_WALK_STEPS,
     POINTER_BYTES,
@@ -401,6 +404,82 @@ impl KernelTypes {
             ));
         }
         Ok(members)
+    }
+
+    pub fn member_bits(
+        &self,
+        target: KernelType,
+        name: &[u8],
+    ) -> Result<(u32, u32), TypeError> {
+        self.member_bits_at(target, name, 0, &mut 4096)?
+            .map(|(offset, width)| (offset.low_half(), width.low_half()))
+            .ok_or(TypeError::Rejected("kernel bit member name"))
+    }
+
+    fn member_bits_at(
+        &self,
+        target: KernelType,
+        name: &[u8],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<Option<(u64, u64)>, TypeError> {
+        if depth == 32 || *remaining == 0 {
+            return Err(TypeError::Unsupported(
+                "kernel bit member search extent",
+            ));
+        }
+        *remaining -= 1;
+        let target = self.strip(target)?;
+        let (table, record) = self.record(target)?;
+        if !matches!(record.kind, 4 | 5) {
+            return Err(TypeError::Rejected("kernel bit member aggregate"));
+        }
+        let mut found = None;
+        for index in 0..record.count {
+            let at = record.at + 12 + index * 12;
+            let member_name = table.name(table.word(at)?)?;
+            if member_name != name && !member_name.is_empty() {
+                continue;
+            }
+            let (offset, width) =
+                Self::member_offset(record, table.word(at + 8)?);
+            let candidate = if member_name == name {
+                if width == 0 || width > 64 {
+                    return Err(TypeError::Rejected("kernel bit member width"));
+                }
+                Some((offset, width))
+            } else {
+                let member = KernelType {
+                    object: target.object,
+                    id: table.word(at + 4)?,
+                };
+                if !matches!(self.kind(member)?.1, 4 | 5) {
+                    continue;
+                }
+                if width != 0 || offset % 8 != 0 {
+                    return Err(TypeError::Rejected(
+                        "kernel anonymous bit member",
+                    ));
+                }
+                self.member_bits_at(member, name, depth + 1, remaining)?
+                    .map(|(nested, width)| (offset + nested, width))
+            };
+            if let Some((offset, width)) = candidate {
+                if offset + width > u64::from(record.size) * 8
+                    || offset > u32::MAX as u64
+                {
+                    return Err(TypeError::Rejected(
+                        "kernel bit member extent",
+                    ));
+                }
+                if found.replace((offset, width)).is_some() {
+                    return Err(TypeError::Rejected(
+                        "ambiguous kernel bit member",
+                    ));
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn member_prototype(

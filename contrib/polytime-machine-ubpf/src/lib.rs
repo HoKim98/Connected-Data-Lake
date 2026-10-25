@@ -83,8 +83,9 @@ pub use self::profile::{
     target_os = "linux"
 ))]
 pub use self::native::{
-    Executable, FieldLoad, InstructionImage, MAX_INSTRUCTIONS, NativeHelper,
-    NativeImage, NativeOptions, NativeOutcome, PacketBounds, PacketGeometry,
+    CallbackEntry, Executable, FieldLoad, InstructionImage, MAX_INSTRUCTIONS,
+    NativeHelper, NativeImage, NativeOptions, NativeOutcome, PacketBounds,
+    PacketGeometry,
 };
 #[cfg(all(
     feature = "native",

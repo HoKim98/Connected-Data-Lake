@@ -4,7 +4,7 @@ use super::{
     Allocation, Box, Decision, HelperAccess, Inputs, MapInfo, Number, Profile,
     State, Value, reject, unsupported,
 };
-use ::wasm_direct_core::primitive::{
+use wasm_direct_core::primitive::{
     ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
@@ -1034,6 +1034,10 @@ pub(super) fn syscall(
             scalar_argument(state, 1, profile)?;
             None
         }
+        179 => {
+            scalar_argument(state, 3, profile)?;
+            Some((state.regs[1], size_argument(state, 2, true)?))
+        }
         _ => return Err(unsupported(pc, "system helper effect")),
     };
     if let Some((pointer, size)) = buffer {
@@ -1044,12 +1048,48 @@ pub(super) fn syscall(
             if offset < 0 || end > i64::from(u16::MAX) {
                 return Err(reject(pc, "system helper context bounds"));
             }
+            syscall_context(state, end.to_usize())?;
         } else {
             if pointer.packet_address().is_some() {
                 return Err(reject(pc, "system helper packet argument"));
             }
             read_memory(state, pointer, size.hi.to_usize(), inputs, depths)?;
         }
+    }
+    if ordinal == 179 {
+        let pointer = state.regs[4];
+        let address = pointer
+            .stack_address()
+            .map(|(_, fixed, offset)| offset.displaced(fixed))
+            .or_else(|| {
+                pointer
+                    .map_address()
+                    .map(|(_, fixed, offset)| offset.displaced(fixed))
+            })
+            .or_else(|| match pointer {
+                Value::Ring(allocation) => {
+                    Some(allocation.offset.displaced(allocation.fixed))
+                }
+                Value::Memory(region) => {
+                    Some(region.bounds.offset.displaced(region.bounds.fixed))
+                }
+                Value::Buffer(buffer) => {
+                    Some(buffer.offset.displaced(buffer.fixed))
+                }
+                Value::Context(0) => Some(Number::constant(0)),
+                _ => None,
+            });
+        if address.is_none_or(|number| (number.value | number.mask) & 7 != 0) {
+            return Err(reject(pc, "symbol lookup result alignment"));
+        }
+        write_memory(
+            state,
+            pointer,
+            Number::constant(8),
+            profile,
+            inputs.maps,
+            depths,
+        )?;
     }
     state.regs[1..6].fill(Value::Unset);
     state.regs[0] = Value::numeric(Number::unknown(), identity << 4);
@@ -1449,8 +1489,13 @@ pub(super) fn formatted_output(
                 return Err(unsupported(pc, "formatted output helper license"));
             }
         }
-        constant_string(pc, state.regs[3], maps)?;
-        (state.regs[4], size_argument(state, 5, true)?)
+        let size = size_argument(state, 5, true)?;
+        if size.value & 7 != 0 {
+            return Err(reject(pc, "formatted argument array alignment"));
+        }
+        let format = constant_string_bytes(pc, state.regs[3], maps)?;
+        format_arguments(pc, format, size.value / 8)?;
+        (state.regs[4], size)
     } else {
         scalar_argument(state, 5, profile)?;
         (state.regs[3], size_argument(state, 4, false)?)
@@ -1483,6 +1528,14 @@ pub(super) fn constant_string(
     pointer: Value,
     maps: &[MapInfo],
 ) -> Result<(), Box<Decision>> {
+    constant_string_bytes(pc, pointer, maps).map(|_| ())
+}
+
+fn constant_string_bytes(
+    pc: usize,
+    pointer: Value,
+    maps: &[MapInfo],
+) -> Result<&[u8], Box<Decision>> {
     let (map, fixed, variable) = pointer
         .map_address()
         .ok_or_else(|| reject(pc, "constant string map pointer"))?;
@@ -1510,8 +1563,80 @@ pub(super) fn constant_string(
             bytes.get(offset.to_usize()..info.value_size.to_usize())
         })
         .ok_or_else(|| unsupported(pc, "constant string map bytes"))?;
-    if !bytes.contains(&0) {
-        return Err(reject(pc, "constant string termination"));
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or_else(|| reject(pc, "constant string termination"))?;
+    Ok(&bytes[..end])
+}
+
+fn format_arguments(
+    pc: usize,
+    format: &[u8],
+    arguments: u64,
+) -> Result<(), Box<Decision>> {
+    let space = |byte: u8| matches!(byte, b' ' | b'\t'..=b'\r');
+    let delimiter =
+        |byte: u8| byte == 0 || space(byte) || byte.is_ascii_punctuation();
+    let at = |index: usize| format.get(index).copied().unwrap_or(0);
+    let mut index = 0;
+    let mut consumed = 0;
+    while index < format.len() {
+        let byte = at(index);
+        if byte.is_ascii() && !matches!(byte, b' '..=b'~') && !space(byte) {
+            return Err(reject(pc, "formatted string character"));
+        }
+        index += 1;
+        if byte != b'%' {
+            continue;
+        }
+        if at(index) == b'%' {
+            index += 1;
+            continue;
+        }
+        if consumed == arguments {
+            return Err(reject(pc, "formatted argument array extent"));
+        }
+        while matches!(at(index), b'0' | b'+' | b'-' | b' ') {
+            index += 1;
+        }
+        while at(index).is_ascii_digit() {
+            index += 1;
+        }
+        match at(index) {
+            b'p' => match at(index + 1) {
+                b'k' | b'u' if at(index + 2) == b's' => {
+                    index += 2;
+                    if !delimiter(at(index + 1)) {
+                        return Err(reject(pc, "formatted string suffix"));
+                    }
+                }
+                b'K' | b'x' | b's' | b'S' | b'B' => index += 1,
+                b'i' | b'I' if matches!(at(index + 2), b'4' | b'6') => {
+                    index += 2;
+                }
+                byte if delimiter(byte) => {}
+                _ => return Err(reject(pc, "formatted pointer kind")),
+            },
+            b's' => {
+                if !delimiter(at(index + 1)) {
+                    return Err(reject(pc, "formatted string suffix"));
+                }
+            }
+            b'c' => {}
+            _ => {
+                for _ in 0..2 {
+                    if at(index) == b'l' {
+                        index += 1;
+                    }
+                }
+                if !matches!(at(index), b'i' | b'd' | b'u' | b'x' | b'X') {
+                    return Err(reject(pc, "formatted scalar kind"));
+                }
+            }
+        }
+        index += 1;
+        consumed += 1;
     }
     Ok(())
 }
@@ -2514,6 +2639,7 @@ pub(super) fn route(
 
 pub(super) fn print(
     state: &mut State,
+    ordinal: i32,
     profile: Profile,
     access: HelperAccess,
     maps: &[MapInfo],
@@ -2538,6 +2664,19 @@ pub(super) fn print(
         maps,
         depths,
     )?;
+    if ordinal == 177 {
+        let size = size_argument(state, 4, true)?;
+        if state.regs[3] != Value::Scalar(Some(0)) || size.hi != 0 {
+            super::ring::read_memory(
+                state,
+                state.regs[3],
+                size.hi.to_usize(),
+                profile,
+                maps,
+                depths,
+            )?;
+        }
+    }
     state.regs[1..6].fill(Value::Unset);
     state.regs[0] = Value::numeric(Number::unknown(), identity << 4);
     Ok(())

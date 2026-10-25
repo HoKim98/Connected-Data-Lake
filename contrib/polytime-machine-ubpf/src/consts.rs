@@ -294,6 +294,10 @@ pub(crate) mod native {
         pub const ITER_BITS_NEW: u32 = 0x8000_0106;
         pub const ITER_BITS_NEXT: u32 = 0x8000_0107;
         pub const ITER_BITS_DESTROY: u32 = 0x8000_0108;
+        pub const SLAB_CACHE: u32 = 0x8000_0109;
+        pub const ITER_SLAB_NEW: u32 = 0x8000_010a;
+        pub const ITER_SLAB_NEXT: u32 = 0x8000_010b;
+        pub const ITER_SLAB_DESTROY: u32 = 0x8000_010c;
     }
 
     pub(crate) mod strings {

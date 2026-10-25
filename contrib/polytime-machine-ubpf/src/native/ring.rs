@@ -188,6 +188,38 @@ impl RingTable {
         fuel: u64,
         packet: *const PacketGeometry,
     ) -> Result<NativeOutcome, String> {
+        unsafe {
+            self.execute_selected_with_maps(
+                maps,
+                image,
+                entry,
+                memory,
+                stack,
+                helper,
+                helper_owner,
+                fuel,
+                packet,
+                None,
+            )
+        }
+    }
+
+    /// # Safety
+    /// The caller supplies execute_packet_geometry_with_maps's ownership
+    /// and the live admitted objects designated by callback arguments.
+    pub unsafe fn execute_selected_with_maps(
+        &mut self,
+        maps: &mut MapTable,
+        image: &NativeImage,
+        entry: *const u8,
+        memory: &mut [u8],
+        stack: &mut [u8],
+        helper: Option<NativeHelper>,
+        helper_owner: *mut c_void,
+        fuel: u64,
+        packet: *const PacketGeometry,
+        callback: Option<super::CallbackEntry>,
+    ) -> Result<NativeOutcome, String> {
         for map in &self.maps {
             if map.storage_offset + map.capacity * 2 > memory.len()
                 || !(memory.as_ptr() as usize + map.storage_offset)
@@ -216,7 +248,7 @@ impl RingTable {
         // SAFETY: The caller owns all storage and admitted code. This owner
         // stays live while the nested dispatch executes synchronously.
         unsafe {
-            maps.execute_packet_geometry_with_helpers(
+            maps.execute_selected_with_helpers(
                 image,
                 entry,
                 memory,
@@ -225,6 +257,7 @@ impl RingTable {
                 (&mut owner as *mut Invocation<'_>).cast(),
                 fuel,
                 packet,
+                callback,
             )
         }
     }

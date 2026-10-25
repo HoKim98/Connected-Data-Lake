@@ -123,6 +123,10 @@ impl DictionaryIteration {
             .map(|&offset| (offset, offset + self.key_size))
     }
 
+    pub fn key_offset(&self, value: usize) -> Option<usize> {
+        self.key_slots.get(&value).copied()
+    }
+
     pub fn order(&self) -> Result<Vec<Vec<u8>>, String> {
         let mut order = Vec::new();
         let mut seen = BTreeSet::new();

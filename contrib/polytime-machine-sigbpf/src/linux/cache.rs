@@ -183,7 +183,7 @@ fn frame<'a>(
         || wide.iterators != narrow.iterators
         || wide.dynptrs != narrow.dynptrs
         || wide.asynchronous != narrow.asynchronous
-        || wide.timer_entry != narrow.timer_entry
+        || wide.callback_entry != narrow.callback_entry
         || wide.tree_callback != narrow.tree_callback
         || wide.spills.len() != narrow.spills.len()
         || wide

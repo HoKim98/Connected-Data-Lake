@@ -62,11 +62,7 @@ runtime-jit = ["polytime/runtime-jit"]
 
 # Every PolyASM crate reaches `tracing` through `wasm-direct-core`, so its
 # switch turns their events on as well.
-tracing = [
-    "polytime-machine-npu?/tracing",
-    "std",
-    "wasm-direct-core/tracing",
-]
+tracing = ["std", "wasm-direct-core/tracing"]
 tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]

@@ -13,6 +13,7 @@ pub struct PacketEffects {
     pub tunnel: Option<Tunnel>,
     pub redirect: Option<(u32, u64)>,
     pub checksum: Cell<Option<u32>>,
+    pub checksum_level: Option<u8>,
     pub flow_cached: bool,
 }
 

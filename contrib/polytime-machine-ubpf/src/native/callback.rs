@@ -340,6 +340,166 @@ pub(super) fn emit_tree(
     Ok(())
 }
 
+pub(super) fn emit_timer(
+    b: &mut FunctionBuilder<'_>,
+    site: Site<'_>,
+    pc: usize,
+    returns: &mut Switch,
+    signature: cranelift_codegen::ir::SigRef,
+    helper_failed: Block,
+    break_count: Variable,
+) -> Result<(), String> {
+    let Site {
+        env,
+        regs,
+        depth,
+        image_words,
+        entries,
+        blocks,
+        options,
+        failures,
+    } = site;
+    let next = *blocks
+        .get(pc + 1)
+        .ok_or("timer interruption continuation")?;
+    let poll = b.create_block();
+    let begin = b.create_block();
+    let resume = b.create_block();
+    let tag = 2 * image_words + pc;
+    returns.set_entry(tag as u128, resume);
+    let function = entries[entries.partition_point(|&entry| entry <= pc) - 1];
+    let bytes = options
+        .frames
+        .iter()
+        .find(|&&(at, _)| at == function)
+        .map_or(options.frame_bytes, |&(_, bytes)| bytes);
+    b.ins().jump(poll, &[]);
+    b.switch_to_block(poll);
+    let zero = b.ins().iconst(types::I64, 0);
+    let token = map_access(
+        b,
+        env,
+        [zero; 3],
+        objects::TIMER_INTERRUPT,
+        signature,
+        helper_failed,
+        failures[3],
+    );
+    let empty = b.ins().icmp_imm(IntCC::Equal, token, 0);
+    b.ins().brif(empty, next, &[], begin, &[]);
+
+    b.switch_to_block(begin);
+    let n = b.use_var(depth);
+    let full = b.ins().icmp_imm(
+        IntCC::UnsignedGreaterThanOrEqual,
+        n,
+        options.call_depth as i64,
+    );
+    guarded(b, full, failures[1]);
+    let fp = b.use_var(regs[10]);
+    let low = load(b, env, offset_of!(Invocation, stack));
+    let available = b.ins().isub(fp, low);
+    let short =
+        b.ins()
+            .icmp_imm(IntCC::UnsignedLessThan, available, bytes as i64);
+    guarded(b, short, failures[2]);
+    // Timer callbacks use a separate BPF frame. The interrupted helper's
+    // return value and caller-saved registers survive the asynchronous call.
+    for (index, &register) in regs.iter().enumerate().take(6) {
+        let value = b.use_var(register);
+        b.ins().store(
+            MemFlags::trusted(),
+            value,
+            env,
+            (offset_of!(Invocation, interrupt) + index * 8) as i32,
+        );
+    }
+    let offset = b.ins().imul_imm(n, 80);
+    let frame = b.ins().iadd(env, offset);
+    let ret = b.ins().iconst(types::I64, tag as i64);
+    let count = b.use_var(break_count);
+    for (index, value) in [(0, ret), (1, fp), (6, count)] {
+        b.ins().store(
+            MemFlags::trusted(),
+            value,
+            frame,
+            (offset_of!(Invocation, frames) + index * 8) as i32,
+        );
+    }
+    for (r, &register) in regs.iter().enumerate().take(10).skip(6) {
+        let value = b.use_var(register);
+        b.ins().store(
+            MemFlags::trusted(),
+            value,
+            frame,
+            (offset_of!(Invocation, frames) + (r - 4) * 8) as i32,
+        );
+    }
+    let map = map_access(
+        b,
+        env,
+        [zero; 3],
+        objects::TIMER_ARGUMENT,
+        signature,
+        helper_failed,
+        failures[3],
+    );
+    let two = b.ins().iconst(types::I64, 2);
+    let value = map_access(
+        b,
+        env,
+        [two, zero, zero],
+        objects::TIMER_ARGUMENT,
+        signature,
+        helper_failed,
+        failures[3],
+    );
+    let key = map_access(
+        b,
+        env,
+        [map, value, n],
+        objects::TIMER_KEY,
+        signature,
+        helper_failed,
+        failures[3],
+    );
+    for &register in &regs[..10] {
+        b.def_var(register, zero);
+    }
+    b.def_var(regs[1], map);
+    b.def_var(regs[2], key);
+    b.def_var(regs[3], value);
+    let fp = b.ins().iadd_imm(fp, -(bytes as i64));
+    b.def_var(regs[10], fp);
+    let count = b.ins().iconst(types::I64, 8 * 1024 * 1024);
+    b.def_var(break_count, count);
+    let n = b.ins().iadd_imm(n, 1);
+    b.def_var(depth, n);
+    let mut dispatch = Switch::new();
+    for &entry in entries {
+        dispatch.set_entry((entry + 1) as u128, blocks[entry]);
+    }
+    dispatch.emit(b, token, failures[3]);
+
+    b.switch_to_block(resume);
+    let zero = b.ins().iconst(types::I64, 0);
+    map_access(
+        b,
+        env,
+        [zero; 3],
+        objects::TIMER_RETURN,
+        signature,
+        helper_failed,
+        failures[3],
+    );
+    for (index, &register) in regs.iter().enumerate().take(6) {
+        let value = load(b, env, offset_of!(Invocation, interrupt) + index * 8);
+        b.def_var(register, value);
+    }
+    b.ins().jump(poll, &[]);
+    Ok(())
+}
+
 fn map_access(
     b: &mut FunctionBuilder<'_>,
     env: Value,

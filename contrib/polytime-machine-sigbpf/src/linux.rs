@@ -34,7 +34,7 @@ pub use btf::{
     GraphTarget, MapField, ObjectLayout, Opaque, ProgramBtf, map_fields,
 };
 mod kernel_types;
-pub use kernel_types::{KernelType, KernelTypes, TypeError};
+pub use kernel_types::{Displayed, KernelType, KernelTypes, TypeError};
 mod kfunc;
 pub use kfunc::{
     KernelAttachment, KernelContextArgument, KernelEnvironment, KernelFunction,
@@ -88,6 +88,7 @@ pub struct HelperAccess {
     pub attachment_prototype: Option<u64>,
     pub cpu_ids: Option<u32>,
     pub operator_write_extent: Option<u32>,
+    pub operator_private_stack: Option<bool>,
 }
 
 /// The program inputs a helper call reads: the loading profile, the helper
@@ -560,6 +561,90 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Asynchronous {
+    Timer,
+    WorkQueue,
+    TaskWork,
+}
+
+#[derive(Clone, Copy)]
+struct AsyncCallback {
+    entry: usize,
+    map: usize,
+    owner: Option<usize>,
+    kind: Asynchronous,
+}
+
+impl AsyncCallback {
+    fn state(
+        self,
+        caller: &State,
+        info: &MapInfo,
+        function: usize,
+        identity: usize,
+    ) -> State {
+        let mut frame = Frame::new(function, 0, [Value::Unset; 4]);
+        frame.asynchronous = Some(self.kind);
+        frame.callback_entry = true;
+        let mut callee = State {
+            pc: self.entry,
+            regs: [Value::Unset; 11],
+            frames: vec![frame],
+            references: BTreeSet::new(),
+            context_references: BTreeMap::new(),
+            object_layouts: caller.object_layouts.clone(),
+            map_origins: self
+                .owner
+                .map(|owner| (identity, owner))
+                .into_iter()
+                .collect(),
+            modified_context: false,
+            may_goto_depth: 0,
+            locks: Vec::new(),
+            irq: Vec::new(),
+            inherited_irq: false,
+            rcu_depth: 0,
+            inherited_rcu: false,
+            preempt_depth: 0,
+            inherited_preempt: false,
+            buffer_access: [0; 2],
+            syscall_access: 0,
+        };
+        callee.regs[1] =
+            self.owner
+                .map_or(Value::Map(self.map), |owner| Value::InnerMap {
+                    map: self.map,
+                    identity: owner,
+                });
+        callee.regs[2] = Value::Memory(memory::Region {
+            bounds: Allocation {
+                identity,
+                nullable: false,
+                size: info.key_size,
+                fixed: 0,
+                offset: Number::constant(0),
+            },
+            read_only: true,
+            untrusted: false,
+            fixed_only: false,
+            reference: None,
+            dynptr: None,
+            local_type: None,
+        });
+        callee.regs[3] = Value::MapElement {
+            map: self.map,
+            offset: 0,
+            identity,
+        };
+        callee.regs[10] = Value::Stack {
+            frame: 0,
+            offset: 0,
+        };
+        callee
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Frame {
     function: usize,
@@ -576,8 +661,8 @@ struct Frame {
     callback_depth: u64,
     iterators: BTreeMap<usize, iterator::Cursor>,
     dynptrs: BTreeMap<usize, dynptr::Object>,
-    asynchronous: bool,
-    timer_entry: bool,
+    asynchronous: Option<Asynchronous>,
+    callback_entry: bool,
     tree_callback: bool,
 }
 
@@ -596,8 +681,8 @@ impl Frame {
             callback_depth: 0,
             iterators: BTreeMap::new(),
             dynptrs: BTreeMap::new(),
-            asynchronous: false,
-            timer_entry: false,
+            asynchronous: None,
+            callback_entry: false,
             tree_callback: false,
         }
     }
@@ -2155,10 +2240,10 @@ fn analyze(
         let i = original.ordered_memory().unwrap_or(original);
         let ordered = i.code != original.code;
         let profile = Profile {
-            flags: (if state.frames[0].asynchronous {
-                profile.flags & !16
-            } else {
-                profile.flags
+            flags: (match state.frames[0].asynchronous {
+                Some(Asynchronous::Timer) => profile.flags & !16,
+                Some(_) => profile.flags | 16,
+                None => profile.flags,
             }) | u32::from(ordered),
             ..profile
         };
@@ -3754,7 +3839,7 @@ fn analyze(
                 }
                 let returned_reference = if profile.program_type == 27
                     && state.frames[0].function == 0
-                    && !state.frames[0].timer_entry
+                    && !state.frames[0].callback_entry
                 {
                     if let Value::Kernel(pointer) = state.regs[0] {
                         pointer.reference
@@ -3771,11 +3856,24 @@ fn analyze(
                 {
                     return Err(reject(pc, "unreleased owned reference"));
                 }
-                if state.frames[0].timer_entry
-                    && read(&state.regs, 0)?.number().and_then(Number::exact)
-                        != Some(0)
-                {
-                    return Err(reject(pc, "timer callback return range"));
+                if state.frames[0].callback_entry {
+                    let returned =
+                        read(&state.regs, 0)?.number().ok_or_else(|| {
+                            reject(pc, "asynchronous callback scalar return")
+                        })?;
+                    let (minimum, maximum) = returned.signed_bounds();
+                    if match state.frames[0].asynchronous {
+                        Some(Asynchronous::TaskWork) => {
+                            minimum < i64::from(i32::MIN)
+                                || maximum > i64::from(i32::MAX)
+                        }
+                        _ => returned.exact() != Some(0),
+                    } {
+                        return Err(reject(
+                            pc,
+                            "asynchronous callback return range",
+                        ));
+                    }
                 }
                 if state.frames[0].function != 0
                     && exception_entry != Some(starts[state.frames[0].function])
@@ -4263,65 +4361,18 @@ fn analyze(
                     let Value::Function(entry) = read(&state.regs, 2)? else {
                         return Err(reject(pc, "timer callback function"));
                     };
-                    if async_callbacks.insert((entry, map)) {
+                    if async_callbacks.insert((entry, map, Asynchronous::Timer))
+                    {
                         let function = starts
                             .binary_search(&entry)
                             .map_err(|_| reject(pc, "timer callback entry"))?;
-                        let mut frame =
-                            Frame::new(function, 0, [Value::Unset; 4]);
-                        frame.asynchronous = true;
-                        frame.timer_entry = true;
-                        let mut callee = State {
-                            pc: entry,
-                            regs: [Value::Unset; 11],
-                            frames: vec![frame],
-                            references: BTreeSet::new(),
-                            context_references: BTreeMap::new(),
-                            object_layouts: state.object_layouts.clone(),
-                            map_origins: owner
-                                .map(|owner| (steps, owner))
-                                .into_iter()
-                                .collect(),
-                            modified_context: false,
-                            may_goto_depth: 0,
-                            locks: Vec::new(),
-                            irq: Vec::new(),
-                            inherited_irq: false,
-                            rcu_depth: 0,
-                            inherited_rcu: false,
-                            preempt_depth: 0,
-                            inherited_preempt: false,
-                            buffer_access: [0; 2],
-                            syscall_access: 0,
-                        };
-                        callee.regs[1] = owner
-                            .map_or(Value::Map(map), |identity| {
-                                Value::InnerMap { map, identity }
-                            });
-                        callee.regs[2] = Value::Memory(memory::Region {
-                            bounds: Allocation {
-                                identity: steps,
-                                nullable: false,
-                                size: info.key_size,
-                                fixed: 0,
-                                offset: Number::constant(0),
-                            },
-                            read_only: true,
-                            untrusted: false,
-                            fixed_only: false,
-                            reference: None,
-                            dynptr: None,
-                            local_type: None,
-                        });
-                        callee.regs[3] = Value::MapElement {
+                        let callee = AsyncCallback {
+                            entry,
                             map,
-                            offset: 0,
-                            identity: steps,
-                        };
-                        callee.regs[10] = Value::Stack {
-                            frame: 0,
-                            offset: 0,
-                        };
+                            owner,
+                            kind: Asynchronous::Timer,
+                        }
+                        .state(&state, info, function, steps);
                         pending.push((callee, None));
                     }
                 }
@@ -4639,12 +4690,13 @@ fn analyze(
                 && matches!(
                     i.imm,
                     6 | 10 | 11 | 32 | 34 | 38
-                        ..=40 | 43 | 50 | 53 | 69 | 70 | 82 | 135 | 163
+                        ..=40 | 43 | 50 | 53 | 69 | 70 | 82 | 135 | 163 | 177
                 )
             {
                 match i.imm {
-                    6 => memory::print(
+                    6 | 177 => memory::print(
                         &mut state,
+                        i.imm,
                         profile,
                         access,
                         maps.unwrap_or_default(),
@@ -5354,7 +5406,7 @@ fn analyze(
                 pending.push((state, parent));
                 continue;
             }
-            if i.src == 0 && matches!(i.imm, 166..=168) {
+            if i.src == 0 && matches!(i.imm, 166..=168 | 179) {
                 memory::syscall(
                     &mut state,
                     i.imm,
@@ -5679,6 +5731,7 @@ fn analyze(
             }
             if i.src == 2 {
                 let mut tree_callback = None;
+                let mut asynchronous = None;
                 let branch = kfunc::call(
                     &mut state,
                     i,
@@ -5693,6 +5746,7 @@ fn analyze(
                     &mut stack_depths,
                     steps,
                     &mut tree_callback,
+                    &mut asynchronous,
                 )?;
                 if kfunc::throws(i, kernel) {
                     if exception_entry.is_none()
@@ -5710,6 +5764,25 @@ fn analyze(
                     continue;
                 }
                 state.pc = next;
+                if let Some(callback) = asynchronous {
+                    if async_callbacks.insert((
+                        callback.entry,
+                        callback.map,
+                        callback.kind,
+                    )) {
+                        let function =
+                            starts.binary_search(&callback.entry).map_err(
+                                |_| reject(pc, "asynchronous callback entry"),
+                            )?;
+                        let callee = callback.state(
+                            &state,
+                            &maps.unwrap()[callback.map],
+                            function,
+                            steps,
+                        );
+                        pending.push((callee, None));
+                    }
+                }
                 if let Some(callback) = tree_callback {
                     if state.frames.len() >= 8 {
                         return Err(reject(pc, "call frame limit"));
@@ -6128,7 +6201,11 @@ fn analyze(
     let mut own_stack = vec![0usize; starts.len()];
     let private_minimum = match stack_mode {
         StackMode::JitPrivate { minimum }
-            if matches!(profile.program_type, 2 | 5 | 7 | 17)
+            if (matches!(profile.program_type, 2 | 5 | 7 | 17)
+                || profile.program_type == 26
+                    && expected_attach_type != 28
+                || profile.program_type == 27
+                    && access.operator_private_stack == Some(true))
                 && !insns
                     .iter()
                     .any(|i| i.code == 0x85 && i.src == 0 && i.imm == 12) =>
@@ -6138,6 +6215,22 @@ fn analyze(
         _ => None,
     };
     let order = call_order(&calls, &starts)?;
+    let mut private_functions = vec![false; starts.len()];
+    private_functions[0] = private_minimum.is_some();
+    let mut shared_functions = vec![false; starts.len()];
+    for entry in async_callbacks
+        .iter()
+        .map(|&(entry, _, _)| entry)
+        .chain(exception_entry)
+    {
+        shared_functions[function_at(entry)] = true;
+    }
+    for &function in order.iter().rev() {
+        for &callee in &calls[function] {
+            private_functions[callee] |= private_functions[function];
+            shared_functions[callee] |= shared_functions[function];
+        }
+    }
     for &function in &order {
         let own = match stack_mode {
             StackMode::Jit | StackMode::JitPrivate { .. } => {
@@ -6153,13 +6246,23 @@ fn analyze(
             .max()
             .unwrap_or(0);
         own_stack[function] = own;
-        combined[function] =
-            if private_minimum.is_some_and(|minimum| own >= minimum) {
-                callees
-            } else {
-                own + callees
-            };
+        combined[function] = if private_functions[function]
+            && !shared_functions[function]
+            && private_minimum.is_some_and(|minimum| own >= minimum)
+        {
+            callees
+        } else {
+            own + callees
+        };
         if combined[function] > 512 {
+            if profile.program_type == 27
+                && access.operator_private_stack.is_none()
+            {
+                return Err(unsupported(
+                    starts[function],
+                    "operator private stack policy",
+                ));
+            }
             return Err(reject(starts[function], "combined call stack limit"));
         }
     }

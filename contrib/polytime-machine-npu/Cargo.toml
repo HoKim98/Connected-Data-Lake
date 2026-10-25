@@ -48,8 +48,6 @@ std = [
     "dep:serde-json",
     "dep:wasm-direct-fs",
 ]
-# The machine's events reach the subscriber of `wasm-direct-core`.
-tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 io-uring = { workspace = true, optional = true }

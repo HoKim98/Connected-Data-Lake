@@ -11,9 +11,17 @@ mod crypto;
 mod graph;
 mod reference;
 mod task;
+mod timer;
 pub use cgroup::CgroupCounter;
-pub use crypto::{CRYPTO_ACQUIRE, CRYPTO_CREATE, CRYPTO_DECRYPT, CRYPTO_ENCRYPT, CRYPTO_RELEASE};
+pub use crypto::{
+    CRYPTO_ACQUIRE, CRYPTO_CREATE, CRYPTO_DECRYPT, CRYPTO_ENCRYPT,
+    CRYPTO_RELEASE,
+};
 pub use reference::ReferenceCall;
+pub use timer::{
+    TIMER_ARGUMENT, TIMER_CANCEL_ASYNC, TIMER_INTERRUPT, TIMER_KEY,
+    TIMER_RETURN, TimerEnvironment, TimerInput, TimerInvocation, TimerProgram,
+};
 
 pub const NEW: u32 = 0x8000_0300;
 pub const DROP: u32 = 0x8000_0301;
@@ -64,6 +72,7 @@ pub enum Field {
     TreeNode(usize),
     ListNode(usize),
     Lock(usize),
+    Timer(usize),
     Root {
         offset: usize,
         kind: u64,
@@ -80,6 +89,7 @@ impl Field {
             Self::TreeNode(offset) => (offset, 32),
             Self::ListNode(offset) => (offset, 24),
             Self::Root { offset, .. } => (offset, 16),
+            Self::Timer(offset) => (offset, 16),
         }
     }
 }
@@ -201,6 +211,7 @@ pub struct ObjectHeap<'a> {
     locked: Option<u64>,
     per_cpu: Option<(u32, Option<u32>)>,
     rcu: bool,
+    timers: timer::Timers,
 }
 
 impl<'a> ObjectHeap<'a> {
@@ -230,6 +241,7 @@ impl<'a> ObjectHeap<'a> {
             locked: None,
             per_cpu: None,
             rcu: false,
+            timers: timer::Timers::default(),
         }
     }
 
@@ -469,6 +481,7 @@ impl<'a> ObjectHeap<'a> {
                 Field::Unowned(_) => Field::Unowned(offset),
                 Field::Refcount(_) => Field::Refcount(offset),
                 Field::Lock(_) => Field::Lock(offset),
+                Field::Timer(_) => Field::Timer(offset),
                 Field::TreeNode(_) => Field::TreeNode(offset),
                 Field::ListNode(_) => Field::ListNode(offset),
                 Field::Root {
@@ -564,6 +577,9 @@ impl<'a> ObjectHeap<'a> {
                         }
                     }
                     Field::Unowned(_) => {}
+                    Field::Timer(_) => {
+                        self.timers.remove(address + offset as u64)
+                    }
                     _ => continue,
                 }
             }
@@ -754,6 +770,15 @@ pub unsafe extern "C" fn object_helper(
     let context = unsafe { &mut *owner.cast::<ObjectContext<'_, '_>>() };
     let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
     let result = match ordinal {
+        5 | 125 if context.heap.timer_has_inputs() => {
+            context.heap.timer_clock(ordinal)
+        }
+        TIMER_INTERRUPT => context.heap.timer_interrupt(),
+        TIMER_RETURN => context.heap.timer_return(),
+        TIMER_ARGUMENT => context.heap.timer_argument(args[0]),
+        169..=172 | TIMER_CANCEL_ASYNC => {
+            context.heap.timers.call(ordinal, args)
+        }
         NEW if args[0] <= u32::MAX as u64 => context.heap.allocate(args[0]),
         NEW_PER_CPU if args[0] <= u32::MAX as u64 => {
             context.heap.allocate(args[0] | PER_CPU_KIND)
@@ -780,7 +805,8 @@ pub unsafe extern "C" fn object_helper(
         }
         CGROUP_FROM_ID => context.heap.cgroup_from_id(args[0]),
         TASK_UNDER_CGROUP => context.heap.task_under_cgroup(args[0], args[1]),
-        CRYPTO_CREATE | CRYPTO_ACQUIRE | CRYPTO_RELEASE | CRYPTO_ENCRYPT | CRYPTO_DECRYPT => unsafe {
+        CRYPTO_CREATE | CRYPTO_ACQUIRE | CRYPTO_RELEASE | CRYPTO_ENCRYPT
+        | CRYPTO_DECRYPT => unsafe {
             context.crypto_call(ordinal, args, status)
         },
         REFERENCE_CALL_BASE..=REFERENCE_CALL_END => context

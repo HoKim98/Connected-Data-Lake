@@ -65,7 +65,6 @@ mod profile;
 mod protect;
 
 use crate::consts::offload::RETAINED_SHOWN;
-#[cfg(feature = "tracing")]
 use crate::consts::offload::TRACED_STEPS;
 use crate::consts::offload::{
     ADMITTING, ALLOCATOR_HEADER, ANSWERED_CALLS, CALL_DATA_FAMILIES,
@@ -1802,7 +1801,6 @@ impl OffloadModule {
                 );
             }
         }
-        #[cfg(feature = "tracing")]
         if protect::tracing() && execution.deployed.get().is_some() {
             execution.trace_hot(answers);
         }
@@ -3066,7 +3064,6 @@ impl Execution {
                     table.set(page..page + 1, OPEN);
                     table.stamp(page..page + 1);
                     if unsafe { protect::step(context, self, page) } {
-                        #[cfg(feature = "tracing")]
                         if protect::tracing() {
                             self.trace_step(page, address, site, &on_page);
                         }
@@ -3415,7 +3412,6 @@ impl Execution {
     /// `--polytime-host-visibility-trace`: one line per stepped guest access
     /// (guest offsets, the faulting instruction's object and offset, the
     /// records on its page).
-    #[cfg(feature = "tracing")]
     fn trace_step(
         &self,
         page: usize,
@@ -3488,7 +3484,6 @@ impl Execution {
 
     /// `--polytime-host-visibility-trace`: the hot pages and the record pieces
     /// that rode along during the answered work.
-    #[cfg(feature = "tracing")]
     fn trace_hot(&self, answer: u64) {
         let hot = self.hot.lock().map(|hot| hot.clone()).unwrap_or_default();
         let rides = self
@@ -4108,7 +4103,8 @@ fn observe(
             }
             // A plan whose constants exceed one card's memory leaves the
             // call to its CPU body and the calls inside it to their own
-            // observation.
+            // observation; every bucket of the callee names the same
+            // constants, so its later calls keep their CPU body untraced.
             let held = constant_ports(
                 &plan,
                 &words,
@@ -4129,6 +4125,7 @@ fn observe(
                      {reason}",
                     context.callee
                 );
+                callee.failure = Some(reason.clone());
                 callee.retained.insert(key, reason);
                 return Ok(false);
             }
@@ -4718,25 +4715,25 @@ fn npu_deployment(execution: &Arc<Execution>) -> Result<(), String> {
                 unscheduled.insert(ordinal, reason);
             }
         }
-        let classed = unscheduled
-            .keys()
-            .filter_map(|&ordinal| {
-                let plan = &plans[ordinal].1;
-                (plan.runtime.is_some() && !held.contains(&plan.callee))
-                    .then_some(plan.callee)
-            })
-            .collect::<BTreeSet<u32>>();
+        let mut classed = BTreeMap::new();
+        for (&ordinal, reason) in &unscheduled {
+            let plan = &plans[ordinal].1;
+            if plan.runtime.is_some() && !held.contains(&plan.callee) {
+                classed.entry(plan.callee).or_insert_with(|| reason.clone());
+            }
+        }
         if classed.is_empty() {
             break (stages, plans, shapes, runtime, unscheduled);
         }
-        for callee in &classed {
+        for (callee, reason) in &classed {
             ::wasm_direct_core::tracing::info!(
                 "Polytime callee {callee} keeps its traced calls as exact \
                  buckets: its class stages hold rows outside the unit \
-                 programs"
+                 programs: {}",
+                reason.chars().take(OUTCOME_REASON).collect::<String>()
             );
         }
-        held.extend(classed);
+        held.extend(classed.into_keys());
     };
     let variants = unscheduled
         .iter()

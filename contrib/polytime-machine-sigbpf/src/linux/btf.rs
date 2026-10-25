@@ -812,6 +812,10 @@ impl Opaque {
 }
 
 impl MapField {
+    pub fn is_timer(self) -> bool {
+        self.timer
+    }
+
     pub fn pointer_target(self) -> Option<u32> {
         (self.target != 0).then_some(self.target)
     }

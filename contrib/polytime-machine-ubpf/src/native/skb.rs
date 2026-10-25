@@ -116,9 +116,10 @@ pub struct SkbBuffer {
 }
 
 pub(super) struct SkbHeaders {
-    network: usize,
+    network: Cell<usize>,
     link: Cell<usize>,
     maximum_length: u32,
+    encapsulated: Cell<bool>,
 }
 
 impl SkbBuffer {
@@ -210,9 +211,10 @@ impl SkbBuffer {
         let (start, _, end) = unsafe { self.payload() }?;
         let network = start.checked_add(14)?;
         (network <= end).then(|| SkbHeaders {
-            network,
+            network: Cell::new(network),
             link: Cell::new(start),
             maximum_length,
+            encapsulated: Cell::new(false),
         })
     }
 
@@ -222,7 +224,7 @@ impl SkbBuffer {
             (start.checked_add(14)?, start)
         } else {
             let headers = unsafe { &*self.headers };
-            (headers.network, headers.link.get())
+            (headers.network.get(), headers.link.get())
         };
         (start <= network && network <= end && start <= link && link <= end)
             .then_some((network, link))
@@ -256,6 +258,47 @@ impl SkbBuffer {
         let metadata = unsafe { self.read(140) } as usize;
         (self.lower <= metadata && metadata <= data)
             .then(|| (metadata as *mut u8, data - metadata))
+    }
+
+    unsafe fn replace_l3_checksum(&mut self, args: &[u64]) -> Result<u64, ()> {
+        let offset = args[1] as u32;
+        let flags = args[4];
+        if flags & !15 != 0 {
+            return Ok((-i64::from(libc::EINVAL)) as u64);
+        }
+        if offset > 65535 || offset & 1 != 0 {
+            return Ok((-i64::from(libc::EFAULT)) as u64);
+        }
+        let writable = unsafe { self.pull(offset + 2) }?;
+        if writable != 0 {
+            return Ok(writable);
+        }
+        let (data, _) = unsafe { self.positions() }.ok_or(())?;
+        let pointer = (data + offset as usize) as *mut u16;
+        let previous = unsafe { pointer.read_unaligned() };
+        let sum = match flags {
+            0 if args[2] == 0 => {
+                let (sum, carry) =
+                    (!(u32::from(previous))).overflowing_add(args[3] as u32);
+                checksum_fold(sum.wrapping_add(u32::from(carry)))
+            }
+            2 => {
+                let add = |left: u16, right| {
+                    let (sum, carry) = left.overflowing_add(right);
+                    sum.wrapping_add(u16::from(carry))
+                };
+                !add(add(!previous, !(args[2] as u16)), args[3] as u16)
+            }
+            4 => checksum_fold(checksum_replace(
+                !u32::from(previous),
+                args[2] as u32,
+                args[3] as u32,
+                0,
+            )),
+            _ => return Ok((-i64::from(libc::EINVAL)) as u64),
+        };
+        unsafe { pointer.write_unaligned(sum) };
+        Ok(0)
     }
 
     /// # Safety
@@ -317,6 +360,129 @@ impl SkbBuffer {
             self.write(76, data as u32);
             self.write(140, data as u32);
         }
+    }
+
+    unsafe fn adjust_room(
+        &mut self,
+        difference: i32,
+        mode: u32,
+        flags: u64,
+    ) -> Result<u64, ()> {
+        let error = |errno: i32| Ok((-i64::from(errno)) as u64);
+        if flags & !(0x1ff | (0xffu64 << 56)) != 0 {
+            return error(libc::EINVAL);
+        }
+        let amount = difference.unsigned_abs() as usize;
+        if amount > 0xfff {
+            return error(libc::EFAULT);
+        }
+        let protocol = u16::from_be(unsafe { self.read(16) } as u16);
+        let base = match protocol {
+            0x0800 => 20,
+            0x86dd => 40,
+            _ => return error(524),
+        };
+        if mode > 1 {
+            return error(524);
+        }
+        let shrinking = difference < 0;
+        let minimum = match flags & 0x180 {
+            0 => base,
+            0x80 if shrinking => 20,
+            0x100 if shrinking => 40,
+            _ => return error(libc::EINVAL),
+        };
+        let headers = unsafe { self.headers.as_ref() }.ok_or(())?;
+        let (start, data, end) = unsafe { self.payload() }.ok_or(())?;
+        let (_, linear_end) = unsafe { self.positions() }.ok_or(())?;
+        let (network, link) = unsafe { self.headers() }.ok_or(())?;
+        if self.prefix != 0 || start != data || link != data {
+            return Err(());
+        }
+        let current = end.checked_sub(network).ok_or(())?;
+        let offset = network - data + if mode == 0 { base } else { 0 };
+        let gso = unsafe { self.read(176) } != 0;
+        if shrinking && (amount >= current || current - amount < minimum)
+            || !shrinking
+                && end - data + amount > headers.maximum_length as usize
+                && !gso
+        {
+            return error(524);
+        }
+        if shrinking && flags & !(1 | 32 | 0x180) != 0 {
+            return error(libc::EINVAL);
+        }
+        // A segmented packet additionally needs its captured GSO type.
+        if gso {
+            return Err(());
+        }
+        let encapsulating = !shrinking && flags & 6 != 0;
+        if encapsulating {
+            let inner_mac = (flags >> 56) as usize;
+            if flags & 6 == 6
+                || flags & 24 == 24
+                || flags & 64 != 0 && inner_mac < 14
+                || inner_mac > amount
+            {
+                return error(libc::EINVAL);
+            }
+            if headers.encapsulated.get() {
+                return error(libc::EALREADY);
+            }
+        }
+        let (metadata, metadata_length) =
+            unsafe { self.metadata() }.ok_or(())?;
+        let next = if shrinking {
+            if offset
+                .checked_add(amount)
+                .is_none_or(|size| size > end - data)
+            {
+                return error(libc::ENOMEM);
+            }
+            data + amount
+        } else {
+            if offset > linear_end - data {
+                return Err(());
+            }
+            data.checked_sub(amount).ok_or(())?
+        };
+        let next_metadata = next.checked_sub(metadata_length).ok_or(())?;
+        if next_metadata < self.lower {
+            return Err(());
+        }
+        unsafe {
+            if shrinking {
+                ptr::copy(data as *const u8, next as *mut u8, offset);
+                ptr::copy(metadata, next_metadata as *mut u8, metadata_length);
+                self.write(80, linear_end.max(data + offset + amount) as u32);
+            } else {
+                ptr::copy(metadata, next_metadata as *mut u8, metadata_length);
+                ptr::copy(data as *const u8, next as *mut u8, offset);
+                ptr::write_bytes((next + offset) as *mut u8, 0, amount);
+            }
+            self.moved(next, end);
+            self.write(140, next_metadata as u32);
+        }
+        headers.network.set(next + (network - data));
+        headers.link.set(next);
+        if encapsulating {
+            headers.encapsulated.set(true);
+        }
+        let next_protocol = if shrinking {
+            match flags & 0x180 {
+                0x80 => 0x0800u16,
+                0x100 => 0x86ddu16,
+                _ => protocol,
+            }
+        } else {
+            match flags & 6 {
+                2 => 0x0800u16,
+                4 => 0x86ddu16,
+                _ => protocol,
+            }
+        };
+        unsafe { self.write(16, u32::from(next_protocol.to_be())) };
+        Ok(0)
     }
 
     unsafe fn remove(
@@ -476,7 +642,7 @@ pub unsafe extern "C" fn skb_helper(
         return 0;
     }
     let owner = unsafe { &mut *owner.cast::<SkbContext>() };
-    if !matches!(ordinal, 18 | 19 | 39 | 43) {
+    if !matches!(ordinal, 10 | 18 | 19 | 39 | 43 | 50) {
         return match owner.helper {
             Some(helper) => unsafe {
                 helper(owner.owner, ordinal, arguments, status)
@@ -496,10 +662,20 @@ pub unsafe extern "C" fn skb_helper(
         }
         return 0;
     }
-    let outcome = if ordinal == 39 {
+    let outcome = if ordinal == 10 {
+        unsafe { owner.buffer.replace_l3_checksum(args) }
+    } else if ordinal == 39 {
         unsafe { owner.buffer.pull(args[1] as u32) }
     } else if ordinal == 43 {
         unsafe { owner.buffer.change_head(args[1] as u32, args[2]) }
+    } else if ordinal == 50 {
+        unsafe {
+            owner.buffer.adjust_room(
+                args[1] as u32 as i32,
+                args[2] as u32,
+                args[3],
+            )
+        }
     } else {
         unsafe { owner.buffer.vlan(ordinal, args) }
     };
@@ -516,7 +692,17 @@ pub unsafe extern "C" fn skb_helper(
         return 0;
     }
     match outcome {
-        Ok(value) => value,
+        Ok(value) => {
+            if ordinal == 50 && value == 0 && args[3] & 32 == 0 {
+                let reset = [args[0], 3, 0, 0, 0];
+                if let Some(helper) = owner.helper {
+                    unsafe { helper(owner.owner, 135, reset.as_ptr(), status) };
+                } else {
+                    unsafe { *status = 4 };
+                }
+            }
+            value
+        }
         Err(()) => {
             unsafe {
                 *status = 4;
