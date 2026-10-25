@@ -3574,6 +3574,8 @@ pub(crate) enum Lane {
     I32,
     I16,
     I8,
+    F8E4m3,
+    F8E5m2,
 }
 
 impl Lane {
@@ -3582,7 +3584,7 @@ impl Lane {
         match self {
             Self::F32 | Self::I32 => 4,
             Self::Bf16 | Self::F16 | Self::I16 => 2,
-            Self::I8 => 1,
+            Self::I8 | Self::F8E4m3 | Self::F8E5m2 => 1,
         }
     }
 
@@ -3595,6 +3597,8 @@ impl Lane {
             Self::F16 => (16, 9, 4),
             Self::I16 => (16, 5, 4),
             Self::I8 => (8, 4, 4),
+            Self::F8E4m3 => (8, 6, 4),
+            Self::F8E5m2 => (8, 7, 4),
         }
     }
 
@@ -3918,6 +3922,8 @@ pub(crate) fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
         Lane::F16 => (0x17, 16),
         Lane::I16 => (0x13, 16),
         Lane::I8 => (0x12, 8),
+        Lane::F8E4m3 => (0x14, 8),
+        Lane::F8E5m2 => (0x15, 8),
     };
     let narrow = spec.lane == Lane::F32
         && spec.out == Lane::Bf16

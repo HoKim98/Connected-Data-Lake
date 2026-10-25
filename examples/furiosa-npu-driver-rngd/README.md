@@ -156,6 +156,7 @@ leases, the artifact's chip count by default.
 | `--remote`           | the node directory each run's files land in (`/data`)     |
 | `--polylogy`         | the polylogy runtime and control image on the node        |
 | `--vm-memory`        | VM GiB; the model directory and guest bytes plus a base   |
+| `--vm-cpus`          | VM processors; the cards' even share of their NUMA node   |
 | `--block-probe`      | a shell probe beside each block's requests (`SERVER_PID`) |
 | `--hold`             | serves the arm under study and holds it on a port         |
 | `--own-parameter`    | a goal-1 own module parameter, such as `pe_idle=1`        |

@@ -29,7 +29,71 @@ pub struct Rule {
     pub projection_count: u32,
 }
 
+pub const MAX_RULES: usize = 64;
+
 impl Rule {
+    pub const ENCODED_BYTES: usize = 176;
+
+    /// Portable little-endian declaration, independent of Rust padding.
+    pub fn to_le_bytes(self) -> [u8; Self::ENCODED_BYTES] {
+        let mut bytes = [0; Self::ENCODED_BYTES];
+        for (index, condition) in self.conditions.iter().enumerate() {
+            let at = index * 24;
+            bytes[at..at + 8].copy_from_slice(&condition.mask.to_le_bytes());
+            bytes[at + 8..at + 16]
+                .copy_from_slice(&condition.value.to_le_bytes());
+            bytes[at + 16..at + 20]
+                .copy_from_slice(&condition.argument.to_le_bytes());
+            bytes[at + 20..at + 24]
+                .copy_from_slice(&condition.reserved.to_le_bytes());
+        }
+        for (index, projection) in self.projections.iter().enumerate() {
+            let at = 96 + index * 16;
+            bytes[at..at + 8].copy_from_slice(&projection.mask.to_le_bytes());
+            bytes[at + 8..at + 12]
+                .copy_from_slice(&projection.value.to_le_bytes());
+            bytes[at + 12..at + 16]
+                .copy_from_slice(&projection.shift.to_le_bytes());
+        }
+        bytes[160..168].copy_from_slice(&self.expected.to_le_bytes());
+        bytes[168..172].copy_from_slice(&self.condition_count.to_le_bytes());
+        bytes[172..176].copy_from_slice(&self.projection_count.to_le_bytes());
+        bytes
+    }
+
+    pub fn from_le_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::ENCODED_BYTES {
+            return None;
+        }
+        let mut rule = Self::default();
+        for (index, condition) in rule.conditions.iter_mut().enumerate() {
+            let at = index * 24;
+            condition.mask =
+                u64::from_le_bytes(bytes[at..at + 8].try_into().ok()?);
+            condition.value =
+                u64::from_le_bytes(bytes[at + 8..at + 16].try_into().ok()?);
+            condition.argument =
+                u32::from_le_bytes(bytes[at + 16..at + 20].try_into().ok()?);
+            condition.reserved =
+                u32::from_le_bytes(bytes[at + 20..at + 24].try_into().ok()?);
+        }
+        for (index, projection) in rule.projections.iter_mut().enumerate() {
+            let at = 96 + index * 16;
+            projection.mask =
+                u64::from_le_bytes(bytes[at..at + 8].try_into().ok()?);
+            projection.value =
+                u32::from_le_bytes(bytes[at + 8..at + 12].try_into().ok()?);
+            projection.shift =
+                u32::from_le_bytes(bytes[at + 12..at + 16].try_into().ok()?);
+        }
+        rule.expected = u64::from_le_bytes(bytes[160..168].try_into().ok()?);
+        rule.condition_count =
+            u32::from_le_bytes(bytes[168..172].try_into().ok()?);
+        rule.projection_count =
+            u32::from_le_bytes(bytes[172..176].try_into().ok()?);
+        Some(rule)
+    }
+
     /// A valid stream retains its entire signal word while ready is clear.
     pub fn hold() -> Self {
         let mut rule = Self::default();

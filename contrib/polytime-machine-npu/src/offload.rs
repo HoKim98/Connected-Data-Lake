@@ -72,9 +72,9 @@ use crate::consts::offload::{
     CALL_DATA_WORDS, CHANGED_PAGES_BYTES, CPU_ONLY, DEPLOYING, DEVICE_CALLABLE,
     DIRECT_OUTPUT_BYTES, ENCLOSED_STOPS, FILE_PROBE_BYTES, FILE_WORDS,
     GUEST_READ_SPAN, HOT_PAGES, OBSERVE_WORKS, OBSERVING, OPENED_SLOTS,
-    OUTCOME_REASON, OWN_PAGES_BYTES, PLANNING, PROFILING, SEAL_LOG,
-    SERVED_RECORD_ANSWERS, SERVING, SHARED_CAPTURE, STABLE_INPUT_BYTES,
-    WATCH_RENEW_BYTES,
+    OUTCOME_REASON, OWN_PAGES_ALIGN, OWN_PAGES_BYTES, PLANNING, PROFILING,
+    SEAL_LOG, SERVED_RECORD_ANSWERS, SERVING, SHARED_CAPTURE,
+    STABLE_INPUT_BYTES, WATCH_RENEW_BYTES,
 };
 use crate::machine::Settings;
 use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
@@ -541,6 +541,7 @@ pub(crate) fn open(
         deployed: OnceLock::new(),
         dirty: Mutex::new(Vec::new()),
         scratch: Mutex::new(BTreeMap::new()),
+        meets: Mutex::new(BTreeMap::new()),
         guest_base: AtomicU64::new(0),
         guest_bytes: AtomicUsize::new(0),
         page_tables: Mutex::new(PageTables::default()),
@@ -1232,18 +1233,35 @@ pub(super) struct Variant {
     pub(crate) geometry: Mask,
     pub(crate) address_values: Mask,
     pub(crate) addresses: Mask,
+    /// The indices of the value words, in word order.
+    pub(crate) indices: Vec<u32>,
 }
 
 impl Variant {
     fn of(trace: &crate::compiler::trace::CallTrace) -> Self {
+        let values = trace.values();
         Self {
             protocol: trace.protocol,
             paths: trace.paths.clone(),
-            values: trace.values(),
+            indices: values.iter().collect(),
+            values,
             geometry: trace.geometry.clone(),
             address_values: trace.address_values.clone(),
             addresses: trace.addresses(),
         }
+    }
+
+    /// The bucket key of `words` under variant ordinal `variant`, as
+    /// [`variant_key`] answers it for the variant's value words.
+    pub(super) fn key(&self, variant: usize, words: &[u64]) -> Vec<u64> {
+        let mut key = Vec::with_capacity(self.indices.len() + 1);
+        key.push(variant.to_u64());
+        key.extend(
+            self.indices
+                .iter()
+                .filter_map(|&index| words.get(index as usize).copied()),
+        );
+        key
     }
 }
 
@@ -1373,6 +1391,10 @@ type PlanTable = BTreeMap<(u32, Vec<u64>), (usize, Arc<StagePlan>)>;
 /// Host copies of one stage's mutable inputs and output bytes, by stage.
 type Scratch = BTreeMap<usize, (Vec<Vec<u8>>, Vec<Vec<u8>>)>;
 
+/// Per stage: the port spans (address, bytes) of its last call that took
+/// bytes in place, and the ports among them that met another.
+type Meets = BTreeMap<usize, (Vec<(u64, u64)>, Vec<usize>)>;
+
 /// Traced ride-alongs by (page, stage, port, input): pieces and bytes.
 type Rides = BTreeMap<(usize, usize, usize, bool), (u64, u64)>;
 
@@ -1414,6 +1436,7 @@ struct Execution {
     dirty: Mutex<Vec<DirtyOutput>>,
     /// Per stage: host copies of mutable inputs and output bytes.
     scratch: Mutex<Scratch>,
+    meets: Mutex<Meets>,
     guest_base: AtomicU64,
     guest_bytes: AtomicUsize,
     page_tables: Mutex<PageTables>,
@@ -5279,8 +5302,15 @@ unsafe fn execute_with(
         // A wide fresh port takes whole pages of its own: the guest's other
         // bytes stay off the pages that hold its device record, so guest
         // accesses beside it meet open pages.
+        // Its alignment to its size's power of two keeps it inside one 2 MiB
+        // host page, which a device-to-host span reaches whole.
         let (bytes, align) = if own_pages && fresh.capacity >= OWN_PAGES_BYTES {
-            (fresh.capacity.next_multiple_of(PAGE), fresh.align.max(PAGE))
+            (
+                fresh.capacity.next_multiple_of(PAGE),
+                fresh.align.max(PAGE).max(
+                    fresh.capacity.next_power_of_two().min(OWN_PAGES_ALIGN),
+                ),
+            )
         } else {
             (fresh.capacity, fresh.align)
         };
@@ -5664,6 +5694,19 @@ unsafe fn execute_with(
         .enumerate()
         .filter(|(_, port)| port.device_writable)
     {
+        // An exact bucket's traced runs are the bytes the device writes.
+        let runs = &plan.inputs[index].runs;
+        if plan.runtime.is_none() && !runs.is_empty() {
+            let bytes = port.bytes.to_u64();
+            changed.insert(
+                index,
+                runs.iter()
+                    .filter(|&&(lo, _)| lo < bytes)
+                    .map(|&(lo, hi)| (lo, hi.min(bytes) - lo))
+                    .collect::<Vec<_>>(),
+            );
+            continue;
+        }
         let (start, end) = port.written.unwrap_or((0, port.bytes.to_u64()));
         changed.insert(index, vec![(start, end.saturating_sub(start))]);
     }
@@ -5706,26 +5749,44 @@ unsafe fn execute_with(
         })
         .collect::<Vec<_>>();
     if direct.iter().chain(&in_place).any(|&direct| direct) {
-        let mut spans = inputs
+        // The ports of the stage's last call meet as these do while their
+        // spans stand.
+        let placed = inputs
             .iter()
             .chain(&outputs)
-            .enumerate()
-            .map(|(index, port)| (port.address, port.bytes.to_u64(), index))
-            .filter(|&(_, bytes, _)| bytes != 0)
+            .map(|port| (port.address, port.bytes.to_u64()))
             .collect::<Vec<_>>();
-        spans.sort_unstable();
-        let mut reach = 0;
-        for (at, &(address, bytes, index)) in spans.iter().enumerate() {
-            let met = reach > address
-                || spans
-                    .get(at + 1)
-                    .is_some_and(|next| next.0 < address + bytes);
-            reach = reach.max(address + bytes);
-            if met {
-                match index.checked_sub(inputs.len()) {
-                    Some(output) => direct[output] = false,
-                    None => in_place[index] = false,
+        let mut meets = execution
+            .meets
+            .lock()
+            .map_err(|_| "port meets require an available lock")?;
+        let held = meets.entry(ordinal).or_default();
+        if held.0 != placed {
+            let mut spans = placed
+                .iter()
+                .enumerate()
+                .map(|(index, &(address, bytes))| (address, bytes, index))
+                .filter(|&(_, bytes, _)| bytes != 0)
+                .collect::<Vec<_>>();
+            spans.sort_unstable();
+            let mut reach = 0;
+            held.1.clear();
+            for (at, &(address, bytes, index)) in spans.iter().enumerate() {
+                let met = reach > address
+                    || spans
+                        .get(at + 1)
+                        .is_some_and(|next| next.0 < address + bytes);
+                reach = reach.max(address + bytes);
+                if met {
+                    held.1.push(index);
                 }
+            }
+            held.0 = placed;
+        }
+        for &index in &held.1 {
+            match index.checked_sub(inputs.len()) {
+                Some(output) => direct[output] = false,
+                None => in_place[index] = false,
             }
         }
     }

@@ -47,7 +47,7 @@ just example polyasm-bench
    PolyASM 빌드는 codegen backend를 `--config target.<triple>.rustflags=["-Zcodegen-backend=llvm"]`로 cargo 설정에 실어 toolchain의 rustc에 전달합니다. PolyASM 툴체인(`--polyasm-toolchain`, 환경 변수 `POLYASM_BENCH_TOOLCHAIN`)의 rustc는 workspace `rust-version`과 같은 릴리스입니다.
 2. `.poly`를 PolyASM frontend로 조합한 `polytime::Runtime`이 읽고, 레코드 수와 단계 수를 `poly_records`, `poly_steps` 사실로 씁니다.
 3. benchmarker `wasm-direct`를 `--features`(기본 `bench,dylib-polytime,dylib-wasm-wasmtime,runtime-interpreter,runtime-jit`)로 빌드합니다. `--benchmarker`가 이미 빌드된 바이너리를 가리키면 그 바이너리를 씁니다.
-4. 레인마다 `wasm-direct --edma-kind blocking bench`를 `<build-root>/run`에서 실행합니다. 시나리오 목록은 `--name '^(?:noop|...)$'` 하나로 합쳐지고, criterion 기록은 `--output-directory <build-root>/criterion`에 쌓입니다. PolyASM 레인은 `--polytime-mode aot` 또는 `--polytime-mode jit`을 받습니다. `--` 뒤의 인자는 모든 레인의 benchmarker에 그대로 전달됩니다.
+4. 레인마다 `wasm-direct --edma-kind blocking bench`를 `<build-root>/run`에서 실행합니다. 시나리오 목록은 `--name '^(?:noop|...)$'` 하나로 합쳐지고, criterion 기록은 레인마다 `--output-directory <build-root>/criterion/<lane>`에 쌓입니다. criterion은 기록 디렉터리 이름을 식별자의 앞부분으로 짓고, 같은 산출물을 읽는 레인들은 그 앞부분을 공유하므로 레인마다 디렉터리를 따로 둡니다. PolyASM 레인은 `--polytime-mode aot` 또는 `--polytime-mode jit`을 받습니다. `--` 뒤의 인자는 모든 레인의 benchmarker에 그대로 전달됩니다.
 
 PolyASM 레인의 실행은 `wasm-direct-dylib-polytime`이 조합한 runtime이 맡습니다. `aot` 레인은 ahead-of-time backend와 host machine emission으로 컨테이너를 공유 객체로 내보낸 뒤 그 이미지에 진입하고, `jit` 레인은 컨테이너를 benchmarker 프로세스 안에서 디코드하고 링크해 진입합니다.
 
@@ -88,7 +88,7 @@ cargo run --release -p wasm-direct-example-polyasm-bench -- compose \
   --poly target/polyasm-bench/artifacts/poly/wasm_direct_example_polyasm_bench_guest.poly
 ```
 
-`compose`는 facade의 역할 기능으로 모든 frontend, plugin, backend crate를 `polytime::Runtime` 하나에 조합합니다. C frontend가 [`sources/kernels.c`](sources/kernels.c)를 읽고 그 컨테이너 `compose/kernels.poly`를 쓰며, LLVM frontend가 그 컨테이너를, PolyASM frontend가 guest 컨테이너와 그 컨테이너를, polysrc frontend가 Cranelift crate의 이름 붙은 단위를 읽습니다. admission, bounds, loops, fuel, cost plugin을 이 순서로 묶은 chain이 프로그램마다 변환을 맡고, aot, interpret, jit backend가 각자 걷는 extent를 답합니다. 답마다 `compose_<frontend>_<unit>_<backend>` 사실 한 줄을 `--output` 파일(기본 `<build-root>/compose.tsv`)과 로그에 씁니다. 멈춘 구성 요소는 `_stop` 사실로 남고, 명령은 모든 단위를 돈 뒤 실패로 끝납니다.
+`compose`는 facade의 역할 기능으로 모든 frontend, plugin, backend crate를 `polytime::Runtime` 하나에 조합합니다. C frontend가 [`sources/kernels.c`](sources/kernels.c)를 읽어 clang이 쓴 bitcode를 `compose/kernels.bc`(`--c-bitcode`)에 두고 그 컨테이너 `compose/kernels.poly`를 쓰며, LLVM frontend가 그 bitcode를 C frontend와 같은 레코드와 지시문으로, PolyASM frontend가 guest 컨테이너와 그 컨테이너를, polysrc frontend가 Cranelift crate의 이름 붙은 단위를 읽습니다. admission, bounds, loops, fuel, cost plugin을 이 순서로 묶은 chain이 프로그램마다 변환을 맡고, aot, interpret, jit backend가 각자 걷는 extent를 답합니다. 답마다 `compose_<frontend>_<unit>_<backend>` 사실 한 줄을 `--output` 파일(기본 `<build-root>/compose.tsv`)과 로그에 씁니다. 멈춘 구성 요소는 `_stop` 사실로 남고, 명령은 모든 단위를 돈 뒤 실패로 끝납니다.
 
 ## 레코드 보기
 

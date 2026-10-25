@@ -1125,7 +1125,7 @@ pub fn cache_position(past: usize, tokens: usize) -> Option<Tensor> {
     // CPU: allocation of the positions.
     let mut position = Tensor::empty(code::I64, &[tokens]);
     // Q2:569 position_ids: torch.Tensor  (past..past + tokens)
-    // RNGD dma Fill row of the caller's stage (a CPU body: the host).
+    // RNGD dma Fill row (a0 = 1) of the caller's whole-forward stage.
     op::arange(position.out(), f64::from(u32::try_from(past).ok()?), 1.0)
         // Q2:569 position_ids
         // CPU: the call's answer.
@@ -1147,7 +1147,7 @@ pub fn attention_mask(
     // CPU: allocation of the key indices.
     let mut kv_idx = Tensor::empty(code::I64, &[end]);
     // MASK:203 torch.ones((L, S), dtype=torch.bool).tril(diagonal=0)
-    // RNGD dma Fill row of the caller's stage (a CPU body: the host).
+    // RNGD dma Fill row (a0 = 1) of the caller's whole-forward stage.
     op::arange(kv_idx.out(), 0.0, 1.0).ok()?;
     // MASK:205 tril(diagonal=0)  (query positions as rows)
     // CPU: view metadata.

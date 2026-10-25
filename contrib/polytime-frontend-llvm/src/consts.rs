@@ -1124,7 +1124,7 @@ pub(crate) mod target {
         /// Width from which a bulk copy or fill asks the host access gate: a
         /// narrower range meets the page protection of device-held bytes alone.
         /// The C library copies and fills this wide with string
-        /// instructions, which no single step covers.
+        /// instructions, and a range this wide spans several steps.
         pub(crate) const BULK_GATE_BYTES: u64 = 2048;
     }
 

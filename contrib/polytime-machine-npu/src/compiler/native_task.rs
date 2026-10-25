@@ -312,13 +312,32 @@ fn emit_arguments_entry(
     entry: &ArgumentsEntry,
     layout: &NativeTaskLayout,
 ) -> Result<(), String> {
-    let word = |index: usize| {
-        u32::try_from(index * 8)
-            .map_err(|_| String::from("invocation word offset"))
+    // X`value` into or out of invocation word `index`: the scaled
+    // immediate reaches the first 4096 words from X4, a farther word takes
+    // its address in X10 first.
+    let word = |a: &mut RngdAssembler,
+                store: bool,
+                value: u8,
+                index: usize|
+     -> Result<(), String> {
+        let offset = u32::try_from(index * 8)
+            .map_err(|_| String::from("invocation word offset"))?;
+        let (base, offset) = if offset / 8 > 4095 {
+            a.mov_imm64(10, u64::from(offset))?;
+            a.add_reg64(10, 4, 10)?;
+            (10, 0)
+        } else {
+            (4, offset)
+        };
+        if store {
+            a.store(Width::Dword, value, base, offset)
+        } else {
+            a.load(Width::Dword, value, base, offset)
+        }
     };
     for &(index, image) in &entry.structs {
         a.mov_imm64(3, image)?;
-        a.store(Width::Dword, 3, 4, word(index)?)?;
+        word(a, true, 3, index)?;
         if layout.linear_words {
             a.mov_imm64(2, layout.invocation_offset + index as u64 * 8)?;
             a.add_reg64(2, 1, 2)?;
@@ -333,8 +352,8 @@ fn emit_arguments_entry(
             8 => Width::Dword,
             other => return Err(format!("argument field of {other} bytes")),
         };
-        a.load(Width::Dword, 3, 4, word(index)?)?;
-        a.load(Width::Dword, 9, 4, word(parent)?)?;
+        word(a, false, 3, index)?;
+        word(a, false, 9, parent)?;
         a.add_reg64(9, 9, 1)?;
         a.mov_imm64(10, offset)?;
         a.add_reg64(9, 9, 10)?;
@@ -347,7 +366,7 @@ fn emit_arguments_entry(
         }
         Some(registers) => {
             for &(register, index) in registers {
-                a.load(Width::Dword, 3, 4, word(index)?)?;
+                word(a, false, 3, index)?;
                 a.store(
                     Width::Dword,
                     3,

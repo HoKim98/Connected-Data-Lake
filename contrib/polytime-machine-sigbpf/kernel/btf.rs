@@ -7,8 +7,11 @@
 //! directly to the base BTF type, as required by __register_bpf_struct_ops.
 
 mod abi;
+#[path = "../src/types.rs"]
+#[allow(dead_code)]
+mod types;
 use std::{
-    ffi::{CStr, CString, c_char, c_int, c_long, c_void},
+    ffi::{c_char, c_int, c_long, c_void, CStr, CString},
     mem::{offset_of, size_of},
     ptr::NonNull,
 };
@@ -50,6 +53,12 @@ unsafe extern "C" {
         prototype: c_int,
     ) -> c_int;
     fn btf__add_ptr(btf: *mut c_void, id: c_int) -> c_int;
+    fn btf__add_array(
+        btf: *mut c_void,
+        index: c_int,
+        element: c_int,
+        count: u32,
+    ) -> c_int;
     fn btf__add_struct(
         btf: *mut c_void,
         name: *const c_char,
@@ -127,6 +136,71 @@ fn main() -> Result<()> {
             checked(btf__add_int(btf.raw(), c"sigbpf_scalar".as_ptr(), 8, 0))?;
         let word =
             checked(btf__add_int(btf.raw(), c"sigbpf_channel".as_ptr(), 4, 0))?;
+        let condition = checked(btf__add_struct(
+            btf.raw(),
+            c"sigbpf_condition".as_ptr(),
+            size_of::<types::Condition>() as u32,
+        ))?;
+        for (name, id, offset) in [
+            (c"mask", scalar, offset_of!(types::Condition, mask)),
+            (c"value", scalar, offset_of!(types::Condition, value)),
+            (c"argument", word, offset_of!(types::Condition, argument)),
+            (c"reserved", word, offset_of!(types::Condition, reserved)),
+        ] {
+            field(&btf, name, id, offset as u32)?;
+        }
+        let projection = checked(btf__add_struct(
+            btf.raw(),
+            c"sigbpf_projection".as_ptr(),
+            size_of::<types::Projection>() as u32,
+        ))?;
+        for (name, id, offset) in [
+            (c"mask", scalar, offset_of!(types::Projection, mask)),
+            (c"value", word, offset_of!(types::Projection, value)),
+            (c"shift", word, offset_of!(types::Projection, shift)),
+        ] {
+            field(&btf, name, id, offset as u32)?;
+        }
+        let conditions =
+            checked(btf__add_array(btf.raw(), word, condition, 4))?;
+        let projections =
+            checked(btf__add_array(btf.raw(), word, projection, 4))?;
+        let rule = checked(btf__add_struct(
+            btf.raw(),
+            c"sigbpf_rule".as_ptr(),
+            size_of::<types::Rule>() as u32,
+        ))?;
+        for (name, id, offset) in [
+            (
+                c"conditions",
+                conditions,
+                offset_of!(types::Rule, conditions),
+            ),
+            (
+                c"projections",
+                projections,
+                offset_of!(types::Rule, projections),
+            ),
+            (c"expected", scalar, offset_of!(types::Rule, expected)),
+            (
+                c"condition_count",
+                word,
+                offset_of!(types::Rule, condition_count),
+            ),
+            (
+                c"projection_count",
+                word,
+                offset_of!(types::Rule, projection_count),
+            ),
+        ] {
+            field(&btf, name, id, offset as u32)?;
+        }
+        let rules = checked(btf__add_array(
+            btf.raw(),
+            word,
+            rule,
+            types::MAX_RULES as u32,
+        ))?;
         let prototype = checked(btf__add_func_proto(btf.raw(), scalar))?;
         for name in [c"state", c"input", c"auxiliary", c"metadata", c"lane"] {
             checked(btf__add_func_param(btf.raw(), name.as_ptr(), scalar))?;
@@ -142,6 +216,18 @@ fn main() -> Result<()> {
             (c"paired", pointer, offset_of!(abi::Operations, paired)),
             (c"channel", word, offset_of!(abi::Operations, channel)),
             (c"reserved", word, offset_of!(abi::Operations, reserved)),
+            (
+                c"transition",
+                pointer,
+                offset_of!(abi::Operations, transition),
+            ),
+            (c"rule_count", word, offset_of!(abi::Operations, rule_count)),
+            (
+                c"rule_reserved",
+                word,
+                offset_of!(abi::Operations, rule_reserved),
+            ),
+            (c"rules", rules, offset_of!(abi::Operations, rules)),
         ] {
             field(&btf, name, id, offset as u32)?;
         }
@@ -163,6 +249,12 @@ fn main() -> Result<()> {
         checked(btf__add_func(
             btf.raw(),
             c"sigbpf_pair_stub".as_ptr(),
+            1,
+            prototype,
+        ))?;
+        checked(btf__add_func(
+            btf.raw(),
+            c"sigbpf_transition_stub".as_ptr(),
             1,
             prototype,
         ))?;

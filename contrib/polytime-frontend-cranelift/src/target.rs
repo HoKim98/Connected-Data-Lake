@@ -2,9 +2,11 @@
 //! target direction of this frontend's `source -> PolyASM IR -> target`.
 //!
 //! [`image`] opens a container into the records the lowering reads,
-//! [`lower`] lowers one record into one Cranelift function, and [`module`]
-//! builds every record, the dispatch and the entries of the work ABI into
-//! one object through Cranelift's own module and object writer. The object
+//! [`flow`] solves the registers every record takes and answers over the
+//! whole program, [`lower`] lowers one record into one Cranelift function,
+//! and [`module`] builds every record, the dispatch and the entries of the
+//! work ABI into one object through Cranelift's own module and object
+//! writer. The object
 //! stands beside the PolyASM IR as one target section of the container. A
 //! Pulley target, `pulley32` or `pulley64`, compiles every record and the
 //! dispatch through Cranelift's Pulley ISA into the [`bytecode`] module, and
@@ -14,6 +16,7 @@
 //! the target itself.
 
 mod bytecode;
+mod flow;
 mod image;
 mod lower;
 mod module;

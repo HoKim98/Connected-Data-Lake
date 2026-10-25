@@ -10,7 +10,8 @@ use core::{
 };
 use kernel::{
     alloc::{
-        Allocator, NumaNode, allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT,
+        allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, KVVec,
+        NumaNode,
     },
     bindings,
     prelude::*,
@@ -91,20 +92,41 @@ unsafe extern "C" fn check_member(
     program: *const bindings::bpf_prog,
 ) -> i32 {
     // SAFETY: BPF owns these immutable descriptors throughout admission.
-    let (offset, length, image) = unsafe {
-        if (*program).sleepable() != 0 {
-            return EINVAL.to_errno();
-        }
-        (
-            member_offset(t, member),
-            (*program).len as usize,
-            ptr::addr_of!((*program).__bindgen_anon_2).cast::<u8>(),
-        )
-    };
+    let offset = unsafe { member_offset(t, member) };
     let rule = match offset {
         0 => types::Rule::hold(),
         8 => types::Rule::paired(),
+        24 => types::Rule {
+            projection_count: 1,
+            ..types::Rule::default()
+        },
         _ => return EINVAL.to_errno(),
+    };
+    // SAFETY: BPF retains the immutable program during this callback. The
+    // general member establishes a total circuit here; registration binds its
+    // device-specific relations to the actual program retained by the map.
+    unsafe { admit_program(program, &[rule]) }
+}
+
+unsafe fn admit_program(
+    program: *const bindings::bpf_prog,
+    rules: &[types::Rule],
+) -> i32 {
+    // SAFETY: The caller retains a live, immutable BPF program throughout.
+    let (length, image) = unsafe {
+        if (*program).sleepable() != 0 {
+            return EINVAL.to_errno();
+        }
+        // Named BTF functions permit later freplace attachments. This scalar
+        // interface admits fixed instruction images; composed instrumentation
+        // must enter through the same signal analysis as its transition.
+        if (*(*program).aux).func_info_cnt != 0 {
+            return -(bindings::EOPNOTSUPP as i32);
+        }
+        (
+            (*program).len as usize,
+            ptr::addr_of!((*program).__bindgen_anon_2).cast::<u8>(),
+        )
     };
     if length == 0 || length > 65536 {
         return E2BIG.to_errno();
@@ -112,11 +134,63 @@ unsafe extern "C" fn check_member(
     // SAFETY: bpf_prog stores len bpf_insn entries in its trailing union.
     // The checked length bounds the multiplication and slice size.
     let image = unsafe { core::slice::from_raw_parts(image, length * 8) };
-    let outcome = signal::admit_with(
+    let mut linked = KVVec::new();
+    // SAFETY: The held program owns the finalized subprogram descriptors.
+    // jit_subprogs stores a function index in call.imm and the old relative
+    // displacement in call.off. Reconstruct the ordinary eBPF call from the
+    // retained function's start, without interpreting a JIT address as code.
+    let functions = unsafe { (*(*program).aux).func_cnt as usize };
+    let image = if functions != 0 {
+        if linked.extend_from_slice(image, GFP_KERNEL_ACCOUNT).is_err() {
+            return ENOMEM.to_errno();
+        }
+        for (index, instruction) in linked.chunks_exact_mut(8).enumerate() {
+            if instruction[0] != 0x85 || instruction[1] != 0x10 {
+                continue;
+            }
+            let function = i32::from_le_bytes([
+                instruction[4],
+                instruction[5],
+                instruction[6],
+                instruction[7],
+            ]);
+            if function < 0 || function as usize >= functions {
+                return EINVAL.to_errno();
+            }
+            // SAFETY: The index is within the immutable auxiliary function
+            // array, whose elements remain owned by the held main program.
+            let start = unsafe {
+                let table = (*(*program).aux).func;
+                if table.is_null() {
+                    return EINVAL.to_errno();
+                }
+                let function = *table.add(function as usize);
+                if function.is_null() || (*function).blinded() != 0 {
+                    return EACCES.to_errno();
+                }
+                (*(*function).aux).subprog_start as usize
+            };
+            if start >= length {
+                return EINVAL.to_errno();
+            }
+            let displacement = start as i32 - index as i32 - 1;
+            let stored = i16::from_le_bytes([instruction[2], instruction[3]]);
+            if stored != displacement as i16 {
+                return EINVAL.to_errno();
+            }
+            instruction[2..4].fill(0);
+            instruction[4..8].copy_from_slice(&displacement.to_le_bytes());
+        }
+        linked.as_slice()
+    } else {
+        image
+    };
+    let outcome = signal::synthesize_with(
         image,
-        &[rule],
+        rules,
         types::Options::default(),
         &KernelMemory,
+        &mut |_| true,
     );
     if kernel::current!().signal_pending() {
         return EINTR.to_errno();
@@ -124,7 +198,66 @@ unsafe extern "C" fn check_member(
     match outcome.status {
         0 => 0,
         3 => E2BIG.to_errno(),
+        4 => EINVAL.to_errno(),
         _ => EACCES.to_errno(),
+    }
+}
+
+struct Program(*mut bindings::bpf_prog);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        // SAFETY: A successful bpf_prog_get_type_dev transfers one reference.
+        unsafe { bindings::bpf_prog_put(self.0) };
+    }
+}
+
+unsafe fn init_rules(
+    destination: *mut sigbpf_ops,
+    source: *const sigbpf_ops,
+) -> i32 {
+    // SAFETY: BPF holds its map initialization mutex and both complete data
+    // buffers. The previous transition member has replaced its source fd with
+    // the ID of the program retained by the map. Only integer fields are read.
+    unsafe {
+        let fd = (*destination).rule_reserved;
+        (*destination).rule_reserved = 0;
+        let count = (*source).rule_count as usize;
+        if count > types::MAX_RULES || (*source).rule_reserved != 0 {
+            return EINVAL.to_errno();
+        }
+        let id = ptr::addr_of!((*source).transition).cast::<u64>().read();
+        if id == 0 {
+            return if count == 0 { 1 } else { EINVAL.to_errno() };
+        }
+        if count == 0 || fd == 0 {
+            return EINVAL.to_errno();
+        }
+        let program = bindings::bpf_prog_get_type_dev(
+            fd,
+            bindings::bpf_prog_type_BPF_PROG_TYPE_STRUCT_OPS,
+            false,
+        );
+        let program = match kernel::error::from_err_ptr(program) {
+            Ok(program) => Program(program),
+            Err(error) => return error.to_errno(),
+        };
+        // The ID comparison closes the fd-replacement race between our
+        // callback and the upstream map's reference acquisition. The map's
+        // retained reference keeps that ID unique throughout this operation.
+        if u64::from((*(*program.0).aux).id) != id {
+            return EINVAL.to_errno();
+        }
+        let rules = core::slice::from_raw_parts(
+            ptr::addr_of!((*source).rules).cast::<types::Rule>(),
+            count,
+        );
+        let status = admit_program(program.0, rules);
+        if status != 0 {
+            return status;
+        }
+        (*destination).rule_count = count as u32;
+        1
     }
 }
 
@@ -176,6 +309,43 @@ unsafe extern "C" fn init_member(
                     EINVAL.to_errno()
                 }
             }
+            24 => {
+                let fd = source.cast::<u8>().add(24).cast::<u64>().read();
+                if fd > i32::MAX as u64 {
+                    return EINVAL.to_errno();
+                }
+                // Carry only an integer fd to the following member callback;
+                // upstream owns program acquisition and all failure cleanup.
+                (*destination.cast::<sigbpf_ops>()).rule_reserved = fd as u32;
+                0
+            }
+            32 => init_rules(destination.cast(), source.cast()),
+            36 => 1,
+            40 => {
+                let source = source.cast::<sigbpf_ops>();
+                let count = (*source).rule_count as usize;
+                if count > types::MAX_RULES {
+                    return EINVAL.to_errno();
+                }
+                let rules =
+                    ptr::addr_of!((*source).rules).cast::<types::Rule>();
+                let unused = core::slice::from_raw_parts(
+                    rules.add(count).cast::<u8>(),
+                    (types::MAX_RULES - count) * mem::size_of::<types::Rule>(),
+                );
+                if unused.iter().any(|byte| *byte != 0) {
+                    return EINVAL.to_errno();
+                }
+                ptr::copy_nonoverlapping(
+                    rules,
+                    ptr::addr_of_mut!(
+                        (*destination.cast::<sigbpf_ops>()).rules
+                    )
+                    .cast::<types::Rule>(),
+                    count,
+                );
+                1
+            }
             _ => 0,
         }
     }
@@ -219,9 +389,12 @@ unsafe extern "C" fn unregister(data: *mut c_void, _: *mut bindings::bpf_link) {
 }
 
 fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
-    if member > 1 {
-        return Err(EINVAL);
-    }
+    let offset = match member {
+        0 => 0,
+        1 => 8,
+        2 => 24,
+        _ => return Err(EINVAL),
+    };
     let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
     let _guard = rcu::read_lock();
     let operations = slot.load(Ordering::Acquire);
@@ -230,12 +403,13 @@ fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
     }
     // SAFETY: RCU retains this immutable BPF allocation, and the
     // release/acquire pair publishes initialized fields. Option<Step>
-    // permits the null field of an unused operation. Both members share the
+    // permits the null field of an unused operation. All members share the
     // stated five-word ABI.
     let step = unsafe {
         operations
+            .cast::<u8>()
+            .add(offset)
             .cast::<Option<Step>>()
-            .add(member as usize)
             .read()
     }
     .ok_or(ENODEV)?;
@@ -329,6 +503,17 @@ unsafe extern "C" fn sigbpf_pair_stub(
     state
 }
 
+#[no_mangle]
+unsafe extern "C" fn sigbpf_transition_stub(
+    state: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+) -> u64 {
+    state
+}
+
 // Module initialization initializes these slots before publishing them. BPF
 // exclusively owns later descriptor mutations; file/device tables stay fixed.
 struct Slot<T>(Opaque<T>);
@@ -350,6 +535,11 @@ static STUBS: Slot<sigbpf_ops> = Slot::new(sigbpf_ops {
     paired: sigbpf_pair_stub,
     channel: 0,
     reserved: 0,
+    transition: sigbpf_transition_stub,
+    rule_count: 0,
+    rule_reserved: 0,
+    // SAFETY: Rule consists exclusively of integer fields with zero valid.
+    rules: unsafe { mem::zeroed() },
 });
 static ADMISSION: Slot<bindings::bpf_verifier_ops> =
     Slot::new(bindings::bpf_verifier_ops {

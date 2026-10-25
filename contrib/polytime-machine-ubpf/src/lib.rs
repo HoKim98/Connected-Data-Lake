@@ -83,8 +83,8 @@ pub use self::profile::{
     target_os = "linux"
 ))]
 pub use self::native::{
-    Executable, InstructionImage, MAX_INSTRUCTIONS, NativeHelper, NativeImage,
-    NativeOptions, NativeOutcome, PacketBounds, PacketGeometry,
+    Executable, FieldLoad, InstructionImage, MAX_INSTRUCTIONS, NativeHelper,
+    NativeImage, NativeOptions, NativeOutcome, PacketBounds, PacketGeometry,
 };
 #[cfg(all(
     feature = "native",
@@ -92,5 +92,5 @@ pub use self::native::{
     target_os = "linux"
 ))]
 pub use self::native::{
-    dynptr, linux, maps, network, objects, perf, ring, skb, xdp,
+    arena, dynptr, linux, maps, network, objects, perf, ring, skb, tail, xdp,
 };

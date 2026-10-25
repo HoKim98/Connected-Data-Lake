@@ -4,7 +4,7 @@
 //! keeping the submitted instruction bytes intact. The caller supplies the
 //! context's scalar fields and the packet and metadata starting offsets.
 
-use super::skb::SkbBuffer;
+use super::skb::{SkbBuffer, SkbHeaders};
 use super::xdp::{XdpBuffer, XdpFragment, XdpFragments, XdpLayout};
 use core::{ffi::c_void, ptr::NonNull};
 use polytime_machine_ebpf::Insn;
@@ -27,6 +27,7 @@ pub struct NetworkMemory {
     xdp: Option<XdpBuffer>,
     xdp_fragments: Option<Box<XdpFragments>>,
     skb: Option<SkbBuffer>,
+    skb_headers: Option<Box<SkbHeaders>>,
 }
 
 /// One map value inside the owned mapping's tail storage.
@@ -56,6 +57,14 @@ impl NetworkMemory {
         tail: &[u8],
     ) -> Result<Self, String> {
         Self::with_tail(NetworkContext::Raw, fields, &[], 0, 0, tail)
+    }
+
+    pub fn with_raw_packet(
+        fields: &[u8],
+        packet: &[u8],
+        tail: &[u8],
+    ) -> Result<Self, String> {
+        Self::with_tail(NetworkContext::Raw, fields, packet, 0, 0, tail)
     }
 
     pub fn new(
@@ -145,6 +154,87 @@ impl NetworkMemory {
         )
     }
 
+    pub fn with_skb_segments(
+        fields: &[u8],
+        packet: &[u8],
+        data_offset: usize,
+        linear_length: usize,
+        tail: &[u8],
+    ) -> Result<Self, String> {
+        if linear_length < data_offset || linear_length > packet.len() {
+            return Err("skb linear payload extent".into());
+        }
+        let mut memory = Self::with_tail(
+            NetworkContext::Skb,
+            fields,
+            packet,
+            data_offset,
+            data_offset,
+            tail,
+        )?;
+        let context = memory.address.as_ptr().cast::<u8>();
+        let start = context as usize + memory.packet;
+        memory.memory_mut()[80..84]
+            .copy_from_slice(&((start + linear_length) as u32).to_ne_bytes());
+        // SAFETY: This owner retains the complete context and frame mapping.
+        memory.skb = Some(unsafe {
+            SkbBuffer::with_segments(
+                context,
+                start as *mut u8,
+                (start + packet.len()) as *mut u8,
+                data_offset,
+            )
+        }?);
+        Ok(memory)
+    }
+
+    pub fn with_skb_headroom(
+        fields: &[u8],
+        packet: &[u8],
+        data_offset: usize,
+        linear_length: usize,
+        tail: &[u8],
+        headroom: usize,
+        maximum_length: u32,
+    ) -> Result<Self, String> {
+        if linear_length < data_offset || linear_length > packet.len() {
+            return Err("skb linear payload extent".into());
+        }
+        let mut memory = Self::allocate(
+            NetworkContext::Skb,
+            fields,
+            packet,
+            data_offset,
+            data_offset,
+            tail,
+            (None, Some(headroom), None),
+        )?;
+        let context = memory.address.as_ptr().cast::<u8>();
+        let start = context as usize + memory.packet;
+        memory.memory_mut()[80..84]
+            .copy_from_slice(&((start + linear_length) as u32).to_ne_bytes());
+        // SAFETY: This owner keeps the complete packet and its shared header
+        // state at stable addresses throughout all synchronous helper calls.
+        let mut buffer = unsafe {
+            SkbBuffer::with_segments(
+                context,
+                context.add(258),
+                (start + packet.len()) as *mut u8,
+                data_offset,
+            )
+        }?;
+        let mut headers = Box::new(
+            unsafe { buffer.initial_headers(maximum_length) }
+                .ok_or("skb initial header positions")?,
+        );
+        unsafe {
+            buffer.attach_headers(&mut *headers);
+        }
+        memory.skb = Some(buffer);
+        memory.skb_headers = Some(headers);
+        Ok(memory)
+    }
+
     fn allocate(
         kind: NetworkContext,
         fields: &[u8],
@@ -167,9 +257,7 @@ impl NetworkMemory {
             || linear_length > packet.len()
             || linear_length != packet.len() && layout.is_none()
             || matches!(kind, NetworkContext::Raw)
-                && (!packet.is_empty()
-                    || layout.is_some()
-                    || skb_headroom.is_some())
+                && (layout.is_some() || skb_headroom.is_some())
         {
             return Err(format!(
                 "network context dimensions: {} / {context_bytes}",
@@ -283,6 +371,7 @@ impl NetworkMemory {
             xdp: None,
             xdp_fragments: None,
             skb: None,
+            skb_headers: None,
         };
         let start = address.as_ptr() as usize + packet_offset;
         let data = (start + data_offset) as u32;
@@ -363,8 +452,8 @@ impl NetworkMemory {
     pub fn skb_output(&self) -> Result<&[u8], String> {
         let buffer = self.skb.ok_or("skb frame owner")?;
         // SAFETY: Immutable access retains this owner's initialized allocation.
-        let (data, end) =
-            unsafe { buffer.positions() }.ok_or("skb output geometry")?;
+        let (data, _, end) =
+            unsafe { buffer.payload() }.ok_or("skb output geometry")?;
         Ok(unsafe {
             core::slice::from_raw_parts(data as *const u8, end - data)
         })

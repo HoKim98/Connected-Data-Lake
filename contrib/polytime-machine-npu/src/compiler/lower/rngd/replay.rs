@@ -60,8 +60,8 @@ use crate::consts::compiler::lower::rngd::replay::{
     CLASS_FOLD_MAX, CLASS_FOLD_MIN, CLASS_FOLD_PROD, CLASS_FOLD_SUM,
     CLASS_FOLD_SUM_SQUARES, CLASS_VALUES, COMBINE_ADD, COMBINE_ASSIGN,
     COMPACT_ELEMENTS, DEPTH_PART, DESTINATION_ELEMENTS, E2M1, EXACT_INTEGERS,
-    F16, F32, F64, FILL_CONSTANT, FOLD_MAX, FOLD_SUM, I32, I64,
-    INDEXING_ELEMENTWISE, INDEXING_TAKE, LIVE_BLOCK, LIVE_FUSED_BLOCKS,
+    F8_E4M3, F8_E5M2, F16, F32, F64, FILL_CONSTANT, FOLD_MAX, FOLD_SUM, I32,
+    I64, INDEXING_ELEMENTWISE, INDEXING_TAKE, LIVE_BLOCK, LIVE_FUSED_BLOCKS,
     NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT, POSITION_SPAN, RANKED_COUNT,
     ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
     SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN, SMALL_DEPTH,
@@ -298,6 +298,7 @@ fn exact(from: u64, to: u64) -> bool {
             (from, to),
             (BF16 | F16, F32)
                 | (BF16 | F16 | F32, F64)
+                | (F8_E4M3 | F8_E5M2, BF16 | F16 | F32 | F64)
                 | (7..=10, 11)
                 | (7 | 8, 9 | 10)
                 | (9, 10)
@@ -746,7 +747,10 @@ impl Planned {
                     if !along_k && !rows {
                         return false;
                     }
-                    if !matches!(x.encoding & 0xff, F32 | BF16) {
+                    if !matches!(
+                        x.encoding & 0xff,
+                        F32 | BF16 | F8_E4M3 | F8_E5M2
+                    ) {
                         return false;
                     }
                 }
@@ -2198,6 +2202,140 @@ impl Planned {
             && x.rank == y.rank
             && x.extents[..x.rank] == y.extents[..y.rank]
             && x.strides[..x.rank] == y.strides[..y.rank]
+    }
+
+    /// Every `Reduce` of a value fold (sum, maximum, minimum, product)
+    /// whose folded axes each hold one element answers each element
+    /// itself: the row becomes the `Convert` of its input into its output
+    /// of the same extents, which the folds then take as any copy. Answers
+    /// the rewrites.
+    fn single_folds(&mut self) -> usize {
+        let mut rewrites = 0;
+        for index in 0..self.events.len() {
+            let Some((Opcode::Reduce, words, _)) = self.row(index) else {
+                continue;
+            };
+            let (Some(x), Some(y)) = (operand(words, 0), operand(words, 1))
+            else {
+                continue;
+            };
+            let (fold, axes) = (attribute(words, 0), attribute(words, 1));
+            if !matches!(
+                fold,
+                CLASS_FOLD_SUM
+                    | CLASS_FOLD_MAX
+                    | CLASS_FOLD_MIN
+                    | CLASS_FOLD_PROD
+            ) || axes == 0
+                || (0..RANK).any(|axis| {
+                    axes >> axis & 1 == 1
+                        && (axis >= x.rank || x.extents[axis] != 1)
+                })
+                || y.rank != x.rank
+                || y.extents[..y.rank] != x.extents[..x.rank]
+            {
+                continue;
+            }
+            let (Some(x_at), Some(y_at)) =
+                (self.address(index, 0), self.address(index, 1))
+            else {
+                continue;
+            };
+            self.events[index] =
+                row_event(Opcode::Convert, &[(0, x, x_at), (1, y, y_at)], &[0]);
+            rewrites += 1;
+        }
+        rewrites
+    }
+
+    /// A `MapBinary` divide of a `Softmax`'s answers (the softmax's Y, or
+    /// a `Convert` of it) by the sum of those answers along the softmax
+    /// axis (a `Reduce` sum over the softmax's whole Y along its last axis,
+    /// read by the divide alone) answers its dividend: each answer row sums
+    /// to one. The divide becomes the `Convert` of its dividend into its Y,
+    /// which the folds take as any copy, and the sum reaches nobody, as the
+    /// supplied routing softmax ends at its divide Main (507). Answers the
+    /// rewrites.
+    fn softmax_sums(&mut self) -> usize {
+        let mut rewrites = 0;
+        for index in 0..self.events.len() {
+            let Some((Opcode::MapBinary, words, _)) = self.row(index) else {
+                continue;
+            };
+            let (Some(v), Some(t), Some(n)) =
+                (operand(words, 0), operand(words, 1), operand(words, 2))
+            else {
+                continue;
+            };
+            if attribute(words, 0) != BINARY_DIV
+                || v.rank != n.rank
+                || v.extents[..v.rank] != n.extents[..n.rank]
+                || v.encoding & 0xff != F32
+                || n.encoding & 0xff != F32
+            {
+                continue;
+            }
+            let (Some(v_at), Some(t_at), Some(n_at)) = (
+                self.address(index, 0),
+                self.address(index, 1),
+                self.address(index, 2),
+            ) else {
+                continue;
+            };
+            // The divisor: a sum of the softmax's whole answer rows along
+            // their last axis, read by the divide alone.
+            let Some(sum) = self.writer(t_at.place) else {
+                continue;
+            };
+            let Some((Opcode::Reduce, sum_words, _)) = self.row(sum) else {
+                continue;
+            };
+            let Some(x) = operand(sum_words, 0) else {
+                continue;
+            };
+            if attribute(sum_words, 0) != CLASS_FOLD_SUM
+                || x.rank == 0
+                || attribute(sum_words, 1) != 1 << (x.rank - 1)
+                || self.readers(t_at.place).len() != 1
+                || t.encoding & 0xff != F32
+            {
+                continue;
+            }
+            let Some(x_at) = self.address(sum, 0) else {
+                continue;
+            };
+            let Some(softmax) = self.writer(x_at.place) else {
+                continue;
+            };
+            let Some((Opcode::Softmax, softmax_words, _)) = self.row(softmax)
+            else {
+                continue;
+            };
+            if operand(softmax_words, 1).is_some()
+                || operand(softmax_words, 2).is_some()
+                || !self.same(sum, 0, softmax, 3)
+            {
+                continue;
+            }
+            // The dividend: the softmax's answers, or a copy of them.
+            let dividend = self.writer(v_at.place);
+            let answers = dividend == Some(softmax)
+                || dividend.is_some_and(|copy| {
+                    matches!(self.row(copy), Some((Opcode::Convert, copy_words, _))
+                        if operand(copy_words, 0)
+                            .is_some_and(|from| from.encoding & 0xff == F32)
+                            && self
+                                .address(copy, 0)
+                                .is_some_and(|from| from.place == x_at.place))
+                });
+            if !answers {
+                continue;
+            }
+            self.events[index] =
+                row_event(Opcode::Convert, &[(0, v, v_at), (1, n, n_at)], &[0]);
+            rewrites += 1;
+        }
+        rewrites
     }
 
     /// The probability rows of masked attention, `Softmax(s + where(c, 0,
@@ -4459,7 +4597,10 @@ fn planned(
         planned.dead += planned.dead_stores();
         loop {
             let (converts, products) = planned.pass();
-            let converts = converts + planned.destinations();
+            let converts = converts
+                + planned.single_folds()
+                + planned.destinations()
+                + planned.softmax_sums();
             let softmaxes = planned.masked_softmax();
             let dead = planned.dead_rows();
             planned.folds.0 += converts;

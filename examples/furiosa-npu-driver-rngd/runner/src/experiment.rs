@@ -299,9 +299,11 @@ pub struct Experiment {
     /// the node's available memory to hold the VM memory the run asks for.
     #[arg(long, default_value_t = 0)]
     pub vm_memory_seconds: u64,
-    /// VM processors.
-    #[arg(long, default_value_t = 64)]
-    pub vm_cpus: usize,
+    /// VM processors; by default the leased cards' share of the CPUs of
+    /// their NUMA node, the node's cards splitting those CPUs evenly, so the
+    /// VMs of the node's cards run side by side on disjoint counts.
+    #[arg(long)]
+    pub vm_cpus: Option<usize>,
     /// Seconds an arm's server is given to load and warm.
     #[arg(long, default_value_t = 2400)]
     pub load_seconds: u64,
@@ -431,7 +433,9 @@ impl Experiment {
             put("vm-memory", memory.to_string());
         }
         put("vm-memory-seconds", self.vm_memory_seconds.to_string());
-        put("vm-cpus", self.vm_cpus.to_string());
+        if let Some(cpus) = self.vm_cpus {
+            put("vm-cpus", cpus.to_string());
+        }
         put("load-seconds", self.load_seconds.to_string());
         put("request-seconds", self.request_seconds.to_string());
         put("vm-seconds", self.vm_seconds.to_string());
@@ -1073,6 +1077,53 @@ fn cards(arguments: &Experiment, class: &Value) -> Outcome<Vec<String>> {
     Ok(found)
 }
 
+/// The VM processors of a run: `--vm-cpus`, else the share of the CPUs of
+/// the leased cards' NUMA node that `cards` take among the node's cards of
+/// the class on that node; zero, every CPU of the node, where polylogy
+/// surveys no node for them.
+fn vm_cpus(
+    arguments: &Experiment,
+    class: &Value,
+    cards: &[String],
+) -> Outcome<usize> {
+    if let Some(cpus) = arguments.vm_cpus {
+        return Ok(cpus);
+    }
+    let survey = polylogy(arguments, &json!({"op": "survey", "class": class}))?;
+    let rows = survey.as_array().into_iter().flatten().collect::<Vec<_>>();
+    let numa = |address: &str| {
+        rows.iter()
+            .find(|row| row["function"]["address"].as_str() == Some(address))
+            .and_then(|row| row["function"]["numa"].as_u64())
+    };
+    let Some(node) = cards.first().and_then(|card| numa(card)) else {
+        return Ok(0);
+    };
+    let peers = rows
+        .iter()
+        .filter(|row| row["function"]["numa"].as_u64() == Some(node))
+        .count();
+    let list = std::fs::read_to_string(format!(
+        "/sys/devices/system/node/node{node}/cpulist"
+    ))
+    .map_err(|source| fault("the NUMA node CPU list", source))?;
+    Ok((cpu_count(&list) * cards.len() / peers.max(1)).max(1))
+}
+
+/// How many CPUs a `cpulist` names.
+fn cpu_count(list: &str) -> usize {
+    list.split(',')
+        .filter_map(|range| {
+            let (low, high) = range.split_once('-').unwrap_or((range, range));
+            let (low, high) = (
+                low.trim().parse::<usize>().ok()?,
+                high.trim().parse::<usize>().ok()?,
+            );
+            Some(high.saturating_sub(low).saturating_add(1))
+        })
+        .sum()
+}
+
 /// Applies hardware actions through polylogy, in order; the first action
 /// that answers an error ends the call with that error.
 fn act(arguments: &Experiment, actions: &[Value]) -> Outcome<Value> {
@@ -1255,13 +1306,14 @@ fn node_locked(arguments: &Experiment) -> Outcome<()> {
                 .iter()
                 .filter_map(|device| device["bdf"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>();
+            let vcpus = vm_cpus(arguments, &class, &cards)?;
             plan["cards"] = json!(cards);
             if arguments.goal.serves_requests() {
                 plan["gateway"] =
                     stage_root(&run_directory, &arguments.staging()?)?;
             }
             write_json(&control.join("plan.json"), &plan)?;
-            boot(arguments, &run_directory, &lease)
+            boot(arguments, &run_directory, &lease, vcpus)
         })();
         let _ = polylogy(arguments, &json!({"op": "release", "lease": lease}));
         booted
@@ -1972,12 +2024,13 @@ fn memory_room(arguments: &Experiment, run_directory: &Path) {
     }
 }
 
-/// Boots the VM of the lease through polylogy; the guest role runs inside
-/// it.
+/// Boots the VM of the lease through polylogy on `vcpus` processors; the
+/// guest role runs inside it.
 fn boot(
     arguments: &Experiment,
     run_directory: &Path,
     lease: &Value,
+    vcpus: usize,
 ) -> Outcome<()> {
     let init_root = run_directory.join("init");
     for directory in [
@@ -2101,7 +2154,7 @@ fn boot(
         None => "user,id=net0".to_owned(),
     };
     let spec = json!({
-        "vcpus": arguments.vm_cpus,
+        "vcpus": vcpus,
         "memoryMib": memory.saturating_mul(1024),
         "kernel": kernel.display().to_string(),
         "initrd": archive.display().to_string(),

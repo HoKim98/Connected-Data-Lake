@@ -133,6 +133,30 @@ struct Node {
     high: u32,
     variable: u32,
 }
+
+pub struct Circuit<'a> {
+    nodes: &'a [Node],
+    outputs: &'a [u32],
+}
+
+impl Circuit<'_> {
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn gate(&self, index: usize) -> Option<(u32, u32, u32)> {
+        if index < 2 {
+            return None;
+        }
+        self.nodes
+            .get(index)
+            .map(|node| (node.variable, node.low, node.high))
+    }
+
+    pub fn outputs(&self) -> &[u32] {
+        self.outputs
+    }
+}
 #[derive(Copy, Clone, Default)]
 struct Cache {
     a: u32,
@@ -229,6 +253,7 @@ struct Engine<'a, M: Memory + ?Sized> {
     frames: Buffer<'a, Frame, M>,
     landings: Buffer<'a, u8, M>,
     arguments: Buffer<'a, Word, M>,
+    output: Option<Buffer<'a, u32, M>>,
     options: Options,
     used: u32,
     covered: u32,
@@ -623,6 +648,15 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
         }
         self.covered = self.apply(OR, self.covered, state.path);
+        if self.output.is_some() {
+            for bit in 0..64 {
+                let previous = self.output.as_ref().unwrap()[bit];
+                let taken =
+                    self.apply(AND, state.path, state.registers[0].bits[bit]);
+                let combined = self.apply(OR, previous, taken);
+                self.output.as_mut().unwrap()[bit] = combined;
+            }
+        }
     }
 
     fn atomic_op(
@@ -1384,6 +1418,26 @@ pub fn admit_with<M: Memory + ?Sized>(
     options: Options,
     memory: &M,
 ) -> Outcome {
+    analyze_with(image, rules, options, memory, None)
+}
+
+pub fn synthesize_with<M: Memory + ?Sized>(
+    image: &[u8],
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+    emit: &mut dyn FnMut(Circuit<'_>) -> bool,
+) -> Outcome {
+    analyze_with(image, rules, options, memory, Some(emit))
+}
+
+fn analyze_with<M: Memory + ?Sized>(
+    image: &[u8],
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+    emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
+) -> Outcome {
     let mut result = Outcome::default();
     if !well_formed(image, rules, options) {
         result.status = 4;
@@ -1395,6 +1449,7 @@ pub fn admit_with<M: Memory + ?Sized>(
         options: Options,
         memory: &M,
         result: &mut Outcome,
+        emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
     ) -> Option<()> {
         let count = image.len() / 8;
         let slots = (wide(options.nodes) * 2).next_power_of_two();
@@ -1407,6 +1462,11 @@ pub fn admit_with<M: Memory + ?Sized>(
             frames: Buffer::new(VARIABLES + 1, memory)?,
             landings: Buffer::new(count, memory)?,
             arguments: Buffer::new(5, memory)?,
+            output: if emit.is_some() {
+                Some(Buffer::new(64, memory)?)
+            } else {
+                None
+            },
             options,
             used: 2,
             covered: 0,
@@ -1437,9 +1497,19 @@ pub fn admit_with<M: Memory + ?Sized>(
             }
         }
         engine.result.nodes = engine.used;
+        if engine.result.status == 0
+            && emit.is_some_and(|emit| {
+                !emit(Circuit {
+                    nodes: &engine.nodes[..wide(engine.used)],
+                    outputs: engine.output.as_ref().unwrap(),
+                })
+            })
+        {
+            engine.fail(3);
+        }
         Some(())
     }
-    if run(image, rules, options, memory, &mut result).is_none() {
+    if run(image, rules, options, memory, &mut result, emit).is_none() {
         result.status = 3;
     }
     result

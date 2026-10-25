@@ -42,7 +42,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 
 `plan`(layout `replay_folds`)의 rewrite는 descriptor만 읽는다.
 
-- 정확한 Convert(복사·확장)는 matrix factor·Convert reader로 접힌다.
+- 정확한 Convert(복사·FP8 포함 확장)는 matrix factor·Convert reader로 접힌다.
 - arena temporary 전체를 같은 encoding으로(writer가 모두 BF16 Convert인 BF16은 FP32로) 옮기는 Convert는 그 원소를 모두 쓰는 elementwise writer가 목적지에 바로 쓰고 빠진다(`destinations`). 원소 순서를 지키는 사본은 `Attend` row가 목적지에 바로 쓴다.
 - arena temporary의 store는 row·guard·주소·포인터가 그 temporary를 읽을 때에만 남는다(`dead_stores`).
 - 상수 곱 MapBinary는 matrix row의 FP32 후처리 scale이 된다.

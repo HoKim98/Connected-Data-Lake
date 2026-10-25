@@ -325,6 +325,11 @@ fn bench(
     pattern: &str,
     lane: Lane,
 ) -> io::Result<i32> {
+    // Criterion names a record's directory after the first characters of its
+    // identity, which the lanes over one artifact share, so each lane keeps
+    // its records in a directory of its own.
+    let criterion = layout.criterion.join(lane.name());
+    fs::create_dir_all(&criterion)?;
     let mut command = Command::new(benchmarker);
     command
         .args(["--edma-kind", EDMA_KIND, "bench", "--profile"])
@@ -335,7 +340,7 @@ fn bench(
         .args(["--measurement-time", &args.measurement_time])
         .args(["--confidence-level", &args.confidence_level])
         .arg("--output-directory")
-        .arg(&layout.criterion)
+        .arg(&criterion)
         .arg("--namespace")
         .arg(format!("^{NAMESPACE}$"))
         .args(["--name", pattern]);

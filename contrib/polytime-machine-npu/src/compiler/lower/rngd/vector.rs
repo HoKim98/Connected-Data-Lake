@@ -67,6 +67,8 @@ fn lane(encoding: Encoding) -> Option<Lane> {
         Encoding::I32 => Lane::I32,
         Encoding::I16 => Lane::I16,
         Encoding::I8 | Encoding::Bool8 => Lane::I8,
+        Encoding::F8E4m3 => Lane::F8E4m3,
+        Encoding::F8E5m2 => Lane::F8E5m2,
         _ => return None,
     })
 }

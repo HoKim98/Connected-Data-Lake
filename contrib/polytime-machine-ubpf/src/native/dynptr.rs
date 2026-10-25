@@ -373,7 +373,8 @@ impl Storage<'_> {
                 let packet = self
                     .skb
                     .filter(|packet| {
-                        packet.context == a[0] && packet.context == context
+                        packet.context == a[0]
+                            && (packet.context == context || program == 32)
                     })
                     .ok_or(())?;
                 let (kind, length, readonly) = if ordinal == FROM_SKB_META {

@@ -62,8 +62,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// where every held value is still read later.
     ///
     /// The last door before an exhausted file stops the body. A value the
-    /// survey last read below the selection, which no turn of a loop carries
-    /// and no edge, comparison or deferred reading still owes, holds a
+    /// survey last read below the selection, which every turn of a loop
+    /// leaves behind and every edge, comparison and deferred reading has
+    /// already read, holds a
     /// register every later step leaves unread, whatever count of readings
     /// stays open beside it. A seat the plan handed out stays where it is, for
     /// the reason [`Lowering::release_spent`] gives.

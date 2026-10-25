@@ -228,14 +228,27 @@ fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 
 /// Reads every criterion row under `root` that one of `lanes` recorded,
 /// keyed by scenario and lane.
+///
+/// A run keeps each lane's records in a directory of its own under `root`,
+/// so a row stands one or two levels down: both are read.
 fn read_rows(
     root: &Path,
     stem: &str,
     lanes: &[Lane],
 ) -> io::Result<BTreeMap<(String, Lane), Measured>> {
-    let mut rows = BTreeMap::new();
+    let mut records = Vec::new();
     for entry in fs::read_dir(root)? {
-        let directory = entry?.path().join(NEW);
+        let path = entry?.path();
+        if path.is_dir() {
+            for nested in fs::read_dir(&path)? {
+                records.push(nested?.path());
+            }
+        }
+        records.push(path);
+    }
+    let mut rows = BTreeMap::new();
+    for record in records {
+        let directory = record.join(NEW);
         let Ok(Benchmark { full_id }) =
             read_json::<Benchmark>(&directory.join(BENCHMARK_JSON))
         else {

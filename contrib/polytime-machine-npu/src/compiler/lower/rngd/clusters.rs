@@ -210,7 +210,20 @@ fn deal(
                         .iter()
                         .any(|span| common.iter().any(|held| held.meets(span)))
             };
-        let parts = cut.or_else(|| follow(step, &parted, pes));
+        // Where the parts a row follows would meet another cluster's bytes
+        // and one cluster runs the whole row on its own bytes, that cluster
+        // takes the row whole: the residual over a sum one cluster gathered
+        // shares the sum's epoch, one barrier fewer.
+        let followed = cut.is_none();
+        let parts =
+            cut.or_else(|| follow(step, &parted, pes)).filter(|parts| {
+                !followed
+                    || !parts
+                        .iter()
+                        .enumerate()
+                        .any(|(cluster, part)| meets(cluster, &spans(part)))
+                    || (0..clusters).all(|cluster| meets(cluster, &spans(step)))
+            });
         if let (Some(parts), Step::Row(form)) = (&parts, step) {
             record(&mut parted, form, parts);
         }

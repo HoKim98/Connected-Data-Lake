@@ -224,6 +224,7 @@ impl PerfEvent {
     }
 }
 
+pub use super::flow::FlowLayout;
 pub use super::tunnel::PacketEffects;
 
 pub struct PerfContext<'a> {
@@ -241,6 +242,10 @@ pub struct PerfContext<'a> {
     xdp: Option<super::xdp::XdpBuffer>,
     xdp_object: Option<u64>,
     skb: Option<super::skb::SkbBuffer>,
+    netfilter_skb: Option<u64>,
+    network_namespaces: Option<BTreeSet<i32>>,
+    network_cookies: Option<(u64, u64)>,
+    flow: Option<(FlowLayout, [u64; 2])>,
     effects: PacketEffects,
 }
 
@@ -290,12 +295,46 @@ impl<'a> PerfContext<'a> {
             xdp: None,
             xdp_object: None,
             skb: None,
+            netfilter_skb: None,
+            network_namespaces: None,
+            network_cookies: None,
+            flow: None,
             effects: PacketEffects::default(),
         })
     }
 
     pub fn replace_effects(&mut self, effects: PacketEffects) -> PacketEffects {
         core::mem::replace(&mut self.effects, effects)
+    }
+
+    pub fn set_network_namespaces(
+        &mut self,
+        ids: BTreeSet<i32>,
+    ) -> Result<(), String> {
+        if ids.iter().any(|&id| id < 0) {
+            return Err("relative network namespace identity".into());
+        }
+        self.network_namespaces = Some(ids);
+        Ok(())
+    }
+
+    pub fn set_network_cookies(&mut self, initial: u64, packet: u64) {
+        self.network_cookies = Some((initial, packet));
+    }
+
+    pub fn set_flow(&mut self, layout: FlowLayout, key: [u64; 2]) {
+        self.flow = Some((layout, key));
+    }
+
+    pub fn set_netfilter_skb(&mut self, address: u64) -> Result<(), String> {
+        if self.program != 32
+            || address == 0
+            || self.memory.kernel_address(address, 1).is_none()
+        {
+            return Err("netfilter packet object binding".into());
+        }
+        self.netfilter_skb = Some(address);
+        Ok(())
     }
 
     pub fn set_packet_headers(
@@ -323,8 +362,9 @@ impl<'a> PerfContext<'a> {
             let (data, end, meta) = unsafe { buffer.positions() }?;
             Some((meta, data, data, None, end))
         } else if let Some(buffer) = self.skb {
-            let (data, end) = unsafe { buffer.positions() }?;
-            Some((data, data, data + 14, Some(data), end))
+            let (start, data, end) = unsafe { buffer.payload() }?;
+            let (network, link) = unsafe { buffer.headers() }?;
+            Some((start, data, network, Some(link), end))
         } else {
             let base = self.packet as usize;
             Some((
@@ -390,7 +430,9 @@ impl<'a> PerfContext<'a> {
         &mut self,
         buffer: super::skb::SkbBuffer,
     ) -> Result<(), String> {
-        if !matches!(self.program, 3 | 4) || self.context != buffer.context() {
+        if !matches!(self.program, 1 | 3 | 4 | 8 | 10 | 11 | 12)
+            || self.context != buffer.context()
+        {
             return Err("performance skb context identity".into());
         }
         unsafe { buffer.positions() }.ok_or("performance skb geometry")?;
@@ -417,6 +459,114 @@ pub unsafe extern "C" fn perf_helper(
     }
     let owner = unsafe { &mut *owner.cast::<PerfContext<'_>>() };
     let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+    if ordinal == 34 && matches!(owner.program, 3 | 4 | 10 | 11 | 12) {
+        if args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let Some((layout, key)) = &owner.flow else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        let context = owner.context as *mut u8;
+        let cached =
+            unsafe { ptr::read_unaligned(context.add(68).cast::<u32>()) };
+        if owner.effects.flow_cached && cached != 0 {
+            return u64::from(cached);
+        }
+        let vlan =
+            unsafe { ptr::read_unaligned(context.add(20).cast::<u32>()) };
+        if vlan != 0 {
+            unsafe { *status = 4 };
+            return 0;
+        }
+        let Some((_, _, network, _, end)) = owner.packet_span() else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let protocol = u16::from_be(unsafe {
+            ptr::read_unaligned(context.add(16).cast::<u16>())
+        });
+        let packet = unsafe {
+            core::slice::from_raw_parts(network as *const u8, end - network)
+        };
+        match layout.value(packet, protocol, *key) {
+            Ok(value) => {
+                unsafe {
+                    ptr::write_unaligned(context.add(68).cast::<u32>(), value)
+                };
+                owner.effects.flow_cached = true;
+                return u64::from(value);
+            }
+            Err(()) => {
+                unsafe { *status = 4 };
+                return 0;
+            }
+        }
+    }
+    if ordinal == 122 && matches!(owner.program, 1 | 3 | 4 | 8 | 10 | 11 | 12) {
+        if args[0] != 0 && args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let Some((initial, packet)) = owner.network_cookies else {
+            unsafe { *status = 4 };
+            return 0;
+        };
+        return if args[0] == 0 { initial } else { packet };
+    }
+    if ordinal == 40 && matches!(owner.program, 3 | 4 | 10 | 11 | 12) {
+        if args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let Some(sum) = owner.effects.checksum.get() else {
+            return (-524i64) as u64;
+        };
+        let (sum, carry) = sum.overflowing_add(args[1] as u32);
+        let sum = sum.wrapping_add(u32::from(carry));
+        owner.effects.checksum.set(Some(sum));
+        return u64::from(sum);
+    }
+    if matches!(ordinal, 84 | 85 | 99) && matches!(owner.program, 3 | 4) {
+        if args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let namespace = args[3] as i32;
+        if !matches!(args[2] as u32, 12 | 36)
+            || args[4] != 0
+            || namespace >= 0 && args[3] > i32::MAX as u64
+        {
+            return 0;
+        }
+        if namespace >= 0
+            && owner
+                .network_namespaces
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&namespace))
+        {
+            return 0;
+        }
+    }
+    if ordinal == 69 {
+        if !matches!(owner.program, 3 | 4 | 6) || args[0] != owner.context {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        // The UAPI bpf_fib_lookup record occupies 64 bytes. Its six flags
+        // are checked before the kernel reads the parameter memory.
+        if (args[2] as u32 as i32) < 64 || args[3] as u32 & !0x3f != 0 {
+            return (-libc::EINVAL as i64) as u64;
+        }
+        let Some(parameters) = owner.read_address(args[1], 64) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        if !matches!(unsafe { *parameters }, 2 | 10) {
+            return (-libc::EAFNOSUPPORT as i64) as u64;
+        }
+    }
     if ordinal == 23 && matches!(owner.program, 3 | 4) {
         if args[1] & !1 != 0 {
             return 2;
@@ -514,13 +664,15 @@ pub unsafe extern "C" fn perf_helper(
         unsafe { *status = 5 };
         return 0;
     }
-    let skb = if matches!(owner.program, 1 | 3 | 4 | 8 | 11) {
+    let skb = if matches!(owner.program, 1 | 3 | 4 | 8 | 10 | 11 | 12)
+        || owner.program == 32 && owner.netfilter_skb.is_some()
+    {
         owner.packet_span().map(|(_, data, _, _, end)| {
             super::dynptr::LinearSkb {
-                context: owner.context,
+                context: owner.netfilter_skb.unwrap_or(owner.context),
                 data: data as *mut u8,
                 length: end - data,
-                readonly: !matches!(owner.program, 3 | 4),
+                readonly: !matches!(owner.program, 3 | 4 | 12 | 32),
                 checksum: &owner.effects.checksum,
                 metadata: if let Some(buffer) = owner.skb {
                     unsafe { buffer.metadata() }

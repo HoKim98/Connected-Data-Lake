@@ -12,6 +12,8 @@
 | full/sliding attention | 6/1            | 17 u64      | attended BF16[B*q,4096]                     |
 | RC0 sampler            | 10/2           | role별      | IDs I32[N], log probabilities F32[N,201088] |
 
+Segmented text window(`WINDOW_LIMIT` 640 KiB)는 LM head `Gemm` step의 622080 byte block을 담는다. 그래서 `GptOssForCausalLM::forward`와 그 위 step의 decode bucket은 window 판정 대신 bucket 규칙(token마다 달라지는 value word)으로 첫 trace 뒤 CPU 본문에 남고, 그 안의 model 호출과 LM head 호출이 각자의 stage를 받는다. 이 구성에서 GPT gateway의 준비는 2020 s다.
+
 First stage는 embedding BF16[201088,2880], IDs I32[T], Q/K/V weight·bias, RoPE BF16[131072,32,2,2], positions I32[T], scatter I32[1,T], mutable K/V BF16[8192,1,8,64], gamma BF16[2880]을 읽는다. Q/K/V weight는 [4096,2880], [512,2880], [512,2880]이다. Middle stage는 attended BF16[T,4096]과 hidden, O weight·bias, postnorm gamma, router weight BF16[128,2880]·bias, MoE up/gate/down triplet 및 이웃 layer의 Q/K/V·RoPE·cache를 읽는다. Last stage는 O/MoE 입력과 final gamma BF16[2880], LM head BF16[201088,2880]을 읽는다. Q/K/V projection은 cache row를 scatter index로 갱신한다.
 
 Attention은 Query BF16[B*q,4096], gather I32[B,G], mutable K/V, Bool mask [B,q,M], sinks BF16[64]을 읽는다. Full은 `G=M=A, q=A−K`, sliding decode는 `G=M=128`, sliding prefill/chunk는 `G=min(A,q+128), M=min(A,256)`이다. Source `Decode::run`은 IDs·position·scatter·causal mask를 active row와 cache position에서 만든다. 마지막 출력의 마지막 유효 row가 `Decode.logits`에 들어간다. Harmony mask와 BF16 선택은 [GPT Harmony](GPT_HARMONY_SAMPLING.md)에 연결된다.

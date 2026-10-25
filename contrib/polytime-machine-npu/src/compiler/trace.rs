@@ -285,6 +285,12 @@ pub(crate) unsafe fn resolve(
         if end > capacity || bytes > 8 {
             return None;
         }
+        if bytes == 8 {
+            // SAFETY: the eight bytes lie inside guest memory.
+            return Some(u64::from_le(unsafe {
+                memory.add(at as usize).cast::<u64>().read_unaligned()
+            }));
+        }
         let mut held = [0u8; 8];
         // SAFETY: the range lies inside guest memory.
         unsafe {
@@ -933,6 +939,9 @@ pub(crate) struct CallTrace {
     pub(crate) structs: Mask,
     /// Address words: every word whose buffer the call accessed.
     pub(crate) buffers: BTreeMap<u32, BufferTrace>,
+    /// Runs of written bytes of each buffer of `buffers` whose writes form
+    /// at most [`WRITTEN_RUNS`] runs, relative to its word as `written` is.
+    pub(crate) runs: BTreeMap<u32, Vec<(i64, i64)>>,
     pub(crate) fresh: Vec<FreshTrace>,
     /// Borrowed guest addresses the call leaves in argument buffers:
     /// destination word/offset and source word/offset. Device addresses in
@@ -2409,6 +2418,40 @@ impl Shadow {
                     .map_or(0, |held| count_bits(&held.written, offset, amount))
             })
             .sum()
+    }
+
+    /// The runs of written bytes in `[at, at + len)` as offsets from `at`,
+    /// in order; `None` past `limit` runs.
+    fn written_runs(
+        &self,
+        at: u64,
+        len: u64,
+        limit: usize,
+    ) -> Option<Vec<(u64, u64)>> {
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        let mut cursor = 0_u64;
+        for (page, offset, amount) in pieces(at, len) {
+            let bits = self.pages.get(&page).map(|held| &held.written);
+            for bit in offset..offset + amount {
+                if bits
+                    .is_some_and(|words| words[bit / 64] >> (bit % 64) & 1 == 1)
+                {
+                    let extends =
+                        runs.last().is_some_and(|run| run.1 == cursor);
+                    if extends {
+                        if let Some(run) = runs.last_mut() {
+                            run.1 = cursor + 1;
+                        }
+                    } else if runs.len() == limit {
+                        return None;
+                    } else {
+                        runs.push((cursor, cursor + 1));
+                    }
+                }
+                cursor += 1;
+            }
+        }
+        Some(runs)
     }
 
     /// Drop the tags whose pointer bytes `[at, at + len)` overwrites; a tag
@@ -9014,6 +9057,7 @@ impl<'t> Walker<'t> {
             }
         }
         let mut buffers = BTreeMap::new();
+        let mut runs = BTreeMap::new();
         let (mut values, mut structs, mut loaded) =
             (Mask::new(), Mask::new(), Mask::new());
         for (position, &index) in order.iter().enumerate() {
@@ -9032,6 +9076,20 @@ impl<'t> Walker<'t> {
                             buffer.dense =
                                 self.shadow.written(start, (hi - lo) as u64)
                                     == (hi - lo) as u64;
+                            if let Some(held) = self.shadow.written_runs(
+                                start,
+                                (hi - lo) as u64,
+                                WRITTEN_RUNS,
+                            ) {
+                                runs.insert(
+                                    position,
+                                    held.into_iter()
+                                        .map(|(first, end)| {
+                                            (lo + first as i64, lo + end as i64)
+                                        })
+                                        .collect::<Vec<_>>(),
+                                );
+                            }
                         }
                         buffers.insert(position, buffer);
                     }
@@ -9268,6 +9326,7 @@ impl<'t> Walker<'t> {
             address_values,
             structs,
             buffers,
+            runs,
             fresh,
             borrowed,
             widths: self.widths,
@@ -9324,7 +9383,7 @@ use crate::consts::compiler::trace::{
     ARRAY, DATA_ROUNDS, DEPTH, EXPLAIN_DEPTH, FRAME_CONSTANT_BYTES, FRESH,
     FRESH_BELOW_STACK, LIVE_LIMIT, LOGGED_VALUE_WORDS, NONE, ORIGIN_BYTES,
     PAGE, RANGE_PARTS, STACK, STACK_TOP, STRUCTURE_STRIDE, TRACE_STATEMENTS,
-    TRIP_COPIES, TRIP_LIMIT,
+    TRIP_COPIES, TRIP_LIMIT, WRITTEN_RUNS,
 };
 
 /// Guest bytes the guest read from one file through a host call, and where
@@ -9550,6 +9609,9 @@ pub(crate) struct PortPlan {
     pub(crate) observable: bool,
     /// Bytes the call writes, relative to the port start.
     pub(crate) written: Option<(u64, u64)>,
+    /// Runs of bytes the call writes, relative to the port start, in order;
+    /// empty when a word of the port holds more runs than a trace keeps.
+    pub(crate) runs: Vec<(u64, u64)>,
     /// Element width the call writes this port at: the width of 2, 4 or 8
     /// bytes holding the most written bytes, else 1.
     pub(crate) element: u32,
@@ -11165,6 +11227,31 @@ impl StagePlan {
                     ((lo + shift) as u64, (hi + shift) as u64)
                 })
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            // The runs of every written word, merged in port order.
+            let mut runs = Vec::new();
+            for (buffer, &word) in traced.iter().zip(&words) {
+                if buffer.written.is_none() {
+                    continue;
+                }
+                let shift = bucket.words[word as usize] as i64 - start;
+                match trace.runs.get(&word) {
+                    Some(held) => runs.extend(held.iter().map(|&(lo, hi)| {
+                        ((lo + shift) as u64, (hi + shift) as u64)
+                    })),
+                    None => {
+                        runs.clear();
+                        break;
+                    }
+                }
+            }
+            runs.sort_unstable();
+            let mut merged: Vec<(u64, u64)> = Vec::with_capacity(runs.len());
+            for (lo, hi) in runs {
+                match merged.last_mut() {
+                    Some(run) if lo <= run.1 => run.1 = run.1.max(hi),
+                    _ => merged.push((lo, hi)),
+                }
+            }
             let port = PortPlan {
                 kind,
                 start: start - lead_address,
@@ -11184,6 +11271,11 @@ impl StagePlan {
                     || (kind == PortKind::Output
                         && !traced.iter().any(|buffer| buffer.reread)),
                 written: written_range,
+                runs: if written_range.is_some() {
+                    merged
+                } else {
+                    Vec::new()
+                },
                 element: element_width(traced.iter().fold(
                     [0u64; 4],
                     |sum, buffer| {

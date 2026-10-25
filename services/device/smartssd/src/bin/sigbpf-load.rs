@@ -46,19 +46,20 @@ fn rejected(error: io::Error, log: &[u8]) -> ExitCode {
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args().collect();
     let mode = arguments.get(1).map(String::as_str).unwrap_or("");
-    let execute = arguments.get(3).map(String::as_str) == Some("--");
-    if !matches!(mode, "hold" | "paired" | "scalar")
-        || (!execute && arguments.len() != 8)
-        || (execute && (arguments.len() < 5 || mode == "scalar"))
+    let start = if mode == "rules" { 4 } else { 3 };
+    let execute = arguments.get(start).map(String::as_str) == Some("--");
+    if !matches!(mode, "hold" | "paired" | "scalar" | "rules")
+        || (!execute && arguments.len() != start + 5)
+        || (execute && (arguments.len() < start + 2 || mode == "scalar"))
     {
         eprintln!(
-            "usage: sigbpf-load <hold|paired|scalar> image state input auxiliary metadata lane\n       sigbpf-load <hold|paired> image -- command [arguments]"
+            "usage: sigbpf-load <hold|paired|scalar> image state input auxiliary metadata lane\n       sigbpf-load rules image declarations state input auxiliary metadata lane\n       sigbpf-load <hold|paired> image -- command [arguments]\n       sigbpf-load rules image declarations -- command [arguments]"
         );
         return ExitCode::from(64);
     }
     let mut inputs = [0u64; 5];
     if !execute {
-        for (input, text) in inputs.iter_mut().zip(&arguments[3..]) {
+        for (input, text) in inputs.iter_mut().zip(&arguments[start..]) {
             let Ok(value) = argument(text) else {
                 return ExitCode::from(64);
             };
@@ -89,8 +90,24 @@ fn main() -> ExitCode {
             }
         };
     }
-    let member = u32::from(mode == "paired");
-    let descriptor = match attach::attach(&image, member, 0, &mut log) {
+    let member = if mode == "rules" {
+        2
+    } else {
+        u32::from(mode == "paired")
+    };
+    let registration = if mode == "rules" {
+        let rules = fs::read(&arguments[3]).and_then(|bytes| {
+            polytime_machine_sigbpf::decode_rules(&bytes)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))
+        });
+        match rules {
+            Ok(rules) => attach::attach_rules(&image, 0, &rules, &mut log),
+            Err(error) => Err(error),
+        }
+    } else {
+        attach::attach(&image, member, 0, &mut log)
+    };
+    let descriptor = match registration {
         Ok(descriptor) => Registration(descriptor),
         Err(error) => return rejected(error, &log),
     };
@@ -100,7 +117,10 @@ fn main() -> ExitCode {
             eprintln!("stdout: {error}");
             return ExitCode::FAILURE;
         }
-        match Command::new(&arguments[4]).args(&arguments[5..]).status() {
+        match Command::new(&arguments[start + 1])
+            .args(&arguments[start + 2..])
+            .status()
+        {
             Ok(status) => ExitCode::from(
                 status
                     .code()

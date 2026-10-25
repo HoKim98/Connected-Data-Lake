@@ -76,7 +76,7 @@ Branch `+0x230` = enable bit0 | FP32 bit4 | comparator<<8(1 equal, 2 less, 3 gre
 
 교대 run Main(Branch count mode)에서 count tag는 stream chunk lane에 8을 둔다. Scalar unit word의 comparator 0을 Equal(ID 8, mask 8)로 두면 unit은 stream chunk에서 작동하고 첫 run chunk는 RF writer에 원래 값으로 닿는다; comparator True의 unit은 두 chunk 모두를 바꾼다(`vector.rs::stream_only`).
 
-VRU cast `+0x1c2` = mode | 1<<4: 2 Int8, 3 Int16, 6 BF16, 7 FP16; 정수 lane은 하위 bit를 남기고 commit 폭은 8·16 B다. Fetch 변환 4(Int8→Int32)와 5(Int16→Int32)는 부호를 확장하고 9(FP16→FP32)는 subnormal을 보존한다. Cast 없는 16 B commit, fetch 변환 10, FP→FXP 필드 6은 batch를 status 37로 멈춘다.
+VRU cast `+0x1c2` = mode | 1<<4: 2 Int8, 3 Int16, 4 FP8 E4M3, 5 FP8 E5M2, 6 BF16, 7 FP16; 정수 lane은 하위 bit를 남기고 commit 폭은 8·16 B다(FP8 lane은 8 B: 공급 FP8 mid task의 양자화 Main 55·232·414·587이 cast `0x14`와 `+0x10c`·`+0x10d`·`+0x120` = 8을 싣는다). Fetch 변환 4(Int8→Int32)와 5(Int16→Int32)는 부호를 확장하고, 6(E4M3→FP32)과 7(E5M2→FP32)은 한 flit에 1 B 원소 8개를 넓히며, 9(FP16→FP32)는 subnormal을 보존한다. Cast 없는 16 B commit, fetch 변환 10, FP→FXP 필드 6은 batch를 status 37로 멈춘다.
 
 ```sh
 ELF=/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so

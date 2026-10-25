@@ -28,15 +28,19 @@ use std::collections::BTreeSet;
 use polyasm_format::{executable::Opcode, operator};
 use polytime_core::ir::Image;
 
-use crate::compiler::native_stream::Stream;
+use crate::compiler::{
+    native_matmul::schedule::{self, Place},
+    native_stream::Stream,
+};
 use crate::consts::compiler::lower::rngd::rows::{
     AGAIN, AREA_HEADER, BARRIER, BATCH_CELLS, BATCH_COMMANDS, CHAIN_LOOKAHEAD,
     CHAIN_ROWS, COHERENT, EARLY_ROW_BYTES, EARLY_STEPS, ENGINE_PROGRAMS,
-    ENTRY_FRAME, GATE, GROUP_BLOCK, GROUP_GLOBAL, GROUP_LINEAR, GROUP_VALUE,
-    GROUP_WORD, GROUP_ZERO, JUMP, LOAD_RUN, LOAD_TAG, MAIN_END, MAIN_SFR,
-    MAIN_SHIFT, MARK, OPCODE_EXEC, OPCODE_LOAD, OPCODE_SET, POLL_LIMIT,
-    SETTLED, SKIP, STALL_RECORD, STALLED, UNPATCHED, WINDOW_BYTES,
-    WINDOW_LIMIT,
+    ENTRY_FRAME, FIRST_STEPS, GATE, GROUP_BLOCK, GROUP_FAR, GROUP_GLOBAL,
+    GROUP_LINEAR, GROUP_VALUE, GROUP_WORD, GROUP_ZERO, JUMP, LOAD_RUN,
+    LOAD_TAG, MAIN_END, MAIN_SFR, MAIN_SHIFT, MARK, OPCODE_EXEC, OPCODE_LOAD,
+    OPCODE_SET, PANEL_STEPS, POLL_LIMIT, SEGMENTED_TEXT_LIMIT, SETTLED,
+    SIGNATURE_REGISTERS, SKIP, STALL_RECORD, STALLED, TABLE_STEPS, UNPATCHED,
+    WINDOW_AT, WINDOW_BYTES, WINDOW_LIMIT,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::rows::{
     BASE_ALIGN, EMPTY_DMA, HBM_WRITE_BACK_ALIAS, TEXT_BYTES, TRAPPED,
@@ -583,10 +587,35 @@ pub(crate) struct Unit {
     early: Option<Form>,
     /// The product before this row posted its spans and rows.
     posted: bool,
+    /// Where the product before this row posted them.
+    place: Option<Place>,
     /// This row's product posted the next product's spans and rows.
     staged: bool,
+    /// Where this row's product posted them.
+    staged_place: Option<Place>,
     /// This row's product took the spans and rows posted for it.
     consumed: bool,
+    /// The step before this row posted the pair table on `G_TABLE_TAG`
+    /// ([`first_product`]).
+    held: bool,
+    /// The step before this row posted its first K-group panel
+    /// ([`panel_product`]).
+    prefetched: bool,
+    /// The BF16 product whose every panel this row's fused MXFP4 product
+    /// posts into the far buffers ([`panel_product`] with `far`).
+    far: Option<Form>,
+    /// This row's fused MXFP4 product posted them.
+    far_posted: bool,
+    /// The fused MXFP4 product before this row posted every panel of this
+    /// row's product into the far buffers.
+    far_taken: bool,
+    /// The kept K/V pass right past this row's walk of far panels, whose
+    /// panels that walk posts into buffers A and B ([`pair_product`]).
+    pair: Option<(Form, Form)>,
+    /// This row's walk posted them.
+    pair_posted: bool,
+    /// The walk before this row posted the panels of this row's kept pass.
+    pair_taken: bool,
 }
 
 impl Unit {
@@ -616,14 +645,65 @@ impl Unit {
         self.posted
     }
 
-    /// This row's product posts the next product's spans and rows.
-    pub(crate) fn stage(&mut self) {
+    /// Where the product before this row posted its spans and rows.
+    pub(crate) fn place(&self) -> Option<Place> {
+        self.place
+    }
+
+    /// This row's product posts the next product's spans and rows at
+    /// `place`.
+    pub(crate) fn stage(&mut self, place: Place) {
         self.staged = true;
+        self.staged_place = Some(place);
     }
 
     /// This row's product takes the spans and rows posted for it.
     pub(crate) fn consume(&mut self) {
         self.consumed = true;
+    }
+
+    /// Whether the step before this row posted the pair table.
+    pub(crate) fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the step before this row posted its first K-group panel.
+    pub(crate) fn prefetched(&self) -> bool {
+        self.prefetched
+    }
+
+    /// The BF16 product whose every panel this row's fused MXFP4 product
+    /// posts into the far buffers.
+    pub(crate) fn far(&self) -> Option<&Form> {
+        self.far.as_ref()
+    }
+
+    /// This row's fused MXFP4 product posts the far panels.
+    pub(crate) fn far_post(&mut self) {
+        self.far_posted = true;
+    }
+
+    /// Whether the fused MXFP4 product before this row posted every panel
+    /// of this row's product into the far buffers.
+    pub(crate) fn far_taken(&self) -> bool {
+        self.far_taken
+    }
+
+    /// The kept K/V pass whose panels this row's walk posts into buffers A
+    /// and B.
+    pub(crate) fn pair(&self) -> Option<&(Form, Form)> {
+        self.pair.as_ref()
+    }
+
+    /// This row's walk posts the kept pass's panels.
+    pub(crate) fn pair_post(&mut self) {
+        self.pair_posted = true;
+    }
+
+    /// Whether the walk before this row posted the panels of this row's
+    /// kept pass.
+    pub(crate) fn pair_taken(&self) -> bool {
+        self.pair_taken
     }
 
     fn push_block(&mut self, block: Block) -> BlockId {
@@ -818,6 +898,20 @@ pub(crate) struct Compiled {
     /// The step whose fused MXFP4 product takes the spans and rows a step
     /// before it posted ([`Unit::posted`]).
     posted: Option<usize>,
+    /// Where that step posted them ([`Unit::place`]).
+    place: Option<Place>,
+    /// The step whose fused MXFP4 product takes the pair table a step
+    /// before it posted ([`Unit::held`]).
+    table: Option<usize>,
+    /// The step whose BF16 product takes the first panel a step before it
+    /// posted ([`Unit::prefetched`]).
+    panel: Option<usize>,
+    /// The step whose BF16 product takes the panels a fused MXFP4 product
+    /// before it posted into the far buffers ([`Unit::far_taken`]).
+    far: Option<usize>,
+    /// The step whose kept pass takes the panels the walk before it posted
+    /// into buffers A and B ([`Unit::pair_taken`]).
+    pair: Option<usize>,
 }
 
 /// The step past the fused MXFP4 product at `index` whose spans and rows
@@ -892,11 +986,262 @@ fn early_product(
         tabled: true,
         early: None,
         posted: true,
+        place: None,
         staged: false,
+        staged_place: None,
         consumed: false,
+        held: false,
+        prefetched: false,
+        far: None,
+        far_posted: false,
+        far_taken: false,
+        pair: None,
+        pair_posted: false,
+        pair_taken: false,
     };
     (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
         .then(|| (at, next.clone()))
+}
+
+/// The step of the fused MXFP4 product whose exponent spans and code rows
+/// the row at `index` posts behind its own commands, and its form: the next
+/// row of a `Gemm` or `Attend` within [`FIRST_STEPS`] steps, a `Gemm` of an
+/// E2M1 B, past rows of other kinds alone, each of whose operands spans at
+/// most [`EARLY_ROW_BYTES`] (their runs and regions stay below the upper
+/// area the posted spans and rows take), the row at `index` itself no such
+/// product, the integers the product's addresses count written ahead of
+/// `index`, and a form whose fused program takes the spans and rows posted
+/// in the upper area: the supplied mid task posts its expert exponents and
+/// codes (DMA_W 566, 575) ahead of its exponent Mains.
+fn first_product(
+    steps: &[Step],
+    index: usize,
+    pes: u8,
+) -> Option<(usize, Form)> {
+    let e2m1 = |form: &Form| {
+        form.row == Opcode::Gemm
+            && form
+                .operand(1)
+                .is_some_and(|b| b.encoding == operator::Encoding::E2m1)
+    };
+    let Step::Row(form) = &steps[index] else {
+        return None;
+    };
+    if e2m1(form) {
+        return None;
+    }
+    let at =
+        (index + 1..steps.len().min(index + 1 + FIRST_STEPS)).find(|&at| {
+            !matches!(&steps[at], Step::Row(row)
+            if row.row != Opcode::Gemm && row.row != Opcode::Attend)
+        })?;
+    let Step::Row(next) = &steps[at] else {
+        return None;
+    };
+    let between = steps[index + 1..at].iter().all(|step| {
+        matches!(step, Step::Row(row)
+        if row.operands.iter().flatten().all(|view| {
+            view.span().is_some_and(|(_, bytes)| bytes <= EARLY_ROW_BYTES)
+        }))
+    });
+    if !e2m1(next) || !between {
+        return None;
+    }
+    let integers = next
+        .operands
+        .iter()
+        .flatten()
+        .filter_map(|view| view.at.index)
+        .map(|integer| {
+            (
+                integer.word.map_or(Base::Linear, Base::Word),
+                integer.offset,
+                integer.offset + i64::from(integer.bytes),
+            )
+        })
+        .collect::<Vec<_>>();
+    let settled = steps[index..at]
+        .iter()
+        .all(|step| !overlaps(&written(step), &integers));
+    let place = super::dpe::product_place(next, pes)?;
+    if !settled {
+        return None;
+    }
+    // The product's fused program takes the spans and rows posted there.
+    let mut unit = Unit {
+        pes,
+        first_block: 0,
+        blocks: Vec::new(),
+        commands: Vec::new(),
+        pool: Vec::new(),
+        scratch: 0,
+        tabled: false,
+        early: None,
+        posted: true,
+        place: Some(place),
+        staged: false,
+        staged_place: None,
+        consumed: false,
+        held: false,
+        prefetched: false,
+        far: None,
+        far_posted: false,
+        far_taken: false,
+        pair: None,
+        pair_posted: false,
+        pair_taken: false,
+    };
+    (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
+        .then(|| (at, next.clone()))
+}
+
+/// The step of the BF16 `Gemm` whose first panel the row at `index` posts
+/// behind its own commands into the upper weight buffer, and its form: the
+/// next row of a `Gemm` or `Attend` within [`PANEL_STEPS`] steps, a `Gemm`
+/// of BF16 factors at fixed addresses with B at unit stride along K, past
+/// barriers and rows of other kinds alone, each of whose operands spans at
+/// most [`EARLY_ROW_BYTES`] (their runs and regions stay below the upper
+/// buffer), and a form whose K-group walk takes the posted panel
+/// (`dpe::panel_post`); with `far`, every panel from the far buffers.
+fn panel_product(
+    steps: &[Step],
+    index: usize,
+    pes: u8,
+    far: bool,
+) -> Option<(usize, Form)> {
+    let Step::Row(_) = &steps[index] else {
+        return None;
+    };
+    let at =
+        (index + 1..steps.len().min(index + 1 + PANEL_STEPS)).find(|&at| {
+            match &steps[at] {
+                Step::Barrier => false,
+                Step::Row(row) => {
+                    row.row == Opcode::Gemm || row.row == Opcode::Attend
+                }
+                _ => true,
+            }
+        })?;
+    let Step::Row(next) = &steps[at] else {
+        return None;
+    };
+    let between = steps[index + 1..at].iter().all(|step| match step {
+        Step::Barrier => true,
+        Step::Row(row) => row.operands.iter().flatten().all(|view| {
+            view.span()
+                .is_some_and(|(_, bytes)| bytes <= EARLY_ROW_BYTES)
+        }),
+        _ => false,
+    });
+    let rank = next.operand(2).map_or(0, |y| y.rank);
+    let factor = |slot: usize| {
+        next.operand(slot).is_some_and(|view| {
+            view.encoding == operator::Encoding::Bf16 && view.at.index.is_none()
+        })
+    };
+    if next.row != Opcode::Gemm
+        || !between
+        || rank < 2
+        || !factor(0)
+        || !factor(1)
+        || next.operand(1).is_none_or(|b| b.strides[rank - 2] != 1)
+        || next.operands.iter().skip(4).flatten().next().is_some()
+    {
+        return None;
+    }
+    // The product's K-group walk takes the posted panel.
+    let mut unit = Unit {
+        pes,
+        first_block: 0,
+        blocks: Vec::new(),
+        commands: Vec::new(),
+        pool: Vec::new(),
+        scratch: 0,
+        tabled: false,
+        early: None,
+        posted: false,
+        place: None,
+        staged: false,
+        staged_place: None,
+        consumed: false,
+        held: false,
+        prefetched: !far,
+        far: None,
+        far_posted: false,
+        far_taken: far,
+        pair: None,
+        pair_posted: false,
+        pair_taken: false,
+    };
+    (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
+        .then(|| (at, next.clone()))
+}
+
+/// The step of the `Gemm` right past the BF16 product at `index` whose kept
+/// pass with the `Gemm` past it takes each part's panel from buffers A and B
+/// (`dpe::paired_program` with [`Unit::pair_taken`]), and the two forms.
+fn pair_product(
+    steps: &[Step],
+    index: usize,
+    pes: u8,
+) -> Option<(usize, Form, Form)> {
+    let (Some(Step::Row(first)), Some(Step::Row(second))) =
+        (steps.get(index + 1), steps.get(index + 2))
+    else {
+        return None;
+    };
+    let mut unit = Unit {
+        pes,
+        first_block: 0,
+        blocks: Vec::new(),
+        commands: Vec::new(),
+        pool: Vec::new(),
+        scratch: 0,
+        tabled: false,
+        early: None,
+        posted: false,
+        place: None,
+        staged: false,
+        staged_place: None,
+        consumed: false,
+        held: false,
+        prefetched: false,
+        far: None,
+        far_posted: false,
+        far_taken: false,
+        pair: None,
+        pair_posted: false,
+        pair_taken: true,
+    };
+    (super::dpe::paired_program(first, std::slice::from_ref(second), &mut unit)
+        == Ok(true)
+        && unit.consumed)
+        .then(|| (index + 1, first.clone(), second.clone()))
+}
+
+/// The step of the fused MXFP4 product whose pair table the BF16 `Gemm` at
+/// `index` posts: the next row of a `Gemm` or `Attend` within
+/// [`TABLE_STEPS`] steps, a `Gemm` of an E2M1 B, as the supplied mid task
+/// posts its table right behind its router GEMV.
+fn table_product(steps: &[Step], index: usize) -> Option<usize> {
+    let e2m1 = |form: &Form| {
+        form.row == Opcode::Gemm
+            && form
+                .operand(1)
+                .is_some_and(|b| b.encoding == operator::Encoding::E2m1)
+    };
+    let Step::Row(form) = &steps[index] else {
+        return None;
+    };
+    if form.row != Opcode::Gemm || e2m1(form) {
+        return None;
+    }
+    let at =
+        (index + 1..steps.len().min(index + 1 + TABLE_STEPS)).find(|&at| {
+            !matches!(&steps[at], Step::Row(row)
+            if row.row != Opcode::Gemm && row.row != Opcode::Attend)
+        })?;
+    matches!(&steps[at], Step::Row(row) if e2m1(row)).then_some(at)
 }
 
 /// Whether two lists of spans share a byte.
@@ -1462,6 +1807,48 @@ fn main_use(command: &Command) -> Option<(MainUse, u64)> {
     }
 }
 
+/// `commands` of a step past the steps before it, whose commands leave the
+/// SRAM page table loaded where `paged` holds: a preamble
+/// ([`schedule::preamble_of`]) leaves the commands where the table stands
+/// loaded, as each supplied task loads the table once ahead of its passes;
+/// `paged` follows the commands ([`schedule::keeps_pages`]).
+fn paged_commands(
+    blocks: &[Block],
+    commands: Vec<Command>,
+    paged: &mut bool,
+) -> Vec<Command> {
+    let bytes = |block: BlockId| {
+        blocks
+            .get(block.0 as usize)
+            .map(|held| held.bytes.as_slice())
+    };
+    let mut kept = Vec::with_capacity(commands.len());
+    let mut at = 0;
+    while at < commands.len() {
+        if let Some([first, load, last]) = commands.get(at..at + 3)
+            && schedule::preamble_of(
+                [
+                    (first.word, &first.cells),
+                    (load.word, &load.cells),
+                    (last.word, &last.cells),
+                ],
+                bytes,
+            )
+        {
+            if !*paged {
+                kept.extend_from_slice(&commands[at..at + 3]);
+            }
+            *paged = true;
+            at += 3;
+            continue;
+        }
+        *paged &= schedule::keeps_pages(commands[at].word, &commands[at].cells);
+        kept.push(commands[at].clone());
+        at += 1;
+    }
+    kept
+}
+
 /// `command` on Main context `main` in place of the one it names.
 fn retarget(command: &mut Command, main: u64) {
     let moved = |sfr: u64| {
@@ -1629,6 +2016,11 @@ pub(crate) fn compile_kept(
         written: Vec::new(),
         tabled: false,
         posted: None,
+        place: None,
+        table: None,
+        panel: None,
+        far: None,
+        pair: None,
     };
     // Every step compiles, so a stage some program leaves names each form it
     // leaves once, at its first step.
@@ -1638,8 +2030,33 @@ pub(crate) fn compile_kept(
     let mut chained = 0_usize;
     // Rows a `Gemm` ahead of them took into its pass, by the program name.
     let mut absorbed = Vec::<(usize, &str)>::new();
+    // The SRAM page table stands loaded past the steps so far
+    // ([`paged_commands`]).
+    let mut paged = false;
     for (index, step) in steps.iter().enumerate() {
         let early = early_product(steps, index, pes);
+        // The last fused MXFP4 product of its run ahead of a BF16 product
+        // past barriers and small rows alone posts that product's every
+        // panel into the far buffers.
+        let far = match step {
+            Step::Row(form)
+                if early.is_none()
+                    && compiled.far.is_none()
+                    && compiled.panel.is_none()
+                    && form.row == Opcode::Gemm
+                    && form.operand(1).is_some_and(|b| {
+                        b.encoding == operator::Encoding::E2m1
+                    }) =>
+            {
+                panel_product(steps, index, pes, true)
+            }
+            _ => None,
+        };
+        // The BF16 product that takes far panels posts the panels of the
+        // kept K/V pass right past it.
+        let pair = (compiled.far == Some(index) && compiled.pair.is_none())
+            .then(|| pair_product(steps, index, pes))
+            .flatten();
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
             first_block: compiled.blocks.len() as u32,
@@ -1650,8 +2067,20 @@ pub(crate) fn compile_kept(
             tabled: compiled.tabled,
             early: early.as_ref().map(|(_, form)| form.clone()),
             posted: compiled.posted == Some(index),
+            place: compiled.place.filter(|_| compiled.posted == Some(index)),
             staged: false,
+            staged_place: None,
             consumed: false,
+            held: compiled.table == Some(index),
+            prefetched: compiled.panel == Some(index),
+            far: far.as_ref().map(|(_, form)| form.clone()),
+            far_posted: false,
+            far_taken: compiled.far == Some(index),
+            pair: pair
+                .as_ref()
+                .map(|(_, first, second)| (first.clone(), second.clone())),
+            pair_posted: false,
+            pair_taken: compiled.pair == Some(index),
         };
         let first = compiled.commands.len();
         let mut taken = None;
@@ -1971,10 +2400,75 @@ pub(crate) fn compile_kept(
             }
             continue;
         };
+        // This row's product took the pair table a row ahead of it posted.
+        let mut unit = unit;
+        if compiled.table == Some(index) {
+            compiled.table = None;
+        }
+        // A BF16 `Gemm` ahead of a layer's first fused MXFP4 product posts
+        // that product's pair table behind its own commands.
+        if compiled.table.is_none()
+            && name == "dpe gemm"
+            && let Some(at) = table_product(steps, index)
+            && super::dpe::table_post(&mut unit).is_ok()
+        {
+            compiled.table = Some(at);
+        }
+        // The first row past the writer of the integers a layer's first
+        // fused MXFP4 product counts posts that product's pair table, then
+        // its spans and rows, behind its own commands.
+        if compiled.posted.is_none()
+            && let Some((at, product)) = first_product(steps, index, pes)
+        {
+            if compiled.table.is_none()
+                && super::dpe::table_post(&mut unit).is_ok()
+            {
+                compiled.table = Some(at);
+            }
+            if let Ok(place) = super::dpe::product_post(&product, &mut unit) {
+                compiled.posted = Some(at);
+                compiled.place = Some(place);
+            }
+        }
+        // This row's fused MXFP4 product posted the next BF16 product's
+        // every panel into the far buffers.
+        if unit.far_posted
+            && let Some((at, _)) = &far
+        {
+            compiled.far = Some(*at);
+        }
+        // This row's walk posted the kept K/V pass's panels.
+        if unit.pair_posted
+            && let Some((at, ..)) = &pair
+        {
+            compiled.pair = Some(*at);
+        }
+        // The row ahead of a BF16 product past barriers and small rows alone
+        // posts that product's first panel behind its own commands.
+        if compiled.posted.is_none()
+            && compiled.panel.is_none()
+            && compiled.far.is_none()
+            && !unit.staged
+            && let Some((at, product)) = panel_product(steps, index, pes, false)
+        {
+            let mark = unit.pool.len();
+            if super::dpe::panel_post(&product, &mut unit).is_ok() {
+                compiled.panel = Some(at);
+            } else {
+                unit.pool.truncate(mark);
+            }
+        }
         compiled.step_blocks.push(compiled.blocks.len());
         compiled.written.push(written(step));
         compiled.blocks.extend(unit.blocks);
-        compiled.commands.extend(unit.commands);
+        // Steps past a guard, a skip, a landing or a repeat run past other
+        // steps than the ones before them: the page table loads anew.
+        if !matches!(step, Step::Row(_) | Step::Store { .. } | Step::Barrier) {
+            paged = false;
+        }
+        let commands =
+            paged_commands(&compiled.blocks, unit.commands, &mut paged);
+        compiled.commands.extend(commands);
         compiled.constants = unit.pool;
         compiled.scratch_bytes = compiled.scratch_bytes.max(unit.scratch);
         // The pair table stands in the vector table registers through the
@@ -1995,11 +2489,47 @@ pub(crate) fn compile_kept(
                 String::from("posted MXFP4 spans and rows with no product"),
             ));
         }
+        if unit.staged {
+            compiled.place = unit.staged_place;
+        }
         compiled.posted = match (&early, unit.staged) {
             (Some((at, _)), true) => Some(*at),
             _ if compiled.posted == Some(index) => None,
             _ => compiled.posted,
         };
+        // A first panel posted for a product that took none of it stands in
+        // flight with no reader: the stage takes no schedule.
+        if compiled.panel == Some(index) {
+            if !unit.consumed {
+                return Err((
+                    index,
+                    String::from("posted K-group panel with no product"),
+                ));
+            }
+            compiled.panel = None;
+        }
+        // Far panels posted for a product that took none of them stand in
+        // flight with no reader: the stage takes no schedule.
+        if compiled.far == Some(index) {
+            if !unit.consumed {
+                return Err((
+                    index,
+                    String::from("far K-group panels with no product"),
+                ));
+            }
+            compiled.far = None;
+        }
+        // Paired panels posted for a pass that took none of them stand in
+        // flight with no reader: the stage takes no schedule.
+        if compiled.pair == Some(index) {
+            if !unit.consumed {
+                return Err((
+                    index,
+                    String::from("paired K-group panels with no pass"),
+                ));
+            }
+            compiled.pair = None;
+        }
         let label = match step {
             Step::Row(form) => form.label(),
             Step::Store { bytes, .. } => format!("Store {} bytes", bytes.len()),
@@ -2064,11 +2594,13 @@ pub(crate) struct StageText {
     pub(crate) alignment: usize,
 }
 
-/// Where a field's bytes live: the text's data, or a segmented text's area.
+/// Where a field's bytes live: the text's data, a segmented text's area, or
+/// the segment window at its PE address.
 #[derive(Copy, Clone, Debug)]
 enum Target {
     Text(u64),
     Area(u64),
+    Pe(u64),
 }
 
 impl Target {
@@ -2076,6 +2608,7 @@ impl Target {
         match self {
             Self::Text(at) => Self::Text(at + bytes),
             Self::Area(at) => Self::Area(at + bytes),
+            Self::Pe(at) => Self::Pe(at + bytes),
         }
     }
 }
@@ -2135,9 +2668,10 @@ impl Compiled {
         let window = self.window(WINDOW_BYTES)?;
         let segments = self.segments(window)?;
         let text = self.lower_in(layout, Some((window, segments)), sync)?;
-        if text.text.len() > TEXT_BYTES {
+        if text.text.len() > SEGMENTED_TEXT_LIMIT {
             return Err(format!(
-                "the segmented text spans {} bytes, past {TEXT_BYTES}",
+                "the segmented text spans {} bytes, past \
+                 {SEGMENTED_TEXT_LIMIT}",
                 text.text.len()
             ));
         }
@@ -2217,6 +2751,8 @@ impl Compiled {
         let mut data = Vec::<u8>::new();
         let mut places = vec![0_u64; self.blocks.len()];
         let mut homes = vec![Target::Text(0); self.blocks.len()];
+        // The blocks at their PE address in the segment window.
+        let mut in_window = vec![false; self.blocks.len()];
         let mut commands = Vec::<Command>::new();
         let mut firsts = Vec::<usize>::with_capacity(self.steps.len());
         // Synthetic blocks past the stage's: the window, then each load.
@@ -2257,13 +2793,16 @@ impl Compiled {
                 commands.extend(self.commands.iter().cloned());
                 firsts.extend(self.steps.iter().map(|step| step.2));
             }
-            Some((window, segments)) => {
-                let window_at =
-                    (segments.len() as u64 * 256).next_multiple_of(256);
-                data.resize((window_at + window) as usize, 0);
+            Some((_, segments)) => {
+                // The window lies at its own PE address: the text holds the
+                // segment loads' descriptors, and a copy of the text carries
+                // none of the window's bytes.
+                let window_at = WINDOW_AT;
+                data.resize(segments.len() * 256, 0);
                 let window_id = BlockId(self.blocks.len() as u32);
                 places.push(window_at);
-                homes.push(Target::Text(window_at));
+                homes.push(Target::Pe(window_at));
+                in_window.push(true);
                 for (segment, &(first, end)) in segments.iter().enumerate() {
                     let range = self.step_blocks[first]
                         ..self
@@ -2283,6 +2822,7 @@ impl Compiled {
                             .copy_from_slice(&block.bytes);
                         places[index] = window_at + offset;
                         homes[index] = Target::Area(image_at + offset);
+                        in_window[index] = true;
                     }
                     let load = Dma::runs(
                         Address::linear(area_at + image_at),
@@ -2294,6 +2834,7 @@ impl Compiled {
                     loads.push((segment as u64 * 256, load));
                     places.push(segment as u64 * 256);
                     homes.push(Target::Text(segment as u64 * 256));
+                    in_window.push(false);
                     // The load enters before the segment's first command:
                     // every row before it has retired its commands.
                     let start = self
@@ -2350,6 +2891,18 @@ impl Compiled {
         let mut fields = Vec::<(Target, Address, Option<usize>)>::new();
         let settle = |address: Address| -> Address {
             match address.base {
+                // A block in the segment window holds its PE address.
+                Base::Block(block)
+                    if in_window.get(block.0 as usize).copied()
+                        == Some(true) =>
+                {
+                    Address {
+                        base: Base::Zero,
+                        addend: address.addend
+                            + places[block.0 as usize] as i64,
+                        ..address
+                    }
+                }
                 Base::Scratch => Address {
                     base: Base::Linear,
                     addend: address.addend + scratch_at as i64,
@@ -2395,6 +2948,16 @@ impl Compiled {
                 let (bytes, offset) = match at {
                     Target::Text(offset) => (data, offset),
                     Target::Area(offset) => (area, offset),
+                    // A late field in the loaded window: the segment's area
+                    // image holds its bits, and its gate patches it there.
+                    Target::Pe(_) => {
+                        return match (address.base, address.index) {
+                            (Base::Zero, None) => Err(String::from(
+                                "a window field without a late integer",
+                            )),
+                            _ => Ok(()),
+                        };
+                    }
                 };
                 bytes[offset as usize..offset as usize + 8]
                     .copy_from_slice(&value.to_le_bytes());
@@ -2530,7 +3093,7 @@ impl Compiled {
                             segment_of.get(consumer).copied().unwrap_or(0);
                         let at = match homes[index] {
                             Target::Area(_) if loaded(gate) == consumed => {
-                                Target::Text(places[index] + u64::from(offset))
+                                Target::Pe(places[index] + u64::from(offset))
                             }
                             home => home.offset(u64::from(offset)),
                         };
@@ -2922,6 +3485,12 @@ impl Compiled {
                 Base::Word(word) => (GROUP_WORD, u64::from(word)),
                 Base::Value(word) => (GROUP_VALUE, u64::from(word)),
                 Base::Block(_) => (GROUP_BLOCK, 0),
+                Base::Global(block)
+                    if in_window.get(block.0 as usize).copied()
+                        == Some(true) =>
+                {
+                    (GROUP_FAR, 0)
+                }
                 Base::Global(_) => (GROUP_GLOBAL, 0),
                 Base::Zero => (GROUP_ZERO, 0),
                 Base::Scratch | Base::Constant => {
@@ -2938,7 +3507,7 @@ impl Compiled {
                     _ => 0,
                 };
             let (side, at) = match target {
-                Target::Text(at) => (0, at),
+                Target::Text(at) | Target::Pe(at) => (0, at),
                 Target::Area(at) => (1, at),
             };
             match (address.index, step) {
@@ -2988,6 +3557,11 @@ impl Compiled {
             };
         let mut relocations_at = [0_u64; 2];
         let mut indexed_at = [0_u64; 2];
+        // Per side, the invocation words its groups read and the place of
+        // their signature past the groups: X20, X26, X27, then those words,
+        // as the last walk met them.
+        let mut signature_at = [0_u64; 2];
+        let mut signed = [Vec::<u64>::new(), Vec::new()];
         for side in 0..2 {
             let bytes = if side == 0 { &mut data } else { &mut area };
             relocations_at[side] = bytes.len().next_multiple_of(8) as u64;
@@ -3002,6 +3576,20 @@ impl Compiled {
                 }
             }
             bytes.extend_from_slice(&0_u64.to_le_bytes());
+            let mut words = groups[side]
+                .keys()
+                .filter(|&&(kind, _)| kind == GROUP_WORD || kind == GROUP_VALUE)
+                .map(|&(_, word)| word)
+                .collect::<Vec<_>>();
+            words.sort_unstable();
+            words.dedup();
+            if !groups[side].is_empty() {
+                signature_at[side] = bytes.len() as u64;
+                for _ in 0..SIGNATURE_REGISTERS + words.len() {
+                    bytes.extend_from_slice(&UNPATCHED.to_le_bytes());
+                }
+            }
+            signed[side] = words;
         }
         // The indexed fields stay in the text: the entry reads them on
         // every call.
@@ -3285,7 +3873,9 @@ impl Compiled {
             a.bind(coherent)?;
         }
         // Relocation groups: X21 cursor; a group whose base equals the one
-        // it was patched with keeps its fields. X29: the fields' base.
+        // it was patched with keeps its fields. X29: the fields' base. A
+        // side whose signature equals X20, X26, X27 and the words its groups
+        // read keeps every group: the last walk patched them against those.
         for side in 0..2 {
             if groups[side].is_empty() {
                 continue;
@@ -3293,6 +3883,28 @@ impl Compiled {
             let base = if side == 0 { 26 } else { 28 };
             let (group, base_ready, entries, next_group, groups_done) =
                 (a.label(), a.label(), a.label(), a.label(), a.label());
+            let (walk, held) = (a.label(), a.label());
+            let registers = [20_u8, 26, 27];
+            let slot = |index: usize| (SIGNATURE_REGISTERS + index) as u32 * 8;
+            let signs = slot(signed[side].len()) / 8 <= 4095
+                && signed[side].iter().all(|&word| word * 8 <= 32760);
+            if signs {
+                a.mov_imm64(9, signature_at[side])?;
+                a.add_reg64(9, base, 9)?;
+                for (index, register) in registers.into_iter().enumerate() {
+                    a.load(Width::Dword, 10, 9, index as u32 * 8)?;
+                    a.cmp_reg64(10, register)?;
+                    a.b_cond(Condition::Ne, walk)?;
+                }
+                for (index, &word) in signed[side].iter().enumerate() {
+                    a.load(Width::Dword, 10, 9, slot(index))?;
+                    a.load(Width::Dword, 11, 25, word as u32 * 8)?;
+                    a.cmp_reg64(10, 11)?;
+                    a.b_cond(Condition::Ne, walk)?;
+                }
+                a.b(held)?;
+            }
+            a.bind(walk)?;
             a.mov_reg64(29, base)?;
             a.mov_imm64(9, relocations_at[side])?;
             a.add_reg64(21, 29, 9)?;
@@ -3328,6 +3940,25 @@ impl Compiled {
             a.mov_reg64(21, 24)?;
             a.b(group)?;
             a.bind(groups_done)?;
+            // The walk's signature, each of its lines cleaned.
+            if signs {
+                a.mov_imm64(9, signature_at[side])?;
+                a.add_reg64(9, base, 9)?;
+                for (index, register) in registers.into_iter().enumerate() {
+                    a.store(Width::Dword, register, 9, index as u32 * 8)?;
+                }
+                for (index, &word) in signed[side].iter().enumerate() {
+                    a.load(Width::Dword, 11, 25, word as u32 * 8)?;
+                    a.store(Width::Dword, 11, 9, slot(index))?;
+                }
+                let bytes = u64::from(slot(signed[side].len()));
+                for offset in (0..bytes).step_by(64).chain([bytes - 8]) {
+                    a.mov_imm64(10, offset)?;
+                    a.add_reg64(10, 9, 10)?;
+                    a.dc_cvac(10)?;
+                }
+            }
+            a.bind(held)?;
         }
         // Indexed fields: base + addend + scale · the integer at entry.
         for side in 0..2 {
@@ -3337,7 +3968,7 @@ impl Compiled {
             a.mov_reg64(29, if side == 0 { 26 } else { 28 })?;
             a.mov_imm64(9, indexed_at[side])?;
             a.add_reg64(21, 26, 9)?;
-            self.resolve_fields(&mut a, deltas.then_some(trapped))?;
+            self.resolve_fields(&mut a, deltas.then_some(trapped), side == 1)?;
         }
         a.dsb_sy();
         // X24: the meeting words; X23: the barriers this cluster passed.
@@ -3597,13 +4228,18 @@ impl Compiled {
             a.b(excepts)?;
             a.bind(guarded)?;
             a.add_imm64(21, 21, 8)?;
-            // Late fields of the text, then of the area.
-            a.mov_reg64(29, 26)?;
-            self.resolve_fields(&mut a, deltas.then_some(trapped))?;
+            // Late fields of the text (of a segmented text: in the window, at
+            // their PE addresses), then of the area.
+            if in_area {
+                a.mov_imm64(29, 0)?;
+            } else {
+                a.mov_reg64(29, 26)?;
+            }
+            self.resolve_fields(&mut a, deltas.then_some(trapped), false)?;
             a.add_imm64(21, 21, 16)?;
             if in_area {
                 a.mov_reg64(29, 28)?;
-                self.resolve_fields(&mut a, deltas.then_some(trapped))?;
+                self.resolve_fields(&mut a, deltas.then_some(trapped), false)?;
             }
             a.dsb_sy();
             for (keep, register) in [(1, 9), (2, 10), (3, 11)] {
@@ -3788,11 +4424,15 @@ impl Compiled {
     /// of the record before it takes that record's integer (X15, X16, X17:
     /// address, bytes, value). A byte delta of an indirect descriptor's
     /// tail (a record of the Zero base, [`indirect`]) holds an i32: a wider
-    /// one branches to `trapped`. Uses X9..X17.
+    /// one branches to `trapped`. With `steady`, the bytes at X29 hold their
+    /// last resolved values (the area in linear memory, which only this
+    /// entry writes after its load): a field that holds its value already
+    /// keeps its line. Uses X9..X17.
     fn resolve_fields(
         &self,
         a: &mut crate::compiler::isa::RngdAssembler,
         trapped: Option<crate::compiler::isa::Label>,
+        steady: bool,
     ) -> Result<(), String> {
         use crate::compiler::isa::{Condition, Width};
         let (field, base_ready, integer_ready, wide, read, fields_done) = (
@@ -3853,12 +4493,19 @@ impl Compiled {
             a.bind(fits)?;
         }
         a.add_reg64(11, 11, 29)?;
+        let kept = a.label();
+        if steady {
+            a.load(Width::Dword, 14, 11, 0)?;
+            a.cmp_reg64(14, 10)?;
+            a.b_cond(Condition::Eq, kept)?;
+        }
         // A segment load replaces the window's bytes beneath the PE caches:
         // the field's line leaves them before the store merges the field
         // into the loaded bytes.
         a.dc_civac(11)?;
         a.store(Width::Dword, 10, 11, 0)?;
         a.dc_cvac(11)?;
+        a.bind(kept)?;
         a.add_imm64(21, 21, 56)?;
         a.b(field)?;
         a.bind(fields_done)?;
@@ -3932,6 +4579,7 @@ impl Compiled {
             GROUP_VALUE,
             GROUP_BLOCK,
             GROUP_GLOBAL,
+            GROUP_FAR,
         ];
         let labels = cases.map(|_| a.label());
         for (case, label) in cases.iter().zip(&labels) {
@@ -3950,6 +4598,7 @@ impl Compiled {
                 }
                 GROUP_VALUE => a.load(Width::Dword, out, 14, 0)?,
                 GROUP_BLOCK => a.mov_reg64(out, 26)?,
+                GROUP_FAR => a.mov_reg64(out, 27)?,
                 _ => a.add_reg64(out, 26, 27)?,
             }
             a.b(ready)?;

@@ -5,6 +5,7 @@ use core::{
     ffi::{CStr, c_char, c_int, c_long, c_void},
     ptr::NonNull,
 };
+use polytime_machine_sigbpf::{MAX_RULES, Rule};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -106,19 +107,6 @@ unsafe extern "C" {
         name: *const c_char,
         id: c_int,
     ) -> c_int;
-    fn btf__add_ptr(btf: *mut c_void, id: c_int) -> c_int;
-    fn btf__add_struct(
-        btf: *mut c_void,
-        name: *const c_char,
-        bytes: u32,
-    ) -> c_int;
-    fn btf__add_field(
-        btf: *mut c_void,
-        name: *const c_char,
-        id: c_int,
-        offset: u32,
-        width: u32,
-    ) -> c_int;
     fn btf__load_into_kernel(btf: *mut c_void) -> c_int;
     fn btf__fd(btf: *const c_void) -> c_int;
     fn bpf_btf_get_next_id(start: u32, next: *mut u32) -> c_int;
@@ -177,6 +165,42 @@ impl Btf {
         // call.
         checked(unsafe { btf__find_by_name_kind(self.raw(), name.as_ptr(), 4) })
             .map(|id| id.to_unsigned())
+    }
+
+    fn field(&self, structure: u32, name: &CStr) -> io::Result<(u32, usize)> {
+        // SAFETY: The BTF object retains all parsed types and strings.
+        unsafe {
+            let pointer = btf__type_by_id(self.raw(), structure);
+            let record = pointer
+                .as_ref()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+            if (record.info >> 24) & 31 != 4 {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            let fields = core::slice::from_raw_parts(
+                pointer.add(1).cast::<BtfMember>(),
+                (record.info & 65535).to_usize(),
+            );
+            for (index, field) in fields.iter().enumerate() {
+                let text = btf__name_by_offset(self.raw(), field.name);
+                if text.is_null() || CStr::from_ptr(text) != name {
+                    continue;
+                }
+                let offset = if record.info >> 31 == 0 {
+                    field.offset
+                } else {
+                    field.offset & 0xffffff
+                };
+                if offset % 8 != 0 {
+                    break;
+                }
+                return Ok((
+                    u32::from_usize_or_max(index),
+                    offset.to_usize() / 8,
+                ));
+            }
+        }
+        Err(io::Error::from_raw_os_error(libc::EINVAL))
     }
 }
 
@@ -266,30 +290,12 @@ fn interface() -> io::Result<Btf> {
     unsafe {
         let scalar =
             checked(btf__add_int(btf.raw(), c"sigbpf_scalar".as_ptr(), 8, 0))?;
-        let word =
-            checked(btf__add_int(btf.raw(), c"sigbpf_channel".as_ptr(), 4, 0))?;
-        let prototype = checked(btf__add_func_proto(btf.raw(), scalar))?;
+        checked(btf__add_func_proto(btf.raw(), scalar))?;
         for name in [c"state", c"input", c"auxiliary", c"metadata", c"lane"] {
             checked(btf__add_func_param(btf.raw(), name.as_ptr(), scalar))?;
         }
-        let pointer = checked(btf__add_ptr(btf.raw(), prototype))?;
-        checked(btf__add_struct(btf.raw(), c"sigbpf_ops".as_ptr(), 24))?;
-        checked(btf__add_field(btf.raw(), c"hold".as_ptr(), pointer, 0, 0))?;
-        checked(btf__add_field(
-            btf.raw(),
-            c"paired".as_ptr(),
-            pointer,
-            64,
-            0,
-        ))?;
-        checked(btf__add_field(btf.raw(), c"channel".as_ptr(), word, 128, 0))?;
-        checked(btf__add_field(
-            btf.raw(),
-            c"reserved".as_ptr(),
-            word,
-            160,
-            0,
-        ))?;
+        // Map creation retains this program-side BTF. The actual operation
+        // layout and attachment indices come from the loaded kernel's BTF.
         checked(btf__load_into_kernel(btf.raw()))?;
     }
     Ok(btf)
@@ -327,10 +333,35 @@ pub fn attach(
     channel: u32,
     log: &mut [u8],
 ) -> io::Result<OwnedFd> {
+    if member > 1 {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    attach_inner(image, member, channel, &[], log)
+}
+
+/// Register a total transition with device-specific signal relations.
+pub fn attach_rules(
+    image: &[u8],
+    channel: u32,
+    rules: &[Rule],
+    log: &mut [u8],
+) -> io::Result<OwnedFd> {
+    if rules.is_empty() || rules.len() > MAX_RULES {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    attach_inner(image, 2, channel, rules, log)
+}
+
+fn attach_inner(
+    image: &[u8],
+    member: u32,
+    channel: u32,
+    rules: &[Rule],
+    log: &mut [u8],
+) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
         || image.len() > 65536 * 8
-        || member > 1
         || channel > 65535
         || log.len() > u32::MAX.to_usize()
     {
@@ -347,6 +378,13 @@ pub fn attach(
     let module_fd = split.as_ref().map(|(_, fd)| fd.as_raw_fd()).unwrap_or(0);
     let type_id = btf.structure(c"sigbpf_ops")?;
     let value_id = btf.structure(c"bpf_struct_ops_sigbpf_ops")?;
+    let name = match member {
+        0 => c"hold",
+        1 => c"paired",
+        2 => c"transition",
+        _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    };
+    let (member_index, member_offset) = btf.field(type_id, name)?;
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, 27); // BPF_PROG_TYPE_STRUCT_OPS
     attributes.word(4, u32::from_usize_or_max(image.len() / 8));
@@ -363,7 +401,7 @@ pub fn attach(
         },
     );
     attributes.0[48..59].copy_from_slice(b"sigbpf_step");
-    attributes.word(68, member);
+    attributes.word(68, member_index);
     attributes.word(108, type_id);
     attributes.word(112, module_fd.to_unsigned());
     let loaded = descriptor(attributes.call(5)); // BPF_PROG_LOAD
@@ -398,42 +436,57 @@ pub fn attach(
         .try_reserve_exact(record.size.to_usize())
         .map_err(|_| io::Error::from_raw_os_error(libc::ENOMEM))?;
     value.resize(record.size.to_usize(), 0);
-    let mut data_offset = None;
-    // SAFETY: BTF_KIND_STRUCT records contain exactly vlen trailing members.
-    let members = unsafe {
-        core::slice::from_raw_parts(
-            pointer.as_ptr().add(1).cast::<BtfMember>(),
-            (record.info & 65535).to_usize(),
-        )
-    };
-    for field in members {
-        // SAFETY: Name offsets originate in this parsed BTF's member array.
-        let name = unsafe { btf__name_by_offset(btf.raw(), field.name) };
-        if name.is_null() {
-            continue;
-        }
-        // SAFETY: The BTF API returns a NUL-terminated string valid while btf
-        // lives.
-        if unsafe { CStr::from_ptr(name) } != c"data" {
-            continue;
-        }
-        let offset = if record.info >> 31 == 0 {
-            field.offset
-        } else {
-            field.offset & 0x00ffffff
+    let (_, data) = btf.field(value_id, c"data")?;
+    let write =
+        |value: &mut [u8], offset: usize, bytes: &[u8]| -> io::Result<()> {
+            let end = offset
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+            value
+                .get_mut(offset..end)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+                .copy_from_slice(bytes);
+            Ok(())
         };
-        if offset % 8 != 0 || offset.to_usize() / 8 + 24 > value.len() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        data_offset = Some(offset.to_usize() / 8);
-    }
-    let data = data_offset
-        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let at = data + member.to_usize() * 8;
-    value[at..at + 8].copy_from_slice(
+    write(
+        &mut value,
+        data + member_offset,
         &u64::from(program.as_raw_fd().unsigned_abs()).to_ne_bytes(),
-    );
-    value[data + 16..data + 20].copy_from_slice(&channel.to_ne_bytes());
+    )?;
+    write(
+        &mut value,
+        data + btf.field(type_id, c"channel")?.1,
+        &channel.to_ne_bytes(),
+    )?;
+    if member == 2 {
+        write(
+            &mut value,
+            data + btf.field(type_id, c"rule_count")?.1,
+            &u32::from_usize_or_max(rules.len()).to_ne_bytes(),
+        )?;
+        let mut at = data + btf.field(type_id, c"rules")?.1;
+        // Encode integer fields individually, keeping padding and unused rows
+        // zero independently of the caller's Rust object representation.
+        for rule in rules {
+            let mut bytes = Vec::with_capacity(176);
+            for condition in &rule.conditions {
+                bytes.extend_from_slice(&condition.mask.to_ne_bytes());
+                bytes.extend_from_slice(&condition.value.to_ne_bytes());
+                bytes.extend_from_slice(&condition.argument.to_ne_bytes());
+                bytes.extend_from_slice(&condition.reserved.to_ne_bytes());
+            }
+            for projection in &rule.projections {
+                bytes.extend_from_slice(&projection.mask.to_ne_bytes());
+                bytes.extend_from_slice(&projection.value.to_ne_bytes());
+                bytes.extend_from_slice(&projection.shift.to_ne_bytes());
+            }
+            bytes.extend_from_slice(&rule.expected.to_ne_bytes());
+            bytes.extend_from_slice(&rule.condition_count.to_ne_bytes());
+            bytes.extend_from_slice(&rule.projection_count.to_ne_bytes());
+            write(&mut value, at, &bytes)?;
+            at += bytes.len();
+        }
+    }
     let interface = interface()?;
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, 26); // BPF_MAP_TYPE_STRUCT_OPS
@@ -538,7 +591,7 @@ pub fn invoke(
     channel: u32,
     arguments: [u64; 5],
 ) -> io::Result<u64> {
-    if member > 1 || channel > 65535 {
+    if member > 2 || channel > 65535 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     #[repr(C, align(8))]

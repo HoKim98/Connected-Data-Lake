@@ -167,10 +167,27 @@ pub struct Decision {
     /// across every abstract path, as required by Linux loop lowering.
     pub inline_loops: Vec<usize>,
     pub kernel_loads: Vec<usize>,
+    pub arena_accesses: Vec<usize>,
     pub tracepoint_context_loads: Vec<usize>,
+    pub context_reads: Vec<(i64, u32)>,
+    /// Instruction words outside every reachable abstract path. Wide
+    /// immediates retain both words whenever their instruction is reachable.
+    pub dead_instructions: Vec<usize>,
+    pub socket_loads: Vec<(usize, bool)>,
     pub required_tracepoint_buffer: u32,
     pub required_iterator_buffers: [u32; 2],
     pub required_syscall_context: u32,
+    executable: Option<Vec<u8>>,
+}
+
+impl Decision {
+    /// The admitted input with unreachable words replaced by self-jumps.
+    /// Instruction ordinals stay stable for relocations and access metadata.
+    /// The native engine applies its ordinary structural checks to this image;
+    /// a self-jump consumes invocation fuel if it is ever reached.
+    pub fn executable(&self) -> Option<&[u8]> {
+        self.executable.as_deref()
+    }
 }
 
 /// What the loader hands to admission beside the image. An absent map table
@@ -195,9 +212,13 @@ type Admitted = (
     Vec<usize>,
     Vec<usize>,
     Vec<usize>,
+    Vec<usize>,
     u32,
     [u32; 2],
     u32,
+    Vec<(usize, bool)>,
+    Vec<(i64, u32)>,
+    Vec<usize>,
 );
 
 #[derive(Copy, Clone, Debug)]
@@ -590,10 +611,15 @@ fn reject(pc: usize, reason: &'static str) -> Box<Decision> {
         states: 0,
         inline_loops: Vec::new(),
         kernel_loads: Vec::new(),
+        arena_accesses: Vec::new(),
         tracepoint_context_loads: Vec::new(),
+        context_reads: Vec::new(),
+        dead_instructions: Vec::new(),
+        socket_loads: Vec::new(),
         required_tracepoint_buffer: 0,
         required_iterator_buffers: [0; 2],
         required_syscall_context: 0,
+        executable: None,
     })
 }
 fn unsupported(pc: usize, reason: &'static str) -> Box<Decision> {
@@ -604,10 +630,15 @@ fn unsupported(pc: usize, reason: &'static str) -> Box<Decision> {
         states: 0,
         inline_loops: Vec::new(),
         kernel_loads: Vec::new(),
+        arena_accesses: Vec::new(),
         tracepoint_context_loads: Vec::new(),
+        context_reads: Vec::new(),
+        dead_instructions: Vec::new(),
+        socket_loads: Vec::new(),
         required_tracepoint_buffer: 0,
         required_iterator_buffers: [0; 2],
         required_syscall_context: 0,
+        executable: None,
     })
 }
 fn target(pc: usize, delta: i64, n: usize) -> Result<usize, Box<Decision>> {
@@ -769,22 +800,38 @@ pub fn admit_loading(image: &[u8], loading: Loading<'_>) -> Decision {
             states,
             inline_loops,
             kernel_loads,
+            arena_accesses,
             tracepoint_context_loads,
             required_tracepoint_buffer,
             required_iterator_buffers,
             required_syscall_context,
-        )) => Decision {
-            disposition: Disposition::Accepted,
-            instruction: 0,
-            reason: "all reachable states admitted",
-            states,
-            inline_loops,
-            kernel_loads,
-            tracepoint_context_loads,
-            required_tracepoint_buffer,
-            required_iterator_buffers,
-            required_syscall_context,
-        },
+            socket_loads,
+            context_reads,
+            dead_instructions,
+        )) => {
+            let mut executable = image.to_vec();
+            for &pc in &dead_instructions {
+                executable[pc * 8..pc * 8 + 8]
+                    .copy_from_slice(&[0x05, 0, 0xff, 0xff, 0, 0, 0, 0]);
+            }
+            Decision {
+                disposition: Disposition::Accepted,
+                instruction: 0,
+                reason: "all reachable states admitted",
+                states,
+                inline_loops,
+                kernel_loads,
+                arena_accesses,
+                tracepoint_context_loads,
+                required_tracepoint_buffer,
+                required_iterator_buffers,
+                required_syscall_context,
+                socket_loads,
+                context_reads,
+                dead_instructions,
+                executable: Some(executable),
+            }
+        }
         Err(d) => *d,
     }
 }
@@ -1958,6 +2005,8 @@ fn analyze(
     let mut loop_sites = BTreeMap::new();
     let mut kernel_loads = BTreeSet::new();
     let mut tracepoint_context_loads = BTreeSet::new();
+    let mut context_reads = BTreeSet::new();
+    let mut executed = vec![false; n];
     let mut required_tracepoint_buffer = 0u32;
     let mut required_iterator_buffers = [0u32; 2];
     let mut required_syscall_context = 0u32;
@@ -1987,6 +2036,10 @@ fn analyze(
             *required = (*required).max(accessed);
         }
         let pc = state.pc;
+        executed[pc] = true;
+        if insns[pc].code == 0x18 {
+            executed[pc + 1] = true;
+        }
         if !terminating[pc] {
             return Err(reject(pc, "control-flow component has no exit"));
         }
@@ -2022,10 +2075,15 @@ fn analyze(
                 states: steps,
                 inline_loops: Vec::new(),
                 kernel_loads: Vec::new(),
+                arena_accesses: Vec::new(),
                 tracepoint_context_loads: Vec::new(),
+                context_reads: Vec::new(),
+                dead_instructions: Vec::new(),
+                socket_loads: Vec::new(),
                 required_tracepoint_buffer: 0,
                 required_iterator_buffers: [0; 2],
                 required_syscall_context: 0,
+                executable: None,
             }));
         }
         if incoming[pc] > 1 && cache_budget != 0 {
@@ -2901,6 +2959,14 @@ fn analyze(
                 1
             } else if base == Value::Arena {
                 3
+            } else if let Value::Socket { tcp, xdp, .. } = base {
+                if xdp {
+                    6
+                } else if tcp {
+                    5
+                } else {
+                    4
+                }
             } else {
                 2
             };
@@ -3400,8 +3466,14 @@ fn analyze(
                     )?
                 };
                 if class == 1 {
-                    if matches!(profile.program_type, 2 | 5 | 7 | 17 | 24 | 26 | 29)
-                        && matches!(base, Value::Context(_))
+                    if let Value::Context(offset) = base {
+                        let start = i64::from(offset) + i64::from(i.off);
+                        context_reads.insert((start, width as u32));
+                    }
+                    if matches!(
+                        profile.program_type,
+                        2 | 5 | 7 | 17 | 24 | 26 | 29
+                    ) && matches!(base, Value::Context(_))
                     {
                         tracepoint_context_loads.insert(pc);
                     }
@@ -6117,10 +6189,30 @@ fn analyze(
             .filter_map(|(pc, entry)| entry.map(|_| pc))
             .collect(),
         kernel_loads.into_iter().collect(),
+        access_kinds
+            .iter()
+            .enumerate()
+            .filter_map(|(pc, &kind)| (kind == 3).then_some(pc))
+            .collect(),
         tracepoint_context_loads.into_iter().collect(),
         required_tracepoint_buffer,
         required_iterator_buffers,
         required_syscall_context,
+        access_kinds
+            .iter()
+            .enumerate()
+            .filter_map(|(pc, &kind)| match kind {
+                4 => Some((pc, false)),
+                5 => Some((pc, true)),
+                _ => None,
+            })
+            .collect(),
+        context_reads.into_iter().collect(),
+        executed
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pc, reached)| (!reached).then_some(pc))
+            .collect(),
     ))
 }
 

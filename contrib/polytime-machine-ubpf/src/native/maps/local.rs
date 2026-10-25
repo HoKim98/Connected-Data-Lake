@@ -32,7 +32,7 @@ impl MapTable {
             .find(|map| map.handle == handle)
             .ok_or("local storage handle")?;
         if map.key_size != 8
-            || owners.is_empty()
+            || owners.is_empty() && !slots.is_empty()
             || owners.contains_key(&0)
             || self.local.contains_key(&handle)
             || map.entries.iter().any(|entry| {
@@ -43,14 +43,16 @@ impl MapTable {
         {
             return Err("local storage owner domain".into());
         }
-        self.enable_mutations(
-            handle,
-            MapKind::Hash {
-                preallocated: false,
-            },
-            owners.len(),
-            slots,
-        )?;
+        if !owners.is_empty() {
+            self.enable_mutations(
+                handle,
+                MapKind::Hash {
+                    preallocated: false,
+                },
+                owners.len(),
+                slots,
+            )?;
+        }
         self.local.insert(
             handle,
             LocalMap {

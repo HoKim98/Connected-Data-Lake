@@ -22,7 +22,7 @@ class는 비율 4 사다리 `[1,1]`, `[2,4]`, `[5,16]` …이고 꼭대기는 wa
 
 ## 실행
 
-`Deployed::select`가 표 key(즉시값 + class 상한)로 class를 고르고 `StagePlan::extents`가 port byte·쓰기 범위를 법칙으로 계산한다. 법칙값이 정수이고 용량 안이면 장치가 실행한다.
+`Deployed::select`가 표 key(즉시값 + class 상한)로 class를 고르고 정확한 bucket은 표 key를 한 번 만들어 그 key로 찾고, 고른 stage가 그 key를 가져가며, 그 key는 variant가 지닌 값 word 색인(`Variant::indices`)에서 한 번의 순회로 만들며, 경로의 8 byte word는 unaligned load 한 번으로 읽으며, `StagePlan::extents`가 port byte·쓰기 범위를 법칙으로 계산한다. 법칙값이 정수이고 용량 안이면 장치가 실행한다.
 
 ## 적재 조건
 

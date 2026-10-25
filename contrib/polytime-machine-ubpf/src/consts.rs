@@ -291,6 +291,9 @@ pub(crate) mod native {
         pub const SESSION_IS_RETURN: u32 = 0x8000_0103;
         pub const SESSION_COOKIE: u32 = 0x8000_0104;
         pub const UNRESOLVED_CALL: u32 = 0x8000_0105;
+        pub const ITER_BITS_NEW: u32 = 0x8000_0106;
+        pub const ITER_BITS_NEXT: u32 = 0x8000_0107;
+        pub const ITER_BITS_DESTROY: u32 = 0x8000_0108;
     }
 
     pub(crate) mod strings {

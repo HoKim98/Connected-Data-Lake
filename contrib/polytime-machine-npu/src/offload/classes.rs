@@ -1154,13 +1154,13 @@ impl Deployed {
                 continue;
             };
             let Some(&word) = self.runtime.get(&(callee, *variant)) else {
-                let key = super::variant_key(*variant, &words, &shape.values);
-                if let Some((stage, plan)) = plans.get(&(callee, key.clone())) {
+                let entry = (callee, shape.key(*variant, &words));
+                if let Some((stage, plan)) = plans.get(&entry) {
                     return Ok(Some(Selected {
                         stage: *stage,
                         plan: plan.clone(),
                         words,
-                        key,
+                        key: entry.1,
                     }));
                 }
                 continue;
@@ -1170,16 +1170,15 @@ impl Deployed {
             };
             // A call of another shape beside the classes keeps its exact
             // bucket.
-            let key = super::variant_key(*variant, &words, &shape.values);
-            if let Some((stage, plan)) = plans
-                .get(&(callee, key.clone()))
-                .filter(|(_, plan)| plan.runtime.is_none())
+            let entry = (callee, shape.key(*variant, &words));
+            if let Some((stage, plan)) =
+                plans.get(&entry).filter(|(_, plan)| plan.runtime.is_none())
             {
                 return Ok(Some(Selected {
                     stage: *stage,
                     plan: plan.clone(),
                     words,
-                    key,
+                    key: entry.1,
                 }));
             }
             let prefix = super::variant_key(

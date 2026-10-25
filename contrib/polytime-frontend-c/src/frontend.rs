@@ -88,6 +88,15 @@ pub struct CFrontend {
     /// How PolyASM IR is carried on into C code.
     #[command(flatten)]
     target: TargetOptions,
+
+    /// Where the bitcode clang writes from a unit is kept, absent where it
+    /// stays in memory alone.
+    ///
+    /// The LLVM frontend lowers exactly these bytes, so the bitcode written
+    /// here is the module that reads into the same records and directives as
+    /// the unit itself.
+    #[arg(id = "c-bitcode", long = "c-bitcode", env = "POLYTIME_C_BITCODE")]
+    pub bitcode: Option<String>,
 }
 
 /// The C++ frontend: C++ -> PolyASM IR, and PolyASM IR -> C code.
@@ -104,14 +113,31 @@ pub struct CxxFrontend {
     /// How PolyASM IR is carried on into C code.
     #[command(flatten)]
     target: TargetOptions,
+
+    /// Where the bitcode clang writes from a unit is kept, absent where it
+    /// stays in memory alone.
+    ///
+    /// The LLVM frontend lowers exactly these bytes, so the bitcode written
+    /// here is the module that reads into the same records and directives as
+    /// the unit itself.
+    #[arg(id = "c-bitcode", long = "c-bitcode", env = "POLYTIME_C_BITCODE")]
+    pub bitcode: Option<String>,
 }
 
 impl From<CFrontend> for CxxFrontend {
     /// Reads C++ under every setting the C frontend holds.
     #[inline]
     fn from(frontend: CFrontend) -> Self {
-        let CFrontend { options, target } = frontend;
-        Self { options, target }
+        let CFrontend {
+            options,
+            target,
+            bitcode,
+        } = frontend;
+        Self {
+            options,
+            target,
+            bitcode,
+        }
     }
 }
 
@@ -122,6 +148,9 @@ struct Translating<'a> {
 
     /// How PolyASM IR is carried on into C code.
     target: &'a TargetOptions,
+
+    /// Where the bitcode clang writes from the unit is kept.
+    bitcode: Option<&'a str>,
 
     /// Which language the unit is read as.
     language: Language,
@@ -136,9 +165,10 @@ struct Translating<'a> {
 /// As a source, clang reads the unit and writes its LLVM bitcode, and the
 /// LLVM frontend lowers that bitcode: a C-family unit and the bitcode clang
 /// writes from it reach PolyASM IR through the one lowering that owns LLVM,
-/// so both answer the same records and the same directives. A `.poly`
-/// container is PolyASM IR already, and the LLVM frontend reads it as the
-/// program it spells.
+/// so both answer the same records and the same directives. The bitcode
+/// setting keeps those bytes in a file, the module the LLVM frontend reads
+/// into the same program. A `.poly` container is PolyASM IR already, and the
+/// LLVM frontend reads it as the program it spells.
 ///
 /// As a target, [`crate::target`] writes that PolyASM IR as C code, and the
 /// answer carries the code as the container's C section beside the PolyASM
@@ -146,7 +176,8 @@ struct Translating<'a> {
 ///
 /// # Errors
 ///
-/// Answers `Err` where clang stops at the source, where the LLVM frontend
+/// Answers `Err` where clang stops at the source, where the bitcode stays
+/// unwritten at the place the bitcode setting names, where the LLVM frontend
 /// stops at the bitcode, or where the IR holds a row C code here leaves
 /// unspelled.
 #[::wasm_direct_core::tracing::instrument(
@@ -159,6 +190,7 @@ fn translate(translating: Translating<'_>) -> Result<Translated> {
     let Translating {
         options,
         target,
+        bitcode: kept,
         language,
         source,
     } = translating;
@@ -166,6 +198,14 @@ fn translate(translating: Translating<'_>) -> Result<Translated> {
         options.llvm.translate(source)?
     } else {
         let bitcode = self::bitcode(options, language, source)?;
+        if let Some(path) = kept
+            && let Err(cause) = ::std::fs::write(path, &bitcode)
+        {
+            bail!(
+                InvalidInput,
+                "the bitcode stays unwritten at {path}: {cause}"
+            );
+        }
         options.llvm.translate(&bitcode)?
     };
     if !target.target {
@@ -336,6 +376,7 @@ macro frontend($name:ident, $language:expr) {
             translate(Translating {
                 options: &self.options,
                 target: &self.target,
+                bitcode: self.bitcode.as_deref(),
                 language: $language,
                 source,
             })

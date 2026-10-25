@@ -9,9 +9,12 @@
 //! its provenance-aware interpreter. Calling native code requires the owner
 //! to establish the validity of every guest address and helper operation.
 
+pub mod arena;
 mod callback;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod dynptr;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod flow;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod maps;
@@ -25,6 +28,7 @@ pub mod ring;
 pub mod skb;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod strings;
+pub mod tail;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod tunnel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -125,6 +129,15 @@ impl PacketGeometry {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FieldLoad {
+    pub instruction: usize,
+    pub offset: i16,
+    pub width: u32,
+    pub shift: u8,
+    pub minus_one: Option<u64>,
+}
+
 /// Compilation choices shared by a native image and its invocation entry.
 #[derive(Clone, Debug)]
 pub struct NativeOptions {
@@ -146,11 +159,14 @@ pub struct NativeOptions {
     pub defer_missing_helpers: bool,
     /// Linux pseudo-function operands and synchronous loop callbacks.
     pub linux_callbacks: bool,
+    pub linux_tail_calls: bool,
     /// Call sites selected by independent Linux admission for loop inlining.
     /// Linux applies a full-register bound there and the helper's u32 ABI at
     /// other sites.
     pub linux_loop_inline: Vec<usize>,
     pub linux_kernel_loads: Vec<usize>,
+    pub linux_arena_accesses: Vec<usize>,
+    pub linux_arena_start: Option<u64>,
     pub kernel_memory_ranges: Option<Vec<(usize, usize)>>,
     pub kernel_address_ranges: Option<Vec<(u64, usize, usize)>>,
     /// Full-width pointer values exposed by Linux through 32-bit context
@@ -158,6 +174,7 @@ pub struct NativeOptions {
     /// pointees use the same address mapping as captured kernel objects.
     pub linux_context_pointers: Vec<(usize, u64)>,
     pub linux_context_loads: Vec<usize>,
+    pub linux_field_loads: Vec<FieldLoad>,
     pub context_memory_ranges: Option<Vec<(usize, usize)>>,
     /// Admitted kernel-call sites mapped to invocation dispatcher ordinals.
     pub linux_kernel_calls: Vec<(usize, u32)>,
@@ -178,12 +195,16 @@ impl Default for NativeOptions {
             helpers: None,
             defer_missing_helpers: false,
             linux_callbacks: false,
+            linux_tail_calls: false,
             linux_loop_inline: Vec::new(),
             linux_kernel_loads: Vec::new(),
+            linux_arena_accesses: Vec::new(),
+            linux_arena_start: None,
             kernel_memory_ranges: None,
             kernel_address_ranges: None,
             linux_context_pointers: Vec::new(),
             linux_context_loads: Vec::new(),
+            linux_field_loads: Vec::new(),
             context_memory_ranges: None,
             linux_kernel_calls: Vec::new(),
         }
@@ -201,6 +222,8 @@ struct Invocation {
     owner: *mut c_void,
     nonce: u64,
     fuel: u64,
+    tail_target: *const tail::Target,
+    tail_calls: u64,
     status: u32,
     packet: *const PacketGeometry,
     arguments: [u64; 5],
@@ -424,14 +447,28 @@ impl NativeImage {
             owner,
             nonce: self.nonce,
             fuel,
+            tail_target: core::ptr::null(),
+            tail_calls: 0,
             status: 0,
             packet,
             arguments: [0; 5],
             frames: [[0; 10]; 32],
         };
-        let entry: unsafe extern "C" fn(*mut Invocation) -> u64 =
+        let mut entry: unsafe extern "C" fn(*mut Invocation) -> u64 =
             unsafe { core::mem::transmute(entry) };
-        let value = unsafe { entry(&mut invocation) };
+        let value = loop {
+            let value = unsafe { entry(&mut invocation) };
+            if invocation.status != 0 || invocation.tail_target.is_null() {
+                break value;
+            }
+            // The trusted tail dispatcher owns this descriptor and its RX
+            // image for the whole synchronous invocation.
+            let target = unsafe { &*invocation.tail_target };
+            invocation.nonce = target.nonce;
+            invocation.tail_target = core::ptr::null();
+            invocation.tail_calls += 1;
+            entry = unsafe { core::mem::transmute(target.entry) };
+        };
         NativeOutcome {
             value,
             status: invocation.status,
@@ -639,6 +676,9 @@ fn folded(
     upper: Option<Insn>,
     constants: &[Option<u64>; 11],
 ) -> Result<Option<u64>, String> {
+    if word.opcode == 0xbf && word.offset == 1 {
+        return Ok(None);
+    }
     let left = constants[word.destination() as usize];
     let source = constants[word.source() as usize];
     match shape {
@@ -1020,6 +1060,7 @@ fn lower(
     let mut shapes = Vec::with_capacity(words.len());
     let mut missing_helpers = vec![false; words.len()];
     let mut continuations = vec![false; words.len()];
+    let mut frame_writes = vec![false; words.len()];
     let mut entries = vec![0];
     let mut pc = 0;
     while pc < words.len() {
@@ -1052,7 +1093,19 @@ fn lower(
         {
             return Err(format!("invalid source register for LDDW at PC {pc}"));
         }
-        let shape = if kernel_calls.contains_key(&pc) {
+        let shape = if word.opcode == 0xbf && word.offset == 1 {
+            if options.linux_arena_start.is_none()
+                || !matches!(word.immediate, 1 | 65536)
+            {
+                return Err("arena address cast binding".into());
+            }
+            Shape::Operate {
+                operation: OP_MOV,
+                register: true,
+                wide: true,
+                signed: false,
+            }
+        } else if kernel_calls.contains_key(&pc) {
             Shape::HostCall {
                 source: HostCallSource::Immediate,
             }
@@ -1117,7 +1170,7 @@ fn lower(
                     | Shape::Swap { .. }
             )
         {
-            return Err(format!("write to frame pointer at PC {pc}"));
+            frame_writes[pc] = true;
         }
         shapes.push(shape);
         if wide {
@@ -1155,6 +1208,40 @@ fn lower(
             return Err("Linux context load binding".into());
         }
         context_loads[site] = true;
+    }
+    let mut field_loads = vec![None; words.len()];
+    for &field in &options.linux_field_loads {
+        let site = field.instruction;
+        if !matches!(shapes.get(site), Some(Shape::Load { .. }))
+            || kernel_loads[site]
+            || context_loads[site]
+            || !matches!(field.width, 1 | 2 | 4 | 8)
+            || field.shift >= 64
+            || field.offset < 0
+            || field_loads[site].is_some()
+        {
+            return Err("Linux field load binding".into());
+        }
+        field_loads[site] = Some(field);
+    }
+    let mut arena_accesses = vec![false; words.len()];
+    for &site in &options.linux_arena_accesses {
+        if !matches!(
+            shapes.get(site),
+            Some(
+                Shape::Load { .. }
+                    | Shape::Store { .. }
+                    | Shape::StoreImmediate { .. }
+                    | Shape::Atomic { .. }
+            )
+        ) || kernel_loads[site]
+            || context_loads[site]
+            || field_loads[site].is_some()
+            || options.linux_arena_start.is_none()
+        {
+            return Err("arena memory lowering site".into());
+        }
+        arena_accesses[site] = true;
     }
     if entries.iter().any(|&at| continuations[at]) {
         return Err("call to lddw continuation".into());
@@ -1326,6 +1413,10 @@ fn lower(
         }
         let dst = word.destination() as usize;
         let src = word.source() as usize;
+        if frame_writes[pc] {
+            let invalid = b.ins().iconst(types::I8, 1);
+            guarded(&mut b, invalid, failures[4]);
+        }
         let next = pc
             + if matches!(shapes[pc], Shape::Wide) {
                 2
@@ -1354,711 +1445,936 @@ fn lower(
             }
             let left = b.use_var(regs[dst]);
             let source = b.use_var(regs[src]);
-            match shapes[pc] {
-                Shape::IndirectTransfer => {
-                    let function =
-                        entries.partition_point(|&entry| entry <= pc) - 1;
-                    let end = entries
-                        .get(function + 1)
-                        .copied()
-                        .unwrap_or(words.len());
-                    let mut destinations = Switch::new();
-                    for at in entries[function]..end {
-                        if !continuations[at] {
-                            destinations.set_entry(at as u128, blocks[at]);
-                        }
-                    }
-                    destinations.emit(&mut b, left, failures[1]);
-                    continue;
-                }
-                Shape::Operate {
-                    operation,
-                    register,
-                    wide,
-                    signed,
-                } => {
-                    let right = if register {
-                        source
-                    } else {
+            if arena_accesses[pc] {
+                let (width, signed) = match shapes[pc] {
+                    Shape::Load { width, signed } => (width, signed),
+                    Shape::Store { width }
+                    | Shape::StoreImmediate { width }
+                    | Shape::Atomic { width } => (width, false),
+                    _ => unreachable!(),
+                };
+                let atomic = matches!(shapes[pc], Shape::Atomic { .. });
+                let is_load = matches!(shapes[pc], Shape::Load { .. })
+                    || atomic && word.immediate == 0x100;
+                let address = if is_load { source } else { left };
+                let stored =
+                    if matches!(shapes[pc], Shape::StoreImmediate { .. }) {
                         immediate(&mut b, env, word.immediate as i64, nonce)
+                    } else {
+                        source
                     };
-                    let ty = if wide { types::I64 } else { types::I32 };
-                    let a = narrowed(&mut b, left, ty);
-                    let c = narrowed(&mut b, right, ty);
-                    let result = match operation {
-                        OP_ADD => b.ins().iadd(a, c),
-                        OP_SUB => b.ins().isub(a, c),
-                        OP_MUL => b.ins().imul(a, c),
-                        OP_AND => b.ins().band(a, c),
-                        OP_OR => b.ins().bor(a, c),
-                        OP_XOR => b.ins().bxor(a, c),
-                        OP_LSH => b.ins().ishl(a, c),
-                        OP_RSH => b.ins().ushr(a, c),
-                        OP_ARSH => b.ins().sshr(a, c),
-                        OP_NEG => b.ins().ineg(a),
-                        OP_MOV => c,
-                        OP_DIV | OP_MOD => {
-                            let is_zero = b.ins().icmp_imm(IntCC::Equal, c, 0);
-                            let one = b.ins().iconst(ty, 1);
-                            let mut divisor = b.ins().select(is_zero, one, c);
-                            let overflow = if signed {
-                                let minus_one =
-                                    b.ins().icmp_imm(IntCC::Equal, c, -1);
-                                let minimum = b.ins().icmp_imm(
-                                    IntCC::Equal,
-                                    a,
-                                    if wide {
-                                        i64::MIN
-                                    } else {
-                                        i32::MIN as i64
-                                    },
-                                );
-                                let overflow = b.ins().band(minus_one, minimum);
-                                divisor =
-                                    b.ins().select(overflow, one, divisor);
-                                Some(overflow)
-                            } else {
-                                None
-                            };
-                            let mut answer = match (operation, signed) {
-                                (OP_DIV, true) => b.ins().sdiv(a, divisor),
-                                (OP_DIV, false) => b.ins().udiv(a, divisor),
-                                (_, true) => b.ins().srem(a, divisor),
-                                (_, false) => b.ins().urem(a, divisor),
-                            };
-                            let z = b.ins().iconst(ty, 0);
-                            if let Some(overflow) = overflow {
-                                answer = b.ins().select(
-                                    overflow,
-                                    if operation == OP_DIV { a } else { z },
-                                    answer,
-                                );
+                let descriptor = u64::from(word.opcode)
+                    | (u64::from(word.offset as u16) << 16)
+                    | (u64::from(word.immediate as u32) << 32);
+                let descriptor =
+                    immediate(&mut b, env, descriptor as i64, nonce);
+                let expected = b.use_var(regs[0]);
+                let zero = b.ins().iconst(types::I64, 0);
+                for (index, value) in
+                    [address, descriptor, stored, expected, zero]
+                        .into_iter()
+                        .enumerate()
+                {
+                    b.ins().store(
+                        MemFlags::trusted(),
+                        value,
+                        env,
+                        (offset_of!(Invocation, arguments) + index * 8) as i32,
+                    );
+                }
+                let function =
+                    load(&mut b, env, offset_of!(Invocation, helper));
+                let absent = b.ins().icmp_imm(IntCC::Equal, function, 0);
+                guarded(&mut b, absent, failures[3]);
+                let owner = load(&mut b, env, offset_of!(Invocation, owner));
+                let ordinal =
+                    b.ins().iconst(types::I32, i64::from(arena::ACCESS));
+                let arguments = b
+                    .ins()
+                    .iadd_imm(env, offset_of!(Invocation, arguments) as i64);
+                let status = b
+                    .ins()
+                    .iadd_imm(env, offset_of!(Invocation, status) as i64);
+                let call = b.ins().call_indirect(
+                    helper_signature,
+                    function,
+                    &[owner, ordinal, arguments, status],
+                );
+                let value = b.inst_results(call)[0];
+                let status =
+                    b.ins().load(types::I32, MemFlags::trusted(), status, 0);
+                let failed = b.ins().icmp_imm(IntCC::NotEqual, status, 0);
+                guarded(&mut b, failed, helper_failed);
+                let destination = if is_load {
+                    Some(dst)
+                } else if atomic && word.immediate == 0xf1 {
+                    Some(0)
+                } else if atomic && word.immediate & 1 != 0 {
+                    Some(src)
+                } else {
+                    None
+                };
+                if let Some(destination) = destination {
+                    let value = narrowed(&mut b, value, integer(width)?);
+                    let value = widened(&mut b, value, signed);
+                    b.def_var(regs[destination], value);
+                }
+            } else if word.opcode == 0xbf && word.offset == 1 {
+                let low = narrowed(&mut b, source, types::I32);
+                let low = widened(&mut b, low, false);
+                let value = if word.immediate == 65536 {
+                    let high = immediate(
+                        &mut b,
+                        env,
+                        (options.linux_arena_start.unwrap()
+                            & !u64::from(u32::MAX))
+                            as i64,
+                        nonce,
+                    );
+                    let pointer = b.ins().bor(low, high);
+                    let present = b.ins().icmp_imm(IntCC::NotEqual, low, 0);
+                    b.ins().select(present, pointer, low)
+                } else {
+                    low
+                };
+                b.def_var(regs[dst], value);
+            } else {
+                match shapes[pc] {
+                    Shape::IndirectTransfer => {
+                        let function =
+                            entries.partition_point(|&entry| entry <= pc) - 1;
+                        let end = entries
+                            .get(function + 1)
+                            .copied()
+                            .unwrap_or(words.len());
+                        let mut destinations = Switch::new();
+                        for at in entries[function]..end {
+                            if !continuations[at] {
+                                destinations.set_entry(at as u128, blocks[at]);
                             }
-                            b.ins().select(
-                                is_zero,
-                                if operation == OP_DIV { z } else { a },
-                                answer,
-                            )
                         }
-                        _ => {
+                        destinations.emit(&mut b, left, failures[1]);
+                        continue;
+                    }
+                    Shape::Operate {
+                        operation,
+                        register,
+                        wide,
+                        signed,
+                    } => {
+                        let right = if register {
+                            source
+                        } else {
+                            immediate(&mut b, env, word.immediate as i64, nonce)
+                        };
+                        let ty = if wide { types::I64 } else { types::I32 };
+                        let a = narrowed(&mut b, left, ty);
+                        let c = narrowed(&mut b, right, ty);
+                        let result = match operation {
+                            OP_ADD => b.ins().iadd(a, c),
+                            OP_SUB => b.ins().isub(a, c),
+                            OP_MUL => b.ins().imul(a, c),
+                            OP_AND => b.ins().band(a, c),
+                            OP_OR => b.ins().bor(a, c),
+                            OP_XOR => b.ins().bxor(a, c),
+                            OP_LSH => b.ins().ishl(a, c),
+                            OP_RSH => b.ins().ushr(a, c),
+                            OP_ARSH => b.ins().sshr(a, c),
+                            OP_NEG => b.ins().ineg(a),
+                            OP_MOV => c,
+                            OP_DIV | OP_MOD => {
+                                let is_zero =
+                                    b.ins().icmp_imm(IntCC::Equal, c, 0);
+                                let one = b.ins().iconst(ty, 1);
+                                let mut divisor =
+                                    b.ins().select(is_zero, one, c);
+                                let overflow = if signed {
+                                    let minus_one =
+                                        b.ins().icmp_imm(IntCC::Equal, c, -1);
+                                    let minimum = b.ins().icmp_imm(
+                                        IntCC::Equal,
+                                        a,
+                                        if wide {
+                                            i64::MIN
+                                        } else {
+                                            i32::MIN as i64
+                                        },
+                                    );
+                                    let overflow =
+                                        b.ins().band(minus_one, minimum);
+                                    divisor =
+                                        b.ins().select(overflow, one, divisor);
+                                    Some(overflow)
+                                } else {
+                                    None
+                                };
+                                let mut answer = match (operation, signed) {
+                                    (OP_DIV, true) => b.ins().sdiv(a, divisor),
+                                    (OP_DIV, false) => b.ins().udiv(a, divisor),
+                                    (_, true) => b.ins().srem(a, divisor),
+                                    (_, false) => b.ins().urem(a, divisor),
+                                };
+                                let z = b.ins().iconst(ty, 0);
+                                if let Some(overflow) = overflow {
+                                    answer = b.ins().select(
+                                        overflow,
+                                        if operation == OP_DIV { a } else { z },
+                                        answer,
+                                    );
+                                }
+                                b.ins().select(
+                                    is_zero,
+                                    if operation == OP_DIV { z } else { a },
+                                    answer,
+                                )
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "unsupported arithmetic at PC {pc}"
+                                ));
+                            }
+                        };
+                        let result = widened(&mut b, result, false);
+                        b.def_var(regs[dst], result);
+                    }
+                    Shape::Extend { bits, wide } => {
+                        let ty = integer(bits / 8)?;
+                        let small = narrowed(&mut b, source, ty);
+                        let extended = widened(&mut b, small, true);
+                        let result = if wide {
+                            extended
+                        } else {
+                            let low = narrowed(&mut b, extended, types::I32);
+                            widened(&mut b, low, false)
+                        };
+                        b.def_var(regs[dst], result);
+                    }
+                    Shape::Swap { bits, order } => {
+                        if !matches!(bits, 16 | 32 | 64) {
                             return Err(format!(
-                                "unsupported arithmetic at PC {pc}"
+                                "invalid endian immediate at PC {pc}"
                             ));
                         }
-                    };
-                    let result = widened(&mut b, result, false);
-                    b.def_var(regs[dst], result);
-                }
-                Shape::Extend { bits, wide } => {
-                    let ty = integer(bits / 8)?;
-                    let small = narrowed(&mut b, source, ty);
-                    let extended = widened(&mut b, small, true);
-                    let result = if wide {
-                        extended
-                    } else {
-                        let low = narrowed(&mut b, extended, types::I32);
-                        widened(&mut b, low, false)
-                    };
-                    b.def_var(regs[dst], result);
-                }
-                Shape::Swap { bits, order } => {
-                    if !matches!(bits, 16 | 32 | 64) {
-                        return Err(format!(
-                            "invalid endian immediate at PC {pc}"
-                        ));
+                        let ty = integer(bits / 8)?;
+                        let value = narrowed(&mut b, left, ty);
+                        let value =
+                            if matches!(order, Order::Big | Order::Reversed) {
+                                b.ins().bswap(value)
+                            } else {
+                                value
+                            };
+                        let value = widened(&mut b, value, false);
+                        b.def_var(regs[dst], value);
                     }
-                    let ty = integer(bits / 8)?;
-                    let value = narrowed(&mut b, left, ty);
-                    let value = if matches!(order, Order::Big | Order::Reversed)
-                    {
-                        b.ins().bswap(value)
-                    } else {
-                        value
-                    };
-                    let value = widened(&mut b, value, false);
-                    b.def_var(regs[dst], value);
-                }
-                Shape::Wide => {
-                    let value = if word.source() == 4 {
-                        (target(pc, word.immediate as i64, words.len())? + 1)
-                            as u64
-                    } else {
-                        word.immediate as u32 as u64
-                            | ((words[pc + 1].immediate as u32 as u64) << 32)
-                    };
-                    let value = immediate(&mut b, env, value as i64, nonce);
-                    b.def_var(regs[dst], value);
-                }
-                Shape::Load { width, signed } => {
-                    let value = if kernel_loads[pc] {
-                        kernel_load(
-                            &mut b,
-                            env,
-                            source,
-                            word.offset,
-                            (width, signed),
-                            options.kernel_memory_ranges.as_deref(),
-                            options.kernel_address_ranges.as_deref(),
-                            failures[3],
-                        )?
-                    } else {
+                    Shape::Wide => {
+                        let value = if word.source() == 4 {
+                            (target(pc, word.immediate as i64, words.len())?
+                                + 1) as u64
+                        } else {
+                            word.immediate as u32 as u64
+                                | ((words[pc + 1].immediate as u32 as u64)
+                                    << 32)
+                        };
+                        let value = immediate(&mut b, env, value as i64, nonce);
+                        b.def_var(regs[dst], value);
+                    }
+                    Shape::Load { width, signed } => {
+                        let value = if let Some(field) = field_loads[pc] {
+                            let address = aliased_memory_address(
+                                &mut b,
+                                env,
+                                source,
+                                field.offset,
+                                field.width,
+                                false,
+                                options.stack_top,
+                                options.kernel_address_ranges.as_deref(),
+                                failures[4],
+                            );
+                            let loaded = b.ins().load(
+                                integer(field.width)?,
+                                MemFlags::new().with_notrap(),
+                                address,
+                                0,
+                            );
+                            let mut value = widened(&mut b, loaded, false);
+                            if let Some(sentinel) = field.minus_one {
+                                let same = b.ins().icmp_imm(
+                                    IntCC::Equal,
+                                    value,
+                                    sentinel as i64,
+                                );
+                                let absent = b.ins().iconst(types::I64, -1);
+                                value = b.ins().select(same, absent, value);
+                            }
+                            if field.shift != 0 {
+                                value =
+                                    b.ins().ushr_imm(value, field.shift as i64);
+                            }
+                            if signed || width < field.width || field.shift != 0
+                            {
+                                let narrowed =
+                                    narrowed(&mut b, value, integer(width)?);
+                                value = widened(&mut b, narrowed, signed);
+                            }
+                            value
+                        } else if kernel_loads[pc] {
+                            kernel_load(
+                                &mut b,
+                                env,
+                                source,
+                                word.offset,
+                                (width, signed),
+                                options.kernel_memory_ranges.as_deref(),
+                                options.kernel_address_ranges.as_deref(),
+                                failures[3],
+                            )?
+                        } else {
+                            let address = aliased_memory_address(
+                                &mut b,
+                                env,
+                                source,
+                                word.offset,
+                                width,
+                                false,
+                                options.stack_top,
+                                if context_loads[pc] {
+                                    None
+                                } else {
+                                    options.kernel_address_ranges.as_deref()
+                                },
+                                if context_loads[pc] {
+                                    failures[3]
+                                } else {
+                                    failures[4]
+                                },
+                            );
+                            if context_loads[pc] {
+                                captured_address(
+                                    &mut b,
+                                    env,
+                                    address,
+                                    width,
+                                    options
+                                        .context_memory_ranges
+                                        .as_deref()
+                                        .unwrap(),
+                                    failures[3],
+                                );
+                            }
+                            let value = b.ins().load(
+                                integer(width)?,
+                                MemFlags::new().with_notrap(),
+                                address,
+                                0,
+                            );
+                            let mut value = widened(&mut b, value, signed);
+                            if width == 4 && !signed {
+                                for &(offset, pointer) in
+                                    &options.linux_context_pointers
+                                {
+                                    let memory = load(
+                                        &mut b,
+                                        env,
+                                        offset_of!(Invocation, memory),
+                                    );
+                                    let field = b.ins().iadd_imm(
+                                        memory,
+                                        (options.context_offset + offset)
+                                            as i64,
+                                    );
+                                    let same = b.ins().icmp(
+                                        IntCC::Equal,
+                                        address,
+                                        field,
+                                    );
+                                    let pointer = immediate(
+                                        &mut b,
+                                        env,
+                                        pointer as i64,
+                                        nonce,
+                                    );
+                                    value =
+                                        b.ins().select(same, pointer, value);
+                                }
+                            }
+                            value
+                        };
+                        b.def_var(regs[dst], value);
+                    }
+                    Shape::Store { width }
+                    | Shape::StoreImmediate { width } => {
                         let address = aliased_memory_address(
                             &mut b,
                             env,
-                            source,
+                            left,
                             word.offset,
                             width,
                             false,
                             options.stack_top,
-                            if context_loads[pc] {
-                                None
-                            } else {
-                                options.kernel_address_ranges.as_deref()
-                            },
-                            if context_loads[pc] {
-                                failures[3]
-                            } else {
-                                failures[4]
-                            },
+                            options.kernel_address_ranges.as_deref(),
+                            failures[4],
                         );
-                        if context_loads[pc] {
-                            captured_address(
-                                &mut b,
-                                env,
-                                address,
-                                width,
-                                options
-                                    .context_memory_ranges
-                                    .as_deref()
-                                    .unwrap(),
-                                failures[3],
-                            );
-                        }
-                        let value = b.ins().load(
-                            integer(width)?,
-                            MemFlags::new().with_notrap(),
-                            address,
-                            0,
-                        );
-                        let mut value = widened(&mut b, value, signed);
-                        if width == 4 && !signed {
-                            for &(offset, pointer) in
-                                &options.linux_context_pointers
-                            {
-                                let memory = load(
-                                    &mut b,
-                                    env,
-                                    offset_of!(Invocation, memory),
-                                );
-                                let field = b.ins().iadd_imm(
-                                    memory,
-                                    (options.context_offset + offset) as i64,
-                                );
-                                let same =
-                                    b.ins().icmp(IntCC::Equal, address, field);
-                                let pointer = immediate(
-                                    &mut b,
-                                    env,
-                                    pointer as i64,
-                                    nonce,
-                                );
-                                value = b.ins().select(same, pointer, value);
-                            }
-                        }
-                        value
-                    };
-                    b.def_var(regs[dst], value);
-                }
-                Shape::Store { width } | Shape::StoreImmediate { width } => {
-                    let address = aliased_memory_address(
-                        &mut b,
-                        env,
-                        left,
-                        word.offset,
-                        width,
-                        false,
-                        options.stack_top,
-                        options.kernel_address_ranges.as_deref(),
-                        failures[4],
-                    );
-                    let value =
-                        if matches!(shapes[pc], Shape::StoreImmediate { .. }) {
+                        let value = if matches!(
+                            shapes[pc],
+                            Shape::StoreImmediate { .. }
+                        ) {
                             immediate(&mut b, env, word.immediate as i64, nonce)
                         } else {
                             source
                         };
-                    let value = narrowed(&mut b, value, integer(width)?);
-                    b.ins().store(
-                        MemFlags::new().with_notrap(),
-                        value,
-                        address,
-                        0,
-                    );
-                }
-                Shape::Atomic { width } => {
-                    let action = run::atomic(word.immediate).map_err(|_| {
+                        let value = narrowed(&mut b, value, integer(width)?);
+                        b.ins().store(
+                            MemFlags::new().with_notrap(),
+                            value,
+                            address,
+                            0,
+                        );
+                    }
+                    Shape::Atomic { width } => {
+                        let action = run::atomic(word.immediate).map_err(|_| {
                         format!(
                             "Invalid immediate value {} for opcode {:02X}.",
                             word.immediate, word.opcode
                         )
                     })?;
-                    let address = aliased_memory_address(
-                        &mut b,
-                        env,
-                        if action == Atomic::LoadAcquire {
-                            source
-                        } else {
-                            left
-                        },
-                        word.offset,
-                        width,
-                        true,
-                        options.stack_top,
-                        options.kernel_address_ranges.as_deref(),
-                        failures[4],
-                    );
-                    let ty = integer(width)?;
-                    let value = narrowed(&mut b, source, ty);
-                    let (old, destination) = match action {
-                        Atomic::LoadAcquire => (
-                            b.ins().atomic_load(
-                                ty,
-                                MemFlags::trusted(),
-                                address,
-                            ),
-                            Some(dst),
-                        ),
-                        Atomic::StoreRelease => {
-                            b.ins().atomic_store(
-                                MemFlags::trusted(),
-                                value,
-                                address,
-                            );
-                            (value, None)
-                        }
-                        Atomic::CompareAndSwap => {
-                            let expected = b.use_var(regs[0]);
-                            let expected = narrowed(&mut b, expected, ty);
-                            (
-                                b.ins().atomic_cas(
+                        let address = aliased_memory_address(
+                            &mut b,
+                            env,
+                            if action == Atomic::LoadAcquire {
+                                source
+                            } else {
+                                left
+                            },
+                            word.offset,
+                            width,
+                            true,
+                            options.stack_top,
+                            options.kernel_address_ranges.as_deref(),
+                            failures[4],
+                        );
+                        let ty = integer(width)?;
+                        let value = narrowed(&mut b, source, ty);
+                        let (old, destination) = match action {
+                            Atomic::LoadAcquire => (
+                                b.ins().atomic_load(
+                                    ty,
                                     MemFlags::trusted(),
                                     address,
-                                    expected,
-                                    value,
                                 ),
-                                Some(0),
-                            )
-                        }
-                        Atomic::Exchange => (
-                            b.ins().atomic_rmw(
-                                ty,
-                                MemFlags::trusted(),
-                                AtomicRmwOp::Xchg,
-                                address,
-                                value,
+                                Some(dst),
                             ),
-                            Some(src),
-                        ),
-                        Atomic::Operate { operation, fetch } => {
-                            let op = match operation {
-                                OP_ADD => AtomicRmwOp::Add,
-                                OP_AND => AtomicRmwOp::And,
-                                OP_OR => AtomicRmwOp::Or,
-                                OP_XOR => AtomicRmwOp::Xor,
-                                _ => {
-                                    return Err(
-                                        "invalid atomic operation".into()
-                                    );
-                                }
-                            };
-                            (
+                            Atomic::StoreRelease => {
+                                b.ins().atomic_store(
+                                    MemFlags::trusted(),
+                                    value,
+                                    address,
+                                );
+                                (value, None)
+                            }
+                            Atomic::CompareAndSwap => {
+                                let expected = b.use_var(regs[0]);
+                                let expected = narrowed(&mut b, expected, ty);
+                                (
+                                    b.ins().atomic_cas(
+                                        MemFlags::trusted(),
+                                        address,
+                                        expected,
+                                        value,
+                                    ),
+                                    Some(0),
+                                )
+                            }
+                            Atomic::Exchange => (
                                 b.ins().atomic_rmw(
                                     ty,
                                     MemFlags::trusted(),
-                                    op,
+                                    AtomicRmwOp::Xchg,
                                     address,
                                     value,
                                 ),
-                                if fetch { Some(src) } else { None },
-                            )
+                                Some(src),
+                            ),
+                            Atomic::Operate { operation, fetch } => {
+                                let op = match operation {
+                                    OP_ADD => AtomicRmwOp::Add,
+                                    OP_AND => AtomicRmwOp::And,
+                                    OP_OR => AtomicRmwOp::Or,
+                                    OP_XOR => AtomicRmwOp::Xor,
+                                    _ => {
+                                        return Err(
+                                            "invalid atomic operation".into()
+                                        );
+                                    }
+                                };
+                                (
+                                    b.ins().atomic_rmw(
+                                        ty,
+                                        MemFlags::trusted(),
+                                        op,
+                                        address,
+                                        value,
+                                    ),
+                                    if fetch { Some(src) } else { None },
+                                )
+                            }
+                        };
+                        if let Some(dst) = destination {
+                            let value = widened(&mut b, old, false);
+                            b.def_var(regs[dst], value);
                         }
-                    };
-                    if let Some(dst) = destination {
-                        let value = widened(&mut b, old, false);
-                        b.def_var(regs[dst], value);
                     }
-                }
-                Shape::Transfer {
-                    distance,
-                    operation,
-                    register,
-                    wide,
-                } => {
-                    let displacement = match distance {
-                        TransferDistance::Offset => word.offset as i64,
-                        TransferDistance::Immediate => word.immediate as i64,
-                    };
-                    let destination = branch(displacement)?;
-                    if operation == OP_JA {
-                        b.ins().jump(destination, &[]);
-                        continue;
-                    }
-                    if operation == ::polytime_machine_ebpf::consts::OP_JCOND {
-                        let count = b.use_var(break_count);
-                        let exhausted =
-                            b.ins().icmp_imm(IntCC::Equal, count, 0);
-                        let remaining = b.ins().iadd_imm(count, -1);
-                        let remaining =
-                            b.ins().select(exhausted, count, remaining);
-                        b.def_var(break_count, remaining);
+                    Shape::Transfer {
+                        distance,
+                        operation,
+                        register,
+                        wide,
+                    } => {
+                        let displacement = match distance {
+                            TransferDistance::Offset => word.offset as i64,
+                            TransferDistance::Immediate => {
+                                word.immediate as i64
+                            }
+                        };
+                        let destination = branch(displacement)?;
+                        if operation == OP_JA {
+                            b.ins().jump(destination, &[]);
+                            continue;
+                        }
+                        if operation
+                            == ::polytime_machine_ebpf::consts::OP_JCOND
+                        {
+                            let count = b.use_var(break_count);
+                            let exhausted =
+                                b.ins().icmp_imm(IntCC::Equal, count, 0);
+                            let remaining = b.ins().iadd_imm(count, -1);
+                            let remaining =
+                                b.ins().select(exhausted, count, remaining);
+                            b.def_var(break_count, remaining);
+                            let next = *blocks
+                                .get(next)
+                                .ok_or("conditional break falls past image")?;
+                            b.ins().brif(
+                                exhausted,
+                                destination,
+                                &[],
+                                next,
+                                &[],
+                            );
+                            continue;
+                        }
+                        let ty = if wide { types::I64 } else { types::I32 };
+                        let right = if register {
+                            source
+                        } else {
+                            immediate(&mut b, env, word.immediate as i64, nonce)
+                        };
+                        let a = narrowed(&mut b, left, ty);
+                        let c = narrowed(&mut b, right, ty);
+                        let condition = if operation == OP_JSET {
+                            let bits = b.ins().band(a, c);
+                            b.ins().icmp_imm(IntCC::NotEqual, bits, 0)
+                        } else {
+                            let cc = match operation {
+                                OP_JEQ => IntCC::Equal,
+                                OP_JNE => IntCC::NotEqual,
+                                OP_JGT => IntCC::UnsignedGreaterThan,
+                                OP_JGE => IntCC::UnsignedGreaterThanOrEqual,
+                                OP_JLT => IntCC::UnsignedLessThan,
+                                OP_JLE => IntCC::UnsignedLessThanOrEqual,
+                                OP_JSGT => IntCC::SignedGreaterThan,
+                                OP_JSGE => IntCC::SignedGreaterThanOrEqual,
+                                OP_JSLT => IntCC::SignedLessThan,
+                                OP_JSLE => IntCC::SignedLessThanOrEqual,
+                                _ => {
+                                    return Err(
+                                        "invalid branch comparison".into()
+                                    );
+                                }
+                            };
+                            b.ins().icmp(cc, a, c)
+                        };
                         let next = *blocks
                             .get(next)
-                            .ok_or("conditional break falls past image")?;
-                        b.ins().brif(exhausted, destination, &[], next, &[]);
+                            .ok_or("conditional branch falls past image")?;
+                        b.ins().brif(condition, destination, &[], next, &[]);
                         continue;
                     }
-                    let ty = if wide { types::I64 } else { types::I32 };
-                    let right = if register {
-                        source
-                    } else {
-                        immediate(&mut b, env, word.immediate as i64, nonce)
-                    };
-                    let a = narrowed(&mut b, left, ty);
-                    let c = narrowed(&mut b, right, ty);
-                    let condition = if operation == OP_JSET {
-                        let bits = b.ins().band(a, c);
-                        b.ins().icmp_imm(IntCC::NotEqual, bits, 0)
-                    } else {
-                        let cc = match operation {
-                            OP_JEQ => IntCC::Equal,
-                            OP_JNE => IntCC::NotEqual,
-                            OP_JGT => IntCC::UnsignedGreaterThan,
-                            OP_JGE => IntCC::UnsignedGreaterThanOrEqual,
-                            OP_JLT => IntCC::UnsignedLessThan,
-                            OP_JLE => IntCC::UnsignedLessThanOrEqual,
-                            OP_JSGT => IntCC::SignedGreaterThan,
-                            OP_JSGE => IntCC::SignedGreaterThanOrEqual,
-                            OP_JSLT => IntCC::SignedLessThan,
-                            OP_JSLE => IntCC::SignedLessThanOrEqual,
-                            _ => return Err("invalid branch comparison".into()),
+                    Shape::Call => {
+                        let n = b.use_var(depth);
+                        let full = b.ins().icmp_imm(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            n,
+                            options.call_depth as i64,
+                        );
+                        guarded(&mut b, full, failures[1]);
+                        let function = entries
+                            [entries.partition_point(|&entry| entry <= pc) - 1];
+                        let bytes = options
+                            .frames
+                            .iter()
+                            .find(|&&(at, _)| at == function)
+                            .map_or(options.frame_bytes, |&(_, bytes)| bytes);
+                        let fp = b.use_var(regs[10]);
+                        let low = if let Some(top) = options.stack_top {
+                            let top = b.ins().iconst(types::I64, top as i64);
+                            b.ins().isub(top, stack_length)
+                        } else {
+                            load(&mut b, env, offset_of!(Invocation, stack))
                         };
-                        b.ins().icmp(cc, a, c)
-                    };
-                    let next = *blocks
-                        .get(next)
-                        .ok_or("conditional branch falls past image")?;
-                    b.ins().brif(condition, destination, &[], next, &[]);
-                    continue;
-                }
-                Shape::Call => {
-                    let n = b.use_var(depth);
-                    let full = b.ins().icmp_imm(
-                        IntCC::UnsignedGreaterThanOrEqual,
-                        n,
-                        options.call_depth as i64,
-                    );
-                    guarded(&mut b, full, failures[1]);
-                    let function = entries
-                        [entries.partition_point(|&entry| entry <= pc) - 1];
-                    let bytes = options
-                        .frames
-                        .iter()
-                        .find(|&&(at, _)| at == function)
-                        .map_or(options.frame_bytes, |&(_, bytes)| bytes);
-                    let fp = b.use_var(regs[10]);
-                    let low = if let Some(top) = options.stack_top {
-                        let top = b.ins().iconst(types::I64, top as i64);
-                        b.ins().isub(top, stack_length)
-                    } else {
-                        load(&mut b, env, offset_of!(Invocation, stack))
-                    };
-                    let available = b.ins().isub(fp, low);
-                    let short = b.ins().icmp_imm(
-                        IntCC::UnsignedLessThan,
-                        available,
-                        bytes as i64,
-                    );
-                    guarded(&mut b, short, failures[2]);
-                    let offset = b.ins().imul_imm(n, 80);
-                    let frame = b.ins().iadd(env, offset);
-                    let ret = b.ins().iconst(types::I64, next as i64);
-                    b.ins().store(
-                        MemFlags::trusted(),
-                        ret,
-                        frame,
-                        offset_of!(Invocation, frames) as i32,
-                    );
-                    b.ins().store(
-                        MemFlags::trusted(),
-                        fp,
-                        frame,
-                        offset_of!(Invocation, frames) as i32 + 8,
-                    );
-                    for (r, &register) in
-                        regs.iter().enumerate().take(10).skip(6)
-                    {
-                        let value = b.use_var(register);
+                        let available = b.ins().isub(fp, low);
+                        let short = b.ins().icmp_imm(
+                            IntCC::UnsignedLessThan,
+                            available,
+                            bytes as i64,
+                        );
+                        guarded(&mut b, short, failures[2]);
+                        let offset = b.ins().imul_imm(n, 80);
+                        let frame = b.ins().iadd(env, offset);
+                        let ret = b.ins().iconst(types::I64, next as i64);
                         b.ins().store(
                             MemFlags::trusted(),
-                            value,
+                            ret,
                             frame,
-                            offset_of!(Invocation, frames) as i32
-                                + 16
-                                + ((r - 6) * 8) as i32,
+                            offset_of!(Invocation, frames) as i32,
                         );
-                    }
-                    let fp = b.ins().iadd_imm(fp, -(bytes as i64));
-                    let count = b.use_var(break_count);
-                    b.ins().store(
-                        MemFlags::trusted(),
-                        count,
-                        frame,
-                        offset_of!(Invocation, frames) as i32 + 48,
-                    );
-                    let count = b.ins().iconst(types::I64, 8 * 1024 * 1024);
-                    b.def_var(break_count, count);
-                    b.def_var(regs[10], fp);
-                    let n = b.ins().iadd_imm(n, 1);
-                    b.def_var(depth, n);
-                    let resume = *blocks
-                        .get(next)
-                        .ok_or("call has no return instruction")?;
-                    return_switch.set_entry(next as u128, resume);
-                    b.ins().jump(branch(word.immediate as i64)?, &[]);
-                    continue;
-                }
-                Shape::Leave => {
-                    let n = b.use_var(depth);
-                    let root = b.ins().icmp_imm(IntCC::Equal, n, 0);
-                    b.ins().brif(root, finish, &[], returning, &[]);
-                    continue;
-                }
-                shape @ (Shape::LinuxLoad8Abs
-                | Shape::LinuxLoad16BeAbs
-                | Shape::LinuxLoad32BeAbs
-                | Shape::LinuxLoad8Ind
-                | Shape::LinuxLoad16BeInd
-                | Shape::LinuxLoad32BeInd) => {
-                    let width = match shape {
-                        Shape::LinuxLoad8Abs | Shape::LinuxLoad8Ind => 1,
-                        Shape::LinuxLoad16BeAbs | Shape::LinuxLoad16BeInd => 2,
-                        _ => 4,
-                    };
-                    let indirect = matches!(
-                        shape,
-                        Shape::LinuxLoad8Ind
-                            | Shape::LinuxLoad16BeInd
-                            | Shape::LinuxLoad32BeInd
-                    );
-                    let geometry =
-                        load(&mut b, env, offset_of!(Invocation, packet));
-                    let present = load(&mut b, geometry, 0);
-                    let missing = b.ins().icmp_imm(IntCC::Equal, present, 0);
-                    guarded(&mut b, missing, failures[4]);
-                    let memory =
-                        load(&mut b, env, offset_of!(Invocation, memory));
-                    let ctx = b.use_var(regs[6]);
-                    let wrong = b.ins().icmp(IntCC::NotEqual, ctx, memory);
-                    guarded(&mut b, wrong, failures[4]);
-                    let k =
-                        immediate(&mut b, env, word.immediate as i64, nonce);
-                    let k = if indirect { b.ins().iadd(source, k) } else { k };
-                    let k32 = b.ins().ireduce(types::I32, k);
-                    let k = b.ins().sextend(types::I64, k32);
-                    let below =
-                        b.ins().icmp_imm(IntCC::SignedLessThan, k, -2_097_152);
-                    guarded(&mut b, below, packet_end);
-                    let start = load(&mut b, geometry, 8);
-                    let data = load(&mut b, geometry, 16);
-                    let network = load(&mut b, geometry, 24);
-                    let link = load(&mut b, geometry, 32);
-                    let end = load(&mut b, geometry, 40);
-                    let from_link =
-                        b.ins().icmp_imm(IntCC::SignedLessThan, k, -1_048_576);
-                    let absent_link = b.ins().icmp_imm(IntCC::Equal, link, -1);
-                    let missing_link = b.ins().band(from_link, absent_link);
-                    guarded(&mut b, missing_link, packet_end);
-                    let link_offset = b.ins().iadd_imm(k, 2_097_152);
-                    let link_index = b.ins().iadd(link, link_offset);
-                    let network_offset = b.ins().iadd_imm(k, 1_048_576);
-                    let network_index = b.ins().iadd(network, network_offset);
-                    let relative =
-                        b.ins().select(from_link, link_index, network_index);
-                    let ordinary = b.ins().iadd(data, k);
-                    let negative =
-                        b.ins().icmp_imm(IntCC::SignedLessThan, k, 0);
-                    let index = b.ins().select(negative, relative, ordinary);
-                    let before =
-                        b.ins().icmp(IntCC::UnsignedLessThan, index, start);
-                    let last = b.ins().iadd_imm(index, width);
-                    let after =
-                        b.ins().icmp(IntCC::UnsignedGreaterThan, last, end);
-                    let outside = b.ins().bor(before, after);
-                    guarded(&mut b, outside, packet_end);
-                    let address = b.ins().iadd(memory, index);
-                    let ty = integer(width as u32)?;
-                    let value =
-                        b.ins().load(ty, MemFlags::trusted(), address, 0);
-                    let value = if width == 1 {
-                        value
-                    } else {
-                        b.ins().bswap(value)
-                    };
-                    let value = b.ins().uextend(types::I64, value);
-                    b.def_var(regs[0], value);
-                    let zero = b.ins().iconst(types::I64, 0);
-                    for &register in &regs[1..6] {
-                        b.def_var(register, zero);
-                    }
-                }
-                Shape::HostCall { source } => {
-                    if missing_helpers[pc] {
-                        b.ins().jump(failures[3], &[]);
-                        continue;
-                    }
-                    if options.linux_callbacks
-                        && word.source() == 0
-                        && matches!(source, HostCallSource::Immediate)
-                        && word.immediate == 164
-                    {
-                        callback::emit_map(
-                            &mut b,
-                            callback::Site {
-                                env,
-                                regs: &regs,
-                                depth,
-                                image_words: words.len(),
-                                entries: &entries,
-                                blocks: &blocks,
-                                options,
-                                failures: &failures,
-                            },
-                            pc,
-                            &mut return_switch,
-                            helper_signature,
-                            helper_failed,
-                        )?;
-                        continue;
-                    }
-                    if options.linux_callbacks
-                        && word.source() == 0
-                        && matches!(source, HostCallSource::Immediate)
-                        && word.immediate == 181
-                    {
-                        callback::emit(
-                            &mut b,
-                            callback::Site {
-                                env,
-                                regs: &regs,
-                                depth,
-                                image_words: words.len(),
-                                entries: &entries,
-                                blocks: &blocks,
-                                options,
-                                failures: &failures,
-                            },
-                            pc,
-                            &mut return_switch,
-                        )?;
-                        continue;
-                    }
-                    if options.linux_callbacks
-                        && kernel_calls.get(&pc) == Some(&objects::TREE_ADD)
-                    {
-                        callback::emit_tree(
-                            &mut b,
-                            callback::Site {
-                                env,
-                                regs: &regs,
-                                depth,
-                                image_words: words.len(),
-                                entries: &entries,
-                                blocks: &blocks,
-                                options,
-                                failures: &failures,
-                            },
-                            pc,
-                            &mut return_switch,
-                            helper_signature,
-                            helper_failed,
-                            break_count,
-                        )?;
-                        continue;
-                    }
-                    let ordinal = match source {
-                        HostCallSource::Immediate => {
-                            let ordinal = kernel_calls
-                                .get(&pc)
-                                .map_or(word.immediate as i64, |&id| {
-                                    i64::from(id)
-                                });
-                            immediate(&mut b, env, ordinal, nonce)
-                        }
-                        HostCallSource::Register => left,
-                    };
-                    let too_large = b.ins().icmp_imm(
-                        IntCC::UnsignedGreaterThan,
-                        ordinal,
-                        u32::MAX as i64,
-                    );
-                    guarded(&mut b, too_large, failures[3]);
-                    let function =
-                        load(&mut b, env, offset_of!(Invocation, helper));
-                    let missing = b.ins().icmp_imm(IntCC::Equal, function, 0);
-                    guarded(&mut b, missing, failures[3]);
-                    for (r, &register) in
-                        regs.iter().enumerate().take(6).skip(1)
-                    {
-                        let value = b.use_var(register);
                         b.ins().store(
                             MemFlags::trusted(),
-                            value,
+                            fp,
+                            frame,
+                            offset_of!(Invocation, frames) as i32 + 8,
+                        );
+                        for (r, &register) in
+                            regs.iter().enumerate().take(10).skip(6)
+                        {
+                            let value = b.use_var(register);
+                            b.ins().store(
+                                MemFlags::trusted(),
+                                value,
+                                frame,
+                                offset_of!(Invocation, frames) as i32
+                                    + 16
+                                    + ((r - 6) * 8) as i32,
+                            );
+                        }
+                        let fp = b.ins().iadd_imm(fp, -(bytes as i64));
+                        let count = b.use_var(break_count);
+                        b.ins().store(
+                            MemFlags::trusted(),
+                            count,
+                            frame,
+                            offset_of!(Invocation, frames) as i32 + 48,
+                        );
+                        let count = b.ins().iconst(types::I64, 8 * 1024 * 1024);
+                        b.def_var(break_count, count);
+                        b.def_var(regs[10], fp);
+                        let n = b.ins().iadd_imm(n, 1);
+                        b.def_var(depth, n);
+                        let resume = *blocks
+                            .get(next)
+                            .ok_or("call has no return instruction")?;
+                        return_switch.set_entry(next as u128, resume);
+                        b.ins().jump(branch(word.immediate as i64)?, &[]);
+                        continue;
+                    }
+                    Shape::Leave => {
+                        let n = b.use_var(depth);
+                        let root = b.ins().icmp_imm(IntCC::Equal, n, 0);
+                        b.ins().brif(root, finish, &[], returning, &[]);
+                        continue;
+                    }
+                    shape @ (Shape::LinuxLoad8Abs
+                    | Shape::LinuxLoad16BeAbs
+                    | Shape::LinuxLoad32BeAbs
+                    | Shape::LinuxLoad8Ind
+                    | Shape::LinuxLoad16BeInd
+                    | Shape::LinuxLoad32BeInd) => {
+                        let width = match shape {
+                            Shape::LinuxLoad8Abs | Shape::LinuxLoad8Ind => 1,
+                            Shape::LinuxLoad16BeAbs
+                            | Shape::LinuxLoad16BeInd => 2,
+                            _ => 4,
+                        };
+                        let indirect = matches!(
+                            shape,
+                            Shape::LinuxLoad8Ind
+                                | Shape::LinuxLoad16BeInd
+                                | Shape::LinuxLoad32BeInd
+                        );
+                        let geometry =
+                            load(&mut b, env, offset_of!(Invocation, packet));
+                        let present = load(&mut b, geometry, 0);
+                        let missing =
+                            b.ins().icmp_imm(IntCC::Equal, present, 0);
+                        guarded(&mut b, missing, failures[4]);
+                        let memory =
+                            load(&mut b, env, offset_of!(Invocation, memory));
+                        let ctx = b.use_var(regs[6]);
+                        let wrong = b.ins().icmp(IntCC::NotEqual, ctx, memory);
+                        guarded(&mut b, wrong, failures[4]);
+                        let k = immediate(
+                            &mut b,
                             env,
-                            (offset_of!(Invocation, arguments) + (r - 1) * 8)
-                                as i32,
+                            word.immediate as i64,
+                            nonce,
                         );
+                        let k =
+                            if indirect { b.ins().iadd(source, k) } else { k };
+                        let k32 = b.ins().ireduce(types::I32, k);
+                        let k = b.ins().sextend(types::I64, k32);
+                        let below = b.ins().icmp_imm(
+                            IntCC::SignedLessThan,
+                            k,
+                            -2_097_152,
+                        );
+                        guarded(&mut b, below, packet_end);
+                        let start = load(&mut b, geometry, 8);
+                        let data = load(&mut b, geometry, 16);
+                        let network = load(&mut b, geometry, 24);
+                        let link = load(&mut b, geometry, 32);
+                        let end = load(&mut b, geometry, 40);
+                        let from_link = b.ins().icmp_imm(
+                            IntCC::SignedLessThan,
+                            k,
+                            -1_048_576,
+                        );
+                        let absent_link =
+                            b.ins().icmp_imm(IntCC::Equal, link, -1);
+                        let missing_link = b.ins().band(from_link, absent_link);
+                        guarded(&mut b, missing_link, packet_end);
+                        let link_offset = b.ins().iadd_imm(k, 2_097_152);
+                        let link_index = b.ins().iadd(link, link_offset);
+                        let network_offset = b.ins().iadd_imm(k, 1_048_576);
+                        let network_index =
+                            b.ins().iadd(network, network_offset);
+                        let relative = b.ins().select(
+                            from_link,
+                            link_index,
+                            network_index,
+                        );
+                        let ordinary = b.ins().iadd(data, k);
+                        let negative =
+                            b.ins().icmp_imm(IntCC::SignedLessThan, k, 0);
+                        let index =
+                            b.ins().select(negative, relative, ordinary);
+                        let before =
+                            b.ins().icmp(IntCC::UnsignedLessThan, index, start);
+                        let last = b.ins().iadd_imm(index, width);
+                        let after =
+                            b.ins().icmp(IntCC::UnsignedGreaterThan, last, end);
+                        let outside = b.ins().bor(before, after);
+                        guarded(&mut b, outside, packet_end);
+                        let address = b.ins().iadd(memory, index);
+                        let ty = integer(width as u32)?;
+                        let value =
+                            b.ins().load(ty, MemFlags::trusted(), address, 0);
+                        let value = if width == 1 {
+                            value
+                        } else {
+                            b.ins().bswap(value)
+                        };
+                        let value = b.ins().uextend(types::I64, value);
+                        b.def_var(regs[0], value);
+                        let zero = b.ins().iconst(types::I64, 0);
+                        for &register in &regs[1..6] {
+                            b.def_var(register, zero);
+                        }
                     }
-                    let owner =
-                        load(&mut b, env, offset_of!(Invocation, owner));
-                    let args = b.ins().iadd_imm(
-                        env,
-                        offset_of!(Invocation, arguments) as i64,
-                    );
-                    let status = b
-                        .ins()
-                        .iadd_imm(env, offset_of!(Invocation, status) as i64);
-                    let small = b.ins().ireduce(types::I32, ordinal);
-                    let call = b.ins().call_indirect(
-                        helper_signature,
-                        function,
-                        &[owner, small, args, status],
-                    );
-                    let answer = b.inst_results(call)[0];
-                    b.def_var(regs[0], answer);
-                    let status = b.ins().load(
-                        types::I32,
-                        MemFlags::trusted(),
-                        env,
-                        offset_of!(Invocation, status) as i32,
-                    );
-                    let failed = b.ins().icmp_imm(IntCC::NotEqual, status, 0);
-                    guarded(&mut b, failed, helper_failed);
-                    if let Some(unwind) = options.unwind_helper {
-                        let chosen = b.ins().icmp_imm(
-                            IntCC::Equal,
+                    Shape::HostCall { source } => {
+                        if missing_helpers[pc] {
+                            b.ins().jump(failures[3], &[]);
+                            continue;
+                        }
+                        if options.linux_callbacks
+                            && word.source() == 0
+                            && matches!(source, HostCallSource::Immediate)
+                            && word.immediate == 164
+                        {
+                            callback::emit_map(
+                                &mut b,
+                                callback::Site {
+                                    env,
+                                    regs: &regs,
+                                    depth,
+                                    image_words: words.len(),
+                                    entries: &entries,
+                                    blocks: &blocks,
+                                    options,
+                                    failures: &failures,
+                                },
+                                pc,
+                                &mut return_switch,
+                                helper_signature,
+                                helper_failed,
+                            )?;
+                            continue;
+                        }
+                        if options.linux_callbacks
+                            && word.source() == 0
+                            && matches!(source, HostCallSource::Immediate)
+                            && word.immediate == 181
+                        {
+                            callback::emit(
+                                &mut b,
+                                callback::Site {
+                                    env,
+                                    regs: &regs,
+                                    depth,
+                                    image_words: words.len(),
+                                    entries: &entries,
+                                    blocks: &blocks,
+                                    options,
+                                    failures: &failures,
+                                },
+                                pc,
+                                &mut return_switch,
+                            )?;
+                            continue;
+                        }
+                        if options.linux_callbacks
+                            && kernel_calls.get(&pc) == Some(&objects::TREE_ADD)
+                        {
+                            callback::emit_tree(
+                                &mut b,
+                                callback::Site {
+                                    env,
+                                    regs: &regs,
+                                    depth,
+                                    image_words: words.len(),
+                                    entries: &entries,
+                                    blocks: &blocks,
+                                    options,
+                                    failures: &failures,
+                                },
+                                pc,
+                                &mut return_switch,
+                                helper_signature,
+                                helper_failed,
+                                break_count,
+                            )?;
+                            continue;
+                        }
+                        let ordinal = match source {
+                            HostCallSource::Immediate => {
+                                let ordinal = kernel_calls
+                                    .get(&pc)
+                                    .map_or(word.immediate as i64, |&id| {
+                                        i64::from(id)
+                                    });
+                                immediate(&mut b, env, ordinal, nonce)
+                            }
+                            HostCallSource::Register => left,
+                        };
+                        let too_large = b.ins().icmp_imm(
+                            IntCC::UnsignedGreaterThan,
                             ordinal,
-                            unwind as i64,
+                            u32::MAX as i64,
                         );
-                        let empty = b.ins().icmp_imm(IntCC::Equal, answer, 0);
-                        let unwind = b.ins().band(chosen, empty);
-                        guarded(&mut b, unwind, finish);
+                        guarded(&mut b, too_large, failures[3]);
+                        let function =
+                            load(&mut b, env, offset_of!(Invocation, helper));
+                        let missing =
+                            b.ins().icmp_imm(IntCC::Equal, function, 0);
+                        guarded(&mut b, missing, failures[3]);
+                        for (r, &register) in
+                            regs.iter().enumerate().take(6).skip(1)
+                        {
+                            let value = b.use_var(register);
+                            b.ins().store(
+                                MemFlags::trusted(),
+                                value,
+                                env,
+                                (offset_of!(Invocation, arguments)
+                                    + (r - 1) * 8)
+                                    as i32,
+                            );
+                        }
+                        let owner =
+                            load(&mut b, env, offset_of!(Invocation, owner));
+                        let args = b.ins().iadd_imm(
+                            env,
+                            offset_of!(Invocation, arguments) as i64,
+                        );
+                        let status = b.ins().iadd_imm(
+                            env,
+                            offset_of!(Invocation, status) as i64,
+                        );
+                        let small = b.ins().ireduce(types::I32, ordinal);
+                        let call = b.ins().call_indirect(
+                            helper_signature,
+                            function,
+                            &[owner, small, args, status],
+                        );
+                        let answer = b.inst_results(call)[0];
+                        b.def_var(regs[0], answer);
+                        let status = b.ins().load(
+                            types::I32,
+                            MemFlags::trusted(),
+                            env,
+                            offset_of!(Invocation, status) as i32,
+                        );
+                        let failed =
+                            b.ins().icmp_imm(IntCC::NotEqual, status, 0);
+                        guarded(&mut b, failed, helper_failed);
+                        if options.linux_tail_calls
+                            && word.source() == 0
+                            && matches!(source, HostCallSource::Immediate)
+                            && word.immediate == 12
+                        {
+                            let count = load(
+                                &mut b,
+                                env,
+                                offset_of!(Invocation, tail_calls),
+                            );
+                            let available = b.ins().icmp_imm(
+                                IntCC::UnsignedLessThan,
+                                count,
+                                33,
+                            );
+                            let populated =
+                                b.ins().icmp_imm(IntCC::NotEqual, answer, 0);
+                            let selected = b.ins().band(available, populated);
+                            let transfer = b.create_block();
+                            let resume = b.create_block();
+                            b.ins().brif(selected, transfer, &[], resume, &[]);
+                            b.switch_to_block(transfer);
+                            b.ins().store(
+                                MemFlags::trusted(),
+                                answer,
+                                env,
+                                offset_of!(Invocation, tail_target) as i32,
+                            );
+                            let remaining = b.use_var(fuel);
+                            b.ins().store(
+                                MemFlags::trusted(),
+                                remaining,
+                                env,
+                                offset_of!(Invocation, fuel) as i32,
+                            );
+                            let zero = b.ins().iconst(types::I64, 0);
+                            b.ins().return_(&[zero]);
+                            b.switch_to_block(resume);
+                            let zero = b.ins().iconst(types::I64, 0);
+                            b.def_var(regs[0], zero);
+                        }
+                        if let Some(unwind) = options.unwind_helper {
+                            let chosen = b.ins().icmp_imm(
+                                IntCC::Equal,
+                                ordinal,
+                                unwind as i64,
+                            );
+                            let empty =
+                                b.ins().icmp_imm(IntCC::Equal, answer, 0);
+                            let unwind = b.ins().band(chosen, empty);
+                            guarded(&mut b, unwind, finish);
+                        }
                     }
-                }
-                _ => {
-                    return Err(format!(
-                        "native canonical BPF lowering lacks opcode {:#04x} at PC {pc}",
-                        word.opcode
-                    ));
+                    _ => {
+                        return Err(format!(
+                            "native canonical BPF lowering lacks opcode {:#04x} at PC {pc}",
+                            word.opcode
+                        ));
+                    }
                 }
             }
         }

@@ -15,44 +15,43 @@
 //! (prefill) and 3476f596a0b1cfa91c102191cb3356d4.edf (decode); a Main
 //! offset names the PE payload of that EDF.
 //!
-//! The second line of each note names where the call runs. `RNGD` is the
-//! card of the runner's `plan.json.cards`, and a line there names the step
-//! program the gateway log prints for the call's row (`stage-*: schedule
-//! cluster N step M <program> <row>`, `contrib/polytime-machine-npu/src/
-//! compiler/lower/rngd`) and its TUC commands. Each stage spans the eight
-//! PEs of both fused clusters: at decode the clusters part each projection's N
-//! and the attention heads (7 a cluster), both clusters run the layer Normalize
-//! rows (clusters.rs copies) and part the other vector rows, at prefill each
-//! cluster takes 64 of the 128 rows; a Barrier step joins the clusters between
-//! dependent rows. `dpe gemm` = DMA_W of the X and W panels,
-//! LOADSFR of the Main and TRF images, EXEC TRF 0x21000141, EXEC DPE
-//! 0x20000027 (stationary walk, route 9, K up to 1024) or 0x2000002f (route
-//! 11: K groups of 8 slices, VRU 0x0143 past the group accumulator), WAIT;
-//! a bias or a decode residual of N rides the route-11 pass past the group
-//! accumulator (VRU 0x3145 route mask 7 group 3, Clip Add 0xf0000000010003
-//! from register-file module 0x10 operation 0x26, FP32 to BF16 commit: the
-//! fields of the MID Q, O and DOWN dot Mains, their slice group 4 and DPE feed
-//! apart); at decode the gate and up passes take the quads walk (EXEC
-//! 0x2000002f route 11 group 2: the GATE · SiLU fields of MID 0x10078, the UP
-//! fields of MID 0xf4e8); at prefill the gate commits FP32 (route 9) and the
-//! SiLU runs as its own vector Main (0x2b) into slice SRAM; `dpe attend` = the
-//! DPE Q·Kᵀ pass with the scale on the reduce unit's multiplier and a BF16
-//! commit into slice SRAM (route 11, VRU 0x0104, VRD Mul 0x45000, EXEC
-//! 0x2000002f, Main 0x9f00), the softmax pass there (mask run, EXEC 0x2000020b
-//! max and exp-sum, 0x2000002b divide, Vᵀ on the transpose engine 0x20010033)
-//! and DPE P·V (0x20000027); `vector-maps` and `vector chain` = one Main image
-//! a row, EXEC 0x2000002b; `vector-normalize` = the statistic Main (EXEC
-//! 0x2000002b, VRU 0x1543 group 4, Mul0 square, Div ÷ W, Clip Add ε/G, 8-byte
-//! SRAM cells), the inverse Main (EXEC 0x2000020b, FP route 0x200060, FPU √
-//! 0xf0000102, Div 1/x into the register file), the
-//! product Main (EXEC 0x2000002b, Mul0 by the inverse, Mul1 by the gain,
-//! BF16 cast 0x16); `dma` = 256 B tensor DMA_W descriptors (Gather,
-//! Scatter, Convert, Fill; an index side takes mode 1 or 2) and WAIT. Each
-//! EXEC word here names Main0 (0x2000xxxx); a stage turns its Main images
-//! between Main0 and Main1 (0x2001xxxx) one EXEC after another.
-//! `CPU` is the host: shapes, views, allocations and the calls of a work
-//! that keeps its CPU body. An allocation inside a device stage is an arena
-//! place in device linear memory and takes zero commands.
+//! The second line of each note names where the call runs. `RNGD` is the card
+//! of the runner's `plan.json.cards`, and a line there names the step program
+//! the gateway log prints for the call's row (`stage-*: schedule cluster N step
+//! M <program> <row>`, `contrib/polytime-machine-npu/src/compiler/lower/rngd`)
+//! and its TUC commands. Each stage spans the eight PEs of both fused clusters:
+//! at decode the clusters part each projection's N and the attention heads (7 a
+//! cluster), both clusters run the layer Normalize rows (clusters.rs copies)
+//! and part the other vector rows, at prefill each cluster takes 64 of the 128
+//! rows; a Barrier step joins the clusters between dependent rows. `dpe gemm` =
+//! DMA_W of the X and W panels, LOADSFR of the Main and TRF images, EXEC TRF
+//! 0x21000141, EXEC DPE 0x20000027 (stationary walk, route 9, K up to 1024) or
+//! 0x2000002f (route 11: K groups of 8 slices, VRU 0x0143 past the group
+//! accumulator), WAIT; a bias or a decode residual of N rides the route-11 pass
+//! past the group accumulator (VRU 0x3145 route mask 7 group 3, Clip Add
+//! 0xf0000000010003 from register-file module 0x10 operation 0x26, FP32 to BF16
+//! commit: the fields of the MID Q, O and DOWN dot Mains, their slice group 4
+//! and DPE feed apart); at decode the gate and up passes take the quads walk
+//! (EXEC 0x2000002f route 11 group 2: the GATE · SiLU fields of MID 0x10078,
+//! the UP fields of MID 0xf4e8); at prefill the gate commits FP32 (route 9) and
+//! the SiLU runs as its own vector Main (0x2b) into slice SRAM; `dpe attend` =
+//! Vᵀ on the transpose engine (EXEC 0x20000033), the DPE Q·Kᵀ pass with the
+//! scale on the reduce unit's multiplier and a BF16 commit into slice SRAM
+//! (route 11, VRU 0x0104, VRD Mul 0x45000, EXEC 0x2000002f, Main 0x9f00), the
+//! softmax pass there (mask run, EXEC 0x2000020b max and exp-sum, 0x2000002b
+//! divide) and DPE P·V (0x20000027); `vector-maps` and `vector chain` = one
+//! Main image a row, EXEC 0x2000002b; `vector-normalize` = the statistic Main
+//! (EXEC 0x2000002b, VRU 0x1543 group 4, Mul0 square, Div ÷ W, Clip Add ε/G,
+//! 8-byte SRAM cells), the inverse Main (EXEC 0x2000020b, FP route 0x200060,
+//! FPU √ 0xf0000102, Div 1/x into the register file), the product Main (EXEC
+//! 0x2000002b, Mul0 by the inverse, Mul1 by the gain, BF16 cast 0x16); `dma` =
+//! 256 B tensor DMA_W descriptors (Gather, Scatter, Convert, Fill; an index
+//! side takes mode 1 or 2) and WAIT. Each EXEC word here names Main0
+//! (0x2000xxxx); a stage turns its Main images between Main0 and Main1
+//! (0x2001xxxx) one EXEC after another. `CPU` is the host: shapes, views,
+//! allocations and the calls of a work that keeps its CPU body. An allocation
+//! inside a device stage is an arena place in device linear memory and takes
+//! zero commands.
 //!
 //! The official tasks run every operator in the tokenwise T = 128 and the
 //! attention B = 128 buckets on PE 0-3 with Main0 and Main1 images and the EXEC
@@ -62,24 +61,25 @@
 //! 0x141×4·0x241×4; ATT_EDF decode: 0x23×4·0x10023×4, 0x2b×4·0x1002b×6,
 //! 0x2f×2·0x1002f×2, 0x33×4·0x10033, 0x20b×2·0x1020b×2, 0x0b·0x1000b, TRF
 //! 0x141×2); the stage steps here turn their Main images in the same strict
-//! Main0/Main1 alternation (decode stage-00018, cluster 0: EXEC
-//! 0x27×23·0x10027, 0x2b×151·0x1002b×193, 0x2f×118·0x1002f×75, 0x33·0x10033×23,
-//! 0x20b×48·0x1020b×49, TRF 0x141×217·0x241×169; cluster 1:
-//! 0x2b×145·0x1002b×185, 0x20b×47 and TRF 0x241×168, the other words as cluster
-//! 0) and take the masks 0x141, 0x241, 0x27, 0x2f, 0x2b, 0x33 and 0x20b at the
-//! request's own extents on PE 0-7. The RMS statistic, inverse and product
-//! Mains hold the unit fields of the MID RMS Mains (MID 413 and 433), the
-//! softmax max, exp-sum and divide Mains those of the prefill ATT_EDF (the
-//! decode ATT_EDF reduces max and exp-sum through VRU 0x1543), the SiLU × up
-//! pair Main that of MID and LAST, the prefill down pass that of MID 0xbc70,
-//! the decode quads passes those of MID 0x10078 and 0xf4e8. The stages:
+//! Main0/Main1 alternation (decode stage-00023, cluster 0: EXEC
+//! 0x27×10·0x10027×33, 0x2b×200·0x1002b×157, 0x2f×97·0x1002f×96,
+//! 0x33·0x10033×23, 0x20b×49·0x1020b×48, TRF 0x141×236·0x241×169; cluster 1:
+//! 0x2b×189·0x1002b×143, 0x2f×96, 0x20b×48·0x1020b×49 and TRF 0x141×235, the
+//! other words as cluster 0) and take the masks 0x141, 0x241, 0x27, 0x2f, 0x2b,
+//! 0x33 and 0x20b at the request's own extents on PE 0-7. The RMS statistic,
+//! inverse and product Mains hold the unit fields of the MID RMS Mains (MID 413
+//! and 433), the softmax max, exp-sum and divide Mains those of the prefill
+//! ATT_EDF (the decode ATT_EDF reduces max and exp-sum through VRU 0x1543), the
+//! SiLU × up pair Main that of MID and LAST, the prefill down pass that of MID
+//! 0xbc70, the decode quads passes those of MID 0x10078 and 0xf4e8. The stages:
 //! Qwen2ForCausalLM::forward whole (prefill stage-00020: 853 and 773 steps,
-//! 15034 and 14418 commands at 128 rows; decode stage-00021..35: 738 and 717
-//! steps, 11366-11504 and 11178-11322 commands; the position Fill, mask compare
-//! and Select rows lead, both clusters run the gathers, the layer Normalize
-//! rows and the k and v products, clusters.rs copies, and the head rows end the
-//! stage), the bound calls of their own buckets (stage-00000..00019; repeat_kv
-//! rides the Attend row), benchmarks/serving-notes-plans-*.
+//! 12423 and 11835 commands at 128 rows; decode stage-00021..35: 738 and 717
+//! steps, 9425-9563 and 9246-9390 commands; the position Fill, mask compare and
+//! Select rows lead, both clusters run the gathers, the layer Normalize rows
+//! and the k and v products, clusters.rs copies, and the head rows end the
+//! stage), the bound calls of their own buckets (stage-00000..00019; inside the
+//! whole stage repeat_kv rides the Attend row, and 339 Mains of each decode
+//! text carry official unit fields), benchmarks/serving-notes-plans-*.
 //! "Function identical" marks a call whose official command composition (units,
 //! TUC opcodes, EXEC words, SFR field values and routes, tensor program, DMA_W
 //! descriptors, order) equals the stage's and whose node run answers the
@@ -369,7 +369,7 @@ impl Qwen2Attention {
         // CPU: allocation; arena place inside a stage.
         let mut masked = Tensor::empty(code::BF16, &scores_shape);
         // ATT:95 _apply_attention_mask(attn_mask, ...) · HF:176 + causal_mask
-        // RNGD dpe attend: mask Add in softmax pass (0x1002b); ATT_EDF 0x8340.
+        // RNGD dpe attend: mask Add in softmax pass (0x2b); ATT_EDF 0x8340.
         op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
         // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:178
         // CPU: allocation; arena place inside a stage.

@@ -9,10 +9,12 @@ mod leaf;
 pub use leaf::{LEAF_CALL_BASE, LEAF_CALL_END, LeafFunction};
 
 pub const STORE_U32: u32 = 0x8000_0800;
+pub const MEMORY_ADDRESS: u32 = 0x8000_0801;
 
 pub use crate::consts::native::linux::{
-    ITER_NUM_DESTROY, ITER_NUM_NEW, ITER_NUM_NEXT, SESSION_COOKIE,
-    SESSION_IS_RETURN, UNRESOLVED_CALL,
+    ITER_BITS_DESTROY, ITER_BITS_NEW, ITER_BITS_NEXT, ITER_NUM_DESTROY,
+    ITER_NUM_NEW, ITER_NUM_NEXT, SESSION_COOKIE, SESSION_IS_RETURN,
+    UNRESOLVED_CALL,
 };
 pub use crate::consts::native::strings::{
     STRCASECMP, STRCASESTR, STRCHR, STRCHRNUL, STRCMP, STRCSPN, STRLEN,
@@ -99,6 +101,10 @@ pub struct MemoryContext {
     current_task: Option<u64>,
     leaf_calls: BTreeMap<u32, LeafFunction>,
     sockets: BTreeMap<u64, usize>,
+    socket_protocols: BTreeMap<u64, (usize, usize)>,
+    bit_iterators: BTreeMap<usize, Vec<u64>>,
+    kernel_holes: Vec<(u64, usize)>,
+    ticks: Option<u64>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -151,11 +157,55 @@ impl MemoryContext {
             current_task: None,
             leaf_calls: BTreeMap::new(),
             sockets: BTreeMap::new(),
+            socket_protocols: BTreeMap::new(),
+            bit_iterators: BTreeMap::new(),
+            kernel_holes: Vec::new(),
+            ticks: None,
         })
     }
 
     pub fn set_kernel_read_policy(&mut self, policy: KernelReadPolicy) {
         self.read_policy = Some(policy);
+    }
+
+    pub fn set_kernel_holes(
+        &mut self,
+        holes: Vec<(u64, usize)>,
+    ) -> Result<(), String> {
+        for &(start, length) in &holes {
+            let end = length
+                .checked_sub(1)
+                .and_then(|size| start.checked_add(size as u64))
+                .ok_or("kernel hole extent")?;
+            if self.kernel_aliases.iter().any(|&(base, _, size)| {
+                size != 0
+                    && base <= end
+                    && base.saturating_add(size as u64 - 1) >= start
+            }) || self.kernel.iter().any(|region| {
+                !region.bytes.is_empty()
+                    && region.address <= end
+                    && region
+                        .address
+                        .saturating_add(region.bytes.len() as u64 - 1)
+                        >= start
+            }) {
+                return Err("kernel hole overlaps captured memory".into());
+            }
+        }
+        self.kernel_holes = holes;
+        Ok(())
+    }
+
+    fn kernel_fault(&self, address: u64, length: usize) -> bool {
+        let Some(last) = length
+            .checked_sub(1)
+            .and_then(|size| address.checked_add(size as u64))
+        else {
+            return length != 0;
+        };
+        self.kernel_holes.iter().any(|&(base, size)| {
+            address <= base + (size as u64 - 1) && base <= last
+        })
     }
 
     pub fn set_stack_top(&mut self, top: u64) -> Result<(), String> {
@@ -196,6 +246,30 @@ impl MemoryContext {
             return Err("socket storage binding".into());
         }
         self.sockets.insert(address, state);
+        Ok(())
+    }
+
+    pub fn set_ticks(&mut self, value: u64) {
+        self.ticks = Some(value);
+    }
+
+    pub fn bind_socket_protocol(
+        &mut self,
+        address: u64,
+        offset: usize,
+        width: usize,
+    ) -> Result<(), String> {
+        if !self.sockets.contains_key(&address)
+            || !matches!(width, 1 | 2)
+            || address
+                .checked_add(offset as u64)
+                .and_then(|start| self.kernel_address(start, width))
+                .is_none()
+            || self.socket_protocols.contains_key(&address)
+        {
+            return Err("socket protocol binding".into());
+        }
+        self.socket_protocols.insert(address, (offset, width));
         Ok(())
     }
 
@@ -484,7 +558,14 @@ pub unsafe extern "C" fn memory_helper(
         }
         return 0;
     }
-    let owner = unsafe { &*owner.cast::<MemoryContext>() };
+    let owner = unsafe { &mut *owner.cast::<MemoryContext>() };
+    if ordinal == 118 {
+        if let Some(value) = owner.ticks {
+            return value;
+        }
+        unsafe { *status = 4 };
+        return 0;
+    }
     if matches!(ordinal, 35 | 158) {
         if let Some(address) = owner.current_task {
             return address;
@@ -506,6 +587,17 @@ pub unsafe extern "C" fn memory_helper(
         unsafe { pointer.cast::<u32>().write_unaligned(value) };
         return 0;
     }
+    if ordinal == MEMORY_ADDRESS {
+        let address = unsafe { *arguments };
+        let length = unsafe { *arguments.add(1) };
+        if let Ok(length) = usize::try_from(length)
+            && let Some(pointer) = owner.address(address, length)
+        {
+            return pointer as u64;
+        }
+        unsafe { *status = 5 };
+        return 0;
+    }
     if (LEAF_CALL_BASE..=LEAF_CALL_END).contains(&ordinal) {
         let Some(function) = owner.leaf_calls.get(&ordinal) else {
             unsafe { *status = 4 };
@@ -513,7 +605,7 @@ pub unsafe extern "C" fn memory_helper(
         };
         return function.execute(unsafe { &*arguments.cast::<[u64; 5]>() });
     }
-    if ordinal == 95 {
+    if matches!(ordinal, 95 | 96) {
         let address = unsafe { *arguments };
         let state = owner.sockets.get(&address).and_then(|&offset| {
             owner.kernel_address(address.checked_add(offset as u64)?, 1)
@@ -527,7 +619,30 @@ pub unsafe extern "C" fn memory_helper(
             unsafe { *status = 5 };
             return 0;
         }
-        return if matches!(state, 6 | 12) { 0 } else { address };
+        if matches!(state, 6 | 12) {
+            return 0;
+        }
+        if ordinal == 96 {
+            let Some(&(offset, width)) = owner.socket_protocols.get(&address)
+            else {
+                unsafe { *status = 4 };
+                return 0;
+            };
+            let Some(pointer) = address
+                .checked_add(offset as u64)
+                .and_then(|start| owner.kernel_address(start, width))
+            else {
+                unsafe { *status = 5 };
+                return 0;
+            };
+            let protocol = if width == 1 {
+                (unsafe { *pointer }) as u16
+            } else {
+                unsafe { pointer.cast::<u16>().read_unaligned() }
+            };
+            return if protocol == 6 { address } else { 0 };
+        }
+        return address;
     }
     if let Some(pointers) = super::strings::pointer_arguments(ordinal) {
         let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
@@ -658,6 +773,99 @@ pub unsafe extern "C" fn memory_helper(
             return 0;
         };
         unsafe { core::ptr::write_unaligned(destination.cast::<u64>(), value) };
+        return 0;
+    }
+    if matches!(ordinal, ITER_BITS_NEW..=ITER_BITS_DESTROY) {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        let Some(storage) = owner.address(args[0], 16) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        let identity = storage as usize;
+        if ordinal == ITER_BITS_NEW {
+            owner.bit_iterators.remove(&identity);
+            unsafe {
+                core::ptr::write_bytes(storage, 0, 16);
+                storage.add(12).cast::<i32>().write_unaligned(-1);
+            }
+            let words = args[2] as u32 as usize;
+            if args[1] == 0 || words == 0 {
+                return (-i64::from(libc::EINVAL)) as u64;
+            }
+            if words > 511 {
+                return (-i64::from(libc::E2BIG)) as u64;
+            }
+            let Some(source) = owner.kernel_address(args[1], words * 8) else {
+                if owner.kernel_fault(args[1], words * 8) {
+                    return (-i64::from(libc::EFAULT)) as u64;
+                }
+                if owner
+                    .read_policy
+                    .is_some_and(|policy| !policy.allows(args[1]))
+                {
+                    return (-i64::from(if words == 1 {
+                        libc::EFAULT
+                    } else {
+                        libc::ERANGE
+                    })) as u64;
+                }
+                unsafe { *status = 4 };
+                return 0;
+            };
+            let mut bits = Vec::new();
+            if bits.try_reserve_exact(words).is_err() {
+                return (-i64::from(libc::ENOMEM)) as u64;
+            }
+            for index in 0..words {
+                bits.push(unsafe {
+                    source.add(index * 8).cast::<u64>().read_unaligned()
+                });
+            }
+            unsafe {
+                storage.cast::<u64>().write_unaligned(if words == 1 {
+                    bits[0]
+                } else {
+                    bits.as_ptr() as u64
+                });
+                storage
+                    .add(8)
+                    .cast::<i32>()
+                    .write_unaligned((words * 64) as i32);
+            }
+            owner.bit_iterators.insert(identity, bits);
+            return 0;
+        }
+        if ordinal == ITER_BITS_DESTROY {
+            owner.bit_iterators.remove(&identity);
+            return 0;
+        }
+        let count = unsafe { storage.add(8).cast::<i32>().read_unaligned() };
+        let previous =
+            unsafe { storage.add(12).cast::<i32>().read_unaligned() };
+        if count == 0 || previous >= count {
+            return 0;
+        }
+        let Some(bits) = owner.bit_iterators.get(&identity) else {
+            unsafe { *status = 5 };
+            return 0;
+        };
+        if previous < -1 || count < 0 || count as usize != bits.len() * 64 {
+            unsafe { *status = 5 };
+            return 0;
+        }
+        let mut next = (previous + 1) as usize;
+        while next < count as usize {
+            let word = bits[next / 64] & (u64::MAX << (next % 64));
+            if word != 0 {
+                next = (next / 64) * 64 + word.trailing_zeros() as usize;
+                unsafe {
+                    storage.add(12).cast::<i32>().write_unaligned(next as i32)
+                };
+                return args[0] + 12;
+            }
+            next = (next / 64 + 1) * 64;
+        }
+        unsafe { storage.add(12).cast::<i32>().write_unaligned(count) };
         return 0;
     }
     if matches!(ordinal, ITER_NUM_NEW..=ITER_NUM_DESTROY) {
@@ -1015,6 +1223,7 @@ pub struct ScalarContext {
     pub cgroup_classid: Option<u32>,
     pub cpu: Option<u32>,
     pub task: Option<TaskIdentity>,
+    pub random: Option<std::collections::VecDeque<u32>>,
 }
 
 /// Supplies Linux scalar helpers from the invocation and operating system.
@@ -1022,6 +1231,7 @@ pub struct ScalarContext {
 /// # Safety
 /// The dispatcher supplies live arguments and a writable status cell. For
 /// helpers 8, 14, 15 and 17, a non-null owner points to a live `ScalarContext`.
+/// Helper 7 requires exclusive access to a non-null owner's input queue.
 /// The caller supplies its task or socket class ID for the selected execution
 /// context.
 pub unsafe extern "C" fn scalar_helper(
@@ -1119,6 +1329,19 @@ pub unsafe extern "C" fn scalar_helper(
         // SAFETY: The dispatcher supplies this live status cell.
         unsafe {
             *status = 4;
+        }
+        return 0;
+    }
+    if !owner.is_null()
+        && let Some(samples) = unsafe { &mut *owner.cast::<ScalarContext>() }
+            .random
+            .as_mut()
+    {
+        if let Some(value) = samples.pop_front() {
+            return u64::from(value);
+        }
+        unsafe {
+            *status = 5;
         }
         return 0;
     }

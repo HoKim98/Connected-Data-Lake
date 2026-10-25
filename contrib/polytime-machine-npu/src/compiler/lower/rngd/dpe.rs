@@ -37,7 +37,11 @@ use crate::consts::compiler::lower::rngd::dpe::{
 };
 use crate::consts::compiler::lower::rngd::replay::{BINARY_ADD, BINARY_MUL};
 use crate::consts::compiler::native_matmul::schedule::{
-    SLICE_STRIDE, ZERO_BYTES,
+    HANDED_TAG, SLICE_STRIDE, ZERO_BYTES,
+};
+use crate::consts::compiler::native_mxfp4::{
+    CODE_BYTES, CODE_SRAM, G_BESIDE_TAG, G_EARLY_TAG, G_FAR_SPANS, G_FAR_SRAM,
+    G_SRAM_END, ROW_SRAM, SCALE_SRAM,
 };
 
 pub(crate) fn convolve_program(
@@ -84,9 +88,102 @@ pub(crate) fn gemm_program(
     // The last program a `Gemm` meets: its reason names the form's stop.
     let pes = usize::from(unit.pes());
     let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
-    let plan = gemm(form, pes, Some(zero), &mut |bytes| unit.scratch(bytes))?;
+    // A first panel the step before posted: the K-group walk takes it.
+    let prefetch = if unit.far_taken() {
+        schedule::Prefetch::FarPosted
+    } else if unit.prefetched() {
+        schedule::Prefetch::Posted
+    } else {
+        schedule::Prefetch::None
+    };
+    // The kept K/V pass right past a walk of far panels rides beside its
+    // first input rows into buffers A and B.
+    let riders = match unit.pair().cloned() {
+        Some((first, second)) => pair_post(&first, &second, unit).ok(),
+        None => None,
+    };
+    let mut plan = gemm_with(
+        form,
+        None,
+        prefetch,
+        pes,
+        Some(zero),
+        riders.clone().map(Box::new),
+        &mut |bytes| unit.scratch(bytes),
+    )?;
+    // Riders the walk leaves: the plan without them.
+    if riders.is_some() && plan.schedule.riders.is_some() {
+        plan = gemm_with(
+            form,
+            None,
+            prefetch,
+            pes,
+            Some(zero),
+            None,
+            &mut |bytes| unit.scratch(bytes),
+        )?;
+    } else if riders.is_some() {
+        unit.pair_post();
+    }
+    let taken = unit.prefetched() || unit.far_taken();
+    if taken && plan.schedule.prefetch != schedule::Prefetch::Taken {
+        return Err(String::from("posted K-group panel off the walk"));
+    }
     plan.schedule.write_into(unit)?;
+    if taken {
+        unit.consume();
+    }
     Ok(true)
+}
+
+/// The first panel of the BF16 `Gemm` `form`, posted behind the commands
+/// of a step ahead of it into the upper weight buffer
+/// ([`schedule::Prefetch::Stage`] of its K-group walk).
+pub(crate) fn panel_post(
+    form: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<(), String> {
+    let pes = usize::from(unit.pes());
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let plan = gemm_with(
+        form,
+        None,
+        schedule::Prefetch::Stage,
+        pes,
+        Some(zero),
+        None,
+        &mut |bytes| unit.scratch(bytes),
+    )?;
+    if plan.schedule.prefetch != schedule::Prefetch::Taken
+        || plan.walks.len() != 1
+    {
+        return Err(String::from("K-group panel post off the walk"));
+    }
+    plan.schedule.write_into(unit)
+}
+
+/// The zero columns and whole chunks of every panel of the BF16 `Gemm`
+/// `form`, posted into the far buffers beside the first input row of the
+/// fused MXFP4 product ahead of it ([`schedule::Prefetch::Far`] of its
+/// K-group walk).
+fn far_post(form: &RowForm, unit: &mut rows::Unit) -> Result<Schedule, String> {
+    let pes = usize::from(unit.pes());
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let plan = gemm_with(
+        form,
+        None,
+        schedule::Prefetch::Far,
+        pes,
+        Some(zero),
+        None,
+        &mut |bytes| unit.scratch(bytes),
+    )?;
+    if plan.schedule.prefetch != schedule::Prefetch::Taken
+        || plan.walks.len() != 1
+    {
+        return Err(String::from("K-group far panels off the walk"));
+    }
+    Ok(plan.schedule)
 }
 
 /// A `Gemm` and the `Gemm` row of `rows` over the same A, each a K-group
@@ -108,6 +205,59 @@ pub(crate) fn paired_program(
     {
         return Ok(false);
     }
+    if unit.prefetched() || unit.far_taken() {
+        return Ok(false);
+    }
+    // The pair's panels a walk ahead of it posted: the kept pass takes them.
+    let prefetch = if unit.pair_taken() {
+        schedule::Prefetch::PairPosted
+    } else {
+        schedule::Prefetch::None
+    };
+    let Some(plan) = paired_plan(form, rows, unit, prefetch)? else {
+        return Ok(false);
+    };
+    plan.schedule.write_into(unit)?;
+    if unit.pair_taken() {
+        unit.consume();
+    }
+    Ok(true)
+}
+
+/// The zero columns and whole chunks of each part's one panel of the kept
+/// pass of `form` and the `Gemm` row of `rows`, posted into buffers A and B
+/// beside the first input rows of the walk of far panels ahead of them
+/// ([`schedule::Prefetch::Pair`]).
+fn pair_post(
+    form: &RowForm,
+    second: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<Schedule, String> {
+    paired_plan(
+        form,
+        std::slice::from_ref(second),
+        unit,
+        schedule::Prefetch::Pair,
+    )?
+    .map(|plan| plan.schedule)
+    .ok_or_else(|| String::from("K-group pair post off the kept walk"))
+}
+
+/// The plan of the kept pass of `form` and the `Gemm` row of `rows`
+/// ([`paired_program`]) taking `prefetch`; `None` for any other rows.
+fn paired_plan(
+    form: &RowForm,
+    rows: &[RowForm],
+    unit: &mut rows::Unit,
+    prefetch: schedule::Prefetch,
+) -> Result<Option<Plan>, String> {
+    if rows.len() != 1
+        || std::iter::once(form)
+            .chain(rows)
+            .any(|row| row.row != Opcode::Gemm || exponents(row).is_some())
+    {
+        return Ok(None);
+    }
     let pes = usize::from(unit.pes());
     let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
     let mut grouped = Vec::new();
@@ -115,30 +265,33 @@ pub(crate) fn paired_program(
         let Ok(plan) =
             gemm(form, pes, Some(zero), &mut |bytes| unit.scratch(bytes))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let ([walk], [held]) = (&plan.walks[..], &plan.grouped[..]) else {
-            return Ok(false);
+            return Ok(None);
         };
         if !walk.starts_with("groups") {
-            return Ok(false);
+            return Ok(None);
         }
         grouped.push(*held);
     }
     let Some(&(_, pes)) = grouped.first() else {
-        return Ok(false);
+        return Ok(None);
     };
     if grouped.iter().any(|&(_, held)| held != pes) {
-        return Ok(false);
+        return Ok(None);
     }
     let parts = grouped.iter().map(|&(part, _)| part).collect::<Vec<_>>();
     let mut plan = Plan::default();
     plan.schedule.zero = Some(zero);
-    if schedule::groups_of(&mut plan.schedule, &parts, pes).is_err() {
-        return Ok(false);
+    plan.schedule.prefetch = prefetch;
+    if schedule::groups_of(&mut plan.schedule, &parts, pes).is_err()
+        || (prefetch != schedule::Prefetch::None
+            && plan.schedule.prefetch != schedule::Prefetch::Taken)
+    {
+        return Ok(None);
     }
-    plan.schedule.write_into(unit)?;
-    Ok(true)
+    Ok(Some(plan))
 }
 
 /// A `Gemm` of one reduction column, `Y = A[.., m, 0] · B[.., 0, n]`, as the
@@ -199,7 +352,9 @@ pub(crate) fn activated_program(
     let [unary] = rows else {
         return Ok(false);
     };
-    if form.row != Opcode::Gemm
+    if unit.prefetched()
+        || unit.far_taken()
+        || form.row != Opcode::Gemm
         || unary.row != Opcode::MapUnary
         || operator::Unary::from_word(unary.attribute(0))
             != Some(operator::Unary::Silu)
@@ -245,11 +400,15 @@ pub(crate) fn activated_program(
     fused.operands[2] = Some(*out);
     let pes = usize::from(unit.pes());
     let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
-    let Ok(plan) =
-        gemm_with(&fused, Some(Post::Silu), pes, Some(zero), &mut |bytes| {
-            unit.scratch(bytes)
-        })
-    else {
+    let Ok(plan) = gemm_with(
+        &fused,
+        Some(Post::Silu),
+        schedule::Prefetch::None,
+        pes,
+        Some(zero),
+        None,
+        &mut |bytes| unit.scratch(bytes),
+    ) else {
         return Ok(false);
     };
     plan.schedule.write_into(unit)?;
@@ -302,6 +461,12 @@ fn next_weights(form: &RowForm) -> Option<schedule::Next> {
             scales: Matrix::of(scales.at, scales.strides[rank - 1] as u64),
             channels: y.extents[rank - 1],
             columns: a.extents[rank - 1],
+            place: schedule::Place {
+                spans: 0,
+                codes: 0,
+                tag: G_EARLY_TAG,
+            },
+            beside: false,
         })
 }
 
@@ -321,6 +486,7 @@ fn fused_mxfp4(
     then: &[RowForm],
     unit: &mut rows::Unit,
 ) -> Result<bool, String> {
+    use crate::consts::compiler::native_matmul::schedule::FAR_PANELS;
     use crate::consts::compiler::native_mxfp4::GEMV_MAX_ROWS;
     let (Some(a), Some(b), Some(y)) =
         (form.operand(0), form.operand(1), form.operand(2))
@@ -540,26 +706,91 @@ fn fused_mxfp4(
     } else {
         (output, then)
     };
-    let table = !unit.tabled();
-    // The spans and rows: posted by the product before it, else its own
-    // with the next product's behind its dequantization where that product
+    let held = unit.held();
+    let table = !unit.tabled() || held;
+    // The spans and rows: posted by the product before it at the place it
+    // took, else its own from the areas' start; the next product's beside
+    // them on the other bank of early tags (past them where both fit, else
+    // below them where the next one's fit there), else behind this
+    // product's dequantization from the areas' start, where that product
     // stages them.
-    let next = unit.early().and_then(next_weights).filter(|next| {
-        schedule::mxfp4_gemv(
-            &mut schedule::Schedule::default(),
-            &input,
-            &next.codes,
-            &next.scales,
-            m,
-            next.channels,
-            next.columns,
-            probe,
-            pes,
-            false,
-            schedule::Staging::Stage,
-        )
-        .is_ok()
-    });
+    let place = match unit.place() {
+        Some(place) if unit.posted() => place,
+        _ if unit.posted() => schedule::Place {
+            spans: 0,
+            codes: 0,
+            tag: G_EARLY_TAG,
+        },
+        _ => schedule::Place {
+            spans: 0,
+            codes: 0,
+            tag: 1,
+        },
+    };
+    let own = schedule::staged_bytes(n, k, &codes, pes);
+    let next = unit
+        .early()
+        .and_then(next_weights)
+        .map(|mut next| {
+            let tag = if place.tag == G_EARLY_TAG {
+                G_BESIDE_TAG
+            } else {
+                G_EARLY_TAG
+            };
+            let bytes = schedule::staged_bytes(
+                next.channels,
+                next.columns,
+                &next.codes,
+                pes,
+            );
+            // The next product's spans and rows in the upper area where
+            // this product's stand in the lower one, past every row the two
+            // dequantize; in the lower area where this product's stand in
+            // the upper one.
+            let beside = own.zip(bytes).and_then(
+                |((_, _, own_rows), (spans, codes, rows))| {
+                    if place.codes >= CODE_BYTES {
+                        return Some(schedule::Place {
+                            spans: 0,
+                            codes: 0,
+                            tag,
+                        });
+                    }
+                    (ROW_SRAM + own_rows.max(rows) <= G_FAR_SRAM
+                        && G_FAR_SRAM + codes <= G_FAR_SPANS
+                        && G_FAR_SPANS + spans <= G_SRAM_END)
+                        .then_some(schedule::Place {
+                            spans: G_FAR_SPANS - SCALE_SRAM,
+                            codes: G_FAR_SRAM - CODE_SRAM,
+                            tag,
+                        })
+                },
+            );
+            if let Some(beside) = beside {
+                next.place = beside;
+                next.beside = true;
+            }
+            next
+        })
+        .filter(|next| {
+            schedule::mxfp4_gemv(
+                &mut schedule::Schedule::default(),
+                &input,
+                &next.codes,
+                &next.scales,
+                m,
+                next.channels,
+                next.columns,
+                probe,
+                pes,
+                false,
+                false,
+                schedule::Staging::Stage,
+                next.place,
+                None,
+            )
+            .is_ok()
+        });
     let staging = if unit.posted() {
         schedule::Staging::Posted(next)
     } else {
@@ -576,13 +807,46 @@ fn fused_mxfp4(
         probe,
         pes,
         table,
+        held,
         staging,
+        place,
+        None,
     )
     .is_err()
         || !admits(output, then)
     {
         return Ok(false);
     }
+    // The last product of its run (no next fused product to post) posts
+    // the next BF16 product's every panel beside its first input row, into
+    // the far buffers past the rows it dequantizes, where the engine stands
+    // idle through its passes and GEMV.
+    let far = match (unit.far().cloned(), next.is_none(), own) {
+        (Some(product), true, Some((_, _, own_rows)))
+            if ROW_SRAM + own_rows <= FAR_PANELS[0] =>
+        {
+            far_post(&product, unit).ok().filter(|far| {
+                schedule::mxfp4_gemv(
+                    &mut schedule::Schedule::default(),
+                    &input,
+                    &codes,
+                    &exponents,
+                    m,
+                    n,
+                    k,
+                    probe,
+                    pes,
+                    table,
+                    held,
+                    staging,
+                    place,
+                    Some(far),
+                )
+                .is_ok()
+            })
+        }
+        _ => None,
+    };
     let cells = unit.scratch(8 * m * n);
     let mut product = schedule::Schedule::default();
     schedule::mxfp4_gemv(
@@ -596,15 +860,21 @@ fn fused_mxfp4(
         cells,
         pes,
         table,
+        held,
         staging,
+        place,
+        far.as_ref(),
     )?;
     product.write_into(unit)?;
     unit.table();
+    if far.is_some() {
+        unit.far_post();
+    }
     if unit.posted() {
         unit.consume();
     }
-    if next.is_some() {
-        unit.stage();
+    if let Some(next) = next {
+        unit.stage(next.place);
     }
     let Some(row) = epilogue(cells, output) else {
         return Err(String::from("fused MXFP4 vector row"));
@@ -620,6 +890,82 @@ fn fused_mxfp4(
     Ok(true)
 }
 
+/// The pair table of the next fused MXFP4 product, posted behind the
+/// commands of the step ahead of it ([`schedule::mxfp4_table`]).
+pub(crate) fn table_post(unit: &mut rows::Unit) -> Result<(), String> {
+    let mut post = Schedule::default();
+    schedule::mxfp4_table(&mut post, usize::from(unit.pes()))?;
+    post.write_into(unit)
+}
+
+/// The upper-area place of slice SRAM where a step ahead of the fused MXFP4
+/// product `form` posts its exponent spans and code rows (code rows from
+/// `G_FAR_SRAM`, spans from `G_FAR_SPANS`, past every row it dequantizes),
+/// on the early tags; `None` where they take more.
+pub(crate) fn product_place(
+    form: &RowForm,
+    pes: u8,
+) -> Option<schedule::Place> {
+    let next = next_weights(form)?;
+    let (spans, codes, rows) = schedule::staged_bytes(
+        next.channels,
+        next.columns,
+        &next.codes,
+        usize::from(pes),
+    )?;
+    (ROW_SRAM + rows <= G_FAR_SRAM
+        && G_FAR_SRAM + codes <= G_FAR_SPANS
+        && G_FAR_SPANS + spans <= G_SRAM_END)
+        .then_some(schedule::Place {
+            spans: G_FAR_SPANS - SCALE_SRAM,
+            codes: G_FAR_SRAM - CODE_SRAM,
+            tag: G_EARLY_TAG,
+        })
+}
+
+/// The exponent spans and code rows of the fused MXFP4 product `form`,
+/// posted behind the commands of a step ahead of it at
+/// [`product_place`] ([`schedule::mxfp4_post`]); the place they take.
+pub(crate) fn product_post(
+    form: &RowForm,
+    unit: &mut rows::Unit,
+) -> Result<schedule::Place, String> {
+    let (Some(a), Some(y)) = (form.operand(0), form.operand(2)) else {
+        return Err(String::from("fused MXFP4 product off its operands"));
+    };
+    let mut next = next_weights(form)
+        .ok_or_else(|| String::from("fused MXFP4 product off its weights"))?;
+    next.place = product_place(form, unit.pes()).ok_or_else(|| {
+        String::from("fused MXFP4 product past the upper area")
+    })?;
+    let rank = y.rank;
+    let m = y.extents[rank - 2];
+    let input = Matrix::of(
+        a.at,
+        if m > 1 {
+            (2 * a.strides[rank - 2]) as u64
+        } else {
+            0
+        },
+    );
+    let cells = Address {
+        base: Base::Scratch,
+        addend: 0,
+        index: None,
+    };
+    let mut post = Schedule::default();
+    schedule::mxfp4_post(
+        &mut post,
+        &input,
+        &next,
+        m,
+        cells,
+        usize::from(unit.pes()),
+    )?;
+    post.write_into(unit)?;
+    Ok(next.place)
+}
+
 pub(crate) fn attend_program(
     form: &RowForm,
     unit: &mut rows::Unit,
@@ -628,9 +974,13 @@ pub(crate) fn attend_program(
         return Ok(false);
     }
     let pes = usize::from(unit.pes());
-    let Ok(plan) = attend(form, pes, &mut |bytes| unit.scratch(bytes)) else {
+    let zero = unit.constant(&[0_u8; ZERO_BYTES as usize]);
+    let Ok(mut plan) =
+        attend(form, pes, Some(zero), &mut |bytes| unit.scratch(bytes))
+    else {
         return Ok(false);
     };
+    plan.schedule.cover_waits();
     plan.schedule.write_into(unit)?;
     Ok(true)
 }
@@ -897,15 +1247,25 @@ pub(crate) fn gemm(
     zero: Option<Address>,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
-    gemm_with(form, None, pes, zero, scratch)
+    gemm_with(
+        form,
+        None,
+        schedule::Prefetch::None,
+        pes,
+        zero,
+        None,
+        scratch,
+    )
 }
 
 /// [`gemm`] whose sums take `activation` as their last step.
 fn gemm_with(
     form: &RowForm,
     activation: Option<Post>,
+    prefetch: schedule::Prefetch,
     pes: usize,
     zero: Option<Address>,
+    riders: Option<Box<Schedule>>,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
     if form.row != Opcode::Gemm {
@@ -1070,6 +1430,8 @@ fn gemm_with(
     );
     let mut plan = Plan::default();
     plan.schedule.zero = zero;
+    plan.schedule.prefetch = prefetch;
+    plan.schedule.riders = riders;
     let identity_block = if transposed {
         Some(plan.schedule.place(&identity(), 256))
     } else {
@@ -2091,10 +2453,13 @@ fn indexed(
 /// along A; sinks `[H]` BF16 or F32; a tail flit takes neither positions,
 /// lengths nor a causal or window bound, D and DV in whole flits, and with
 /// several queries whole flits of keys; at most three steps of scale,
-/// mask, position and length; no cap.
+/// mask, position and length; no cap. `zero` names [`ZERO_BYTES`] zero
+/// bytes of linear memory the zero fills read, or `None` for a zero block
+/// of the plan's own.
 pub(crate) fn attend(
     form: &RowForm,
     pes: usize,
+    zero: Option<Address>,
     scratch: &mut dyn FnMut(u64) -> Address,
 ) -> Result<Plan, String> {
     if form.row != Opcode::Attend {
@@ -2151,6 +2516,58 @@ pub(crate) fn attend(
         return Err(String::from("Attend positions or lengths extents"));
     }
     let group = heads / kv;
+    // Stacked tail flits of one KV head a fused PE (as many KV heads as
+    // fused PEs, sinks, the keys inside the tail flit): each PE runs the
+    // joined rows of its own KV head over its own slices on its own engine,
+    // as the supplied attention task posts each PE's share in its own slot.
+    if pes > 1
+        && kv == pes as u64
+        && sinks.is_some()
+        && batch * queries == 1
+        && keys < TAIL_KEYS
+        && let Ok(plan) = fanned(
+            form,
+            pes,
+            &[
+                (0, 2, group),
+                (1, 2, 1),
+                (2, 2, 1),
+                (3, 2, group),
+                (5, 0, group),
+            ],
+            zero,
+            scratch,
+        )
+    {
+        return Ok(plan);
+    }
+    // Several queries of one image over one KV head with per-query mask rows
+    // (the prefill Attend): each fused PE runs its share of the queries
+    // (their rows of Q, Y and the mask) over every key on its own slices and
+    // engine.
+    let parts = queries / pes as u64;
+    if pes > 1
+        && kv == 1
+        && batch == 1
+        && sinks.is_none()
+        && positions.is_none()
+        && lengths.is_none()
+        && !causal
+        && window == 0
+        && parts > 1
+        && queries.is_multiple_of(pes as u64)
+        && let Some(m) =
+            mask.filter(|m| m.rank >= 2 && m.extents[m.rank - 2] == queries)
+        && let Ok(plan) = fanned(
+            form,
+            pes,
+            &[(0, 1, parts), (3, 1, parts), (4, m.rank - 2, parts)],
+            zero,
+            scratch,
+        )
+    {
+        return Ok(plan);
+    }
     // One product per query: rows are the query heads of a KV head.
     let per_query = queries == 1 || positions.is_some();
     // The keys' whole flits the products read in place, and the keys of
@@ -2243,7 +2660,7 @@ pub(crate) fn attend(
     // g − 1, so the KV heads stack with cap `TAIL_KEYS`.
     let tail_cap = (tail
         && full == 0
-        && kv > 1
+        && (kv > 1 || sinks.is_some())
         && batch * queries == 1
         && group <= crate::compiler::native_softmax::VECTOR_HEADS
         && kv * TAIL_KEYS <= MAX_KEYS)
@@ -2331,6 +2748,7 @@ pub(crate) fn attend(
     };
     let high = if bound { origin + 1 } else { period };
     let mut plan = Plan::default();
+    plan.schedule.zero = zero;
     if by_length {
         schedule::mask_table(
             &mut plan.schedule,
@@ -2664,26 +3082,51 @@ pub(crate) fn attend(
         // take K's flits, their zero rows and Q's rows into the lead's
         // slices on the lead's engine, V's zero rows on their own.
         let (_, keys_in_place) = schedule::placed_operands(depth);
+        // Placed rows also take V's flits and their zero rows straight into
+        // slice 0's transposition input, where the kept softmax pass reads
+        // them in place ([`schedule::placed_values`]).
+        let values_to = if in_place {
+            schedule::placed_values(2 * value_depth).at
+        } else {
+            tail_values_at(0, 0)
+        };
         if in_place {
-            schedule::post_fill_planes(
+            // V's zero rows and flits ahead of the operands of the `Q·Kᵀ`
+            // pass: the kept softmax pass's transposition reads them ahead
+            // of that pass ([`schedule::transpose_ahead`]), while K's and Q's
+            // rows and the table's rows land; V's zero rows take tag 7,
+            // leaving tag 3 to the gather of the kept score rows. The zero
+            // rows of each plane move as one fragment from the stage's
+            // zeros.
+            schedule::post_zero_planes(
                 &mut plan.schedule,
-                [0; 32],
+                values_to.offset((real * 2 * value_depth) as i64),
+                (TAIL_KEYS - real) * 2 * value_depth,
+                kv,
+                TAIL_KEYS * 2 * value_depth,
+                7,
+            )?;
+            schedule::post_planes(
+                &mut plan.schedule,
+                v_at(0, 0).offset(2 * full as i64 * v.strides[1]),
+                (2 * v.strides[1]) as u64,
+                (2 * v.strides[2]) as u64,
+                values_to,
+                2 * value_depth,
+                TAIL_KEYS * 2 * value_depth,
+                real,
+                kv,
+                2 * value_depth,
+                2,
+                &engines(&[0]),
+            )?;
+            schedule::post_zero_planes(
+                &mut plan.schedule,
                 keys_in_place.at.offset((real * 2 * depth) as i64),
                 (TAIL_KEYS - real) * 2 * depth,
                 kv,
                 SLICE_STRIDE,
                 5,
-                0,
-            )?;
-            schedule::post_fill_planes(
-                &mut plan.schedule,
-                [0; 32],
-                tail_values_at(0, 0).offset((real * 2 * value_depth) as i64),
-                (TAIL_KEYS - real) * 2 * value_depth,
-                kv,
-                TAIL_KEYS * 2 * value_depth,
-                3,
-                engines(&[0])[0],
             )?;
         } else {
             schedule::post_fill_planes(
@@ -2727,28 +3170,40 @@ pub(crate) fn attend(
             1,
             &engines(&[0]),
         )?;
-        schedule::post_planes(
-            &mut plan.schedule,
-            v_at(0, 0).offset(2 * full as i64 * v.strides[1]),
-            (2 * v.strides[1]) as u64,
-            (2 * v.strides[2]) as u64,
-            tail_values_at(0, 0),
-            2 * value_depth,
-            TAIL_KEYS * 2 * value_depth,
-            real,
-            kv,
-            2 * value_depth,
-            2,
-            &engines(&[0]),
-        )?;
         if in_place {
             schedule::post_stationary_input(
                 &mut plan.schedule,
                 &joined_rows,
                 6,
             )?;
-            plan.schedule.settle_tags(&[1, 2, 3, 4, 5, 6]);
+            // `Vᵀ` on the transpose engine once V lands, then the mask's
+            // entries and the sinks into the table's rows once those land.
+            plan.schedule.settle_tags(&[2, 7]);
+            schedule::transpose_ahead(
+                &mut plan.schedule,
+                &schedule::Beside {
+                    values: schedule::placed_values(2 * value_depth),
+                    rows: span,
+                    row_bytes: 2 * value_depth,
+                    out: Matrix::of(transposed, pitch),
+                },
+            )?;
+            plan.schedule.settle_tags(&[4]);
         } else {
+            schedule::post_planes(
+                &mut plan.schedule,
+                v_at(0, 0).offset(2 * full as i64 * v.strides[1]),
+                (2 * v.strides[1]) as u64,
+                (2 * v.strides[2]) as u64,
+                values_to,
+                2 * value_depth,
+                TAIL_KEYS * 2 * value_depth,
+                real,
+                kv,
+                2 * value_depth,
+                2,
+                &engines(&[0]),
+            )?;
             plan.schedule.settle_tags(&[1, 2, 3, 4]);
         }
         // The mask's entries over each head's row in pieces of the fewest
@@ -2793,6 +3248,9 @@ pub(crate) fn attend(
                 9,
                 &engines(&[0]),
             )?;
+        }
+        if in_place {
+            plan.schedule.settle_tags(&[1, 5, 6]);
         }
     } else if tail && joined {
         // The tail flits and the additive table in posted groups, every
@@ -3144,8 +3602,128 @@ pub(crate) fn attend(
         None if added => 2,
         _ => 4,
     };
+    // Kept padded rows whose `Q·Kᵀ` pass runs one panel over whole slices
+    // read K's and Q's rows in place in the lead PE's slices and V's rows in
+    // slice 0's transposition input ([`schedule::placed_operands`],
+    // [`schedule::placed_values`]).
+    let padded_rows = Product {
+        rows: group,
+        channels: full,
+        columns: depth,
+        input: Matrix::of(
+            q_at(0, 0, 0),
+            if group > 1 {
+                (2 * q.strides[2]) as u64
+            } else {
+                0
+            },
+        ),
+        weights: Matrix::of(k_at(0, 0), (2 * k.strides[1]) as u64),
+        output: Matrix::of(base, 2 * full),
+        element: MatrixOutput::Bf16,
+        post: [
+            (scale != 1.0).then_some(Post::Mul(Run::Constant(scale as f32))),
+            None,
+            None,
+        ],
+    };
+    let padded_in_place = pad
+        && kept.is_some()
+        && added
+        && combined_bytes == 2
+        && mask_run(0, 0).is_some()
+        && schedule::stationary_slice_channels(&padded_rows).is_ok_and(
+            |channels| full.is_multiple_of(channels) && full / channels <= 64,
+        );
     if let Some(run) = combined {
         match mask_run(0, 0) {
+            // Placed padded rows: K's, Q's and V's rows into the lead's
+            // slices, then the mask's entries over the keys and the BF16
+            // MASKED past them into the run, each piece of the fewest
+            // fragments on a tag of its own, all on the lead's engine: one
+            // WAIT on K's and Q's tags ahead of the `Q·Kᵀ` product, the rest
+            // land past it.
+            Some(at) if padded_in_place => {
+                // V's rows first: the kept softmax pass's transposition
+                // reads them ahead of the `Q·Kᵀ` pass
+                // ([`schedule::transpose_ahead`]), while K's and Q's rows
+                // and the run's pieces land.
+                let values = schedule::placed_values(2 * value_depth);
+                schedule::post_planes(
+                    &mut plan.schedule,
+                    v_at(0, 0),
+                    (2 * v.strides[1]) as u64,
+                    0,
+                    values.at,
+                    values.stride,
+                    0,
+                    full,
+                    1,
+                    2 * value_depth,
+                    4,
+                    &engines(&[0]),
+                )?;
+                schedule::post_stationary_weights(
+                    &mut plan.schedule,
+                    &padded_rows,
+                    1,
+                )?;
+                schedule::post_stationary_input(
+                    &mut plan.schedule,
+                    &padded_rows,
+                    6,
+                )?;
+                let low = ((schedule::MASKED >> 16) as u16).to_le_bytes();
+                let pattern: [u8; 32] =
+                    std::array::from_fn(|byte| low[byte % 2]);
+                let masked = Address::block(plan.schedule.place(&pattern, 256));
+                let bytes = 2 * keys;
+                let mut first = 0;
+                let mut pieces = Vec::new();
+                for width in [bytes - bytes % 32, 16, 8, 4, 2] {
+                    if width > 0 && first + width <= bytes {
+                        pieces.push((at.offset(first as i64), first, width));
+                        first += width;
+                    }
+                }
+                while first < 2 * full {
+                    let width = (1_u64 << first.trailing_zeros())
+                        .min(1_u64 << (2 * full - first).ilog2());
+                    pieces.push((masked, first, width));
+                    first += width;
+                }
+                for (index, (from, offset, width)) in
+                    pieces.into_iter().enumerate()
+                {
+                    let tag = 8 + index as u64;
+                    schedule::post_planes(
+                        &mut plan.schedule,
+                        from,
+                        0,
+                        0,
+                        run.offset(offset as i64),
+                        0,
+                        0,
+                        1,
+                        1,
+                        width,
+                        tag,
+                        &engines(&[0]),
+                    )?;
+                    past.push(tag);
+                }
+                plan.schedule.settle_tags(&[4]);
+                schedule::transpose_ahead(
+                    &mut plan.schedule,
+                    &schedule::Beside {
+                        values,
+                        rows: full,
+                        row_bytes: 2 * value_depth,
+                        out: Matrix::of(transposed, value_pitch),
+                    },
+                )?;
+                plan.schedule.settle_tags(&[1, 6]);
+            }
             Some(at) if combined_bytes == 2 => {
                 let low = ((schedule::MASKED >> 16) as u16).to_le_bytes();
                 let pattern: [u8; 32] =
@@ -3333,7 +3911,28 @@ pub(crate) fn attend(
                     };
                     if kept.is_some() {
                         // The kept rows on the lead PE beside the heads'
-                        // sinks on the other engines, which land past it.
+                        // sinks on the other engines, which land past it;
+                        // placed rows settle the mask's entries and the
+                        // sinks ahead of it and post the table's rows into
+                        // the kept softmax pass's area, so they land while
+                        // it runs; its TRF load runs beside the
+                        // transposition ahead of it, and its EXEC WAITs for
+                        // that Main.
+                        if in_place {
+                            plan.schedule.settle_tags(&past);
+                            if share.is_none() && sinks.is_some() {
+                                plan.schedule.settle_tags(&[9]);
+                            }
+                            if let Some(added) = added_run.as_ref() {
+                                schedule::post_kept_table(
+                                    &mut plan.schedule,
+                                    added,
+                                    block_rows,
+                                    run,
+                                    scores / block_rows,
+                                )?;
+                            }
+                        }
                         schedule::stationary(
                             &mut plan.schedule,
                             &product_of,
@@ -3342,9 +3941,11 @@ pub(crate) fn attend(
                         plan.walks.push(format!(
                             "stationary {heads}x{span}x{depth} kept"
                         ));
-                        plan.schedule.settle_tags(&past);
-                        if share.is_none() && sinks.is_some() {
-                            plan.schedule.settle_tags(&[9]);
+                        if !in_place {
+                            plan.schedule.settle_tags(&past);
+                            if share.is_none() && sinks.is_some() {
+                                plan.schedule.settle_tags(&[9]);
+                            }
                         }
                         continue;
                     }
@@ -3386,15 +3987,23 @@ pub(crate) fn attend(
                         )
                     };
                     if full > 0 {
+                        let (input, weights) = if padded_in_place {
+                            schedule::placed_operands(depth)
+                        } else {
+                            (
+                                input,
+                                Matrix::of(
+                                    k_at(b, g),
+                                    (2 * k.strides[1]) as u64,
+                                ),
+                            )
+                        };
                         let product_of = Product {
                             rows: group,
                             channels: full,
                             columns: depth,
                             input,
-                            weights: Matrix::of(
-                                k_at(b, g),
-                                (2 * k.strides[1]) as u64,
-                            ),
+                            weights,
                             output: match kept {
                                 Some([scores_kept, ..]) => scores_kept,
                                 None => output(0),
@@ -3403,6 +4012,24 @@ pub(crate) fn attend(
                             post: steps(position, masked, length),
                         };
                         if kept.is_some() {
+                            // Placed rows settle the run's pieces ahead of
+                            // the product and post the run's rows into the
+                            // kept softmax pass's area, so they land while it
+                            // runs; its TRF load runs beside the
+                            // transposition ahead of it, and its EXEC WAITs
+                            // for that Main.
+                            if padded_in_place {
+                                plan.schedule.settle_tags(&past);
+                                if let Some(added) = added_run.as_ref() {
+                                    schedule::post_kept_table(
+                                        &mut plan.schedule,
+                                        added,
+                                        block_rows,
+                                        run,
+                                        scores / block_rows,
+                                    )?;
+                                }
+                            }
                             schedule::stationary(
                                 &mut plan.schedule,
                                 &product_of,
@@ -3589,7 +4216,10 @@ pub(crate) fn attend(
     // the transpose engine takes it elsewhere, `Vᵀ` keeps its own steps past
     // the softmax.
     let single = if stacked.is_some() {
-        Some(if tail_cap.is_some() {
+        Some(if in_place {
+            let values = schedule::placed_values(2 * value_depth);
+            (values.at, values.stride, span, pitch)
+        } else if tail_cap.is_some() {
             (tail_values_at(0, 0), 2 * value_depth, span, pitch)
         } else {
             (v_at(0, 0), (2 * v.strides[1]) as u64, span, pitch)
@@ -3601,11 +4231,43 @@ pub(crate) fn attend(
             value_span,
             value_pitch,
         ))
+    } else if padded_in_place {
+        let values = schedule::placed_values(2 * value_depth);
+        Some((values.at, values.stride, full, value_pitch))
     } else if batch * kv == 1 && full > 0 && !tail {
         Some((v_at(0, 0), (2 * v.strides[1]) as u64, full, value_pitch))
     } else {
         None
     };
+    // The kept `P·V` product over the probabilities and `Vᵀ` the softmax
+    // pass keeps: the pass posts its weight rows into the walk's weight rows
+    // on `HANDED_TAG` past its transposition, so they land while the
+    // softmax Mains run, and the walk reads them in place.
+    let handed = kept
+        .map(|[_, probabilities, transposition]| Product {
+            rows: if stacked.is_some() { heads } else { group },
+            channels: value_depth,
+            columns: if stacked.is_some() { span } else { width },
+            input: probabilities,
+            weights: transposition,
+            output: Matrix::of(y_at(0, 0, 0), (y_bytes * y.strides[2]) as u64),
+            element,
+            post: [None; 3],
+        })
+        .filter(|product| {
+            let placed = Product {
+                weights: schedule::placed_operands(product.columns).1,
+                ..*product
+            };
+            schedule::post_stationary_weights(
+                &mut Schedule::default(),
+                product,
+                HANDED_TAG,
+            )
+            .is_ok()
+                && schedule::stationary(&mut Schedule::default(), &placed, 1)
+                    .is_ok()
+        });
     let beside =
         single.map(|(at, stride, rows, out_stride)| schedule::Beside {
             values: Matrix::of(at, stride),
@@ -3626,6 +4288,8 @@ pub(crate) fn attend(
             Some(&beside),
             added_run.as_ref(),
             kept.is_some(),
+            handed.as_ref(),
+            in_place || padded_in_place,
         )
         .is_ok()
     });
@@ -3645,6 +4309,8 @@ pub(crate) fn attend(
             pes,
             None,
             added_run.as_ref(),
+            false,
+            None,
             false,
         )?;
     }
@@ -3725,6 +4391,11 @@ pub(crate) fn attend(
             )?;
         }
         let (input, weights) = match kept {
+            // `Vᵀ` stands in the walk's weight rows where the softmax pass
+            // handed it on.
+            Some([_, probabilities, _]) if handed.is_some() => {
+                (probabilities, schedule::placed_operands(span).1)
+            }
             Some([_, probabilities, transposition]) => {
                 (probabilities, transposition)
             }
@@ -3744,6 +4415,9 @@ pub(crate) fn attend(
             post: [None; 3],
         };
         if kept.is_some() {
+            if handed.is_some() {
+                plan.schedule.settle_tags(&[HANDED_TAG]);
+            }
             schedule::stationary(&mut plan.schedule, &product_of, 1)?;
             plan.walks
                 .push(format!("stationary {heads}x{value_depth}x{span} kept"));
@@ -3807,10 +4481,15 @@ pub(crate) fn attend(
                 post: [None; 3],
             };
             if let Some([_, probabilities, transposition]) = kept {
-                // The kept probabilities and `Vᵀ` of the one query.
+                // The kept probabilities and `Vᵀ` of the one query (in the
+                // walk's weight rows where the softmax pass handed it on).
                 let product_of = Product {
                     input: probabilities,
-                    weights: transposition,
+                    weights: if handed.is_some() {
+                        schedule::placed_operands(width).1
+                    } else {
+                        transposition
+                    },
                     ..values(
                         group,
                         s_at(row_of(b, 0, g * group)),
@@ -3819,6 +4498,9 @@ pub(crate) fn attend(
                         (y_bytes * y.strides[2]) as u64,
                     )
                 };
+                if handed.is_some() {
+                    plan.schedule.settle_tags(&[HANDED_TAG]);
+                }
                 schedule::stationary(&mut plan.schedule, &product_of, 1)?;
                 plan.walks.push(format!(
                     "stationary {group}x{value_depth}x{width} kept"
@@ -3860,6 +4542,44 @@ pub(crate) fn attend(
             }
         }
     }
+    Ok(plan)
+}
+
+/// [`attend`] of each fused PE's share of `form` (slot `slot`'s view over
+/// `count` of its entries along `axis` from the PE's first, for each
+/// `(slot, axis, count)` of `shares`) as the plan of one fused PE, the plans
+/// fanned out over the `pes` fused PEs ([`Schedule::fan_out`]).
+fn fanned(
+    form: &RowForm,
+    pes: usize,
+    shares: &[(usize, usize, u64)],
+    zero: Option<Address>,
+    scratch: &mut dyn FnMut(u64) -> Address,
+) -> Result<Plan, String> {
+    let mut plans = Vec::with_capacity(pes);
+    for pe in 0..pes as u64 {
+        let mut share = form.clone();
+        for &(slot, axis, count) in shares {
+            let view = share
+                .operands
+                .get_mut(slot)
+                .and_then(Option::as_mut)
+                .ok_or_else(|| format!("Attend operand {slot} absent"))?;
+            let bytes = view.element_bytes().ok_or("Attend operand blocks")?;
+            view.at = view
+                .at
+                .offset((bytes * pe * count) as i64 * view.strides[axis]);
+            view.extents[axis] = count;
+        }
+        plans.push(attend(&share, 1, zero, &mut *scratch)?);
+    }
+    let schedules = plans
+        .iter()
+        .map(|plan| plan.schedule.clone())
+        .collect::<Vec<_>>();
+    let mut plan = plans.swap_remove(0);
+    plan.schedule = Schedule::fan_out(&schedules)?;
+    plan.walks.push(format!("fanned over {pes} PEs"));
     Ok(plan)
 }
 

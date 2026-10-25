@@ -1,11 +1,13 @@
 //! Runs one unit per frontend through every plugin and backend the facade
 //! redistributes, each composed into a `polytime::Runtime`.
 //!
-//! The C frontend reads the kernel unit and writes its container, the LLVM
-//! frontend and the PolyASM frontend read the guest container and the
-//! container the C frontend writes, and the polysrc frontend reads every unit
-//! this runner names, once into PolyASM IR alone and once carried on into
-//! Pulley bytecode. One chain of every
+//! The C frontend reads the kernel unit, keeps the bitcode clang writes
+//! from it and writes its container, the LLVM frontend reads that bitcode
+//! into the records and directives the C frontend answers, the PolyASM
+//! frontend reads the guest container and the container the C frontend
+//! writes, and the polysrc frontend reads every unit this runner names, once
+//! into PolyASM IR alone and once carried on into Pulley bytecode. One chain
+//! of every
 //! plugin rewrites each program, and each backend answers the extent its walk
 //! asks of a machine: the ahead-of-time backend for the loaded program, the
 //! stepping and lazy backends for its entry. Every answer is one
@@ -44,8 +46,9 @@ use polytime::plugin_loops::LoopsPlugin;
 
 use crate::{
     consts::{
-        ARTIFACTS_DIR, C_UNIT, COMPOSE_DIR, COMPOSE_FACTS_FILE,
-        COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS, PULLEY_TARGET,
+        ARTIFACTS_DIR, C_UNIT, COMPOSE_BITCODE, COMPOSE_DIR,
+        COMPOSE_FACTS_FILE, COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS,
+        PULLEY_TARGET,
     },
     lane::Artifact,
     output::Facts,
@@ -136,18 +139,18 @@ pub(crate) fn compose(
             .join(Artifact::Poly.directory())
             .join(Artifact::Poly.file(&PACKAGE.replace('-', "_")))
     });
+    let (c, bitcode) = kept(&args.c, root.join(COMPOSE_BITCODE));
     let mut stopped = false;
     stopped |= through(
         &mut facts,
         args,
         "c",
-        |_| Runtime::new(args.c.clone(), (), (), ()),
+        |_| Runtime::new(c.clone(), (), (), ()),
         unit(&args.c_unit),
     )?;
     let written = root.join(COMPOSE_WRITTEN);
     let container = match fs::read(&args.c_unit) {
-        Ok(source) => args
-            .c
+        Ok(source) => c
             .translate(&source)
             .map_err(|error| error.to_string())
             .and_then(|program| {
@@ -175,7 +178,7 @@ pub(crate) fn compose(
         args,
         "llvm",
         |_| Runtime::new(LlvmFrontend::default(), (), (), ()),
-        unit(&written),
+        unit(&bitcode),
     )?;
     let mut containers = unit(&poly).unwrap_or_default();
     if let Ok(mut held) = unit(&written) {
@@ -231,6 +234,21 @@ pub(crate) fn compose(
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Answers the C frontend of this command set to keep the bitcode clang
+/// writes from the C unit, and the place it keeps it at: the place the
+/// command line names, or `bitcode` where the command line leaves it open.
+fn kept(frontend: &CFrontend, bitcode: PathBuf) -> (CFrontend, PathBuf) {
+    let mut frontend = frontend.clone();
+    let bitcode = match &frontend.bitcode {
+        Some(path) => PathBuf::from(path),
+        None => {
+            frontend.bitcode = Some(bitcode.to_string_lossy().into_owned());
+            bitcode
+        }
+    };
+    (frontend, bitcode)
 }
 
 /// Answers the Cranelift frontend set to carry PolyASM IR on through

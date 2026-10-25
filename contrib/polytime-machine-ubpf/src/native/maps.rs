@@ -150,6 +150,7 @@ pub struct MapTable {
     managed: BTreeSet<u64>,
     local: BTreeMap<u64, local::LocalMap>,
     lru: BTreeMap<u64, NativeLru>,
+    cgroup_storage: BTreeMap<u64, (usize, usize)>,
 }
 
 impl MapTable {
@@ -183,11 +184,37 @@ impl MapTable {
             managed: BTreeSet::new(),
             local: BTreeMap::new(),
             lru: BTreeMap::new(),
+            cgroup_storage: BTreeMap::new(),
         })
     }
 
     pub fn maps(&self) -> &[NativeMap] {
         &self.maps
+    }
+
+    pub fn bind_cgroup_storage(
+        &mut self,
+        handle: u64,
+        offset: usize,
+        length: usize,
+    ) -> Result<(), String> {
+        let end = offset.checked_add(length).ok_or("cgroup storage extent")?;
+        if handle == 0
+            || length == 0
+            || self.cgroup_storage.contains_key(&handle)
+            || self.maps.iter().any(|map| map.handle == handle)
+            || self.references.contains_key(&handle)
+            || self.queues.iter().any(|map| map.handle == handle)
+            || self.blooms.iter().any(|map| map.handle == handle)
+            || self
+                .storage_extents()?
+                .iter()
+                .any(|&(start, limit)| offset < limit && start < end)
+        {
+            return Err("cgroup storage ownership".into());
+        }
+        self.cgroup_storage.insert(handle, (offset, end));
+        Ok(())
     }
 
     pub fn delegate_owned_pointers(&mut self) {
@@ -258,6 +285,7 @@ impl MapTable {
             || self.queues.iter().any(|map| map.handle == handle)
             || self.references.contains_key(&handle)
             || self.blooms.iter().any(|map| map.handle == handle)
+            || self.cgroup_storage.contains_key(&handle)
             || entries
                 .iter()
                 .any(|(key, &value)| key.len() != key_size || value == 0)
@@ -288,6 +316,7 @@ impl MapTable {
             || self.queues.iter().any(|map| map.handle == queue.handle)
             || self.references.contains_key(&queue.handle)
             || self.blooms.iter().any(|map| map.handle == queue.handle)
+            || self.cgroup_storage.contains_key(&queue.handle)
         {
             return Err("queue map handle ownership".into());
         }
@@ -306,6 +335,7 @@ impl MapTable {
             || self.queues.iter().any(|map| map.handle == bloom.handle)
             || self.references.contains_key(&bloom.handle)
             || self.blooms.iter().any(|map| map.handle == bloom.handle)
+            || self.cgroup_storage.contains_key(&bloom.handle)
         {
             return Err("bloom map handle ownership".into());
         }
@@ -393,6 +423,7 @@ impl MapTable {
             .map(NativeQueue::extent)
             .collect::<Vec<_>>();
         extents.extend(self.blooms.iter().map(NativeBloom::extent));
+        extents.extend(self.cgroup_storage.values().copied());
         for iteration in self.array_iterations.values() {
             extents.push((
                 iteration.key_offset,
@@ -651,6 +682,7 @@ impl MapTable {
         packet: *const PacketGeometry,
     ) -> Result<NativeOutcome, String> {
         if !self.queues.is_empty()
+            || !self.cgroup_storage.is_empty()
             || !self.lru.is_empty()
             || !self.blooms.is_empty()
             || !self.array_iterations.is_empty()
@@ -768,6 +800,16 @@ unsafe extern "C" fn dispatch(
     // SAFETY: NativeImage supplies five live arguments and a live status cell;
     // MapTable::execute_at supplies this synchronous invocation owner.
     let owner = unsafe { &mut *owner.cast::<MapInvocation<'_>>() };
+    if ordinal == 81 {
+        let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
+        if let Some(&(offset, end)) = owner.table.cgroup_storage.get(&args[0]) {
+            if args[1] == 0 && end <= owner.length {
+                return unsafe { owner.memory.add(offset) as u64 };
+            }
+        }
+        unsafe { *status = 5 };
+        return 0;
+    }
     if matches!(ordinal, 107 | 108 | 145 | 146 | 156 | 157 | 210 | 211) {
         let args = unsafe { core::slice::from_raw_parts(arguments, 5) };
         return match unsafe { local::invoke(owner, ordinal, args, status) } {

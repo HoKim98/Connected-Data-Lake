@@ -18,7 +18,7 @@ mod consts;
 pub mod linux;
 pub mod signal;
 mod types;
-pub use types::{Condition, Options, Outcome, Projection, Rule};
+pub use types::{Condition, MAX_RULES, Options, Outcome, Projection, Rule};
 pub use types::{MEMORY_IOCTL, MEMORY_ROW_BYTES, MemoryRequest, memory_span};
 
 struct Heap;
@@ -43,6 +43,20 @@ unsafe impl signal::Memory for Heap {
 /// Classifies the full image over every combination of its scalar inputs.
 pub fn admit(image: &[u8], rules: &[Rule], options: Options) -> Outcome {
     signal::admit_with(image, rules, options, &Heap)
+}
+
+/// Decode a bounded sequence of portable signal declarations.
+pub fn decode_rules(bytes: &[u8]) -> Option<Vec<Rule>> {
+    if bytes.is_empty()
+        || !bytes.len().is_multiple_of(Rule::ENCODED_BYTES)
+        || bytes.len() / Rule::ENCODED_BYTES > MAX_RULES
+    {
+        return None;
+    }
+    bytes
+        .chunks_exact(Rule::ENCODED_BYTES)
+        .map(Rule::from_le_bytes)
+        .collect()
 }
 
 /// An immutable image and the signal relations established for those bytes.
@@ -111,6 +125,11 @@ impl SigBpfImage {
 
     pub fn outcome(&self) -> Outcome {
         self.outcome
+    }
+
+    #[cfg(feature = "std")]
+    pub fn verilog(&self, options: Options) -> Result<Vec<u8>, Outcome> {
+        rtl::synthesize(&self.bytes, &self.rules, options)
     }
 
     /// Links a Polytime body and adapts its five scalar arguments to the

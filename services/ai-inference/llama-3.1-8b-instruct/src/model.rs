@@ -31,16 +31,16 @@
 //! 더하고(VRU 0x3145, register file module 0x10 연산 0x26의 Clip Add
 //! 0xf0000000010003, FP32→BF16 commit), prefill 잔차는 FP32 pass 뒤 교대 run
 //! Main(EXEC 0x2000002b, register file module 0x10의 Clip Add
-//! 0x88000000020023)이 더한다. dpe attend = 모든 head의 DPE Q·Kᵀ 1회(VRD Mul
-//! scale, EXEC 0x2000002f) → softmax pass(mask 가산, 0x2000020b max·exp 합,
-//! 0x2000002b ÷, Vᵀ 0x20010033) → DPE P·V. vector-maps·vector chain = 행마다
-//! Main image 하나와 EXEC 0x2000002b. vector-softmax = EXEC 0x2000020b 행
-//! max·합과 0x2000002b exp·÷. vector-normalize = 통계 Main(EXEC 0x2000002b, VRU
-//! 0x1543, 8 byte SRAM cell) → 역수 Main(EXEC 0x2000020b, FP route 0x200060,
-//! FPU √·Div 1/x) → 곱 Main(0x2000002b, Mul0 역수, Mul1 gain). dma = 256 B
-//! tensor DMA_W descriptor(Gather·Scatter·Convert·Fill)와 WAIT다. EXEC 단어는
-//! Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과 Main1(0x2001xxxx)을
-//! 번갈아 쓴다.
+//! 0x88000000020023)이 더한다. dpe attend = Vᵀ transpose(EXEC 0x20000033) →
+//! 모든 head의 DPE Q·Kᵀ 1회(VRD Mul scale, EXEC 0x2000002f) → softmax pass(mask
+//! 가산, 0x2000020b max·exp 합, 0x2000002b ÷) → DPE P·V. vector-maps·vector
+//! chain = 행마다 Main image 하나와 EXEC 0x2000002b. vector-softmax = EXEC
+//! 0x2000020b 행 max·합과 0x2000002b exp·÷. vector-normalize = 통계 Main(EXEC
+//! 0x2000002b, VRU 0x1543, 8 byte SRAM cell) → 역수 Main(EXEC 0x2000020b, FP
+//! route 0x200060, FPU √·Div 1/x) → 곱 Main(0x2000002b, Mul0 역수, Mul1 gain).
+//! dma = 256 B tensor DMA_W descriptor(Gather·Scatter·Convert·Fill)와 WAIT다.
+//! EXEC 단어는 Main0(0x2000xxxx)로 적고, stage는 EXEC마다 Main0과
+//! Main1(0x2001xxxx)을 번갈아 쓴다.
 
 //! 공식 명령: furiosa-ai/Llama-3.1-8B-Instruct binary_bundle.zip(artifact
 //! 3.0, compiler b4e5762f15, PAGED_ATTENTION, npu:0:0-7)의 EDF PE 기계어다.
@@ -60,11 +60,11 @@
 //! tensor unit·opcode 12 TRF 적재가 그 앞뒤를 잇는다.
 //! 우리 stage는 Main image를 공식과 같은 엄격한 Main0·Main1 교대로 cluster마다
 //! 싣고 mask 0x141·0x241·0x27·0x2f·0x2b·0x33·0x20b를 요청 형상대로 쓴다(decode
-//! stage-00019: cluster 0·1의 815·859 step, 1032·1025 batch, 25563·25576 명령,
-//! cluster마다 Barrier step 192개와 entry index scatter 64개;
-//! benchmarks/serving-notes-plans-*의 local plan results-llama-*.txt, cluster 0
-//! EXEC 0x27·0x10027×31, 0x2b×260·0x1002b×228, 0x2f×449·0x1002f×480,
-//! 0x33×31·0x10033, 0x20b×64·0x1020b×65, TRF 0x141×961). 공식 decode MID와 unit
+//! stage-00020: cluster 0·1의 948·987 step, 929·922 batch, 21920·22167 명령,
+//! cluster마다 Barrier step 192개; benchmarks/serving-notes-plans-*의 local
+//! plan results-llama-*.txt, cluster 0 EXEC 0x27×31·0x10027,
+//! 0x2b×235·0x1002b×266, 0x2f×481·0x1002f×511, 0x33×31·0x10033,
+//! 0x20b×65·0x1020b×64, TRF 0x141×1024). 공식 decode MID와 unit
 //! 필드가 같은 Main: SiLU Main(161), RMS 역수 Main(68·420), RMS γ FMA
 //! Main(81·434)과 같은 SiLU × up pair Main(공식 SiLU × up 261과는 branch
 //! 필드만 다름). prefill 잔차 교대 run Main은 공식 run(52)의 필드에 fetch
@@ -81,10 +81,10 @@
 //! stage의 구성과 같고 노드 실행 token이 공식과 같다는 표기다. 둘째 주석 줄은
 //! stage 구성 뒤에 공식 대응 연산을 적는다. stage 구성은 local plan(prompt 8,
 //! token 4, benchmarks/serving-notes-plans-*)의 LlamaForCausalLM::forward 전체
-//! stage(prefill stage-00019 8행, cluster 0·1의 1873·1661 step, 41598·40380
-//! 명령; decode stage-00020..22 948·987 step, 26601·26929 명령; position
-//! Fill·mask 비교·Select 행이 앞에, lm_head dpe gemm(V/2씩)이 끝에 선다)와
-//! Linear::forward 호출 bucket의 stage(stage-00000..00018)다. serving은
+//! stage(prefill stage-00019 8행, cluster 0·1의 1873·1661 step, 33600·32508
+//! 명령; decode stage-00020..22 948·987 step, 21920-21984·22167-22231 명령;
+//! position Fill·mask 비교·Select 행이 앞에, lm_head dpe gemm(V/2씩)이 끝에
+//! 선다)와 Linear::forward 호출 bucket의 stage(stage-00000..00018)다. serving은
 //! token마다 이 stage 하나를 부른다. K 4096·14336의 dpe gemm은 K group walk(DPE
 //! 0x2000002f)이고 decode 잔차는 그 pass의 commit이 더한다. prefill attention은
 //! dpe gemm Q·Kᵀ → vector chain scale·mask → vector-softmax → vector 곱·합의

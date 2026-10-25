@@ -408,12 +408,18 @@ pub(crate) mod target {
     /// Position-independent code with general-dynamic thread locals, because
     /// the code is linked into a shared library that a host process opens;
     /// the library carries zero unwind tables and zero stack probes, so
-    /// Cranelift is asked for neither.
+    /// Cranelift is asked for zero of both. A record answering more registers
+    /// than the return registers hold answers the rest through a return area,
+    /// and every loop header, and every function holding one, starts on a
+    /// 32-byte boundary, so a loop's code stands in the same instruction
+    /// windows wherever the linker places it.
     pub(crate) const SHARED_FLAGS: &[(&str, &str)] = &[
         ("is_pic", "true"),
         ("tls_model", "elf_gd"),
         ("unwind_info", "false"),
         ("enable_probestack", "false"),
+        ("enable_multi_ret_implicit_sret", "true"),
+        ("log2_loop_alignment", "5"),
     ];
 
     /// The host entry every elementary row is answered by: the prefix, then
@@ -587,4 +593,66 @@ pub(crate) mod target {
         }
         widest
     };
+
+    /// How many bytes the area an indirect call hands the dispatch its
+    /// registers in occupies: one word for each of the sixty-four register
+    /// bits of the flow, the integer registers first.
+    pub(crate) const DISPATCH_AREA_BYTES: u32 = 512;
+
+    /// The fewest bits the dispatch's table of buckets takes.
+    pub(crate) const DISPATCH_FIRST_BITS: u32 = 2;
+
+    /// The first multiplier the dispatch folds its counters with: the odd
+    /// number nearest `2^32` divided by the golden ratio.
+    pub(crate) const DISPATCH_MULTIPLIER: u32 = 0x9e37_79b1;
+
+    /// The step from one multiplier the dispatch weighs to the next.
+    pub(crate) const DISPATCH_STEP: u32 = 0x7f4a_7c16;
+
+    /// How many multipliers the dispatch weighs.
+    pub(crate) const DISPATCH_TRIES: u32 = 16;
+
+    pub(crate) mod flow {
+        /// 게스트 스택 포인터 레지스터 번호
+        /// ([`polyasm_format::executable::STACK_POINTER`]).
+        pub(crate) const STACK_REGISTER: u8 =
+            ::polyasm_format::executable::STACK_POINTER.number();
+
+        /// 호출 너머로 보존되는 레지스터: 프레임 저장 뱅크
+        /// ([`polyasm_format::saved`]), 곧 x16..x29 와 x31.
+        ///
+        /// 호출된 쪽이 이 레지스터의 들어온 값을 읽는 일은 스택에 저장했다가
+        /// 돌아가기 전에 되돌려 놓는 일뿐이다. SSA 모델에서는 호출자의
+        /// 값이 호출자 쪽에 그대로 남으므로, 이 레지스터는 인자 집합
+        /// 밖에 두고 호출된 쪽에서 0 으로 시작한다.
+        pub(crate) const PRESERVED_MASK: u64 = {
+            let mut mask = 0_u64;
+            let mut bit = 0_u32;
+            while bit < u32::BITS {
+                if let Some(register) = ::polyasm_format::saved::named(bit) {
+                    mask |= 1_u64 << register.number();
+                }
+                bit += 1;
+            }
+            mask
+        };
+
+        /// 호출이 바꾸는 레지스터: 보존 뱅크와 스택 포인터를 뺀 정수 레지스터
+        /// 전부 (x0..x15) 와 실수 레지스터 전부 (f0..f31).
+        ///
+        /// 보존 뱅크는 ABI 가 호출 너머로 지키므로 호출자의 SSA 값이 그대로
+        /// 남는다.
+        pub(crate) const ANSWER_MASK: u64 = {
+            let integer = u64::MAX
+                >> (::wasm_direct_core::primitive::ShortPrimitive::to_usize(
+                    u64::BITS,
+                ) - ::polyasm_format::executable::INTEGER_REGISTERS);
+            let float = u64::MAX
+                >> (::wasm_direct_core::primitive::ShortPrimitive::to_usize(
+                    u64::BITS,
+                ) - ::polyasm_format::executable::FLOATING_REGISTERS);
+            (integer & !PRESERVED_MASK & !(1_u64 << STACK_REGISTER))
+                | (float << 32)
+        };
+    }
 }

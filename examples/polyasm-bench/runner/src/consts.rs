@@ -27,8 +27,12 @@ pub(crate) const COMPOSE_DIR: &str = "compose";
 /// The facts of a composition under the build root by default.
 pub(crate) const COMPOSE_FACTS_FILE: &str = "compose.tsv";
 
-/// The name of the container the C frontend writes, as the LLVM and the
-/// PolyASM frontends of the composition read it.
+/// The name of the bitcode clang writes from the C unit, as the C frontend
+/// of the composition keeps it and the LLVM frontend reads it.
+pub(crate) const COMPOSE_BITCODE: &str = "kernels.bc";
+
+/// The name of the container the C frontend writes, as the PolyASM frontend
+/// of the composition reads it.
 pub(crate) const COMPOSE_WRITTEN: &str = "kernels.poly";
 
 /// The C unit the C frontend of the composition reads by default.

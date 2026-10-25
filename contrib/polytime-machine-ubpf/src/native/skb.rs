@@ -1,7 +1,7 @@
 //! Owned linear Ethernet frames and VLAN metadata for traffic-control BPF.
 
 use super::{NativeHelper, PacketBounds, PacketGeometry};
-use core::{ffi::c_void, ptr};
+use core::{cell::Cell, ffi::c_void, ptr};
 use std::string::String;
 
 pub fn checksum_partial(bytes: &[u8]) -> u32 {
@@ -111,6 +111,14 @@ pub struct SkbBuffer {
     context: *mut u8,
     lower: usize,
     upper: usize,
+    prefix: usize,
+    headers: *const SkbHeaders,
+}
+
+pub(super) struct SkbHeaders {
+    network: usize,
+    link: Cell<usize>,
+    maximum_length: u32,
 }
 
 impl SkbBuffer {
@@ -140,8 +148,28 @@ impl SkbBuffer {
             context,
             lower,
             upper,
+            prefix: 0,
+            headers: ptr::null(),
         };
         unsafe { buffer.positions() }.ok_or("skb initial geometry")?;
+        Ok(buffer)
+    }
+
+    /// # Safety
+    /// Context owns 192 writable bytes and lower through upper owns the
+    /// complete initialized frame, including its non-linear payload.
+    pub unsafe fn with_segments(
+        context: *mut u8,
+        lower: *mut u8,
+        upper: *mut u8,
+        prefix: usize,
+    ) -> Result<Self, String> {
+        if !matches!(prefix, 0 | 14) {
+            return Err("skb link prefix".into());
+        }
+        let mut buffer = unsafe { Self::new(context, lower, upper) }?;
+        buffer.prefix = prefix;
+        unsafe { buffer.payload() }.ok_or("skb segmented payload extent")?;
         Ok(buffer)
     }
 
@@ -160,10 +188,7 @@ impl SkbBuffer {
     pub unsafe fn positions(&self) -> Option<(usize, usize)> {
         let (data, end) =
             unsafe { (self.read(76) as usize, self.read(80) as usize) };
-        if self.lower <= data
-            && data.checked_add(14).is_some_and(|n| n <= end)
-            && end <= self.upper
-        {
+        if self.lower <= data && data <= end && end <= self.upper {
             Some((data, end))
         } else {
             None
@@ -172,6 +197,58 @@ impl SkbBuffer {
 
     pub(super) fn context(&self) -> u64 {
         self.context as u64
+    }
+
+    pub(super) unsafe fn attach_headers(&mut self, headers: *const SkbHeaders) {
+        self.headers = headers;
+    }
+
+    pub(super) unsafe fn initial_headers(
+        &self,
+        maximum_length: u32,
+    ) -> Option<SkbHeaders> {
+        let (start, _, end) = unsafe { self.payload() }?;
+        let network = start.checked_add(14)?;
+        (network <= end).then(|| SkbHeaders {
+            network,
+            link: Cell::new(start),
+            maximum_length,
+        })
+    }
+
+    pub(super) unsafe fn headers(&self) -> Option<(usize, usize)> {
+        let (start, _, end) = unsafe { self.payload() }?;
+        let (network, link) = if self.headers.is_null() {
+            (start.checked_add(14)?, start)
+        } else {
+            let headers = unsafe { &*self.headers };
+            (headers.network, headers.link.get())
+        };
+        (start <= network && network <= end && start <= link && link <= end)
+            .then_some((network, link))
+    }
+
+    pub(super) unsafe fn payload(&self) -> Option<(usize, usize, usize)> {
+        let (data, linear_end) = unsafe { self.positions() }?;
+        let start = data.checked_sub(self.prefix)?;
+        let end = data.checked_add(unsafe { self.read(0) } as usize)?;
+        (self.lower <= start && linear_end <= end && end <= self.upper)
+            .then_some((start, data, end))
+    }
+
+    unsafe fn pull(&mut self, length: u32) -> Result<u64, ()> {
+        let (_, data, end) = unsafe { self.payload() }.ok_or(())?;
+        let (_, linear_end) = unsafe { self.positions() }.ok_or(())?;
+        let length = if length == 0 {
+            linear_end - data
+        } else {
+            length as usize
+        };
+        if length > end - data {
+            return Ok((-libc::EFAULT as i64) as u64);
+        }
+        unsafe { self.write(80, linear_end.max(data + length) as u32) };
+        Ok(0)
     }
 
     pub(super) unsafe fn metadata(&self) -> Option<(*mut u8, usize)> {
@@ -184,15 +261,54 @@ impl SkbBuffer {
     /// # Safety
     /// The constructor's ownership and admission requirements hold.
     pub unsafe fn bounds(&self) -> Option<PacketBounds> {
-        let (data, end) = unsafe { self.positions() }?;
+        let (start, data, end) = unsafe { self.payload() }?;
+        let (network, link) = unsafe { self.headers() }?;
         let base = self.context as usize;
         Some(PacketBounds {
-            start: data.checked_sub(base)?,
+            start: start.checked_sub(base)?,
             data: data.checked_sub(base)?,
-            network: data.checked_add(14)?.checked_sub(base)?,
-            link: Some(data.checked_sub(base)?),
+            network: network.checked_sub(base)?,
+            link: Some(link.checked_sub(base)?),
             end: end.checked_sub(base)?,
         })
+    }
+
+    unsafe fn change_head(
+        &mut self,
+        amount: u32,
+        flags: u64,
+    ) -> Result<u64, ()> {
+        let headers = unsafe { self.headers.as_ref() }.ok_or(())?;
+        let (_, data, _) = unsafe { self.payload() }.ok_or(())?;
+        let length = unsafe { self.read(0) };
+        let Some(new_length) = length.checked_add(amount) else {
+            return Ok((-libc::EINVAL as i64) as u64);
+        };
+        let gso = unsafe { self.read(176) } != 0;
+        if flags != 0
+            || amount > i32::MAX as u32
+            || !gso && new_length > headers.maximum_length
+        {
+            return Ok((-libc::EINVAL as i64) as u64);
+        }
+        let (metadata, metadata_length) =
+            unsafe { self.metadata() }.ok_or(())?;
+        let next = data.checked_sub(amount as usize).ok_or(())?;
+        let next_metadata = next.checked_sub(metadata_length).ok_or(())?;
+        if next_metadata < self.lower
+            || next.checked_sub(self.prefix).is_none_or(|p| p < self.lower)
+        {
+            return Err(());
+        }
+        unsafe {
+            ptr::copy(metadata, next_metadata as *mut u8, metadata_length);
+            ptr::write_bytes(next as *mut u8, 0, amount as usize);
+            self.write(0, new_length);
+            self.write(76, next as u32);
+            self.write(140, next_metadata as u32);
+        }
+        headers.link.set(next);
+        Ok(0)
     }
 
     unsafe fn moved(&self, data: usize, end: usize) {
@@ -241,6 +357,9 @@ impl SkbBuffer {
         arguments: &[u64],
     ) -> Result<u64, ()> {
         let (mut data, end) = unsafe { self.positions() }.ok_or(())?;
+        if self.prefix != 0 || end - data < 14 {
+            return Err(());
+        }
         let vlan = |p: u32| matches!(u16::from_be(p as u16), 0x8100 | 0x88a8);
         if ordinal == 18 {
             if unsafe { self.read(20) } != 0 {
@@ -357,7 +476,7 @@ pub unsafe extern "C" fn skb_helper(
         return 0;
     }
     let owner = unsafe { &mut *owner.cast::<SkbContext>() };
-    if !matches!(ordinal, 18 | 19) {
+    if !matches!(ordinal, 18 | 19 | 39 | 43) {
         return match owner.helper {
             Some(helper) => unsafe {
                 helper(owner.owner, ordinal, arguments, status)
@@ -377,7 +496,13 @@ pub unsafe extern "C" fn skb_helper(
         }
         return 0;
     }
-    let outcome = unsafe { owner.buffer.vlan(ordinal, args) };
+    let outcome = if ordinal == 39 {
+        unsafe { owner.buffer.pull(args[1] as u32) }
+    } else if ordinal == 43 {
+        unsafe { owner.buffer.change_head(args[1] as u32, args[2]) }
+    } else {
+        unsafe { owner.buffer.vlan(ordinal, args) }
+    };
     let Some(bounds) = (unsafe { owner.buffer.bounds() }) else {
         unsafe {
             *status = 5;

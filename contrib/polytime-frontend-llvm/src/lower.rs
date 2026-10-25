@@ -3353,12 +3353,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The plan counts the values that outlive their block, and the working
     /// registers one step needs are counted by the step: a pair's shift
-    /// borrows five beside its answer, and a quadruple's borrows more. So
+    /// borrows three beside its answer, and a quadruple's borrows more. So
     /// every body reserves the arena, one slot per value it defines, and
     /// a step that runs out of working registers evicts or borrows into it
     /// on the first plan. [`Lowering::trim_arena`] then states the frame
     /// again with the bytes the selection wrote, so a body that evicted zero
-    /// values keeps the frame it would have had without one.
+    /// values keeps the frame of a body with zero arena bytes.
     ///
     /// A first plan keeps the arena inside the extent one fused frame-save
     /// row carries, so the arena leaves the prologue's shape as it was.
@@ -3721,7 +3721,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.demand = defines;
         self.capacity = capacity;
         // A body whose plan put every value in a register and that runs on
-        // the full file evicts nothing, so it takes zero arena bytes.
+        // the full file evicts zero values, so it takes zero arena bytes.
         let crowded = self.shape.frame_bytes != 0 || self.narrowing != 0;
         if crowded {
             let slots =
@@ -5462,7 +5462,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::settle_promises`] makes when it takes the saves off a body
     /// that destroyed zero bank registers: the rows that open and close the
     /// frame carry the shorter extent, and a frame left with zero bytes in a
-    /// body that calls nothing is a frame left unopened.
+    /// body that calls zero bodies is a frame left unopened.
     fn trim_arena(&mut self) -> Result<()> {
         let align = self.environment.options.frame_align.max(1);
         let reserved =
@@ -6159,9 +6159,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// every turn of a loop makes and reads in the same step.
     ///
     /// A seat qualifies where one value holds it alone, in the integer or
-    /// the floating file, and where the step neither reads nor defines that
-    /// value nor holds the register for an edge, an operand or the argument
-    /// window.
+    /// the floating file, and where the step leaves that value unread and
+    /// undefined and holds the register for zero edges, operands and argument
+    /// windows.
     fn borrow(&mut self) -> Result<Option<Register>> {
         let Some(lending) = self.lending.as_ref() else {
             return Ok(None);
@@ -19328,12 +19328,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the low half into the high one and leaves zero behind. Both are
     /// computed and the answer chosen, because a branch here would be a
     /// branch inside an expression and the select is the cheaper shape.
-    /// The carry is chosen too, since a shift of zero would otherwise ask
-    /// for a shift of sixty-four to produce it.
+    /// The carry is the low half moved down one place and then by what is
+    /// left of the half, `63 - places`, which is the exclusive or with the
+    /// mask: a shift of zero then carries zero by itself, and the select a
+    /// shift of sixty-four would otherwise need stays unemitted.
     ///
-    /// The amount is finished with, so what named it names the comparison for a
-    /// shift past one half, and the carry register is free to be the empty
-    /// half such a shift leaves behind.
+    /// Three working registers carry the whole selection, so the pair, its
+    /// amount and its answer fit beside them inside the registers the plan
+    /// holds back for one instruction, and a body holding the shift is seated
+    /// on the first attempt. Every half is read before an answer is written,
+    /// so an answer handed an operand's own register reads nothing it wrote.
     fn wide_shift(
         &mut self,
         value: [Register; 2],
@@ -19346,8 +19350,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let held = self.take()?;
         let aux = self.take()?;
         let carry = self.take()?;
-        let shifted = self.take()?;
-        let raised = self.take()?;
 
         Emitter::emit(
             &mut self.body,
@@ -19365,29 +19367,30 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )?;
         Emitter::emit(
             &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
+            &OpCode::Xbxor64S8(operands::Xbxor64S8 {
                 into: Banked {
                     register: aux,
                     file: IntegerFile,
                 },
-                immediate: 64,
+                from: Banked {
+                    register: held,
+                    file: IntegerFile,
+                },
+                immediate: 63,
             }),
         )?;
         Emitter::emit(
             &mut self.body,
-            &OpCode::Xsub64(operands::Xsub64 {
+            &OpCode::Xshr64UU6(operands::Xshr64UU6 {
                 into: Banked {
-                    register: aux,
+                    register: carry,
                     file: IntegerFile,
                 },
-                lhs: Banked {
-                    register: aux,
+                from: Banked {
+                    register: low,
                     file: IntegerFile,
                 },
-                rhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
+                by: 1,
             }),
         )?;
         Emitter::emit(
@@ -19398,66 +19401,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     file: IntegerFile,
                 },
                 lhs: Banked {
-                    register: low,
+                    register: carry,
                     file: IntegerFile,
                 },
                 rhs: Banked {
                     register: aux,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
-                into: Banked {
-                    register: aux,
-                    file: IntegerFile,
-                },
-                immediate: 0,
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xeq64(operands::Xeq64 {
-                into: Banked {
-                    register: aux,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: aux,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
-                into: Banked {
-                    register: shifted,
-                    file: IntegerFile,
-                },
-                immediate: 0,
-            }),
-        )?;
-        self.choose(Opcode::XSelect64, carry, aux, shifted, carry)?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xshl64(operands::Xshl64 {
-                into: Banked {
-                    register: shifted,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: low,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: held,
                     file: IntegerFile,
                 },
             }),
@@ -19466,7 +19414,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::Xshl64(operands::Xshl64 {
                 into: Banked {
-                    register: raised,
+                    register: aux,
                     file: IntegerFile,
                 },
                 lhs: Banked {
@@ -19483,15 +19431,32 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::XBor64(operands::XBor64 {
                 into: Banked {
-                    register: raised,
+                    register: aux,
                     file: IntegerFile,
                 },
                 lhs: Banked {
-                    register: raised,
+                    register: aux,
                     file: IntegerFile,
                 },
                 rhs: Banked {
                     register: carry,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::Xshl64(operands::Xshl64 {
+                into: Banked {
+                    register: carry,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: low,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: held,
                     file: IntegerFile,
                 },
             }),
@@ -19513,36 +19478,31 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )?;
         Emitter::emit(
             &mut self.body,
+            &OpCode::Xshr64UU6(operands::Xshr64UU6 {
+                into: Banked {
+                    register: held,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: held,
+                    file: IntegerFile,
+                },
+                by: 6,
+            }),
+        )?;
+        self.choose(Opcode::XSelect64, answer_high, held, carry, aux)?;
+        Emitter::emit(
+            &mut self.body,
             &OpCode::Xconst32(operands::Xconst32 {
                 into: Banked {
-                    register: carry,
+                    register: aux,
                     file: IntegerFile,
                 },
                 immediate: 0,
             }),
         )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xneq64(operands::Xneq64 {
-                into: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: carry,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        self.choose(Opcode::XSelect64, answer_high, held, shifted, raised)?;
-        self.choose(Opcode::XSelect64, answer_low, held, carry, shifted)?;
+        self.choose(Opcode::XSelect64, answer_low, held, aux, carry)?;
 
-        self.registers.release(raised);
-        self.registers.release(shifted);
         self.registers.release(carry);
         self.registers.release(aux);
         self.registers.release(held);
@@ -19559,9 +19519,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// arithmetic one), so both are the same sequence with one operand chosen
     /// differently.
     ///
-    /// The amount is finished with, so what named it names the comparison for a
-    /// shift past one half, and the carry register is free to hold what fills
-    /// the high half.
+    /// The carry is the high half moved up one place and then by `63 -
+    /// places`, as [`Self::wide_shift`] moves its low half, and the sign that
+    /// fills an arithmetic shift is read off the shifted high half, which
+    /// keeps it. So the three working registers of [`Self::wide_shift`] carry
+    /// this one too, and every half is read before an answer is written.
     fn wide_shift_right(
         &mut self,
         arithmetic: bool,
@@ -19573,10 +19535,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let [places, _] = amount;
         let [answer_low, answer_high] = answer;
         let within = self.take()?;
-        let held = self.take()?;
-        let carry = self.take()?;
-        let shifted = self.take()?;
         let lowered = self.take()?;
+        let shifted = self.take()?;
 
         Emitter::emit(
             &mut self.body,
@@ -19594,86 +19554,83 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )?;
         Emitter::emit(
             &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
+            &OpCode::Xbxor64S8(operands::Xbxor64S8 {
                 into: Banked {
-                    register: held,
+                    register: lowered,
                     file: IntegerFile,
                 },
-                immediate: 64,
+                from: Banked {
+                    register: within,
+                    file: IntegerFile,
+                },
+                immediate: 63,
             }),
         )?;
         Emitter::emit(
             &mut self.body,
-            &OpCode::Xsub64(operands::Xsub64 {
+            &OpCode::Xshl64U6(operands::Xshl64U6 {
                 into: Banked {
-                    register: held,
+                    register: shifted,
                     file: IntegerFile,
                 },
-                lhs: Banked {
-                    register: held,
+                from: Banked {
+                    register: high,
                     file: IntegerFile,
                 },
-                rhs: Banked {
-                    register: within,
-                    file: IntegerFile,
-                },
+                by: 1,
             }),
         )?;
         Emitter::emit(
             &mut self.body,
             &OpCode::Xshl64(operands::Xshl64 {
                 into: Banked {
-                    register: carry,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: high,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
-                into: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                immediate: 0,
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xeq64(operands::Xeq64 {
-                into: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: within,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
-                into: Banked {
                     register: shifted,
                     file: IntegerFile,
                 },
-                immediate: 0,
+                lhs: Banked {
+                    register: shifted,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: lowered,
+                    file: IntegerFile,
+                },
             }),
         )?;
-        self.choose(Opcode::XSelect64, carry, held, shifted, carry)?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::Xshr64U(operands::Xshr64U {
+                into: Banked {
+                    register: lowered,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: low,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: within,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::XBor64(operands::XBor64 {
+                into: Banked {
+                    register: lowered,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: lowered,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: shifted,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
         match if arithmetic {
             Opcode::Xshr64S
         } else {
@@ -19718,46 +19675,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 "zero typed PolyASM emission rows match {other:?}"
             ),
         }?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xshr64U(operands::Xshr64U {
-                into: Banked {
-                    register: lowered,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: low,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: within,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::XBor64(operands::XBor64 {
-                into: Banked {
-                    register: lowered,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: lowered,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
-                    register: carry,
-                    file: IntegerFile,
-                },
-            }),
-        )?;
 
         Emitter::emit(
             &mut self.body,
             &OpCode::Xband64S8(operands::Xband64S8 {
                 into: Banked {
-                    register: held,
+                    register: within,
                     file: IntegerFile,
                 },
                 from: Banked {
@@ -19769,41 +19692,29 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )?;
         Emitter::emit(
             &mut self.body,
-            &OpCode::Xconst32(operands::Xconst32 {
+            &OpCode::Xshr64UU6(operands::Xshr64UU6 {
                 into: Banked {
                     register: within,
                     file: IntegerFile,
                 },
-                immediate: 0,
-            }),
-        )?;
-        Emitter::emit(
-            &mut self.body,
-            &OpCode::Xneq64(operands::Xneq64 {
-                into: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                lhs: Banked {
-                    register: held,
-                    file: IntegerFile,
-                },
-                rhs: Banked {
+                from: Banked {
                     register: within,
                     file: IntegerFile,
                 },
+                by: 6,
             }),
         )?;
+        self.choose(Opcode::XSelect64, answer_low, within, shifted, lowered)?;
         if arithmetic {
             Emitter::emit(
                 &mut self.body,
                 &OpCode::Xshr64SU6(operands::Xshr64SU6 {
                     into: Banked {
-                        register: carry,
+                        register: lowered,
                         file: IntegerFile,
                     },
                     from: Banked {
-                        register: high,
+                        register: shifted,
                         file: IntegerFile,
                     },
                     by: crate::consts::WIDE_SIGN_SHIFT,
@@ -19814,20 +19725,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xconst32(operands::Xconst32 {
                     into: Banked {
-                        register: carry,
+                        register: lowered,
                         file: IntegerFile,
                     },
                     immediate: 0,
                 }),
             )?;
         }
-        self.choose(Opcode::XSelect64, answer_low, held, shifted, lowered)?;
-        self.choose(Opcode::XSelect64, answer_high, held, carry, shifted)?;
+        self.choose(Opcode::XSelect64, answer_high, within, lowered, shifted)?;
 
-        self.registers.release(lowered);
         self.registers.release(shifted);
-        self.registers.release(carry);
-        self.registers.release(held);
+        self.registers.release(lowered);
         self.registers.release(within);
         Ok(())
     }
@@ -35279,6 +35187,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A quadruple float is two halves and its sign lives in the high one, so
     /// magnitude clears that bit and leaves the low half as it is.
     ///
+    /// A float becomes an integer through the saturating intrinsic or through
+    /// the WebAssembly truncation intrinsic rustc writes for an unchecked
+    /// conversion on a target of the WebAssembly family. Both take the
+    /// saturating PolyASM conversion: an operand beyond the answer's range
+    /// leaves the truncation's answer open, so the saturated answer serves it.
+    ///
     /// # Which operand each funnel shifts, and which way
     ///
     /// A funnel joins two registers into one value twice as wide and answers
@@ -35348,8 +35262,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     signed,
                     &mut temporary,
                 )?;
-                self.unhold(owed);
                 let answer = self.take()?;
+                self.unhold(owed);
                 match compare {
                     Opcode::FCopySign32 => Emitter::emit(
                         &mut self.body,
@@ -36399,11 +36313,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.expire(instruction, order);
                 Ok(true)
             }
-            "fptosi" | "fptoui" => {
+            "fptosi" | "fptoui" | "wasm" => {
                 let saturating = head
                     .strip_prefix(stem)
                     .is_some_and(|rest| rest.starts_with(".sat"));
-                if !saturating {
+                let truncating = head.starts_with("wasm.trunc.");
+                if !saturating && !truncating {
                     return Ok(false);
                 }
                 let from = instruction
@@ -36421,7 +36336,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 let source_wide = self.width(from)? > 32;
                 let answer_wide = self.width(into)? > 32;
-                let signed = stem == "fptosi";
+                let signed = stem == "fptosi" || head.contains(".signed.");
                 let opcode = match (answer_wide, source_wide, signed) {
                     (false, false, true) => Opcode::X32FromF32SSat,
                     (false, false, false) => Opcode::X32FromF32USat,

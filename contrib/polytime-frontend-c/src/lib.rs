@@ -15,7 +15,9 @@
 //! over the unit and hands the bitcode to `polytime-frontend-llvm`, whose
 //! Frontend impl lowers LLVM IR into PolyASM IR: a unit read here and the
 //! bitcode clang writes from the same unit answer one program, record for
-//! record and directive for directive. The two frontends differ in one
+//! record and directive for directive, and the `--c-bitcode` setting keeps
+//! that bitcode in a file the LLVM frontend reads on its own. The two
+//! frontends differ in one
 //! thing, which language clang is told to read the buffer as and which
 //! standard, because the constructs C++ adds are LLVM functions and calls
 //! once clang has written them. A `.poly` container is PolyASM IR already,

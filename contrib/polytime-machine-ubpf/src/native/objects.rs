@@ -7,10 +7,12 @@ use core::{
 };
 use std::{collections::BTreeMap, string::String, vec, vec::Vec};
 mod cgroup;
+mod crypto;
 mod graph;
 mod reference;
 mod task;
 pub use cgroup::CgroupCounter;
+pub use crypto::{CRYPTO_ACQUIRE, CRYPTO_CREATE, CRYPTO_DECRYPT, CRYPTO_ENCRYPT, CRYPTO_RELEASE};
 pub use reference::ReferenceCall;
 
 pub const NEW: u32 = 0x8000_0300;
@@ -187,6 +189,9 @@ pub struct ObjectHeap<'a> {
     references: BTreeMap<u64, usize>,
     reference_calls: BTreeMap<u32, ReferenceCall>,
     allocation_layouts: BTreeMap<u64, Layout>,
+    crypto_kind: Option<u64>,
+    crypto_state_offset: Option<usize>,
+    crypto: BTreeMap<u64, crypto::Cipher>,
     bindings: BTreeMap<u64, Layout>,
     limit: usize,
     used: usize,
@@ -213,6 +218,9 @@ impl<'a> ObjectHeap<'a> {
             references: BTreeMap::new(),
             reference_calls: BTreeMap::new(),
             allocation_layouts: BTreeMap::new(),
+            crypto_kind: None,
+            crypto_state_offset: None,
+            crypto: BTreeMap::new(),
             bindings: BTreeMap::new(),
             limit,
             used: 0,
@@ -396,6 +404,7 @@ impl<'a> ObjectHeap<'a> {
         if object.per_cpu_stride.is_some() != per_cpu
             || self.tasks.contains_key(&address)
             || self.cgroups.contains_key(&address)
+            || self.crypto.contains_key(&address)
             || self.references.contains_key(&address)
         {
             return Err("owned release allocation kind".into());
@@ -755,6 +764,7 @@ pub unsafe extern "C" fn object_helper(
         ACQUIRE
             if !context.heap.tasks.contains_key(&args[0])
                 && !context.heap.cgroups.contains_key(&args[0])
+                && !context.heap.crypto.contains_key(&args[0])
                 && !context.heap.references.contains_key(&args[0]) =>
         {
             context.heap.acquire(args[0])
@@ -770,6 +780,9 @@ pub unsafe extern "C" fn object_helper(
         }
         CGROUP_FROM_ID => context.heap.cgroup_from_id(args[0]),
         TASK_UNDER_CGROUP => context.heap.task_under_cgroup(args[0], args[1]),
+        CRYPTO_CREATE | CRYPTO_ACQUIRE | CRYPTO_RELEASE | CRYPTO_ENCRYPT | CRYPTO_DECRYPT => unsafe {
+            context.crypto_call(ordinal, args, status)
+        },
         REFERENCE_CALL_BASE..=REFERENCE_CALL_END => context
             .heap
             .reference_call(ordinal, args)

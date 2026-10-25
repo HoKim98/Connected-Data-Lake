@@ -132,7 +132,7 @@ pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
     if address == 0
         || address & 7 != 0
         || request.reserved != 0
-        || request.member > 1
+        || request.member > 2
         || request.channel > 65535
     {
         return Err(EINVAL);

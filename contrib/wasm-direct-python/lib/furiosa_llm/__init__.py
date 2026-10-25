@@ -64,7 +64,7 @@ class SamplingParams:
         self.top_p = top_p
         self.top_k = top_k
         self.min_p = min_p
-        self.stop_token_ids = list(stop_token_ids or [])
+        self.stop_token_ids = stop_token_ids
         self.ignore_eos = ignore_eos
         self.use_beam_search = use_beam_search
         self.length_penalty = length_penalty

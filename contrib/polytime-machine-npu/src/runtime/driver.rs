@@ -254,6 +254,9 @@ pub(crate) struct RngdSession {
     command_cache: BTreeMap<usize, CommandCache>,
     programs: BTreeMap<usize, ProgramCache>,
     staging: Option<Staging>,
+    /// Per 2 MiB host page a device-to-host span met: whether a huge page
+    /// backs it whole.
+    huge: BTreeMap<u64, bool>,
     /// While the subscriber records debug events: device operations that
     /// completed queued runs first (H2D, D2H, PE requests, other commands,
     /// answered works), then queues sent to an idle PE; and the PE timing
@@ -339,6 +342,7 @@ impl RngdSession {
             command_cache: BTreeMap::new(),
             programs: BTreeMap::new(),
             staging: None,
+            huge: BTreeMap::new(),
             flushes: [0; 6],
             reported: (0, 0, 0),
             commands: [(0, 0); 3],
@@ -945,6 +949,29 @@ impl RngdSession {
                 DmaDirection::DeviceToHost => self.dma_totals[1] += total,
             }
         }
+        // A span inside one 2 MiB host page that a huge page backs whole,
+        // its address agreeing with its device source modulo 64 B, lands in
+        // place at full rate.
+        let mut whole = Vec::new();
+        let mut rest = Vec::new();
+        let transfers = if matches!(direction, DmaDirection::DeviceToHost)
+            && transfers.iter().any(|transfer| transfer.len >= STAGE_MIN)
+        {
+            for &transfer in transfers {
+                if self.whole_huge(transfer) {
+                    whole.push(transfer);
+                } else {
+                    rest.push(transfer);
+                }
+            }
+            if whole.is_empty() {
+                transfers
+            } else {
+                rest.as_slice()
+            }
+        } else {
+            transfers
+        };
         // Device-to-host spans in device order join one run where each
         // starts within STAGE_GAP of the run's end; a run of two spans or
         // more, or one span from STAGE_MIN, lands in the staging pages at
@@ -1021,6 +1048,13 @@ impl RngdSession {
         } else {
             transfers
         };
+        let joined;
+        let transfers = if whole.is_empty() {
+            transfers
+        } else {
+            joined = whole.iter().chain(transfers).copied().collect::<Vec<_>>();
+            joined.as_slice()
+        };
         let mut header = [0u8; 16];
         header[..8].copy_from_slice(&(transfers.len() as u64).to_le_bytes());
         header[8..].copy_from_slice(&(transfers.as_ptr() as u64).to_le_bytes());
@@ -1046,6 +1080,28 @@ impl RngdSession {
             }
         }
         Ok(())
+    }
+
+    /// Whether `transfer` lies inside one 2 MiB host page a huge page backs
+    /// whole, its host address agreeing with its device source modulo 64 B.
+    /// A page's first span asks the kernel to collapse it (`MADV_COLLAPSE`),
+    /// and the page keeps the answer.
+    fn whole_huge(&mut self, transfer: DmaTransfer) -> bool {
+        let huge = HUGE_PAGE as u64;
+        let page = transfer.dst - transfer.dst % huge;
+        if transfer.len < STAGE_MIN
+            || !(transfer.dst ^ transfer.src).is_multiple_of(64)
+            || transfer.dst + transfer.len > page + huge
+        {
+            return false;
+        }
+        *self.huge.entry(page).or_insert_with(|| {
+            // SAFETY: the caller hands the destination over through the
+            // submission; collapsing keeps every byte of the page.
+            unsafe {
+                libc::madvise(page as *mut libc::c_void, HUGE_PAGE, 25) == 0 // MADV_COLLAPSE
+            }
+        })
     }
 
     /// The firmware reply fills the retained user buffer before the CQE.

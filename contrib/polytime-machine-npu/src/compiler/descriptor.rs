@@ -36,8 +36,8 @@ use crate::compiler::{
     store::Store,
 };
 use crate::consts::compiler::descriptor::{
-    CLUSTER_PES, LEAF_PHASE_SLOT, PROFILE_BASE, PROFILE_END, PROFILE_PHASES,
-    PROFILE_STRIDE,
+    CLUSTER_PES, LEAF_PHASE_SLOT, PARTED_LINEAR, PARTED_SHARE, PROFILE_BASE,
+    PROFILE_END, PROFILE_PHASES, PROFILE_STRIDE,
 };
 pub(crate) use crate::consts::compiler::descriptor::{
     PLACEMENT_BYTES, PLACEMENT_CHIP, PLACEMENT_SHARED,
@@ -2535,41 +2535,84 @@ impl DeviceLowering for DescriptorLowering {
                 },
                 size: chips,
             };
+            // A linear memory far past its initial bytes (a stage arena past
+            // a wide guest memory) carries two parts of `part` bytes alone:
+            // the data image from 0 and the tail of schedule tables and
+            // constants that ends the memory; the device block keeps the
+            // whole extent.
+            let data_bytes = callable.image.data.len() as u64;
+            let tail = constant_data
+                .iter()
+                .map(|(offset, _)| *offset)
+                .min()
+                .unwrap_or(memory_bytes);
+            let part = data_bytes
+                .max(memory_bytes.saturating_sub(tail))
+                .next_multiple_of(256);
+            let parted = placement.is_none()
+                && memory_bytes >= PARTED_LINEAR
+                && PARTED_SHARE * part <= memory_bytes
+                && constant_data
+                    .iter()
+                    .all(|(offset, _)| *offset >= data_bytes);
+            let image_bytes = if parted { 2 * part } else { memory_bytes };
             let memory_inner = StridedAxis {
                 tag: AxisTag::LabelStride {
                     label: "inner".into(),
                     stride: 1,
                 },
-                size: memory_bytes,
+                size: if parted { part } else { memory_bytes },
                 stride: 1,
+            };
+            let memory_part = |stride: u64| StridedAxis {
+                tag: AxisTag::LabelStride {
+                    label: "part".into(),
+                    stride: 1,
+                },
+                size: 2,
+                stride,
             };
             let memory_shape = DistributedShape {
                 inter_chip_axes: vec![memory_chip.clone()],
                 intra_chip_axes: StridedShape {
-                    axes: vec![memory_inner.clone()],
+                    axes: if parted {
+                        vec![
+                            memory_part(memory_bytes - part),
+                            memory_inner.clone(),
+                        ]
+                    } else {
+                        vec![memory_inner.clone()]
+                    },
                     offset: 0,
                 },
             };
+            let mut host_axes = vec![StridedAxis {
+                tag: memory_chip.tag,
+                size: memory_chip.size,
+                stride: image_bytes,
+            }];
+            if parted {
+                host_axes.push(memory_part(part));
+            }
+            host_axes.push(memory_inner);
             let memory_host_shape = StridedShape {
-                axes: vec![
-                    StridedAxis {
-                        tag: memory_chip.tag,
-                        size: memory_chip.size,
-                        stride: memory_bytes,
-                    },
-                    memory_inner,
-                ],
+                axes: host_axes,
                 offset: 0,
             };
             let mut initial_memory = callable.image.data.clone();
             initial_memory.resize(
-                usize::try_from(memory_bytes).map_err(
+                usize::try_from(image_bytes).map_err(
                     |_| "model linear-memory allocation exceeds host width",
                 )?,
                 0,
             );
             for (offset, data) in constant_data {
-                let start = offset as usize;
+                // The tail part's bytes follow the data image's part.
+                let start = if parted {
+                    (offset - (memory_bytes - 2 * part)) as usize
+                } else {
+                    offset as usize
+                };
                 initial_memory[start..start + data.len()]
                     .copy_from_slice(&data);
             }

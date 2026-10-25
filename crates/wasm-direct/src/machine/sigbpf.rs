@@ -30,6 +30,10 @@ pub(super) struct Options {
     /// Signal relation applied to the emitted transition body.
     #[arg(long, value_enum, default_value = "hold")]
     sigbpf_relation: Relation,
+    /// Portable signal declarations applied together to this device
+    /// transition.
+    #[arg(long)]
+    sigbpf_rules: Option<PathBuf>,
     /// Loader owning the Linux struct_ops attachment and invocation.
     #[arg(long, default_value = "sigbpf-load")]
     sigbpf_loader: PathBuf,
@@ -39,9 +43,20 @@ pub(super) struct Options {
     /// Directory the signal analysis writes its scripts and images under.
     #[arg(long, env = "TMPDIR", default_value = "/tmp")]
     sigbpf_scratch: PathBuf,
+    /// Destination for the admitted eBPF transition's Verilog circuit.
+    #[arg(long)]
+    sigbpf_verilog: Option<PathBuf>,
 }
 
 impl Options {
+    fn rules(&self) -> Result<Vec<Rule>> {
+        let Some(path) = &self.sigbpf_rules else {
+            return Ok(vec![self.sigbpf_relation.rule()]);
+        };
+        polytime_machine_sigbpf::decode_rules(&std::fs::read(path)?)
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))
+    }
+
     pub(super) fn artifact(
         &self,
         program: &Program,
@@ -57,7 +72,7 @@ impl Options {
         }
         let image = match SigBpfImage::from_scalar_body(
             &body.encode(),
-            vec![self.sigbpf_relation.rule()],
+            self.rules()?,
             Default::default(),
         ) {
             Ok(image) => image,
@@ -71,11 +86,20 @@ impl Options {
                 outcome.output
             ),
         };
-        let outcome = polytime_machine_sigbpf::rtl::admit(
+        let circuit = image.verilog(Default::default()).map_err(|outcome| {
+            ::wasm_direct_core::error::error!(
+                InvalidData,
+                "sigBPF circuit status={} instruction={} rule={}",
+                outcome.status,
+                outcome.instruction,
+                outcome.rule
+            )
+        })?;
+        let outcome = polytime_machine_sigbpf::rtl::equivalent(
             &self.sigbpf_scratch,
             &rtl()?,
             program.entry,
-            image.rules(),
+            &circuit,
             self.sigbpf_rtl_cycles,
             polytime_machine_sigbpf::rtl::Mapping::Xilinx7,
         )?;
@@ -98,11 +122,18 @@ impl Options {
                 diagnostic
             )
         }
+        if let Some(destination) = &self.sigbpf_verilog {
+            std::fs::write(destination, &circuit)?;
+        }
         ::wasm_direct_core::tracing::info!(
             record = program.entry,
             cycles = outcome.cycles,
-            relation = self.sigbpf_relation.name(),
-            "sigBPF eBPF and FPGA signal admission completed"
+            relation = if self.sigbpf_rules.is_some() {
+                "declared"
+            } else {
+                self.sigbpf_relation.name()
+            },
+            "sigBPF eBPF and FPGA signal admission and full output equivalence completed"
         );
         Ok(image.bytes().to_vec())
     }
@@ -134,28 +165,57 @@ impl Options {
                 bail!(InvalidInput, "sigBPF returns its signal word in R0")
             }
         }
-        let image = SigBpfImage::new(
-            bytes.to_vec(),
-            vec![self.sigbpf_relation.rule()],
-            Default::default(),
-        )
-        .map_err(|outcome| {
-            ::wasm_direct_core::error::error!(
-                InvalidData,
-                "sigBPF admission status={} instruction={} rule={}",
-                outcome.status,
-                outcome.instruction,
-                outcome.rule
-            )
-        })?;
+        let image =
+            SigBpfImage::new(bytes.to_vec(), self.rules()?, Default::default())
+                .map_err(|outcome| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "sigBPF admission status={} instruction={} rule={}",
+                        outcome.status,
+                        outcome.instruction,
+                        outcome.rule
+                    )
+                })?;
+        if let Some(destination) = &self.sigbpf_verilog {
+            let circuit =
+                image.verilog(Default::default()).map_err(|outcome| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "sigBPF circuit status={} instruction={} rule={}",
+                        outcome.status,
+                        outcome.instruction,
+                        outcome.rule
+                    )
+                })?;
+            std::fs::write(destination, circuit)?;
+        }
         let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
         std::fs::write(file.path(), image.bytes())?;
+        let declarations = if self.sigbpf_rules.is_some() {
+            let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
+            let bytes: Vec<_> = image
+                .rules()
+                .iter()
+                .flat_map(|rule| rule.to_le_bytes())
+                .collect();
+            std::fs::write(file.path(), bytes)?;
+            Some(file)
+        } else {
+            None
+        };
         let mut elapsed = Vec::with_capacity(samples);
         for _ in 0..samples {
             let started = std::time::Instant::now();
-            let output = std::process::Command::new(&self.sigbpf_loader)
-                .arg(self.sigbpf_relation.name())
-                .arg(file.path())
+            let mut command = std::process::Command::new(&self.sigbpf_loader);
+            if let Some(declarations) = &declarations {
+                command
+                    .arg("rules")
+                    .arg(file.path())
+                    .arg(declarations.path());
+            } else {
+                command.arg(self.sigbpf_relation.name()).arg(file.path());
+            }
+            let output = command
                 .args(arguments.map(|value| value.to_string()))
                 .output()?;
             let text = String::from_utf8_lossy(&output.stdout);

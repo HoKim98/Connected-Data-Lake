@@ -759,6 +759,15 @@ impl LlvmFrontend {
     /// record, and the entry stands for a run as a whole — and what it has to
     /// be is a record that exists, is defined, and is the same one on every
     /// run, which the smallest defined index is.
+    ///
+    /// # Why a library of works answers zero entry
+    ///
+    /// A `cdylib` publishes its callable roots with an optional program
+    /// entry, as the Cranelift lane's link spells it. An image whose works
+    /// the lifecycle names and whose selector names zero defined records is
+    /// such a library, so its entry is absent: a runtime reaching it enters
+    /// each work by its own record, and a backend asked for the entry reach
+    /// answers the load.
     fn entry(
         &self,
         index_of: &HashMap<String, u32>,
@@ -783,6 +792,13 @@ impl LlvmFrontend {
             if selected.is_some() {
                 return Ok(selected);
             }
+        }
+        let published = defined.iter().any(|name| {
+            name.starts_with(&self.options.guest_prefix)
+                && work::held_signature(name, &self.options).is_some()
+        });
+        if published {
+            return Ok(None);
         }
         Ok(defined
             .iter()

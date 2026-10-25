@@ -13,9 +13,9 @@
 //! pages and protects them again, so a call that met no write walks no page.
 
 use crate::consts::runtime::write_watch::{
-    HUGE, MADV_COLLAPSE, MESSAGES, PAGE, PAGE_IS_WRITTEN, PAGEMAP_SCAN,
-    PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, REGIONS, STAMPS, UFFD_API,
-    UFFD_EVENT_PAGEFAULT, UFFD_EVENT_REMAP, UFFD_EVENT_REMOVE,
+    HOT_FAULTS, HUGE, MADV_COLLAPSE, MESSAGES, PAGE, PAGE_IS_WRITTEN,
+    PAGEMAP_SCAN, PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, REGIONS, STAMPS,
+    UFFD_API, UFFD_EVENT_PAGEFAULT, UFFD_EVENT_REMAP, UFFD_EVENT_REMOVE,
     UFFD_EVENT_UNMAP, UFFD_FEATURE_EVENT_REMAP, UFFD_FEATURE_EVENT_REMOVE,
     UFFD_FEATURE_EVENT_UNMAP, UFFD_FEATURE_WP_ASYNC,
     UFFD_FEATURE_WP_UNPOPULATED, UFFD_USER_MODE_ONLY, UFFDIO_API,
@@ -119,6 +119,16 @@ struct State {
     stamps_from: u64,
     /// Disjoint page intervals the watch leaves writable, start to end.
     released: BTreeMap<u64, u64>,
+    /// Per owner (a stage), the joined page intervals of the ranges its
+    /// last call met unwritten.
+    live: BTreeMap<usize, Vec<(u64, u64)>>,
+    /// Takes that met each live page written.
+    heat: BTreeMap<u64, u32>,
+    /// Disjoint page intervals that left the watch for good, start to end:
+    /// released pages no take protects again.
+    hot: BTreeMap<u64, u64>,
+    /// Counts the pages that joined `hot`.
+    hot_epoch: u64,
 }
 
 pub(crate) struct WriteWatch {
@@ -179,6 +189,10 @@ impl WriteWatch {
                 stamps: Vec::new(),
                 stamps_from: 0,
                 released: BTreeMap::new(),
+                live: BTreeMap::new(),
+                heat: BTreeMap::new(),
+                hot: BTreeMap::new(),
+                hot_epoch: 0,
             }),
             notifier: None,
         })
@@ -234,6 +248,10 @@ impl WriteWatch {
                 stamps: Vec::new(),
                 stamps_from: 0,
                 released: BTreeMap::new(),
+                live: BTreeMap::new(),
+                heat: BTreeMap::new(),
+                hot: BTreeMap::new(),
+                hot_epoch: 0,
             }),
             notifier: Some(Notifier {
                 runs,
@@ -409,19 +427,44 @@ impl WriteWatch {
         {
             return;
         }
-        let (mut begin, mut stop) = (start, end);
-        let joined = state
-            .released
-            .range(..=end)
-            .filter(|entry| *entry.1 >= start)
-            .map(|(&first, &last)| (first, last))
-            .collect::<Vec<_>>();
-        for (first, last) in joined {
-            state.released.remove(&first);
-            begin = begin.min(first);
-            stop = stop.max(last);
+        release_pages(&mut state.released, start, end);
+    }
+
+    /// The ranges `owner` met unwritten at its last call, of `ranges` by
+    /// `written`. A written page no such range of any owner reaches stays
+    /// writable until a range meets it.
+    pub(crate) fn live(
+        &self,
+        owner: usize,
+        ranges: &[(u64, u64)],
+        written: &[bool],
+    ) {
+        if self.notifier.is_none() {
+            return;
         }
-        state.released.insert(begin, stop);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let mut pages = ranges
+            .iter()
+            .zip(written)
+            .filter(|&(range, &written)| range.1 != 0 && !written)
+            .map(|(&(address, length), _)| {
+                (
+                    address & !(PAGE - 1),
+                    (address + length).next_multiple_of(PAGE),
+                )
+            })
+            .collect::<Vec<_>>();
+        pages.sort_unstable();
+        let mut joined: Vec<(u64, u64)> = Vec::with_capacity(pages.len());
+        for (start, end) in pages {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => joined.push((start, end)),
+            }
+        }
+        state.live.insert(owner, joined);
     }
 
     /// Protect the released pages inside `start..end` again; whether any
@@ -438,6 +481,7 @@ impl WriteWatch {
             .filter(|entry| *entry.1 > start)
             .map(|(&first, &last)| (first, last))
             .collect::<Vec<_>>();
+        let mut protected = false;
         for &(first, last) in &held {
             state.released.remove(&first);
             if first < start {
@@ -447,20 +491,73 @@ impl WriteWatch {
                 state.released.insert(end, last);
             }
             let (from, to) = (first.max(start), last.min(end));
-            let mut protect = ProtectArgument {
-                start: from,
-                length: to - from,
-                mode: UFFDIO_WRITEPROTECT_MODE_WP,
-            };
-            unsafe {
-                libc::ioctl(
-                    self.uffd.as_raw_fd(),
-                    UFFDIO_WRITEPROTECT,
-                    &mut protect,
-                );
+            // Hot pages stay released: the ranges on them compare there.
+            let cold = unreleased(&state.hot, from, to);
+            let mut cursor = from;
+            for &(begin, stop) in &cold {
+                if begin > cursor {
+                    release_pages(&mut state.released, cursor, begin);
+                }
+                cursor = stop;
+            }
+            if cursor < to {
+                release_pages(&mut state.released, cursor, to);
+            }
+            for (begin, stop) in cold {
+                let mut protect = ProtectArgument {
+                    start: begin,
+                    length: stop - begin,
+                    mode: UFFDIO_WRITEPROTECT_MODE_WP,
+                };
+                unsafe {
+                    libc::ioctl(
+                        self.uffd.as_raw_fd(),
+                        UFFDIO_WRITEPROTECT,
+                        &mut protect,
+                    );
+                }
+                protected = true;
             }
         }
-        !held.is_empty()
+        protected
+    }
+
+    /// The epoch of the hot pages: it moves when a page leaves the watch for
+    /// good.
+    pub(crate) fn hot_epoch(&self) -> u64 {
+        self.state.lock().map_or(0, |state| state.hot_epoch)
+    }
+
+    /// Per range of `ranges` that holds hot pages: its index and the byte
+    /// offsets of its bytes on them, from the range's start.
+    pub(crate) fn hot_parts(
+        &self,
+        ranges: &[(u64, u64)],
+    ) -> Vec<(usize, Vec<(u64, u64)>)> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        if state.hot.is_empty() {
+            return Vec::new();
+        }
+        ranges
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &(address, length))| {
+                let end = address.checked_add(length)?;
+                let mut parts = state
+                    .hot
+                    .range(..end)
+                    .rev()
+                    .take_while(|entry| *entry.1 > address)
+                    .map(|(&first, &last)| {
+                        (first.max(address) - address, last.min(end) - address)
+                    })
+                    .collect::<Vec<_>>();
+                parts.reverse();
+                (!parts.is_empty()).then_some((index, parts))
+            })
+            .collect()
     }
 
     /// Watch the page range `start..end` whole, as it stands: the pages keep
@@ -706,20 +803,23 @@ impl WriteWatch {
         if self.notifier.is_none() {
             self.collect(state, start, end)?;
         }
-        let mut protect = ProtectArgument {
-            start,
-            length: end - start,
-            mode: UFFDIO_WRITEPROTECT_MODE_WP,
-        };
-        if unsafe {
-            libc::ioctl(
-                self.uffd.as_raw_fd(),
-                UFFDIO_WRITEPROTECT,
-                &mut protect,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
+        // Hot pages stay writable.
+        for (begin, stop) in unreleased(&state.hot, start, end) {
+            let mut protect = ProtectArgument {
+                start: begin,
+                length: stop - begin,
+                mode: UFFDIO_WRITEPROTECT_MODE_WP,
+            };
+            if unsafe {
+                libc::ioctl(
+                    self.uffd.as_raw_fd(),
+                    UFFDIO_WRITEPROTECT,
+                    &mut protect,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
         }
         let overlapping = state
             .registered
@@ -776,22 +876,50 @@ impl WriteWatch {
                 }
                 continue;
             }
-            // Released pages stay writable.
-            for (from, to) in unreleased(&state.released, start, end) {
-                let mut protect = ProtectArgument {
-                    start: from,
-                    length: to - from,
-                    mode: UFFDIO_WRITEPROTECT_MODE_WP,
-                };
-                if unsafe {
-                    libc::ioctl(
-                        self.uffd.as_raw_fd(),
-                        UFFDIO_WRITEPROTECT,
-                        &mut protect,
-                    )
-                } != 0
-                {
-                    open.push((from, to, left));
+            // Pages no live range reaches join the released pages; released
+            // pages stay writable.
+            let parts = live_parts(&state.live, start, end);
+            let mut cursor = start;
+            for &(first, last) in &parts {
+                if first > cursor {
+                    release_pages(&mut state.released, cursor, first);
+                }
+                cursor = last;
+            }
+            if cursor < end {
+                release_pages(&mut state.released, cursor, end);
+            }
+            for (first, last) in parts {
+                // A page this many takes met written leaves the watch for
+                // good.
+                let mut page = first;
+                while page < last {
+                    let heat = state.heat.entry(page).or_default();
+                    *heat += 1;
+                    if *heat >= HOT_FAULTS {
+                        state.heat.remove(&page);
+                        release_pages(&mut state.hot, page, page + PAGE);
+                        release_pages(&mut state.released, page, page + PAGE);
+                        state.hot_epoch += 1;
+                    }
+                    page += PAGE;
+                }
+                for (from, to) in unreleased(&state.released, first, last) {
+                    let mut protect = ProtectArgument {
+                        start: from,
+                        length: to - from,
+                        mode: UFFDIO_WRITEPROTECT_MODE_WP,
+                    };
+                    if unsafe {
+                        libc::ioctl(
+                            self.uffd.as_raw_fd(),
+                            UFFDIO_WRITEPROTECT,
+                            &mut protect,
+                        )
+                    } != 0
+                    {
+                        open.push((from, to, left));
+                    }
                 }
             }
         }
@@ -1005,6 +1133,51 @@ fn stamp(
         }
     }
     written.insert(start, (end, epoch));
+}
+
+/// Join `start..end` into the disjoint intervals of `released`.
+fn release_pages(released: &mut BTreeMap<u64, u64>, start: u64, end: u64) {
+    let (mut begin, mut stop) = (start, end);
+    let joined = released
+        .range(..=end)
+        .filter(|entry| *entry.1 >= start)
+        .map(|(&first, &last)| (first, last))
+        .collect::<Vec<_>>();
+    for (first, last) in joined {
+        released.remove(&first);
+        begin = begin.min(first);
+        stop = stop.max(last);
+    }
+    released.insert(begin, stop);
+}
+
+/// The parts of `start..end` a live interval of any owner reaches, joined.
+fn live_parts(
+    live: &BTreeMap<usize, Vec<(u64, u64)>>,
+    start: u64,
+    end: u64,
+) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    for intervals in live.values() {
+        let at = intervals.partition_point(|interval| interval.1 <= start);
+        for &(first, last) in intervals[at..]
+            .iter()
+            .take_while(|interval| interval.0 < end)
+        {
+            parts.push((first.max(start), last.min(end)));
+        }
+    }
+    parts.sort_unstable();
+    let mut joined: Vec<(u64, u64)> = Vec::with_capacity(parts.len());
+    for (first, last) in parts {
+        match joined.last_mut() {
+            Some(previous) if first <= previous.1 => {
+                previous.1 = previous.1.max(last)
+            }
+            _ => joined.push((first, last)),
+        }
+    }
+    joined
 }
 
 /// The parts of `start..end` outside the intervals of `released`.

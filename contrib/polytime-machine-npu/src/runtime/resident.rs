@@ -92,8 +92,65 @@ pub(crate) struct ResidentStage {
     unchanged_inputs: Vec<bool>,
     /// The watched ranges of the last call and what it met.
     quiet: Option<Quiet>,
+    /// The parts of the watched ranges on hot pages at a hot epoch.
+    edges: Option<Edges>,
+    /// Per input port: the device buffers the last call bound for a
+    /// read-only input the write watch met unwritten.
+    kept: Vec<Option<Kept>>,
+    /// The input buffers the last call bound, as bound and sorted.
+    occupied: Option<(Bound, Bound)>,
+    /// The last call's split of its read-only inputs.
+    split: Option<Split>,
     input_plans: Arc<Vec<ResidentPort>>,
     output_plans: Arc<Vec<ResidentPort>>,
+}
+
+/// The (chip, address) of each buffer a call bound.
+type Bound = Vec<(usize, u64)>;
+
+/// The binding a read-only input's last call took: its identity and host
+/// bytes, the kept epoch then, its block index, the first chip's buffer and
+/// the device buffers of every chip.
+#[derive(Clone)]
+struct Kept {
+    identity: u64,
+    bytes: (u64, usize),
+    epoch: u64,
+    block: usize,
+    buffer: DeviceBuffer,
+    buffers: Vec<DeviceBuffer>,
+}
+
+/// A change to `identity`'s allocations, generation or current buffers ends
+/// every kept binding of it.
+fn touch(kept: &BTreeSet<u64>, epoch: &mut u64, identity: u64) {
+    if kept.contains(&identity) {
+        *epoch += 1;
+    }
+}
+
+/// The parts of a stage's watched ranges on hot pages at hot epoch
+/// `epoch`: per range there, its index, its input's position in the call's
+/// inputs and its byte offsets on those pages.
+struct Edges {
+    epoch: u64,
+    ranges: Vec<(u64, u64)>,
+    parts: Vec<EdgePart>,
+}
+
+/// One watched range on hot pages: its index, its input's position and its
+/// byte offsets there.
+type EdgePart = (usize, usize, Vec<(u64, u64)>);
+
+/// A call's read-only input ranges split by the hot counts at version
+/// `version`: the candidates, the hot ones, the watched ones, and per watched
+/// range whether the counts held it.
+struct Split {
+    version: u64,
+    candidates: Vec<(usize, (u64, u64))>,
+    hot: Vec<(usize, (u64, u64))>,
+    watched: Vec<(usize, (u64, u64))>,
+    counted: Vec<bool>,
 }
 
 /// What a stage's last call watched: the write watch's epoch after it, the
@@ -225,6 +282,16 @@ pub(crate) struct ResidentProgram {
     /// at consecutive calls, with the count; from [`HOT_CALLS`] on a range
     /// leaves the watch and every call compares its bytes.
     hot: BTreeMap<(u64, u64), u32>,
+    /// Counts every change of [`Self::hot`].
+    hot_version: u64,
+    /// Per watched range on hot pages: its bytes there as the last call met
+    /// them.
+    edge_contents: BTreeMap<(u64, u64), Vec<u8>>,
+    /// Identities whose bindings a stage keeps ([`ResidentStage::kept`]).
+    kept: BTreeSet<u64>,
+    /// Counts the changes that reached a kept identity: a kept binding holds
+    /// while the count stands.
+    kept_epoch: u64,
     moved: Moved,
 }
 
@@ -551,6 +618,7 @@ impl ResidentProgram {
                         .collect::<Vec<_>>()
                 );
             }
+            let compiled_inputs = compiled.inputs.len();
             stages.push(ResidentStage {
                 compiled,
                 tasks,
@@ -561,6 +629,10 @@ impl ResidentProgram {
                 active_inputs: Vec::new(),
                 unchanged_inputs: Vec::new(),
                 quiet: None,
+                edges: None,
+                kept: vec![None; compiled_inputs],
+                occupied: None,
+                split: None,
                 input_plans,
                 output_plans,
             });
@@ -598,6 +670,10 @@ impl ResidentProgram {
             .then(ResidentTiming::default),
             watch,
             hot: BTreeMap::new(),
+            hot_version: 0,
+            edge_contents: BTreeMap::new(),
+            kept: BTreeSet::new(),
+            kept_epoch: 0,
             moved: Moved::default(),
         })
     }
@@ -658,6 +734,7 @@ impl ResidentProgram {
     /// Drop the host records of every tensor identity `released` selects.
     /// Their device allocations stay with the program's sessions.
     pub(crate) fn release(&mut self, released: &dyn Fn(u64) -> bool) {
+        self.kept_epoch += 1;
         self.tensors.retain(|&identity, _| !released(identity));
         self.generations.retain(|&identity, _| !released(identity));
         self.host_contents
@@ -714,6 +791,7 @@ impl ResidentProgram {
         if identity == 0 {
             return;
         }
+        touch(&self.kept, &mut self.kept_epoch, identity);
         for allocation in self.tensors.remove(&identity).into_iter().flatten() {
             for buffers in allocation.buffers {
                 self.spare.push((allocation.layout.shared, buffers));
@@ -729,6 +807,7 @@ impl ResidentProgram {
         if identity == 0 {
             return;
         }
+        touch(&self.kept, &mut self.kept_epoch, identity);
         let generation = self.generations.entry(identity).or_default();
         *generation = generation.wrapping_add(1);
         self.host_contents.remove(&identity);
@@ -839,6 +918,7 @@ impl ResidentProgram {
                 .copy_hbm_many(&copies)
                 .map_err(|error| error.to_string())?;
         }
+        touch(&self.kept, &mut self.kept_epoch, identity);
         let target = tensor_allocation(
             &mut self.tensors,
             &mut self.sessions,
@@ -1388,11 +1468,40 @@ impl ResidentProgram {
                     input.ordinal,
                     (input.bytes.as_ptr() as u64, input.bytes.len() as u64),
                 )
-            });
-        let (hot, watched): (Vec<_>, Vec<_>) =
-            candidates.partition(|(_, range)| {
-                self.hot.get(range).is_some_and(|&calls| calls >= HOT_CALLS)
-            });
+            })
+            .collect::<Vec<_>>();
+        // The last call's split stands while the hot counts stand.
+        let split = match stage.split.take() {
+            Some(split)
+                if split.version == self.hot_version
+                    && split.candidates == candidates =>
+            {
+                split
+            }
+            _ => {
+                let (mut hot, mut watched, mut counted) =
+                    (Vec::new(), Vec::new(), Vec::new());
+                for &(ordinal, range) in &candidates {
+                    match self.hot.get(&range) {
+                        Some(&calls) if calls >= HOT_CALLS => {
+                            hot.push((ordinal, range));
+                        }
+                        calls => {
+                            watched.push((ordinal, range));
+                            counted.push(calls.is_some());
+                        }
+                    }
+                }
+                Split {
+                    version: self.hot_version,
+                    candidates,
+                    hot,
+                    watched,
+                    counted,
+                }
+            }
+        };
+        let (hot, watched) = (&split.hot, &split.watched);
         let ranges =
             watched.iter().map(|(_, range)| *range).collect::<Vec<_>>();
         // A range this stage's last call met unwritten stays unwritten
@@ -1430,6 +1539,79 @@ impl ResidentProgram {
             (Some(watch), ..) => watch.take_written_many(&ranges),
             (None, ..) => vec![true; ranges.len()],
         };
+        // Ranges on hot pages compare their bytes there: the watch leaves
+        // those pages writable. A range's first comparison records them.
+        let mut written = written;
+        if let Some(watch) = &self.watch {
+            let epoch = watch.hot_epoch();
+            if stage.edges.as_ref().is_none_or(|edges| {
+                edges.epoch != epoch || edges.ranges != ranges
+            }) {
+                let parts = watch
+                    .hot_parts(&ranges)
+                    .into_iter()
+                    .filter_map(|(index, parts)| {
+                        let ordinal = watched[index].0;
+                        let position = inputs
+                            .iter()
+                            .position(|input| input.ordinal == ordinal)?;
+                        Some((index, position, parts))
+                    })
+                    .collect();
+                stage.edges = Some(Edges {
+                    epoch,
+                    ranges: ranges.clone(),
+                    parts,
+                });
+            }
+            for (index, position, parts) in
+                stage.edges.iter().flat_map(|edges| &edges.parts)
+            {
+                let ordinal = watched[*index].0;
+                let Some(input) = inputs
+                    .get(*position)
+                    .filter(|input| input.ordinal == ordinal)
+                    .or_else(|| {
+                        inputs.iter().find(|input| input.ordinal == ordinal)
+                    })
+                else {
+                    continue;
+                };
+                let bytes = input.bytes;
+                let record =
+                    self.edge_contents.entry(ranges[*index]).or_default();
+                let total = parts
+                    .iter()
+                    .map(|&(lo, hi)| (hi - lo) as usize)
+                    .sum::<usize>();
+                let mut cursor = 0;
+                let same = record.len() == total
+                    && parts.iter().all(|&(lo, hi)| {
+                        let (lo, hi) = (lo as usize, hi as usize);
+                        let held = &record[cursor..cursor + hi - lo];
+                        cursor += hi - lo;
+                        held == &bytes[lo..hi]
+                    });
+                if !same {
+                    written[*index] |= record.len() == total;
+                    record.clear();
+                    for &(lo, hi) in parts {
+                        record.extend_from_slice(
+                            &bytes[lo as usize..hi as usize],
+                        );
+                    }
+                }
+            }
+        }
+        // The watch protects again the written pages of the ranges this
+        // call met unwritten.
+        if let Some(watch) = &self.watch
+            && stage.quiet.as_ref().is_none_or(|quiet| {
+                quiet.ranges != ranges || quiet.written != written
+            })
+        {
+            watch.live(stage_ordinal, &ranges, &written);
+        }
         stage.quiet =
             self.watch
                 .as_ref()
@@ -1440,28 +1622,55 @@ impl ResidentProgram {
                     written: written.clone(),
                 });
         let mut watched_written = vec![false; stage.compiled.inputs.len()];
-        for (&(ordinal, range), written) in watched.iter().zip(written) {
+        for ((&(ordinal, range), written), &counted) in
+            watched.iter().zip(written).zip(&split.counted)
+        {
             watched_written[ordinal] = written;
             if written && range.1 <= HOT_BYTES {
                 let calls = self.hot.entry(range).or_default();
                 *calls += 1;
+                self.hot_version += 1;
                 if *calls == HOT_CALLS
                     && let Some(watch) = &self.watch
                 {
                     watch.release(range);
                 }
-            } else {
+            } else if counted {
                 self.hot.remove(&range);
+                self.hot_version += 1;
             }
         }
-        for &(ordinal, _) in &hot {
+        for &(ordinal, _) in hot {
             watched_written[ordinal] = true;
         }
+        stage.split = Some(split);
         let written = watched_written;
         let mut cleared = Vec::new();
         let mut unchanged = vec![false; stage.compiled.inputs.len()];
         let mut upload_marks = vec![0; chips];
         for input in inputs {
+            // A read-only input the watch met unwritten binds the buffers its
+            // last call bound while no change reached its identity.
+            if !written[input.ordinal]
+                && input.residency == InputResidency::ReadOnly
+                && !input.zero_padded_prefix
+                && let Some(Some(kept)) = stage.kept.get(input.ordinal)
+                && kept.epoch == self.kept_epoch
+                && kept.identity == input.identity
+                && kept.bytes
+                    == (input.bytes.as_ptr() as u64, input.bytes.len())
+            {
+                if chips == 1 {
+                    bind_block(&mut blocks[0][kept.block], kept.buffer)?;
+                    occupied.push((0, kept.buffer.address));
+                    continue;
+                }
+                for (chip, buffer) in kept.buffers.iter().enumerate() {
+                    bind_block(&mut blocks[chip][kept.block], *buffer)?;
+                    occupied.push((chip, buffer.address));
+                }
+                continue;
+            }
             let input_started = started.map(|_| Instant::now());
             for (mark, chip) in upload_marks.iter_mut().zip(&uploads) {
                 *mark = chip.len();
@@ -1546,6 +1755,11 @@ impl ResidentProgram {
                             *generation = generation
                                 .checked_add(1)
                                 .ok_or("resident tensor generation")?;
+                            touch(
+                                &self.kept,
+                                &mut self.kept_epoch,
+                                input.identity,
+                            );
                         }
                         unchanged[input.ordinal] = same && !contents.is_empty();
                         if !same || contents.len() != input.bytes.len() {
@@ -1676,6 +1890,24 @@ impl ResidentProgram {
                         None,
                     )
                 };
+            if reusable
+                && residency == InputResidency::ReadOnly
+                && !written[input.ordinal]
+                && !mutable_prefix
+                && !upload
+                && !initialize
+                && let Some(slot) = stage.kept.get_mut(input.ordinal)
+            {
+                *slot = Some(Kept {
+                    identity: input.identity,
+                    bytes: (input.bytes.as_ptr() as u64, input.bytes.len()),
+                    epoch: self.kept_epoch,
+                    block: block_index,
+                    buffer: buffers[0],
+                    buffers: buffers.clone(),
+                });
+                self.kept.insert(input.identity);
+            }
             for chip in 0..chips {
                 bind_block(&mut blocks[chip][block_index], buffers[chip])?;
                 occupied.push((chip, buffers[chip].address));
@@ -1871,6 +2103,7 @@ impl ResidentProgram {
         }
         let inputs_at = started.map(|_| Instant::now());
         for (identity, ordinal) in cleared {
+            touch(&self.kept, &mut self.kept_epoch, identity);
             let layout = &input_plans[ordinal].layout;
             if let Some(allocation) =
                 self.tensors.get_mut(&identity).and_then(|layouts| {
@@ -1883,8 +2116,19 @@ impl ResidentProgram {
                 allocation.output_padding = false;
             }
         }
-        occupied.sort_unstable();
-        occupied.dedup();
+        // The bound buffers of the stage's last call stand sorted while this
+        // call binds the same ones.
+        match &stage.occupied {
+            Some((bound, sorted)) if *bound == occupied => {
+                occupied.clone_from(sorted);
+            }
+            _ => {
+                let bound = occupied.clone();
+                occupied.sort_unstable();
+                occupied.dedup();
+                stage.occupied = Some((bound, occupied.clone()));
+            }
+        }
         for output in outputs.iter_mut() {
             let plan = &output_plans[output.ordinal];
             let binding = &plan.binding;
@@ -1966,6 +2210,7 @@ impl ResidentProgram {
                     }
                 };
                 allocation.current = selected;
+                touch(&self.kept, &mut self.kept_epoch, output.identity);
                 (allocation.buffers[selected].clone(), fresh)
             } else {
                 (fallback(stage, &mut self.sessions, block_index)?, false)
@@ -2174,6 +2419,7 @@ impl ResidentProgram {
             ) && input.identity != 0
         }) {
             let layout = &input_plans[input.ordinal].layout;
+            touch(&self.kept, &mut self.kept_epoch, input.identity);
             let generation =
                 self.generations.entry(input.identity).or_default();
             *generation = generation
@@ -2217,8 +2463,8 @@ impl ResidentProgram {
             timing.outputs += elapsed.2;
             timing.total += started.elapsed();
         }
-        if let Some((targets, _)) = completion {
-            self.record_host_contents(stage_ordinal, outputs, targets)?;
+        if let Some((targets, ranges)) = completion {
+            self.record_host_contents(stage_ordinal, outputs, targets, ranges)?;
         }
         let mut profiled = false;
         if let Some(timing) = &mut self.timing {
@@ -2300,7 +2546,7 @@ impl ResidentProgram {
                 )?;
             }
         }
-        self.record_host_contents(stage_ordinal, outputs, targets)?;
+        self.record_host_contents(stage_ordinal, outputs, targets, ranges)?;
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {
             let elapsed = started.elapsed();
             timing.outputs += elapsed;
@@ -2429,6 +2675,7 @@ impl ResidentProgram {
             if output.identity == 0 {
                 continue;
             }
+            touch(&self.kept, &mut self.kept_epoch, output.identity);
             let generation =
                 self.generations.entry(output.identity).or_default();
             *generation = generation
@@ -2467,6 +2714,7 @@ impl ResidentProgram {
         stage_ordinal: usize,
         outputs: &[OutputPort<'_>],
         targets: &[(usize, &mut [u8])],
+        ranges: &BTreeMap<usize, Vec<(u64, u64)>>,
     ) -> Result<(), String> {
         let stage = self
             .stages
@@ -2488,8 +2736,29 @@ impl ResidentProgram {
                 stage.active_inputs.get(*ordinal).copied().unwrap_or(0);
             if identity != 0 {
                 let contents = self.host_contents.entry(identity).or_default();
-                contents.clear();
-                contents.extend_from_slice(target);
+                // The call brought back its ranges alone: a host record of
+                // the same length takes those bytes, the rest stands.
+                match ranges.get(ordinal) {
+                    Some(ranges) if contents.len() == target.len() => {
+                        for &(start, length) in ranges {
+                            let start = usize::try_from(start)
+                                .unwrap_or(usize::MAX)
+                                .min(target.len());
+                            let end = start
+                                .saturating_add(
+                                    usize::try_from(length)
+                                        .unwrap_or(usize::MAX),
+                                )
+                                .min(target.len());
+                            contents[start..end]
+                                .copy_from_slice(&target[start..end]);
+                        }
+                    }
+                    _ => {
+                        contents.clear();
+                        contents.extend_from_slice(target);
+                    }
+                }
             }
         }
         Ok(())

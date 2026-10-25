@@ -11,8 +11,6 @@ use wasm_direct_core::{
     result::Result,
 };
 
-mod memory;
-
 /// One decoded eight-bit image.
 struct Pixels {
     width: usize,

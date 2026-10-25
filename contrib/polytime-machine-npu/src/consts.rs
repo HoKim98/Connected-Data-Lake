@@ -137,6 +137,13 @@ pub(crate) mod compiler {
 
         /// PEs of one RNGD cluster, the fused group one stage image drives.
         pub(crate) const CLUSTER_PES: u64 = 4;
+
+        /// A stage linear memory of at least `PARTED_LINEAR` bytes whose
+        /// data image and tail each take at most one `PARTED_SHARE`-th of it
+        /// carries those two parts alone.
+        pub(crate) const PARTED_LINEAR: u64 = 1 << 30;
+
+        pub(crate) const PARTED_SHARE: u64 = 4;
     }
 
     pub(crate) mod device {
@@ -1128,6 +1135,10 @@ pub(crate) mod compiler {
 
                 pub(crate) const F16: u64 = 4;
 
+                pub(crate) const F8_E4M3: u64 = 5;
+
+                pub(crate) const F8_E5M2: u64 = 6;
+
                 pub(crate) const BOOL8: u64 = 12;
 
                 /// The encoding of E2M1 codes (an MXFP4 factor's blocks).
@@ -1306,6 +1317,21 @@ pub(crate) mod compiler {
 
                 pub(crate) const EARLY_ROW_BYTES: u64 = 64 << 10;
 
+                /// Steps past the row that posts a layer's first fused MXFP4
+                /// product's spans and rows the stage order looks through for
+                /// that product (`rows::first_product`).
+                pub(crate) const FIRST_STEPS: usize = 12;
+
+                /// Steps past a BF16 `Gemm` the stage order looks through for
+                /// the fused MXFP4 product whose pair table it posts
+                /// (`rows::table_product`).
+                pub(crate) const TABLE_STEPS: usize = 16;
+
+                /// Steps past the row that posts a BF16 product's first panel
+                /// the stage order looks through for that product
+                /// (`rows::panel_product`).
+                pub(crate) const PANEL_STEPS: usize = 16;
+
                 /// An empty DMA_W slot.
                 pub(crate) const EMPTY_DMA: u64 = 0xffff_ffff;
 
@@ -1334,11 +1360,21 @@ pub(crate) mod compiler {
                 /// Window bytes of a segmented stage text.
                 pub(crate) const WINDOW_BYTES: u64 = 0x8_0000;
 
-                /// The widest window one PE task program holds beside its entry
-                /// and loads (a segmented entry and its load
-                /// descriptors take some 16 KiB).
-                pub(crate) const WINDOW_LIMIT: u64 =
-                    TEXT_BYTES as u64 - 0x1_0000;
+                /// The PE address of the window every segmented stage text
+                /// loads its segments into: inside the stream area, past the
+                /// entry services (some 140 KiB) and a segmented text of
+                /// [`SEGMENTED_TEXT_LIMIT`] bytes, below the fixed words at
+                /// 0xfffa0..0xffff0.
+                pub(crate) const WINDOW_AT: u64 = 0x5_0000;
+
+                /// The widest window: the room from [`WINDOW_AT`] up to
+                /// 0xf_0000.
+                pub(crate) const WINDOW_LIMIT: u64 = 0xf_0000 - WINDOW_AT;
+
+                /// Stage text bytes of a segmented text: its task image
+                /// streamed to PE address 0, services and entry beside it,
+                /// ends below [`WINDOW_AT`].
+                pub(crate) const SEGMENTED_TEXT_LIMIT: usize = 0x2_0000;
 
                 /// Fragment bytes of a segment load.
                 pub(crate) const LOAD_RUN: u64 = 0x2000;
@@ -1367,9 +1403,17 @@ pub(crate) mod compiler {
 
                 pub(crate) const GROUP_ZERO: u64 = 6;
 
+                /// A block in the segment window as the fused PEs read it:
+                /// the lead PE's global window (X27) plus its PE address.
+                pub(crate) const GROUP_FAR: u64 = 7;
+
                 /// The base a group holds before its first patching: no base
                 /// takes it.
                 pub(crate) const UNPATCHED: u64 = 0x8000_0000_0000_0001;
+
+                /// Registers a relocation signature holds ahead of the
+                /// invocation words its groups read: X20, X26 and X27.
+                pub(crate) const SIGNATURE_REGISTERS: usize = 3;
 
                 /// Batch header flag: drain the queue and time step `header >>
                 /// 32`.
@@ -2483,6 +2527,25 @@ pub(crate) mod compiler {
             /// Rows of one stationary or K-group row block.
             pub(crate) const MAX_BLOCK_ROWS: u64 = 128;
 
+            /// The TUC opcodes of immediate-to-SFR, WAIT and DMA_W the command
+            /// order reads.
+            pub(crate) const OPCODE_IMM: u32 = 1;
+
+            pub(crate) const OPCODE_WAIT: u32 = 17;
+
+            pub(crate) const OPCODE_DMA: u32 = 22;
+
+            /// The TRF and Sub images' SFRs: LOADSFR from `SUB_SFR` up to
+            /// `SUB_END`.
+            pub(crate) const SUB_SFR: u64 = 0xff_0100;
+
+            pub(crate) const SUB_END: u64 = 0xff_0200;
+
+            /// DMA tag of the `P·V` weight rows a kept softmax pass posts
+            /// past its transposition: the tag its transposition's rows
+            /// leave free.
+            pub(crate) const HANDED_TAG: u64 = 4;
+
             pub(crate) const MAIN_BYTES: usize = 1320;
 
             /// Slice SRAM of the epilogue: the step's FP32 run, its staging
@@ -2501,6 +2564,21 @@ pub(crate) mod compiler {
             pub(crate) const RING_HIGH: u64 = 0x3_0000;
 
             pub(crate) const RING_TAG: u64 = 13;
+
+            /// First DMA tag of a K-group product's first panel that a step
+            /// ahead of it posts into the upper weight buffer
+            /// ([`RING_HIGH`]): whole chunks, short chunks, zero columns.
+            pub(crate) const PANEL_TAG: u64 = 27;
+
+            /// Far weight buffers of a K-group product whose every panel the
+            /// fused MXFP4 product ahead of it posts beside its first input
+            /// row, past the rows that product dequantizes and below the
+            /// next product's area: one panel a buffer, panel `p` on DMA
+            /// tags from [`FAR_TAG`] + 3p (whole chunks, short chunks, zero
+            /// columns).
+            pub(crate) const FAR_PANELS: [u64; 2] = [0x4_8000, 0x5_0000];
+
+            pub(crate) const FAR_TAG: u64 = 16;
 
             pub(crate) const EPILOGUE_STAGE: u64 = 0x6_8000;
 
@@ -3013,6 +3091,23 @@ pub(crate) mod compiler {
         /// product posts for the next one (two a pass), and the passes of a
         /// next product those tags take.
         pub(crate) const G_EARLY_TAG: u64 = 28;
+
+        /// The other bank of early tags: a product whose own spans and rows
+        /// stand on [`G_EARLY_TAG`] posts the next product's beside them on
+        /// these, and the other way round.
+        pub(crate) const G_BESIDE_TAG: u64 = 24;
+
+        /// The DMA tag of the pair table a step ahead of the product posts
+        /// (`schedule::mxfp4_table`).
+        pub(crate) const G_TABLE_TAG: u64 = 23;
+
+        /// The upper area of slice SRAM where the next product's code rows
+        /// (from `G_FAR_SRAM`) and exponent spans (from `G_FAR_SPANS`) ride
+        /// beside a product whose own stand in `CODE_SRAM` and `SCALE_SRAM`,
+        /// past every row the two products dequantize.
+        pub(crate) const G_FAR_SRAM: u64 = 0x6_0000;
+
+        pub(crate) const G_FAR_SPANS: u64 = 0x7_8000;
 
         pub(crate) const G_EARLY_PASSES: usize = 2;
 
@@ -4243,6 +4338,10 @@ pub(crate) mod compiler {
         /// (`Derived::Ranges`).
         pub(crate) const RANGE_PARTS: usize = 8;
 
+        /// Runs of written bytes one traced buffer keeps: a buffer written in
+        /// more runs keeps its written span alone.
+        pub(crate) const WRITTEN_RUNS: usize = 64;
+
         /// Private stack window of a words-protocol call: register 0 names its
         /// argument array, so its frame stands outside guest memory.
         pub(crate) const STACK_TOP: u64 = 1 << 39;
@@ -4459,6 +4558,10 @@ pub(crate) mod offload {
 
     /// Fresh ports from this size on take whole guest pages of their own.
     pub(crate) const OWN_PAGES_BYTES: u64 = 64 << 10;
+
+    /// Fresh ports from [`OWN_PAGES_BYTES`] on align to their size's power of
+    /// two up to this, so each lies inside one 2 MiB host page.
+    pub(crate) const OWN_PAGES_ALIGN: u64 = 2 << 20;
 
     /// Outputs from this size on, apart from the call's other ports, take
     /// their device bytes into their guest bytes in place.
@@ -5031,6 +5134,11 @@ pub(crate) mod runtime {
         /// The widest read-only input range that leaves the watch: a call
         /// compares its bytes in less time than a write fault takes.
         pub(crate) const HOT_BYTES: u64 = 1 << 20;
+
+        /// Takes at which the notified watch meets a watched page written
+        /// before the page leaves the watch for good: it stays writable and
+        /// every range on it compares its bytes there at each call.
+        pub(crate) const HOT_FAULTS: u32 = 4;
 
         pub(crate) const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610;
 
