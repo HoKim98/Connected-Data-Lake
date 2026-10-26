@@ -46,6 +46,11 @@ pub(crate) struct Watch {
 
 #[cfg(windows)]
 impl Watch {
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    pub async fn wait(&self) -> Result<()> {
+        self.stopped.next().await.map(|_| ())
+    }
+
     pub fn ready(&self) -> bool {
         windows::ready(self.stopped.as_raw_fd())
     }

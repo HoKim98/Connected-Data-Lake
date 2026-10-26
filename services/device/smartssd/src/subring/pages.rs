@@ -23,6 +23,42 @@ fn page_size() -> io::Result<usize> {
     }
 }
 
+pub(super) fn offsets(
+    pointer: *const u8,
+    bytes: usize,
+) -> io::Result<(usize, Vec<u64>)> {
+    let page_bytes = page_size()?;
+    if pointer.addr() % page_bytes != 0 || bytes == 0 || bytes % page_bytes != 0
+    {
+        return Err(geometry());
+    }
+    let pagemap = File::open("/proc/self/pagemap")?;
+    let first = pointer.addr().to_u64() / page_bytes.to_u64();
+    let mut offsets = Vec::with_capacity(bytes / page_bytes);
+    for index in 0..bytes / page_bytes {
+        let mut entry = [0; 8];
+        let offset = first
+            .checked_add(index.to_u64())
+            .and_then(|page| page.checked_mul(8))
+            .ok_or_else(geometry)?;
+        pagemap.read_exact_at(&mut entry, offset)?;
+        let entry = u64::from_ne_bytes(entry);
+        let frame = entry & ((1_u64 << 55) - 1);
+        if entry >> 62 != 2 || frame == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "present pinned page with visible physical frame required",
+            ));
+        }
+        offsets.push(
+            frame
+                .checked_mul(page_bytes.to_u64())
+                .ok_or_else(geometry)?,
+        );
+    }
+    Ok((page_bytes, offsets))
+}
+
 struct Region {
     pointer: *mut u8,
     bytes: usize,
@@ -109,29 +145,7 @@ impl PinnedPages {
             page_bytes,
             arena_id: Cell::new(None),
         };
-        let pagemap = File::open("/proc/self/pagemap")?;
-        let first = owner.pointer().addr().to_u64() / page_bytes.to_u64();
-        for index in 0..bytes / page_bytes {
-            let mut entry = [0; 8];
-            let offset = first
-                .checked_add(index.to_u64())
-                .and_then(|page| page.checked_mul(8))
-                .ok_or_else(geometry)?;
-            pagemap.read_exact_at(&mut entry, offset)?;
-            let entry = u64::from_ne_bytes(entry);
-            let frame = entry & ((1_u64 << 55) - 1);
-            if entry >> 62 != 2 || frame == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "present pinned page with visible physical frame required",
-                ));
-            }
-            owner.offsets.push(
-                frame
-                    .checked_mul(page_bytes.to_u64())
-                    .ok_or_else(geometry)?,
-            );
-        }
+        owner.offsets = offsets(owner.pointer(), bytes)?.1;
         Ok(owner)
     }
 

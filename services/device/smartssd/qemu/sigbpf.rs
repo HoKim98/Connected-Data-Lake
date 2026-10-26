@@ -18,14 +18,19 @@ mod ffi {
     include!("sigbpf-bindings.rs");
 }
 
+mod arbitration;
 mod copy;
+mod crypto;
 mod diagnostic;
 mod dispatch;
 mod errors;
 mod events;
 mod execution;
-mod persistent;
+mod firmware;
+mod interrupts;
 mod namespace;
+mod persistent;
+mod power;
 mod sanitize;
 mod telemetry;
 
@@ -80,6 +85,15 @@ type Begin = unsafe extern "C" fn(
 type Run = unsafe extern "C" fn(*mut c_void, *mut u64) -> u16;
 type Access = unsafe extern "C" fn(*const c_void, u32) -> u8;
 type End = unsafe extern "C" fn(*mut c_void);
+type FirmwarePrepare = unsafe extern "C" fn(
+    *mut c_void,
+    *const u8,
+    usize,
+    *const u32,
+    usize,
+    *mut *mut c_void,
+) -> u16;
+type FirmwareInstall = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 struct Endpoint {
     library: *mut ffi::GModule,
@@ -96,6 +110,9 @@ struct Endpoint {
     run: Option<Run>,
     access: Option<Access>,
     end: Option<End>,
+    firmware_prepare: Option<FirmwarePrepare>,
+    firmware_install: Option<FirmwareInstall>,
+    firmware_release: Option<End>,
 }
 
 impl Drop for Endpoint {
@@ -196,6 +213,9 @@ unsafe fn open(
             run: None,
             access: None,
             end: None,
+            firmware_prepare: None,
+            firmware_install: None,
+            firmware_release: None,
         });
         let backend = (*ns).sigbpf_memory;
         if !backend.is_null() {
@@ -246,6 +266,12 @@ unsafe fn open(
         state.run = Some(entry!(c"sigbpf_nvme_run", Run));
         state.access = Some(entry!(c"sigbpf_nvme_access", Access));
         state.end = Some(entry!(c"sigbpf_nvme_end", End));
+        state.firmware_prepare =
+            Some(entry!(c"sigbpf_nvme_firmware_prepare", FirmwarePrepare));
+        state.firmware_install =
+            Some(entry!(c"sigbpf_nvme_firmware_install", FirmwareInstall));
+        state.firmware_release =
+            Some(entry!(c"sigbpf_nvme_firmware_release", End));
         let csi = if state.memory.is_null() { 4 } else { 3 };
         state.endpoint = create((*ns).params.nsid, csi);
         if state.endpoint.is_null() {

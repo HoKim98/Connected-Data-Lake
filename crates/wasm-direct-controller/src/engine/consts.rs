@@ -1,15 +1,13 @@
-//! Controller generations share one resource-owner lifetime.
+//! Same-process controller command entry point.
 
-pub(super) const BACKLOG: i32 = 32;
-pub(super) const EXECUTE: &str = "/execute";
-pub(super) const READY_BYTES: usize = core::mem::size_of::<u16>();
-pub(super) const POLL_MILLISECONDS: u64 = 100;
-pub(super) const START_SECONDS: u64 = 30;
-pub(super) const CLOSE_MILLISECONDS: u32 = 5000;
-pub(super) const ROUTE: &str = r"^/execute$";
-pub(super) const RUNNING: i32 = -1;
-pub(super) const CHUNK_BYTES: usize = 1 << 20;
-pub(super) const MESSAGE_BYTES: usize = 64 << 20;
-pub(super) const PORT_START: u16 = 49152;
-pub(super) const PORT_MASK: u16 = 16383;
-pub(super) const BIND_ATTEMPTS: usize = 64;
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub(super) const ENTRY: &[u8] = b"wasm_direct_controller_command\0";
+#[cfg(windows)]
+pub(super) const PACKAGE: &[u8] = b"wasm_direct_controller_package\0";
+#[cfg(windows)]
+pub(super) const TRAY_DISPATCH: &[u8] =
+    b"wasm_direct_controller_tray_dispatch\0";
+#[cfg(windows)]
+pub(super) const TRAY_OPEN: &[u8] = b"wasm_direct_controller_tray_open\0";
+#[cfg(windows)]
+pub(super) const TRAY_MENU: &[u8] = b"wasm_direct_controller_tray_menu\0";

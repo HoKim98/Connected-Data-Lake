@@ -22,29 +22,6 @@ pub(super) const STANDARD_STREAMS: [u32; 2] = [
 ];
 #[cfg(windows)]
 pub(super) const NULL_DEVICE: &str = "NUL";
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY: u32 =
-    windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_CLASS: &str = "WasmDirectControllerTray";
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_TOOLTIP: &str = "wasm-direct controller";
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_OPEN: usize = 1;
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_EXIT: usize = 2;
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_MENU: [(usize, &str); 2] = [
-    (TRAY_OPEN, "Open dashboard"),
-    (TRAY_EXIT, "Exit controller"),
-];
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const ICON_VERSION: u32 = 0x00030000;
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const ICON_PIXELS: i32 = 32;
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(super) const TRAY_POLL_MILLISECONDS: u64 = 50;
-
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 #[cfg(feature = "lifecycle")]
 pub(super) const ICON_SIZE: usize = 64;

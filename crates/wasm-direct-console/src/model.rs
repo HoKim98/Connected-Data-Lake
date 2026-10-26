@@ -5,6 +5,7 @@ use polylogy_graph::Graph;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+pub use wasm_direct_controller_api::Profile;
 use wasm_direct_core::{error::bail, result::Result};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -17,13 +18,6 @@ pub struct User {
     pub name: String,
     #[serde(default)]
     pub email: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct Profile {
-    pub display_name: String,
-    pub group_by: String,
 }
 
 #[derive(

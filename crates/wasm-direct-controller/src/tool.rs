@@ -6,7 +6,7 @@
 //! polls `process::status` with `time::sleep` between polls, terminates a
 //! run past its deadline and reads both files back. Windows uses the existing
 //! modec Host adapter so tools inherit no visible console window. The
-//! controller's own volume and inventory probes already have a GUI subsystem.
+//! controller's volume and inventory observations use its own worker task.
 
 use alloc::{
     format,
@@ -20,8 +20,12 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, path::PathBuf};
 
 mod consts;
+#[cfg(all(windows, feature = "inventory"))]
+mod probes;
 use consts::RUNNING;
 use polylogy_probe::sysfs;
+#[cfg(all(windows, feature = "inventory"))]
+pub use probes::Probes;
 
 // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
 // 없도록 하라. 마운트를 했더니 터미널 창이 켜지는 형편없는 일이
@@ -80,8 +84,9 @@ pub(crate) async fn spawn(
     }
 }
 
-/// Fixed one-shot commands in the running controller executable.
-#[cfg(windows)]
+/// Native observations owned by the running controller.
+#[cfg(all(windows, feature = "inventory"))]
+#[derive(Debug)]
 pub(crate) enum Probe {
     Disks,
     Inventory,
@@ -161,6 +166,8 @@ pub(crate) async fn file(path: &str) -> bool {
 /// Where tools resolve and how their runs go.
 #[derive(Clone, Debug)]
 pub struct Tools {
+    #[cfg(all(windows, feature = "inventory"))]
+    pub(crate) probes: Option<Probes>,
     pub dirs: Vec<String>,
     /// The directory the output files go to.
     pub scratch: String,
@@ -227,32 +234,18 @@ async fn unlink(path: &str) {
 }
 
 impl Tools {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "inventory"))]
     pub(crate) async fn probe(
         &self,
         probe: Probe,
     ) -> wasm_direct_core::result::Result<Exit> {
-        let program = crate::platform::executable().await?;
-        let argument = match probe {
-            Probe::Disks => "disk-snapshot",
-            Probe::Inventory => "inventory-snapshot",
-        };
-        let tools = self.clone();
-        // These fixed GUI-subsystem commands create no console or descendants.
-        // Own their process and output through completion even if the caller
-        // drops its result, as the modec Manager owns an admitted command.
-        Ok(wasm_direct_core::future::spawn_local(async move {
-            tools
-                .run_native(
-                    vec![Job::new(&program, &[argument])],
-                    1,
-                    Duration::from_secs(10),
-                )
-                .await
-                .pop()
-                .unwrap_or_default()
-        })
-        .await)
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
+        self.probes
+            .as_ref()
+            .ok_or(wasm_direct_core::error::ErrorKind::NotConnected)?
+            .read(probe)
+            .await
     }
 
     /// Resolves a tool name to an absolute path before the child changes

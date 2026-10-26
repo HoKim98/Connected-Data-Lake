@@ -218,49 +218,49 @@ impl Events {
         let different_major = code.push(0x55, 2, 0, 0, major as i32);
         code.push(0x61, 2, 8, minor_offset, 0);
         let different_minor = code.push(0x55, 2, 0, 0, minor as i32);
-        code.push(0x79, 2, 7, sector, 0);
-        code.push(0x7b, 10, 2, -40, 0);
-        code.push(0x7a, 10, 0, -32, i32::from(completion));
-        code.push(0xb4, 2, 0, 0, ((major << 20) | minor) as i32);
-        code.push(0x7b, 10, 2, -24, 0);
-        if completion {
-            code.push(0x79, 2, 6, 16, 0);
-        } else {
-            code.push(0x61, 2, 7, bytes, 0);
-        }
-        code.push(0x7b, 10, 2, -16, 0);
-        if completion {
-            code.push(0x79, 2, 6, 8, 0);
-        } else {
-            code.push(0xb7, 2, 0, 0, 0);
-        }
-        code.push(0x7b, 10, 2, -8, 0);
         code.push(0x18, 1, 1, 0, map.as_raw_fd());
         code.push(0, 0, 0, 0, 0);
-        code.push(0x62, 10, 0, -44, 0);
+        code.push(0x62, 10, 0, -12, 0);
         code.push(0xbf, 2, 10, 0, 0);
-        code.push(0x07, 2, 0, 0, -44);
+        code.push(0x07, 2, 0, 0, -12);
         code.push(0x85, 0, 0, 0, 1);
         let missing = code.push(0x15, 0, 0, 0, 0);
         code.push(0xbf, 9, 0, 0, 0);
-        code.push(0x7b, 10, 9, -56, 0);
+        code.push(0x7b, 10, 9, -8, 0);
         // This map belongs exclusively to this raw tracepoint program. Linux
         // pins execution to its CPU and excludes recursive invocation of it.
         code.push(0x79, 1, 9, 0, 0);
         code.push(0x07, 1, 0, 0, 1);
         code.push(0x7b, 9, 1, 0, 0);
-        for i in 0..5 {
-            code.push(0x79, 2, 10, -40 + i * 8, 0);
-            code.push(0x7b, 9, 2, 8 + i * 8, 0);
+        // The retained record is also the immutable five-word signal input.
+        // Circuit admission restricts context access to reads within these
+        // forty bytes. Each image receives the same record, including images
+        // that need their own BPF stack frame. Publish samples after detach.
+        code.push(0x79, 2, 7, sector, 0);
+        code.push(0x7b, 9, 2, 8, 0);
+        code.push(0x7a, 9, 0, 16, i32::from(completion));
+        code.push(0xb4, 2, 0, 0, ((major << 20) | minor) as i32);
+        code.push(0x7b, 9, 2, 24, 0);
+        if completion {
+            code.push(0x79, 2, 6, 16, 0);
+        } else {
+            code.push(0x61, 2, 7, bytes, 0);
+        }
+        code.push(0x7b, 9, 2, 32, 0);
+        if completion {
+            code.push(0x79, 2, 6, 8, 0);
+            code.push(0x7b, 9, 2, 40, 0);
+        } else {
+            code.push(0x7a, 9, 0, 40, 0);
         }
         let mut calls = Vec::new();
         for (index, &(image, _)) in images.iter().enumerate() {
-            code.push(0xbf, 1, 10, 0, 0);
-            code.push(0x07, 1, 0, 0, -40);
+            code.push(0xbf, 1, 9, 0, 0);
+            code.push(0x07, 1, 0, 0, 8);
             if !code.inline(image.bytes())? {
                 calls.push((code.push(0x85, 0, 1, 0, 0), index));
             }
-            code.push(0x79, 9, 10, -56, 0);
+            code.push(0x79, 9, 10, -8, 0);
             code.push(0x7b, 9, 0, 48 + index as i16 * 8, 0);
         }
         let exit = code.push(0xb7, 0, 0, 0, 0);

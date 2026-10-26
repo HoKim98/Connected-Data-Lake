@@ -1,38 +1,49 @@
 //! Release admission pins each controller generation through its active calls.
 
 mod consts;
+#[cfg(windows)]
+mod package;
 
-use crate::{Settings, driver, engine::Process};
+use crate::{Settings, driver, engine::Generation};
 use alloc::{
-    boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec,
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    sync::Arc,
+    vec::Vec,
 };
-use core::time::Duration;
+use core::{future::Future, pin::Pin, time::Duration};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_direct_console::{config::Driver, io};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, error},
+    fd::{AsRawFd, RawFd},
     future::{LocalJoinHandle, spawn_local},
     futures::{self, FutureExt},
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 
-use consts::{COMMANDS, KIND, REPLIES, RETIRE_MILLISECONDS};
+use consts::{COMMANDS, GENERATIONS, KIND, REPLIES, RETIRE_MILLISECONDS};
 
 type Reply<T> = TypedTx<Result<T>>;
+type Preparation = Pin<Box<dyn Future<Output = Result<Prepared>>>>;
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
+#[derive(Clone)]
 pub(crate) struct Updates {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
 }
 
 enum Command {
     Poll(Box<Settings>, Reply<()>),
     Refresh(Box<Settings>, Reply<Release>),
-    Acquire(Reply<Arc<Process>>),
+    Acquire(Reply<Arc<Generation>>),
+    Follow(TypedTx<Arc<Generation>>, Reply<()>),
+    Unfollow(RawFd, Reply<()>),
     Read(Reply<Release>),
     Close(Reply<()>),
 }
@@ -49,26 +60,32 @@ pub(crate) struct Release {
     pub updated: bool,
     pub version: String,
     pub resident_version: String,
-    pub process: u64,
-    pub draining: Vec<u64>,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_version: Option<String>,
     #[serde(skip)]
     pub drivers: Vec<Driver>,
 }
 
 struct State {
-    process: Arc<Process>,
-    retired: Vec<Arc<Process>>,
+    process: Arc<Generation>,
+    retired: Vec<Arc<Generation>>,
+    followers: BTreeMap<RawFd, TypedTx<Arc<Generation>>>,
     diagnostics: Option<crate::platform::Diagnostics>,
     resident: String,
+    #[cfg(windows)]
+    package: Option<String>,
     drivers: Vec<Driver>,
-    work: Option<LocalJoinHandle<Result<Prepared>>>,
+    work: Option<Preparation>,
     replies: Vec<Reply<Release>>,
     queued: VecDeque<(Settings, Reply<Release>)>,
 }
 
 struct Prepared {
-    process: Option<Process>,
+    process: Option<Generation>,
     drivers: Vec<Driver>,
+    #[cfg(windows)]
+    package: Option<String>,
 }
 
 impl Updates {
@@ -78,27 +95,29 @@ impl Updates {
         let executable = crate::platform::executable().await?;
         let current =
             wasm_direct_fs::hex(&Sha256::digest(io::read(&executable).await?));
-        let process = Process::open(settings, &executable, &current).await?;
+        let process = Generation::resident(current.clone());
         let commands = builtins::pipe::pipe2(COMMANDS).await?;
+        let owner = Self {
+            commands: commands.tx.detach(),
+        };
         let work = spawn_local(run(
             State {
                 process: Arc::new(process),
                 retired: Vec::new(),
+                followers: BTreeMap::new(),
                 diagnostics: settings.diagnostics.clone(),
                 resident: current,
+                #[cfg(windows)]
+                package: crate::platform::package::Package::current()?
+                    .map(|package| package.full_name),
                 drivers: settings.config.drivers.clone(),
                 work: None,
                 replies: Vec::new(),
                 queued: VecDeque::new(),
             },
-            commands.rx,
+            commands,
         ));
-        Ok((
-            Self {
-                commands: commands.tx,
-            },
-            work,
-        ))
+        Ok((owner, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -134,8 +153,27 @@ impl Updates {
             .await
     }
 
-    pub(crate) async fn acquire(&self) -> Result<Arc<Process>> {
+    pub(crate) async fn acquire(&self) -> Result<Arc<Generation>> {
         self.request(Command::Acquire).await
+    }
+
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+    // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+    pub(crate) async fn follow(&self) -> Result<Generations> {
+        let generations = builtins::pipe::pipe2(GENERATIONS).await?;
+        let key = generations.tx.as_raw_fd();
+        let result = self
+            .request(|reply| Command::Follow(generations.tx, reply))
+            .await;
+        if let Err(error) = result {
+            let _ = generations.rx.close().await;
+            return Err(error);
+        }
+        Ok(Generations {
+            owner: self.clone(),
+            key,
+            receive: generations.rx,
+        })
     }
 
     pub(crate) async fn read(&self) -> Result<Release> {
@@ -147,14 +185,42 @@ impl Updates {
     }
 }
 
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+pub(crate) struct Generations {
+    owner: Updates,
+    key: RawFd,
+    receive: TypedRx<Arc<Generation>>,
+}
+
+impl Generations {
+    pub(crate) async fn next(&self) -> Result<Arc<Generation>> {
+        self.receive.next().await
+    }
+
+    pub(crate) async fn close(self) -> Result<()> {
+        let removed = self
+            .owner
+            .request(|reply| Command::Unfollow(self.key, reply))
+            .await;
+        // The sender is closed before draining queued module references.
+        if removed.is_ok() {
+            while let Ok(generation) = self.receive.next().await {
+                drop(generation);
+            }
+        }
+        let closed = self.receive.close().await;
+        removed.and(closed)
+    }
+}
+
 async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
     let _ = reply.send(value).await;
     let _ = reply.close().await;
 }
 
-async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
+async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
     let (answer, close) = {
-        let command = commands.next().fuse();
+        let command = commands.rx.next().fuse();
         futures::pin_mut!(command);
         loop {
             let event = {
@@ -194,6 +260,22 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
                 }
                 Event::Command(Ok(Command::Acquire(reply))) => {
                     complete(reply, Ok(state.process.clone())).await;
+                }
+                Event::Command(Ok(Command::Follow(sender, reply))) => {
+                    let result = sender.send(state.process.clone()).await;
+                    if result.is_ok() {
+                        state.followers.insert(sender.as_raw_fd(), sender);
+                    } else {
+                        let _ = sender.close().await;
+                    }
+                    complete(reply, result).await;
+                }
+                Event::Command(Ok(Command::Unfollow(key, reply))) => {
+                    let result = match state.followers.remove(&key) {
+                        Some(sender) => sender.close().await,
+                        None => Ok(()),
+                    };
+                    complete(reply, result).await;
                 }
                 Event::Command(Ok(Command::Read(reply))) => {
                     complete(reply, Ok(state.release(false))).await;
@@ -251,7 +333,7 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
                     continue;
                 }
             }
-            command.set(commands.next().fuse());
+            command.set(commands.rx.next().fuse());
         }
     };
     if let Some(work) = state.work.take() {
@@ -268,6 +350,9 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
     }
     for (_, reply) in state.queued {
         complete(reply, Err(ErrorKind::Interrupted.into())).await;
+    }
+    for (_, sender) in state.followers {
+        let _ = sender.close().await;
     }
     state.retired.push(state.process);
     let cleaned = async {
@@ -288,7 +373,9 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
     } else {
         cleaned?;
     }
-    answer.and(commands.close().await)
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    answer.and(read).and(write)
 }
 
 impl State {
@@ -310,7 +397,13 @@ impl State {
             return;
         }
         let current = self.process.sha256.clone();
-        self.work = Some(spawn_local(async move {
+        #[cfg(windows)]
+        let active = self.process.clone();
+        #[cfg(windows)]
+        let package = self.package.clone();
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        self.work = Some(Box::pin(crate::task::run(async move {
             let settings = if discover {
                 driver::refresh(&settings).await?
             } else {
@@ -331,19 +424,31 @@ impl State {
                     driver::bundled(&settings, KIND).await?
                 };
                 Some(
-                    Process::open(
-                        &settings,
+                    Generation::open(
                         &source.to_string_lossy(),
                         &release.sha256,
                     )
                     .await?,
                 )
             };
+            #[cfg(windows)]
+            let package = if discover {
+                package::prepare(
+                    &settings,
+                    package,
+                    process.as_ref().unwrap_or(active.as_ref()),
+                )
+                .await?
+            } else {
+                package
+            };
             Ok(Prepared {
                 process,
                 drivers: settings.config.drivers,
+                #[cfg(windows)]
+                package,
             })
-        }));
+        })));
     }
 
     // Selection changes after readiness; existing calls retain their owner.
@@ -357,13 +462,19 @@ impl State {
             let retired =
                 core::mem::replace(&mut self.process, Arc::new(process));
             self.retired.push(retired);
+            for sender in self.followers.values() {
+                sender.send(self.process.clone()).await?;
+            }
             crate::relay::trace(alloc::format!(
-                "controller generation activated: {} process {}",
+                "controller generation activated: {}",
                 self.process.sha256,
-                self.process.process,
             ));
         }
         self.drivers = prepared.drivers;
+        #[cfg(windows)]
+        {
+            self.package = prepared.package;
+        }
         self.retire().await?;
         Ok(self.release(updated))
     }
@@ -373,18 +484,14 @@ impl State {
             updated,
             version: self.process.sha256.clone(),
             resident_version: self.resident.clone(),
-            process: self.process.process,
-            draining: self
-                .retired
-                .iter()
-                .map(|process| process.process)
-                .collect(),
+            #[cfg(windows)]
+            package_version: self.package.clone(),
             drivers: self.drivers.clone(),
         }
     }
 }
 
-async fn retire(generations: &mut Vec<Arc<Process>>) -> Result<()> {
+async fn retire(generations: &mut Vec<Arc<Generation>>) -> Result<()> {
     let mut index = 0;
     while index < generations.len() {
         if Arc::strong_count(&generations[index]) == 1 {

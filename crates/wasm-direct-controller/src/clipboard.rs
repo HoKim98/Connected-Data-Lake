@@ -700,7 +700,10 @@ impl State {
                             if !paths.iter().any(|path| {
                                 source(path).is_ok_and(|path| {
                                     path == root
-                                        || path.starts_with(&format!("{}/", root.to_string()))
+                                        || path.starts_with(&format!(
+                                            "{}/",
+                                            root.to_string()
+                                        ))
                                 })
                             }) =>
                         {

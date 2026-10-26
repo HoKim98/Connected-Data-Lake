@@ -4,18 +4,18 @@
 use alloc::{format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasm_direct_console::control::Operation;
+use wasm_direct_controller_api::{Operation, Profile};
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
 
-pub(crate) trait Resources {
-    async fn call(&mut self, call: Call) -> Result<Value>;
+pub trait Resources {
+    fn call(&mut self, call: Call) -> super::ValueAnswer<'_>;
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Request {
+pub struct Request {
     pub path: String,
     pub method: String,
     pub body: Vec<u8>,
@@ -24,7 +24,7 @@ pub(crate) struct Request {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) enum Call {
+pub enum Call {
     Workspace {
         path: String,
         method: String,
@@ -87,8 +87,8 @@ fn string(value: &Value) -> Result<&str> {
     value.as_str().ok_or_else(|| ErrorKind::InvalidInput.into())
 }
 
-pub(crate) async fn execute(
-    owner: &mut impl Resources,
+pub async fn execute(
+    owner: &mut dyn Resources,
     request: Request,
 ) -> Result<Value> {
     let Request {
@@ -108,14 +108,26 @@ pub(crate) async fn execute(
         return owner.call(Call::Workspace { path, method, body }).await;
     }
     if path == "/v1/profile" && method == "PUT" {
-        let profile: wasm_direct_console::model::Profile =
-            serde_json::from_slice(&body)?;
+        let profile: Profile = serde_json::from_slice(&body)?;
         owner
             .call(Call::Profile(serde_json::to_value(&profile)?))
             .await?;
         return Ok(json!({"profile":profile}));
     }
     if path.starts_with("/v1/catalog/controllers") {
+        // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+        // stateless frontend 일 뿐이다."
+        if method == "GET"
+            && path == format!("/v1/catalog/controllers/{controller}/status")
+        {
+            let workspace = owner.call(Call::WorkspaceRead).await?;
+            let local = &workspace["document"]["controllers"][&controller];
+            return Ok(json!({
+                "lastSeen": local["lastSeen"],
+                "stopped": local["stopped"],
+                "revoked": local["revoked"],
+            }));
+        }
         return owner
             .call(Call::Fetch {
                 address: format!("{console_origin}/api/{}", &path[12..]),
@@ -129,21 +141,13 @@ pub(crate) async fn execute(
     }
     #[cfg(feature = "modec")]
     if path == "/v1/modec" && method == "POST" {
-        let command: crate::modec::Control = serde_json::from_slice(&body)?;
-        let refresh = matches!(
-            &command,
-            crate::modec::Control::Talk { .. }
-                | crate::modec::Control::Start { .. }
-                | crate::modec::Control::Resume { .. }
-        );
-        let enroll = matches!(
-            &command,
-            crate::modec::Control::Start { .. }
-                | crate::modec::Control::Resume { .. }
-        );
+        let command: Value = serde_json::from_slice(&body)?;
+        let operation = command["operation"].as_str();
+        let refresh = matches!(operation, Some("talk" | "start" | "resume"));
+        let enroll = matches!(operation, Some("start" | "resume"));
         return owner
             .call(Call::Modec {
-                command: serde_json::from_slice(&body)?,
+                command,
                 refresh,
                 enroll,
             })
@@ -152,6 +156,10 @@ pub(crate) async fn execute(
     if path == "/v1/status" && method == "GET" {
         let mut status = owner.call(Call::Activity).await?;
         status["reporting"] = owner.call(Call::Reporting).await?;
+        #[cfg(all(windows, feature = "lifecycle"))]
+        {
+            status["resident"] = crate::lifecycle::status()?;
+        }
         return Ok(status);
     }
     #[cfg(feature = "desktop")]
@@ -283,9 +291,8 @@ pub(crate) async fn execute(
                     location: string(&value["location"])?.into(),
                 })
                 .await?;
-            value["connections"] = serde_json::to_value(
-                crate::daemon::filesystem_connections(&session)?,
-            )?;
+            value["connections"] =
+                serde_json::to_value(filesystem_connections(&session)?)?;
         }
         return owner.call(Call::FilesCreate(value)).await;
     }
@@ -327,4 +334,16 @@ pub(crate) async fn execute(
         return owner.call(Call::Document).await;
     }
     Err(ErrorKind::NotFound.into())
+}
+
+// 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
+// frontend 일 뿐이다."
+pub fn filesystem_connections(session: &Value) -> Result<Vec<Value>> {
+    let queues = session["queues"].as_u64().ok_or(ErrorKind::InvalidData)?;
+    Ok((1..=queues).map(|id| json!({
+        "url":session["url"],
+        "authentication":{"role":"mount","session":session["session"],"secret":session["secret"],"queue":id},
+        "parameters":{"id":id,"depth":session["depth"],"bytes":session["bytes"]},
+        "namespace":session["namespace"],
+    })).collect())
 }

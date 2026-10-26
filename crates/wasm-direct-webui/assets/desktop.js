@@ -1,6 +1,7 @@
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 import {lowLatencyAvc} from '/assets/avc.js';
 const buttonMasks=[1,4,2,8,16];
+const heartbeatMilliseconds=3000;
 export class DesktopSession {
   constructor({request,token,notify,onState,platform,sharedClipboard}) { Object.assign(this,{request,token,notify,onState,platform,sharedClipboard});this.down=new Set();this.buttons=new Set();this.pointer=null;this.received=[];this.frameCount=0;this.bytes=0;this.audioSources=new Set();this.lifetime=0;this.generation=0;this.closing=Promise.resolve();this.closed=true; }
   async connect(controller,options,canvas) {
@@ -11,7 +12,7 @@ export class DesktopSession {
   }
   async open() {
     if(this.closed)return;
-    const generation=++this.generation,controller=this.controller,options=this.captureOptions;this.started=performance.now();this.ready=null;this.sample=null;this.frameCount=0;this.heartbeatFrame=0;this.bytes=0;this.displayed=false;this.arrivals=new Map();this.processing=[];this.droppedFrames=0;this.waitingKey=false;this.configuring=null;
+    const generation=++this.generation,controller=this.controller,options=this.captureOptions;this.started=performance.now();this.ready=null;this.sample=null;this.frameCount=0;this.lastPing=0;this.bytes=0;this.displayed=false;this.arrivals=new Map();this.processing=[];this.droppedFrames=0;this.waitingKey=false;this.configuring=null;
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
     const effective={...options};
     const failed=error=>{if(generation===this.generation&&!this.closed)this.fail(error);};
@@ -40,22 +41,27 @@ export class DesktopSession {
         ws.send(JSON.stringify({role:'viewer',session:session.session,token:this.token()}));
         this.ping=setInterval(()=>{
           if(this.closed||generation!==this.generation)return;
-          // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
-          // A stalled transport can stay open without delivering a close
-          // event. Keep its last picture while the capture reconnects.
-          if(this.displayed&&this.frameCount===this.heartbeatFrame){failed(Error('desktop-frame-timeout'));return;}
-          this.heartbeatFrame=this.frameCount;
-          try{this.send({type:'ping',time:Date.now()});}catch(error){failed(error);}
-        },3000);
+          // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+          // Frame delivery and transport liveness have separate lifetimes.
+          // Keep the open socket through package deployment and decoder work.
+          try{this.heartbeat();}catch(error){failed(error);}
+        },heartbeatMilliseconds);
       }catch(error){failed(error);}
     };
-    ws.onmessage=event=>{if(generation!==this.generation)return;try{if(typeof event.data==='string'){this.control(JSON.parse(event.data)).catch(failed);}else{this.media(new Uint8Array(event.data)).catch(failed);}}catch(error){failed(error);}};
+    ws.onmessage=event=>{if(generation!==this.generation)return;try{this.heartbeat();if(typeof event.data==='string'){this.control(JSON.parse(event.data)).catch(failed);}else{this.media(new Uint8Array(event.data)).catch(failed);}}catch(error){failed(error);}};
     ws.onerror=()=>failed(Error('desktop-transport-error'));ws.onclose=()=>failed(Error('desktop-transport-closed'));
     this.bind(this.canvas);this.onState({state:this.hasFrame?'reconnecting':'connecting',displayed:this.hasFrame});
     }catch(error){
       if(generation!==this.generation||this.closed)return;
       failed(error);
     }
+  }
+  heartbeat(){
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+    // Incoming video keeps the session alive when a background tab throttles
+    // its interval callbacks. The interval also covers a quiet connection.
+    const now=performance.now();if(now-this.lastPing<heartbeatMilliseconds)return;
+    this.lastPing=now;this.send({type:'ping',time:Date.now()});
   }
   send(value){
     if(this.socket?.readyState===WebSocket.OPEN){if(this.socket.bufferedAmount>4*1024*1024)throw Error('전송 큐가 가득 찼습니다. 네트워크 상태를 확인해 주세요.');this.socket.send(JSON.stringify(value));}

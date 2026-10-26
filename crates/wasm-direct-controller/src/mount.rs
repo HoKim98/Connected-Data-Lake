@@ -364,22 +364,10 @@ async fn start_with(
 pub async fn mounted(settings: &Settings, target: &str) -> Result<bool> {
     #[cfg(windows)]
     {
-        // 교시: "Windows 에서는 D: 와 같이 드라이브로"
-        if target.len() == consts::DRIVE_LENGTH && target.ends_with(':') {
-            return windows::snapshot(target);
-        }
-        let executable = crate::platform::executable().await?;
-        let result = settings
-            .tools()
-            .run(
-                Job::new(&executable, &["mount-snapshot", "--target", target]),
-                consts::INSPECT_TIMEOUT,
-            )
-            .await;
-        if !result.ok() {
-            bail!(InvalidData, "mount inspection failed: {}", result.reason());
-        }
-        return Ok(serde_json::from_str(&result.stdout)?);
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
+        let _ = settings;
+        return windows::snapshot(target);
     }
     #[cfg(target_os = "macos")]
     {

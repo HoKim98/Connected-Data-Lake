@@ -24,6 +24,9 @@ pub use wasm_direct_core::subring::{
 };
 
 pub mod pages;
+pub mod tcp;
+#[cfg(feature = "rdma")]
+pub mod rdma;
 
 use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
 
@@ -44,10 +47,25 @@ struct Pending {
 enum Completion {
     Nvme,
     Receive,
+    #[cfg(feature = "rdma")]
+    Rdma {
+        receive: bool,
+        length: u32,
+    },
     Send {
         result: Option<i32>,
         more: bool,
         notified: bool,
+    },
+}
+
+enum Submission {
+    Uring(io_uring::squeue::Entry128, Completion, bool),
+    #[cfg(feature = "rdma")]
+    Rdma {
+        device: u32,
+        receive: bool,
+        length: u32,
     },
 }
 
@@ -92,6 +110,14 @@ pub struct Activity {
     pub disconnected_sockets: u64,
     pub instrument_calls: u64,
     pub instrument_errors: u64,
+    #[cfg(feature = "rdma")]
+    pub rdma_submitted: u64,
+    #[cfg(feature = "rdma")]
+    pub rdma_completed: u64,
+    #[cfg(feature = "rdma")]
+    pub rdma_send_bytes: u64,
+    #[cfg(feature = "rdma")]
+    pub rdma_receive_bytes: u64,
 }
 
 /// Ownership released after a producer and completion consumer have detached.
@@ -103,13 +129,19 @@ pub struct Retirement {
     pub failed: usize,
 }
 
-/// Native descriptors bound by the operator. Socket commands use word 0 for
-/// send (1) or receive (2), word 1 for the target, and zero remaining words.
-/// Socket replies carry the transferred byte count in `Reply::result`.
+/// Native descriptors bound by the operator. Socket and RDMA commands use word
+/// 0 for send (1) or receive (2), word 1 for the target, and zero remaining
+/// words. Successful network replies carry the transferred byte count in
+/// `Reply::result`.
 pub enum Target {
     Nvme(File),
-    NvmeAdmin { file: File, namespace: u32 },
+    NvmeAdmin {
+        file: File,
+        namespace: u32,
+    },
     Socket(OwnedFd),
+    #[cfg(feature = "rdma")]
+    Rdma(rdma::Queue),
 }
 
 /// Operator-bound native targets sharing one SQ/CQ and allocation protocol.
@@ -173,6 +205,12 @@ impl Driver {
         let io = IoRing::builder().setup_cqsize(cq).build(count)?;
         let mut targets = BTreeMap::new();
         for (id, target) in devices {
+            #[cfg(feature = "rdma")]
+            if let Target::Rdma(queue) = &target {
+                if !queue.belongs_to(&arena) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+            }
             if targets.insert(id, target).is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
@@ -259,6 +297,34 @@ impl Driver {
     }
 
     fn join_native(&mut self) -> io::Result<()> {
+        #[cfg(feature = "rdma")]
+        {
+            for target in self.devices.values_mut() {
+                if let Target::Rdma(queue) = target {
+                    queue.stop()?;
+                }
+            }
+            let requests: Vec<_> = self
+                .pending
+                .iter()
+                .filter_map(|(id, pending)| {
+                    matches!(pending.completion, Completion::Rdma { .. })
+                        .then_some(*id)
+                })
+                .collect();
+            for id in requests {
+                let pending = self.pending.remove(&id).unwrap();
+                self.ready.push_back(Ready {
+                    pending,
+                    status: -libc::ECANCELED,
+                    result: 0,
+                    observed: false,
+                });
+                self.activity.cancellations += 1;
+                self.activity.cancelled += 1;
+                self.activity.completed += 1;
+            }
+        }
         for (id, target) in &self.devices {
             let Target::Socket(socket) = target else {
                 continue;
@@ -380,11 +446,7 @@ impl Driver {
         Ok(retired)
     }
 
-    fn command(
-        &self,
-        frame: &Frame,
-        entry: Entry,
-    ) -> Result<(io_uring::squeue::Entry128, Completion, bool), i32> {
+    fn command(&self, frame: &Frame, entry: Entry) -> Result<Submission, i32> {
         let words = frame.command();
         if words[0] & 0xffff_ff00 != 0
             || words[6..10].iter().any(|word| *word != 0)
@@ -399,6 +461,19 @@ impl Driver {
         let (file, namespace, operation) = match target {
             Target::Nvme(file) => (file, words[1], 0x4e80),
             Target::NvmeAdmin { file, namespace } => (file, *namespace, 0x4e82),
+            #[cfg(feature = "rdma")]
+            Target::Rdma(_) => {
+                if words[2..].iter().any(|word| *word != 0)
+                    || !matches!(words[0], 1 | 2)
+                {
+                    return Err(-22);
+                }
+                return Ok(Submission::Rdma {
+                    device: words[1],
+                    receive: words[0] == 2,
+                    length,
+                });
+            }
             Target::Socket(socket) => {
                 if length > i32::MAX.unsigned_abs()
                     || words[2..].iter().any(|word| *word != 0)
@@ -431,7 +506,7 @@ impl Driver {
                     ),
                     _ => return Err(-22),
                 };
-                return Ok((
+                return Ok(Submission::Uring(
                     io_uring::squeue::Entry128::from(command)
                         .user_data(self.sequence),
                     completion,
@@ -467,7 +542,7 @@ impl Driver {
         for i in 10..16 {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_ne_bytes());
         }
-        Ok((
+        Ok(Submission::Uring(
             io_uring::opcode::UringCmd80::new(
                 io_uring::types::Fd(file.as_raw_fd()),
                 (3 << 30) | (72 << 16) | operation,
@@ -502,6 +577,10 @@ impl Driver {
             let outcome = match &mut pending.completion {
                 Completion::Nvme => Some((cqe.result(), cqe.big_cqe()[0])),
                 Completion::Receive => Some(bytes(cqe.result())),
+                #[cfg(feature = "rdma")]
+                Completion::Rdma { .. } => {
+                    unreachable!("RNIC uses its owned CQ")
+                }
                 Completion::Send {
                     result,
                     more,
@@ -537,6 +616,55 @@ impl Driver {
             });
             self.activity.completed += 1;
         }
+    }
+
+    #[cfg(feature = "rdma")]
+    fn collect_rdma(&mut self) -> io::Result<()> {
+        for (device, target) in &mut self.devices {
+            let Target::Rdma(queue) = target else {
+                continue;
+            };
+            while let Some(cqe) = queue.poll()? {
+                let pending = self
+                    .pending
+                    .get(&cqe.request)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                let Completion::Rdma { receive, length } = pending.completion
+                else {
+                    return Err(io::ErrorKind::InvalidData.into());
+                };
+                if pending.entry.device != u64::from(*device)
+                    || (cqe.status == 0 && receive && cqe.bytes > length)
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let (status, result) = if cqe.status == 0 {
+                    let bytes =
+                        u64::from(if receive { cqe.bytes } else { length });
+                    if receive {
+                        self.activity.rdma_receive_bytes += bytes;
+                    } else {
+                        self.activity.rdma_send_bytes += bytes;
+                    }
+                    (0, bytes)
+                } else {
+                    (
+                        -libc::EIO,
+                        (u64::from(cqe.status) << 32) | u64::from(cqe.vendor),
+                    )
+                };
+                let pending = self.pending.remove(&cqe.request).unwrap();
+                self.ready.push_back(Ready {
+                    pending,
+                    status,
+                    result,
+                    observed: false,
+                });
+                self.activity.rdma_completed += 1;
+                self.activity.completed += 1;
+            }
+        }
+        Ok(())
     }
 
     fn publish(&mut self) {
@@ -589,10 +717,13 @@ impl Driver {
     }
 
     /// Advance bounded admission and publish native completions. With `wait`,
-    /// a live native operation supplies the wakeup; peer SQ polling stays with
-    /// the caller's event loop.
+    /// io_uring supplies the wakeup while it owns every pending operation.
+    /// Pending RDMA operations use bounded CQ polling; the caller's event loop
+    /// schedules subsequent calls and peer SQ polling.
     pub fn progress(&mut self, wait: bool) -> io::Result<Activity> {
         self.collect();
+        #[cfg(feature = "rdma")]
+        self.collect_rdma()?;
         self.publish();
         while self.pending.len() + self.ready.len() < self.ring.capacity()
             && !self.io.submission().is_full()
@@ -608,13 +739,60 @@ impl Driver {
                 .filter(|id| id & CANCEL == 0)
                 .ok_or(io::ErrorKind::Other)?;
             match self.command(&frame, entry) {
-                Ok((command, completion, fixed)) => {
+                Ok(command) => {
                     self.observe(Event::Submission, entry.request, &frame);
+                    let (completion, fixed) = match command {
+                        Submission::Uring(command, completion, fixed) => {
+                            // SAFETY: The retained frame owns its payload until
+                            // CQE. The SQ capacity was checked above.
+                            unsafe { self.io.submission().push(&command) }
+                                .unwrap();
+                            (completion, fixed)
+                        }
+                        #[cfg(feature = "rdma")]
+                        Submission::Rdma {
+                            device,
+                            receive,
+                            length,
+                        } => {
+                            let Target::Rdma(queue) =
+                                self.devices.get_mut(&device).unwrap()
+                            else {
+                                unreachable!();
+                            };
+                            let posted = unsafe {
+                                queue.post(
+                                    self.sequence,
+                                    frame.buffer.pointer().add(HEADER),
+                                    length,
+                                    receive,
+                                )
+                            };
+                            if let Err(error) = posted {
+                                self.ready.push_back(Ready {
+                                    pending: Pending {
+                                        entry,
+                                        frame,
+                                        completion: Completion::Rdma {
+                                            receive,
+                                            length,
+                                        },
+                                        cancel_requested: false,
+                                    },
+                                    status: -error
+                                        .raw_os_error()
+                                        .unwrap_or(libc::EIO),
+                                    result: 0,
+                                    observed: false,
+                                });
+                                continue;
+                            }
+                            self.activity.rdma_submitted += 1;
+                            (Completion::Rdma { receive, length }, false)
+                        }
+                    };
                     self.activity.payload_bytes +=
-                        frame.payload().len().to_u64();
-                    // SAFETY: The pending frame and descriptor remain owned
-                    // until the CQE. The SQ capacity was checked above.
-                    unsafe { self.io.submission().push(&command) }.unwrap();
+                        (frame.buffer.len() - HEADER).to_u64();
                     self.pending.insert(
                         self.sequence,
                         Pending {
@@ -643,8 +821,15 @@ impl Driver {
             }
         }
         if !self.pending.is_empty() {
+            #[cfg(feature = "rdma")]
+            let wait = wait
+                && !self.pending.values().any(|pending| {
+                    matches!(pending.completion, Completion::Rdma { .. })
+                });
             self.io.submit_and_wait(usize::from(wait))?;
             self.collect();
+            #[cfg(feature = "rdma")]
+            self.collect_rdma()?;
         }
         self.publish();
         Ok(self.activity)

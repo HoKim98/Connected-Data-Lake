@@ -22,6 +22,7 @@ kernel = ["dep:libc", "dep:polytime-machine-sigbpf", "std"]
 qemu = ["kernel"]
 subring-api = ["wasm-direct-core/epipe"]
 subring = ["subring-api", "dep:io-uring", "dep:libc", "std"]
+rdma = ["subring"]
 
 [dependencies]
 io-uring = { workspace = true, optional = true }

@@ -357,6 +357,9 @@ where
 
         let params = (size, align);
         let virt = func.call(&mut self.store, params)?;
+        if virt.to_usize_or_max() == 0 {
+            crate::error::bail!(OutOfMemory, "guest linear memory exhausted")
+        }
         let phy = self.ptr_from(virt);
         Ok((virt, phy))
     }

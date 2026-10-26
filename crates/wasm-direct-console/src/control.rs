@@ -6,6 +6,7 @@ use polylogy_graph::Graph;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+pub use wasm_direct_controller_api::Operation;
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
@@ -146,48 +147,6 @@ impl Controller {
             && self.last_seen > 0
             && now >= self.last_seen
             && now - self.last_seen <= ONLINE_SECONDS
-    }
-}
-
-// 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침
-// 따위를 사용자가 직접 하는 경우가 없어야 한다."
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Operation {
-    Resources,
-    Mount,
-    Umount,
-    Shares,
-    Files,
-    Shutdown,
-    Desktop,
-    DesktopStart,
-    DesktopStop,
-    FilesystemStart,
-    FilesystemExport,
-    PeerInfo,
-    Vpn,
-    Modec,
-}
-
-impl Operation {
-    pub const fn route(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Resources => ("GET", "/v1/resources"),
-            Self::Mount => ("POST", "/v1/mount"),
-            Self::Umount => ("POST", "/v1/umount"),
-            Self::Shares => ("GET", "/v1/shares"),
-            Self::Files => ("POST", "/v1/files"),
-            Self::Shutdown => ("POST", "/v1/shutdown"),
-            Self::Desktop => ("GET", "/v1/desktop"),
-            Self::DesktopStart => ("POST", "/v1/desktop/start"),
-            Self::DesktopStop => ("POST", "/v1/desktop/stop"),
-            Self::FilesystemStart => ("POST", "/v1/files/start"),
-            Self::FilesystemExport => ("POST", "/v1/files/export"),
-            Self::PeerInfo => ("GET", "/v1/peer"),
-            Self::Vpn => ("POST", "/v1/vpn"),
-            Self::Modec => ("POST", "/v1/modec"),
-        }
     }
 }
 

@@ -1,382 +1,142 @@
-//! Replaceable controllers execute against persistent eDMA resource owners.
+//! Controller commands run inside the resident process.
 
-pub(crate) mod command;
+pub(crate) use wasm_direct_controller_engine::command;
 mod consts;
-mod protocol;
 
-use alloc::{format, string::String};
-use core::{future::Future, net::SocketAddr, time::Duration};
+use alloc::string::String;
+use libloading::Library;
 use serde_json::Value;
-use wasm_direct_core::{
-    builtins,
-    error::{ErrorKind, bail},
-    fd::{AsRawFd, OwnedFd},
-    futures::{self, FutureExt},
-    result::Result,
-};
-use wasm_direct_http::{
-    HttpHandle, HttpMethod, HttpResponse, HttpRoutePattern, HttpServer,
-    StaticHttpRouter,
-};
-use wasm_direct_tls::websocket::Client;
+use wasm_direct_core::{error::ErrorKind, result::Result};
 
-use self::{
-    command::{Call, Request},
-    consts::*,
-    protocol::{Channel, Message, Reply},
-};
+use command::Request;
+pub(crate) use wasm_direct_controller_engine::Host;
 
-struct Ready {
-    port: u16,
-    connection: OwnedFd,
-}
+pub(crate) use wasm_direct_controller_engine::Answer;
+type Entry = for<'a> fn(&'a mut dyn Host, Request) -> Answer<'a>;
+#[cfg(windows)]
+type PackageEntry =
+    for<'a> fn(&'a str, bool) -> wasm_direct_controller_engine::Completion<'a>;
+#[cfg(windows)]
+type TrayOpen =
+    for<'a> fn(&'a str) -> wasm_direct_controller_engine::Completion<'a>;
 
-// Each admitted operation holds its generation through the final owner reply.
-pub(crate) struct Process {
-    handle: u64,
-    address: SocketAddr,
-    lifetime: OwnedFd,
-    pub(crate) process: u64,
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+// 트레이 아이콘을 가져야 한다."
+// A generation owns executable code, while the resident task owns every
+// resource. The last admitted operation keeps its module loaded.
+pub(crate) struct Generation {
+    entry: Entry,
+    #[cfg(windows)]
+    package: PackageEntry,
+    #[cfg(windows)]
+    tray_dispatch: fn() -> bool,
+    #[cfg(windows)]
+    tray_open: TrayOpen,
+    #[cfg(windows)]
+    tray_menu: fn(usize, i32, i32) -> usize,
+    _library: Option<Library>,
     pub(crate) sha256: String,
 }
 
-impl Process {
-    pub(crate) async fn open(
-        settings: &crate::Settings,
-        executable: &str,
-        sha256: &str,
-    ) -> Result<Self> {
-        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
-        // 로그 파일은 하나 뿐이다."
-        // This GUI executable needs no shell adapter or disk handshake.
-        let (listener, address) = bind().await?;
-        builtins::socket::listen(listener.as_raw_fd(), BACKLOG).await?;
-        let ready = address.to_string();
-        let diagnostics = settings.listen.to_string();
-        let spawned = builtins::process::spawn(
-            executable,
-            &["engine", "--ready", &ready, "--diagnostics", &diagnostics],
-            &settings.state.to_string_lossy(),
-            "",
-            "",
-        )
-        .await;
-        let handle = match spawned {
-            Ok(handle) => handle,
-            Err(error) => {
-                let _ = listener.close().await;
-                return Err(error);
-            }
-        };
-        let started = readiness(&listener, address, handle).await;
-        let closed = listener.close().await;
-        let started = match (started, closed) {
-            (Ok(ready), Ok(())) => Ok(ready),
-            (Ok(ready), Err(error)) => {
-                let _ = ready.connection.close().await;
-                Err(error)
-            }
-            (Err(error), _) => Err(error),
-        };
-        match started {
-            Ok(ready) => {
-                let candidate = Self {
-                    handle,
-                    address: ([127, 0, 0, 1], ready.port).into(),
-                    lifetime: ready.connection,
-                    process: handle,
-                    sha256: sha256.into(),
-                };
-                let ready = candidate
-                    .execute(
-                        Request {
-                            path: "/v1/healthz".into(),
-                            method: "GET".into(),
-                            body: alloc::vec::Vec::new(),
-                            controller: String::new(),
-                            console_origin: String::new(),
-                        },
-                        |_| async { Err(ErrorKind::Unsupported.into()) },
-                    )
-                    .await;
-                match ready {
-                    Ok(value) if value["controller"] == true => Ok(candidate),
-                    result => {
-                        let _ = candidate.close().await;
-                        result?;
-                        Err(ErrorKind::InvalidData.into())
-                    }
-                }
-            }
-            Err(error) => {
-                builtins::process::terminate(handle).await?;
-                builtins::process::release(handle).await?;
-                Err(error)
-            }
+impl Generation {
+    pub(crate) fn resident(sha256: String) -> Self {
+        Self {
+            entry:
+                wasm_direct_controller_engine::wasm_direct_controller_command,
+            #[cfg(windows)]
+            package:
+                wasm_direct_controller_engine::wasm_direct_controller_package,
+            #[cfg(windows)]
+            tray_dispatch:
+                wasm_direct_controller_engine::wasm_direct_controller_tray_dispatch,
+            #[cfg(windows)]
+            tray_open:
+                wasm_direct_controller_engine::wasm_direct_controller_tray_open,
+            #[cfg(windows)]
+            tray_menu:
+                wasm_direct_controller_engine::wasm_direct_controller_tray_menu,
+            _library: None,
+            sha256,
         }
     }
 
-    pub(crate) async fn execute<F, W>(
+    pub(crate) async fn open(path: &str, sha256: &str) -> Result<Self> {
+        // 교시: "버전 차이에 따른 마이그레이션은 없다고 했다. 통신
+        // 상황에서도 마찬가지로, 상대방이 나와 같은 버전을 사용하고
+        // 있으므로 호환성을 챙겨야 할 이유가 전혀 없음을 항상 가정한다."
+        // Both sides use the same workspace Rust types and compiler.
+        let library = unsafe { Library::new(path) }
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let entry = *unsafe { library.get::<Entry>(consts::ENTRY) }
+            .map_err(|_| ErrorKind::InvalidData)?;
+        #[cfg(windows)]
+        let package = *unsafe { library.get::<PackageEntry>(consts::PACKAGE) }
+            .map_err(|_| ErrorKind::InvalidData)?;
+        #[cfg(windows)]
+        let tray_dispatch =
+            *unsafe { library.get::<fn() -> bool>(consts::TRAY_DISPATCH) }
+                .map_err(|_| ErrorKind::InvalidData)?;
+        #[cfg(windows)]
+        let tray_open = *unsafe { library.get::<TrayOpen>(consts::TRAY_OPEN) }
+            .map_err(|_| ErrorKind::InvalidData)?;
+        #[cfg(windows)]
+        let tray_menu = *unsafe {
+            library.get::<fn(usize, i32, i32) -> usize>(consts::TRAY_MENU)
+        }
+        .map_err(|_| ErrorKind::InvalidData)?;
+        Ok(Self {
+            entry,
+            #[cfg(windows)]
+            package,
+            #[cfg(windows)]
+            tray_dispatch,
+            #[cfg(windows)]
+            tray_open,
+            #[cfg(windows)]
+            tray_menu,
+            _library: Some(library),
+            sha256: sha256.into(),
+        })
+    }
+
+    pub(crate) async fn execute(
         &self,
         request: Request,
-        mut owner: F,
-    ) -> Result<Value>
-    where
-        F: FnMut(Call) -> W,
-        W: Future<Output = Result<Value>>,
-    {
-        let mut client =
-            Client::connect(&format!("ws://{}{EXECUTE}", self.address)).await?;
-        let answer = async {
-            let mut channel = Channel::new(&mut client);
-            channel.send(&request).await?;
-            loop {
-                match channel.recv::<Message>().await? {
-                    Message::Call(call) => {
-                        channel.send(&Reply::from(owner(call).await)).await?;
-                    }
-                    Message::Done(reply) => return reply.into_result(),
-                }
-            }
-        }
-        .await;
-        let closed = client.close().await;
-        let answer = answer?;
-        closed?;
-        Ok(answer)
+        owner: &mut dyn Host,
+    ) -> Result<Value> {
+        let response = (self.entry)(owner, request).await?;
+        Ok(serde_json::from_slice(&response)?)
     }
 
     pub(crate) async fn close(self) -> Result<()> {
-        // The release owner closes this generation after its final lease.
-        let ended = self.lifetime.close().await;
-        let deadline =
-            crate::tool::now_ms().await + u64::from(CLOSE_MILLISECONDS);
-        loop {
-            match builtins::process::status(self.handle).await {
-                Ok(RUNNING) => (),
-                Ok(_) => break,
-                Err(error) => {
-                    let _ = builtins::process::terminate(self.handle).await;
-                    let _ = builtins::process::release(self.handle).await;
-                    return Err(error);
-                }
-            }
-            if crate::tool::now_ms().await >= deadline {
-                builtins::process::terminate(self.handle).await?;
-                break;
-            }
-            builtins::time::sleep(Duration::from_millis(POLL_MILLISECONDS))
-                .await?;
-        }
-        let released = builtins::process::release(self.handle).await;
-        ended.and(released)
-    }
-}
-
-async fn startup(handle: u64, deadline: u64) -> Result<()> {
-    loop {
-        if builtins::process::status(handle).await? != RUNNING {
-            bail!(
-                ConnectionAborted,
-                "controller generation exited during startup"
-            );
-        }
-        if crate::tool::now_ms().await >= deadline {
-            return Err(ErrorKind::TimedOut.into());
-        }
-        builtins::time::sleep(Duration::from_millis(POLL_MILLISECONDS)).await?;
-    }
-}
-
-async fn readiness(
-    listener: &OwnedFd,
-    address: SocketAddr,
-    handle: u64,
-) -> Result<Ready> {
-    let deadline = crate::tool::now_ms().await + START_SECONDS * 1000;
-    let connection = {
-        let accepted = builtins::socket::accept(listener.as_raw_fd()).fuse();
-        let stopped = startup(handle, deadline).fuse();
-        futures::pin_mut!(accepted, stopped);
-        futures::select! {
-            value = accepted => value?,
-            stopped = stopped => {
-                if let Ok(wake) = builtins::socket::connect_tcp(address).await {
-                    let _ = wake.close().await;
-                }
-                if let Ok(socket) = accepted.await {
-                    let _ = socket.close().await;
-                }
-                stopped?;
-                return Err(ErrorKind::Interrupted.into());
-            },
-        }
-    };
-    let fd = connection.as_raw_fd();
-    let received = async {
-        let mut bytes = alloc::vec::Vec::with_capacity(READY_BYTES);
-        while bytes.len() < READY_BYTES {
-            let remaining = (READY_BYTES - bytes.len()) as u64;
-            if builtins::socket::recv(fd, &mut bytes, remaining, false).await?
-                == 0
-            {
-                return Err(ErrorKind::UnexpectedEof.into());
-            }
-        }
-        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-    }
-    .fuse();
-    let stopped = startup(handle, deadline).fuse();
-    let result = {
-        futures::pin_mut!(received, stopped);
-        futures::select! {
-            value = received => value,
-            stopped = stopped => {
-                let closed = connection.close().await;
-                let _ = received.await;
-                stopped?;
-                closed?;
-                return Err(ErrorKind::Interrupted.into());
-            },
-        }
-    };
-    match result {
-        Ok(port) => Ok(Ready { port, connection }),
-        Err(error) => {
-            let _ = connection.close().await;
-            Err(error)
-        }
-    }
-}
-
-// 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
-// 하라." The engine also belongs to that same resident lifetime.
-pub async fn run(ready: SocketAddr, diagnostics: SocketAddr) -> Result<()> {
-    let result = serve(ready).await;
-    if let Err(error) = &result {
-        let _ = crate::platform::Diagnostics::remote(diagnostics)
-            .write(crate::platform::DiagnosticLevel::Error, error)
-            .await;
-    }
-    result
-}
-
-async fn serve(ready: SocketAddr) -> Result<()> {
-    let (mut server, port) = bind_http().await?;
-    server.register(0, HttpRoutePattern::from_static(ROUTE), || Some(execute));
-    let (connections, work) =
-        crate::http::Connections::open(server, false).await?;
-    let connection = builtins::socket::connect_tcp(ready).await?;
-    let bytes = port.to_le_bytes();
-    let sent = async {
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let count = builtins::socket::send(
-                &bytes[offset..],
-                connection.as_raw_fd(),
-                (bytes.len() - offset) as u64,
-                false,
-            )
-            .await? as usize;
-            if count == 0 {
-                return Err(ErrorKind::WriteZero.into());
-            }
-            offset += count;
-        }
+        drop(self);
         Ok(())
     }
-    .await;
-    if let Err(error) = sent {
-        let _ = connection.close().await;
-        return Err(error);
-    }
-    let descriptor = connection.as_raw_fd();
-    let stopping = async move {
-        let mut lifetime = Some(connection);
-        let stopped = async {
-            let mut bytes = alloc::vec::Vec::<u8>::with_capacity(1);
-            match builtins::socket::recv(descriptor, &mut bytes, 1, false)
-                .await?
-            {
-                0 => Ok(()),
-                _ => Err(ErrorKind::InvalidData.into()),
-            }
-        }
-        .fuse();
-        let serving = connections.next().fuse();
-        let answer = {
-            futures::pin_mut!(stopped, serving);
-            futures::select! {
-                value = stopped => value,
-                value = serving => {
-                    let closed = lifetime.take().unwrap().close().await;
-                    let _ = stopped.await;
-                    value.and(closed)
-                },
-            }
-        };
-        let closed = connections.close().await;
-        let released = match lifetime {
-            Some(lifetime) => lifetime.close().await,
-            None => Ok(()),
-        };
-        answer.and(closed).and(released)
-    };
-    // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
-    // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-    // The task that bound the listener also submits and consumes accepts.
-    let (stopped, served) = futures::join!(stopping, work);
-    stopped.and(served)
-}
 
-async fn execute(handle: HttpHandle) -> Result<HttpResponse> {
-    if *handle.method() != HttpMethod::GET
-        || handle.get_header_first("Origin").is_some()
-    {
-        return handle.response(403).await?.body(&[]).await;
+    #[cfg(windows)]
+    pub(crate) async fn stage_package(
+        &self,
+        path: &str,
+        allow_unsigned: bool,
+    ) -> Result<()> {
+        (self.package)(path, allow_unsigned).await
     }
-    let fd = handle.as_raw_fd();
-    let websocket = handle.upgrade_ws().await?;
-    let result = async {
-        let mut client = Client::accepted(fd);
-        let mut owner = Channel::new(&mut client);
-        let request = owner.recv::<Request>().await?;
-        let answer = command::execute(&mut owner, request).await;
-        owner.send(&Message::Done(Reply::from(answer))).await
-    }
-    .await;
-    let closed = websocket.close().await;
-    result?;
-    closed
-}
 
-async fn address() -> Result<SocketAddr> {
-    let mut bytes = [0; 2];
-    builtins::clock::fill_random(&mut bytes).await?;
-    let port = PORT_START | (u16::from_le_bytes(bytes) & PORT_MASK);
-    Ok(([127, 0, 0, 1], port).into())
-}
-
-async fn bind() -> Result<(OwnedFd, SocketAddr)> {
-    for _ in 0..BIND_ATTEMPTS {
-        let address = address().await?;
-        match builtins::socket::bind_tcp(address).await {
-            Ok(socket) => return Ok((socket, address)),
-            Err(error) if *error.kind() == ErrorKind::AddrInUse => (),
-            Err(error) => return Err(error),
-        }
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    #[cfg(windows)]
+    pub(crate) fn dispatch_tray(&self) -> bool {
+        (self.tray_dispatch)()
     }
-    Err(ErrorKind::AddrInUse.into())
-}
 
-async fn bind_http() -> Result<(HttpServer<StaticHttpRouter>, u16)> {
-    for _ in 0..BIND_ATTEMPTS {
-        let address = address().await?;
-        match HttpServer::bind(address, BACKLOG).await {
-            Ok(server) => return Ok((server, address.port())),
-            Err(error) if *error.kind() == ErrorKind::AddrInUse => (),
-            Err(error) => return Err(error),
-        }
+    #[cfg(windows)]
+    pub(crate) async fn open_console(&self, console: &str) -> Result<()> {
+        (self.tray_open)(console).await
     }
-    Err(ErrorKind::AddrInUse.into())
+
+    // 교시: "트레이 아이콘 우클릭 menu"
+    #[cfg(windows)]
+    pub(crate) fn tray_menu(&self, window: usize, x: i32, y: i32) -> usize {
+        (self.tray_menu)(window, x, y)
+    }
 }

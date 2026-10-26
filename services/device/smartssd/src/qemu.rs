@@ -3,7 +3,7 @@
 
 use crate::{
     Memory,
-    compute::{Execution, Limits, Namespace},
+    compute::{Execution, Firmware, Limits, Namespace},
     kernel::{Kernel, KernelProgram},
     slm,
     wire::{Command, Status},
@@ -22,6 +22,7 @@ enum Endpoint {
     Compute {
         namespace: Box<Namespace<Kernel>>,
         topology: Vec<(u32, u64)>,
+        factory: Vec<(u16, Vec<u8>)>,
     },
     Memory(slm::Namespace),
 }
@@ -92,6 +93,7 @@ pub unsafe extern "C" fn sigbpf_nvme_begin(
         let Endpoint::Compute {
             namespace,
             topology: previous,
+            ..
         } = (unsafe { &mut *endpoint.cast::<Endpoint>() })
         else {
             return Status::FIELD.0;
@@ -268,11 +270,11 @@ impl Memory for LocalMemory<'_> {
 /// address space. Each namespace directory contains canonical PIND filenames,
 /// such as `2/254.sigbpf`. Host commands retain the normal fixed-slot rules.
 fn device_programs(
-    namespace: &mut Namespace<Kernel>,
+    namespace: u32,
     limits: Limits,
-) -> io::Result<()> {
+) -> io::Result<Vec<(u16, Vec<u8>)>> {
     let Some(root) = std::env::var_os("SIGBPF_DEVICE_PROGRAM_DIR") else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let root = Path::new(&root);
     if !root.metadata()?.is_dir() {
@@ -281,11 +283,14 @@ fn device_programs(
             "device program directory",
         ));
     }
-    let entries = match fs::read_dir(root.join(namespace.id().to_string())) {
+    let entries = match fs::read_dir(root.join(namespace.to_string())) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
         Err(error) => return Err(error),
     };
+    let mut programs = Vec::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -318,16 +323,9 @@ fn device_programs(
                 "device program image size",
             ));
         }
-        namespace
-            .device_program(index, 0, 0, bytes)
-            .map_err(|status| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("device program status {:x}", status.0),
-                )
-            })?;
+        programs.push((index, bytes));
     }
-    Ok(())
+    Ok(programs)
 }
 
 #[unsafe(no_mangle)]
@@ -338,12 +336,16 @@ pub extern "C" fn sigbpf_nvme_open(namespace: u32, csi: u8) -> *mut c_void {
         } else if csi == crate::compute::CSI {
             let runtime = Kernel::open(Path::new("/dev/sigbpf")).ok()?;
             let limits = Limits::default();
+            let factory = device_programs(namespace, limits).ok()?;
             let mut namespace =
                 Namespace::new(namespace, limits, runtime, Vec::new()).ok()?;
-            device_programs(&mut namespace, limits).ok()?;
+            for (index, bytes) in &factory {
+                namespace.device_program(*index, 0, 0, bytes.clone()).ok()?;
+            }
             Endpoint::Compute {
                 namespace: Box::new(namespace),
                 topology: Vec::new(),
+                factory,
             }
         } else {
             return None;
@@ -381,6 +383,132 @@ pub unsafe extern "C" fn sigbpf_nvme_sanitize(endpoint: *mut c_void) -> u16 {
         }
         Some(Endpoint::Memory(_)) => 0,
         None => Status::FIELD.0,
+    }
+}
+
+/// Stage device-defined compute microcode. The caller owns subsystem admission
+/// throughout staging and installation. The image has a 64-byte SIGBFW01
+/// header (revision at 8, byte length at 16, record count at 20), followed by
+/// sorted 16-byte records (NSID, PIND, reserved, length, reserved) and
+/// SIGB/SIGM programs. Firmware changes executable device programs through the
+/// normal kernel admission path; the host service library retains its own
+/// ownership.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_firmware_prepare(
+    endpoint: *mut c_void,
+    data: *const u8,
+    length: usize,
+    namespaces: *const u32,
+    count: usize,
+    prepared: *mut *mut c_void,
+) -> u16 {
+    if endpoint.is_null()
+        || prepared.is_null()
+        || count == 0
+        || count > 256
+        || namespaces.is_null()
+        || length > 16 * 1024 * 1024
+        || (length != 0 && data.is_null())
+    {
+        return Status::FIELD.0;
+    }
+    unsafe { prepared.write(ptr::null_mut()) };
+    catch_unwind(AssertUnwindSafe(|| {
+        let Endpoint::Compute {
+            namespace, factory, ..
+        } = (unsafe { &mut *endpoint.cast::<Endpoint>() })
+        else {
+            return Status::FIELD.0;
+        };
+        let ids = unsafe { slice::from_raw_parts(namespaces, count) };
+        let images = if length == 0 {
+            factory.clone()
+        } else {
+            let bytes = unsafe { slice::from_raw_parts(data, length) };
+            let u32_at =
+                |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            if length < 64
+                || &bytes[..8] != b"SIGBFW01"
+                || !bytes[8..16].iter().all(|b| (0x20..=0x7e).contains(b))
+                || u32_at(16) as usize != length
+                || bytes[24..64].iter().any(|b| *b != 0)
+            {
+                return Status::PROGRAM_DATA.0;
+            }
+            let records = u32_at(20) as usize;
+            if records == 0 || records > 65536 {
+                return Status::PROGRAM_DATA.0;
+            }
+            let mut images = Vec::new();
+            let mut at = 64;
+            let mut previous = (0, 0);
+            for _ in 0..records {
+                if at + 16 > length {
+                    return Status::PROGRAM_DATA.0;
+                }
+                let id = u32_at(at);
+                let index = u16::from_le_bytes(
+                    bytes[at + 4..at + 6].try_into().unwrap(),
+                );
+                let size = u32_at(at + 8) as usize;
+                if (id, index) <= previous
+                    || !ids.contains(&id)
+                    || index >= Limits::default().program_slots
+                    || bytes[at + 6..at + 8] != [0; 2]
+                    || u32_at(at + 12) != 0
+                    || size == 0
+                    || size > Limits::default().program_bytes as usize
+                    || size % 8 != 0
+                    || at + 16 + size > length
+                {
+                    return Status::PROGRAM_DATA.0;
+                }
+                previous = (id, index);
+                if id == namespace.id() {
+                    images
+                        .push((index, bytes[at + 16..at + 16 + size].to_vec()));
+                }
+                at += 16 + size;
+            }
+            if at != length {
+                return Status::PROGRAM_DATA.0;
+            }
+            images
+        };
+        match namespace.stage_firmware(images) {
+            Ok(image) => {
+                unsafe {
+                    prepared.write(Box::into_raw(Box::new(image)).cast())
+                };
+                0
+            }
+            Err(status) => status.0,
+        }
+    }))
+    .unwrap_or(Status::INTERNAL.0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_firmware_release(prepared: *mut c_void) {
+    if !prepared.is_null() {
+        drop(unsafe {
+            Box::from_raw(prepared.cast::<Firmware<KernelProgram>>())
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_firmware_install(
+    endpoint: *mut c_void,
+    prepared: *mut c_void,
+) {
+    if let Some(Endpoint::Compute { namespace, .. }) =
+        unsafe { endpoint.cast::<Endpoint>().as_mut() }
+        && !prepared.is_null()
+    {
+        namespace.install_firmware(*unsafe {
+            Box::from_raw(prepared.cast::<Firmware<KernelProgram>>())
+        });
     }
 }
 
@@ -436,6 +564,7 @@ pub unsafe extern "C" fn sigbpf_nvme_command(
             Endpoint::Compute {
                 namespace,
                 topology: previous,
+                ..
             } => {
                 topology(namespace, previous, mappings, group);
                 if admin {

@@ -5272,8 +5272,7 @@ impl<'t> Walker<'t> {
             };
         }
         // SAFETY: each base addresses a copy of every byte its operand names.
-        let status =
-            unsafe { wasm_direct_core::math::kernel::execute(&words, &bases) };
+        let status = unsafe { parted(row, &descriptor, &words, &bases) };
         if status != 0 {
             return Err(Stop::Fail(format!(
                 "operator row {row:?} at {at:#x} answers status {status}"
@@ -9382,9 +9381,111 @@ use crate::consts::compiler::trace::{
 use crate::consts::compiler::trace::{
     ARRAY, DATA_ROUNDS, DEPTH, EXPLAIN_DEPTH, FRAME_CONSTANT_BYTES, FRESH,
     FRESH_BELOW_STACK, LIVE_LIMIT, LOGGED_VALUE_WORDS, NONE, ORIGIN_BYTES,
-    PAGE, RANGE_PARTS, STACK, STACK_TOP, STRUCTURE_STRIDE, TRACE_STATEMENTS,
-    TRIP_COPIES, TRIP_LIMIT, WRITTEN_RUNS,
+    PAGE, PARTED_MACS, RANGE_PARTS, STACK, STACK_TOP, STRUCTURE_STRIDE,
+    TRACE_STATEMENTS, TRIP_COPIES, TRIP_LIMIT, WRITTEN_RUNS,
 };
+
+/// Operand bases one part of a parted row hands its thread.
+struct PartBases([*mut u8; polyasm_format::operator::OPERANDS]);
+
+// SAFETY: every part reads the bytes its row reads and writes only its own
+// output rows; the parts end before the bases' copies leave.
+unsafe impl Send for PartBases {}
+
+/// [`wasm_direct_core::math::kernel::execute`] of the row `row`: a `Gemm` of
+/// [`PARTED_MACS`] multiply-adds or more whose A and Y share their row axis
+/// alone parts that axis over the host's threads, each part the row over its
+/// own rows of A and Y.
+///
+/// # Safety
+///
+/// As [`wasm_direct_core::math::kernel::execute`].
+unsafe fn parted(
+    row: Opcode,
+    descriptor: &polyasm_format::operator::Descriptor,
+    words: &[u64],
+    bases: &[*mut u8; polyasm_format::operator::OPERANDS],
+) -> u64 {
+    use polyasm_format::operator::{self, field};
+    // SAFETY: forwarded from the caller.
+    let whole =
+        || unsafe { wasm_direct_core::math::kernel::execute(words, bases) };
+    let (Some(a), Some(b), Some(y)) = (
+        descriptor.operand(0),
+        descriptor.operand(1),
+        descriptor.operand(2),
+    ) else {
+        return whole();
+    };
+    let rank = y.rank;
+    if row != Opcode::Gemm
+        || rank < 2
+        || a.rank != rank
+        || a.scale.is_some()
+        || a.zero.is_some()
+        || a.extents[rank - 2] != y.extents[rank - 2]
+        || (3..operator::OPERANDS).any(|slot| {
+            descriptor.operand(slot).is_some_and(|held| {
+                Some(slot as u8) != b.scale
+                    && Some(slot as u8) != b.zero
+                    && held.rank == rank
+                    && held.extents[rank - 2] != 1
+                    && held.strides[rank - 2] != 0
+            })
+        })
+    {
+        return whole();
+    }
+    let rows = y.extents[rank - 2];
+    let macs = y.elements().saturating_mul(a.extents[rank - 1]);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |count| count.get() as u64)
+        .min(rows);
+    if macs < PARTED_MACS || threads < 2 {
+        return whole();
+    }
+    let per = rows.div_ceil(threads);
+    let parts = (0..rows)
+        .step_by(per as usize)
+        .map(|first| {
+            let count = per.min(rows - first);
+            let mut part = words.to_vec();
+            let mut held = *bases;
+            for (slot, view) in [(0usize, a), (2, y)] {
+                part[1
+                    + slot * operator::OPERAND_WORDS
+                    + field::EXTENTS
+                    + rank
+                    - 2] = count;
+                let (offset, _) = view
+                    .encoding
+                    .bytes(first as i64 * view.strides[rank - 2], 1);
+                // SAFETY: the part's first row lies inside the operand.
+                held[slot] = unsafe { held[slot].offset(offset as isize) };
+            }
+            (part, PartBases(held))
+        })
+        .collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        let running = parts
+            .into_iter()
+            .map(|(part, held)| {
+                scope.spawn(move || {
+                    let held = held;
+                    // SAFETY: the part names rows of the caller's operands.
+                    unsafe {
+                        wasm_direct_core::math::kernel::execute(&part, &held.0)
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        running
+            .into_iter()
+            .map(|part| part.join().unwrap_or(u64::MAX))
+            .find(|&status| status != 0)
+            .unwrap_or(0)
+    })
+}
 
 /// Guest bytes the guest read from one file through a host call, and where
 /// in that file they start.

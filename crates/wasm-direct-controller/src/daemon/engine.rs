@@ -2,10 +2,13 @@
 
 use super::State;
 use crate::{
-    engine::command::{self, Call, Request, Resources},
+    engine::{
+        Host,
+        command::{Call, Request},
+    },
     ledger::shared_path,
 };
-use alloc::{format, vec::Vec};
+use alloc::{boxed::Box, format, vec::Vec};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use wasm_direct_console::User;
@@ -35,13 +38,18 @@ impl State {
             Some(updates) => {
                 let generation = updates.acquire().await?;
                 generation
-                    .execute(request, |call| {
-                        self.engine_call(user, token, call)
-                    })
+                    .execute(
+                        request,
+                        &mut Local {
+                            state: self,
+                            user,
+                            token,
+                        },
+                    )
                     .await
             }
             None => {
-                command::execute(
+                let response = wasm_direct_controller_engine::wasm_direct_controller_command(
                     &mut Local {
                         state: self,
                         user,
@@ -49,7 +57,8 @@ impl State {
                     },
                     request,
                 )
-                .await
+                .await?;
+                Ok(serde_json::from_slice(&response)?)
             }
         }
     }
@@ -240,8 +249,15 @@ struct Local<'a> {
     token: Option<&'a str>,
 }
 
-impl Resources for Local<'_> {
-    async fn call(&mut self, call: Call) -> Result<Value> {
-        self.state.engine_call(self.user, self.token, call).await
+impl Host for Local<'_> {
+    fn call(&mut self, request: Vec<u8>) -> crate::engine::Answer<'_> {
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        Box::pin(async move {
+            let call = serde_json::from_slice(&request)?;
+            let response =
+                self.state.engine_call(self.user, self.token, call).await?;
+            Ok(serde_json::to_vec(&response)?)
+        })
     }
 }

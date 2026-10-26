@@ -78,13 +78,14 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | 패키지 언어 | `ko-KR` — 영문 Store 설명은 별도 제공. 설치 화면은 Windows가 제공 |
 | 앱 ID | `DataPond` |
 | 실행 파일 | `wasm-direct-controller.exe` |
-| 앱 실행 | `AppListEntry="none"`; 로컬 관리는 Windows 패키지 설치·제거 화면과 SCM 서비스가 담당 |
+| 앱 실행 | 로그인한 사용자 세션에서 트레이와 컨트롤러를 함께 실행 |
 | 실행 모델 | 네이티브 Win32, `uap10:RuntimeBehavior="packagedClassicApp"`, `uap10:TrustLevel="mediumIL"` |
-| 상주 서비스 | `wasm-direct-controller`, `localSystem`, `auto` — HTTP·리소스·로그의 단일 소유자 |
-| 제한된 기능 | `runFullTrust`, `packagedServices`, `localSystemServices` — 아래 인증 참고사항에 사용 사유 기재 |
-| 설정·로그 위치 | `appdata:MachineFolder`로 Windows가 관리하는 패키지 공용 저장소 |
+| 상주 프로세스 | `wasm-direct-controller.exe` 하나가 트레이·HTTP·리소스·로그를 소유 |
+| 제한된 기능 | `runFullTrust` — 아래 인증 참고사항에 사용 사유 기재 |
+| 설정·로그 위치 | Microsoft가 관리하는 사용자별 `LocalCacheFolder` |
 | 패키지 파일명 | `wasm-direct-installer-windows-11-x86_64.msix` |
 | MSIX 제출 파일 경로 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` — 자체 서명 없는 Store 제출 패키지 |
+| 설치 후 갱신 요구 | 자동 업데이트. 컨트롤러·보조 실행 파일·드라이버·앱 로컬 런타임을 함께 갱신 |
 | `Identity.Name` | 비공개 `.env`의 `WASM_DIRECT_MSIX_IDENTITY` |
 | `Identity.Publisher` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER` |
 | `PublisherDisplayName` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
@@ -94,13 +95,39 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 
 위 세 패키지 식별값은 Partner Center 발급값을 사용한다. 실제 값은 저장소와 컨테이너 빌드 문맥에서 제외되는 `.env` 또는 CI의 비공개 환경변수에만 설정한다. 공개 문서와 빌드 스크립트에는 기본값을 두지 않는다. 생성된 MSIX에는 Windows가 요구하는 식별 메타데이터가 포함된다. 자체 서명 없이 Partner Center에 제출하고, Store 인증 후 배포되는 패키지는 Microsoft Store가 서명한다. Store Product ID와 게시 링크는 발급값을 사용하며, 사용자 설치 버튼은 제품 게시 후 실제 Store 링크로 교체한다. [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements), [패키지 서명 개요](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`을 직접 포함한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 서비스의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
-서비스는 `desktop6:Service`의 `StartupType="auto"`와 `--no-tray` 인자로 등록한다. SCM이 부팅 실행과 종료를 관리하며, 사용자 기능은 웹 콘솔에서 제공한다. LocalSystem 서비스의 Store 제출에는 `packagedServices`와 `localSystemServices` 제한 기능 승인이 모두 필요하다. [서비스 스키마](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service), [제한 기능](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
+교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
+
+[런타임 구성](../../hack/controller/runtime-windows.sh)은 `--source`의 GStreamer 배포본에서 컨트롤러의 `WINDOWS_PLUGINS` 목록, 실행 파일, PE import의 의존 DLL과 라이선스를 `--output`에 모은다. `--readobj`에는 LLVM의 `llvm-readobj`를 지정하고, 구성한 출력 디렉터리를 MSIX 패키징의 `--runtime`으로 전달한다.
+
+교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+
+`wasm-direct-controller-engine`은 상주 실행파일이 제공하는 eDMA ABI를 가져오는 DLL이다. [엔진 빌드](../../hack/controller/build-engine-windows.sh)의 `--resident`에 해당 실행파일을 전달한다. API 명령과 네이티브 패키지 배포를 동일 프로세스에서 수행하고, 호출자가 해당 엔진의 수명을 소유한다. 호스트와 DLL 사이의 요청·응답 JSON은 바이트로 전달하며 JSON 컨테이너의 생성과 해석은 각 모듈 내부에서 수행한다.
+
+교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+
+트레이 창의 생성·메시지 처리는 같은 컨트롤러의 전용 core 작업자가 소유한다. 창과 아이콘의 수명은 상주 프로세스에 연결하고, 네이티브 메시지 처리와 콘솔 열기 구현은 엔진 DLL에 둔다. 자동 업데이트 담당 task는 새 엔진을 구독자의 eDMA pipe로 전달한다. 트레이 입력과 콘솔 열기 요청은 각각의 task가 처리하며, 진행 중인 요청은 자신이 시작한 엔진을 완료까지 보유한다. 이 경로의 실행 완료 상태는 `STATUS.md`에서 관리한다.
+
+교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+
+MSIX 배포는 실행 중인 패키지의 등록 교체를 보류하고 상주 프로세스의 연결을 유지한다. `/healthz`의 `release.version`은 실행 중인 명령 엔진, `residentVersion`은 상주 실행파일, `packageVersion`은 배포 준비한 패키지를 식별한다. 준비한 패키지와 실행 중인 네이티브 구현의 활성화 범위를 구분한다. 화면 클라이언트는 프레임 도착 간격과 WebSocket 수명을 분리하며, 열린 연결에서 heartbeat를 지속한다.
+
+교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+
+`desktop:StartupTask`가 사용자 세션의 컨트롤러를 시작한다. 같은 프로세스의 eDMA 작업이 트레이·HTTP·파일시스템·데스크톱·VPN·진단 로그를 소유한다. API 명령 라이브러리의 자동 갱신은 진행 중인 호출이 참조하는 라이브러리를 유지한다. 전체 네이티브 기능의 연결 유지 갱신 상태는 `STATUS.md`에서 관리한다. [자동 시작 선언](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop-startuptask)
 
 현재 컨트롤러의 WinFsp·WinSpd·VPN 커널 드라이버 의존성은 남아 있다. MSIX는 Windows 드라이버 설치를 지원하지 않는다. `winfsp.msi`·`winspd.msi`·`wireguard.dll`을 패키지에 포함해도 커널 드라이버가 설치되지는 않는다. 따라서 새 PC의 마운트·VPN과 Store 인증은 아직 완료로 표시하지 않는다. 별도 설치 창이나 외부 설치 도구를 실행해 이 제약을 우회하지 않는다. [MSIX 데스크톱 앱 제약](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
 
-공용 설정과 로그는 `appdata:ApplicationData` 안의 `appdata:MachineFolder` 선언을 사용한다. 이 선언의 실제 namespace는 `http://schemas.microsoft.com/appx/manifest/appdata/windows10`이며 Windows SDK `10.0.26100.0`의 `AppDataManifestSchema.xsd`에 있다. 서비스는 패키지 family와 Windows의 `PackageRepositoryRoot`를 조회해 Windows가 만든 공용 저장소를 사용한다. 임의 데이터 폴더를 만들거나 사용자 프로필을 탐색하지 않는다. 기본 설정은 설치 루트에서 읽고 `config.json`과 작은 plain 진단 로그를 사용한다. 현재 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 파일이 남아 있어, 단일 JSON과 로그만 생성한다는 요구는 아직 충족하지 않는다. [Microsoft의 공용 저장소 설계](https://github.com/microsoft/WindowsAppSDK/blob/main/specs/applicationdata/ApplicationData.md), [공식 PowerShell의 native 경로 조회 방식](https://github.com/PowerShell/PowerShell/issues/27697)
+앱 데이터는 실행 계정에 맞는 Microsoft 관리 저장소를 사용한다.
+
+| 실행 주체 | 저장소 | 조회 방식 |
+| --- | --- | --- |
+| 로그인한 사용자의 패키지 프로세스 | 사용자별 `LocalCacheFolder` | `ApplicationDataManager.CreateForPackageFamily`와 `IApplicationData2.LocalCacheFolder` |
+
+사용자 세션의 컨트롤러는 `LocalCacheFolder`에 `config.json`과 `logs`를 보관한다. 같은 프로세스의 진단 작업이 로그를 소유한다. [Microsoft의 사용자 저장소 API](https://learn.microsoft.com/en-us/uwp/api/windows.management.core.applicationdatamanager.createforpackagefamily)
+
+Windows 설정의 **초기화**와 데이터 사용량은 사용자별 앱 데이터 저장소를 기준으로 연결한다. 이 동작의 실행 상태는 `STATUS.md`의 **Microsoft 앱 데이터·사용량·초기화** 항목에 표시한다. 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 저장 파일 정리는 **단일 JSON·생애주기 로그·메모리 상태** 항목에서 관리한다. [Windows 설정과 같은 초기화 동작](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync)
 
 현재 개발 요구사항은 `get.mobilex.kr`의 릴리스를 기본 30분마다 조회하고 모든 연결을 유지하며 갱신하는 것이다. Store 정책 10.2.5는 Store 패키지로 제출되는 제품의 설치·업데이트 경로를 규정한다. 따라서 외부 자동 업데이트가 있는 현재 배포물을 Store 배포와 동일하다고 취급하거나 해당 동작을 심사에서 숨기지 않는다. 드라이버 의존성도 정책 10.2.4에 따라 인증 메모에 기재한다. [Microsoft Store 정책](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
 
@@ -118,7 +145,7 @@ Data Pond는 `console.mobilex.kr`의 계정과 연결해 사용하는 Windows �
 
 설치한 PC의 파일과 장치를 브라우저에서 확인하고 제어할 수 있습니다. 파일시스템 화면에서 폴더를 열고 파일을 다루며, 지원하는 디렉토리와 장치를 Windows 드라이브로 마운트할 수 있습니다. 원격 데스크톱으로 연결한 PC의 화면과 입력을 제어하고 장치 및 네트워크 상태를 확인하세요.
 
-사용자 기능은 웹 콘솔에서 제공합니다. Windows가 설치와 제거를 관리하며, 컨트롤러 서비스는 부팅과 함께 실행됩니다. 로컬 화면은 Windows의 공식 설치·제거 절차에서 제공합니다.
+사용자 기능은 웹 콘솔에서 제공합니다. Windows가 설치와 제거를 관리하며, 사용자 세션의 컨트롤러가 트레이 아이콘을 표시합니다. 로컬 설치 화면은 Windows의 공식 설치 절차를 사용합니다.
 
 **주요 기능:**
 
@@ -150,7 +177,7 @@ Data Pond is a Windows controller for an account at `console.mobilex.kr`. Sign-i
 
 Browse files and folders, read and write data, and mount supported directories and devices as Windows drives. Open a remote desktop to control the connected PC's screen and input, and inspect its devices and network status.
 
-Use the web console for everyday control. Windows manages installation and removal, and the background controller does not open terminal windows. The Start menu application and the tray started at sign-in connect to the same local service.
+Use the web console for everyday control. Windows manages installation and removal. One controller process runs in the signed-in user's desktop session and owns its notification-area icon and native resources.
 
 **Features:** File management; virtual drive mounting; remote desktop control; device and network status; Monokai light and dark themes.
 
@@ -191,11 +218,11 @@ Use the web console for everyday control. Windows manages installation and remov
 
 > Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr/. The package contains the native controller directly. Windows owns package installation and removal; it does not launch a separate installation wizard. Please use the dedicated review account supplied privately with this submission.
 >
-> Install the supplied package, launch Data Pond, then sign in at the console on the same PC. Open Filesystem to browse a directory and read and write a file. Open Remote Desktop to view and control the enrolled PC. Windows package removal must stop the service and remove the application. Mount and VPN review requires resolution of the kernel driver dependency described below.
+> Install the supplied package and sign in at the console on the same PC. Data Pond runs in the signed-in user's desktop session and owns its tray icon. Open Filesystem to browse a directory and read and write a file. Open Remote Desktop to view and control the enrolled PC. Windows package removal stops the controller and removes the application. Mount and VPN review includes the kernel driver dependency described below.
 >
-> The `runFullTrust` capability is used for native Win32 filesystem, device, networking, desktop capture, and input operations. The package requests `packagedServices` and `localSystemServices` for a session-0 LocalSystem service that owns resource connections and diagnostics. The separate user-session entry point only provides the tray and service IPC. These declarations require approval and do not authorize kernel driver installation.
+> The `runFullTrust` capability is used for native Win32 filesystem, device, networking, desktop capture, and input operations. The desktop process owns its resource connections and diagnostics. The package declares a startup task for that process, and the console supplies the application UI.
 >
-> The implementation depends on WinFsp/WinSpd and a WireGuard-compatible kernel tunnel driver. MSIX does not install these drivers. Bundled MSI or DLL files are not evidence of installed drivers, so clean-machine mount and VPN operation remains unresolved for this submission. The service and machine-data deployment lifecycle still requires execution with the final package. The non-Store controller also checks get.mobilex.kr for executable updates; Store delivery must comply with Store update requirements before submission.
+> The implementation depends on WinFsp/WinSpd and a WireGuard-compatible kernel tunnel driver. MSIX does not install these drivers. Bundled MSI or DLL files are not evidence of installed drivers, so clean-machine mount and VPN operation remains unresolved for this submission. The desktop process and user-data lifecycle use the final package for execution. The non-Store controller also checks get.mobilex.kr for executable updates; Store delivery must comply with Store update requirements before submission.
 >
 > There are no advertisements, paid add-ons, subscriptions, or public social feeds in this submission. Features deferred in the repository status document are not part of the certified product description.
 
@@ -238,7 +265,7 @@ WSL은 해당 Linux 배포판의 경로를 사용한다.
 | Arch Linux | `--format pacman` | ALPM 의존성 해결, systemd 서비스, pacman 제거 |
 | Alpine Linux | `--format apk` | APK 의존성 해결, OpenRC 서비스, apk 제거 |
 | macOS | `--format pkg` | Installer 소개·라이선스·완료 화면, LaunchDaemon, 패키지에 포함된 로컬 제거 마법사 |
-| Windows | MSIX | Windows 패키지 배포 및 SCM 서비스 |
+| Windows | MSIX | Windows 패키지 배포 및 사용자 세션의 자동 시작 |
 
 [Linux 패키지 조립](../../hack/controller/package-linux.sh)은 `--distribution`,
 `--release`, `--format`, `--dependencies`를 받는다. `--dependencies`는 해당
@@ -283,11 +310,10 @@ Windows의 `msix` 행은 Microsoft 서명본의 설치 경로이며 `msix-submis
 
 ## Native controller
 
-Native **Host** daemon with Windows, Linux and macOS platform adapters. The controller runs its HTTP,
-TLS, file and tool operations on `wasm-direct-core::RuntimeBuilder`; it does
-not load itself as a Guest. Desktop sessions use the Windows notification
-area, GTK tray or macOS menu bar. Headless sessions support systemd,
-Windows SCM.
+Native **Host** controller with Windows, Linux and macOS platform adapters.
+HTTP, TLS, file and tool operations use `wasm-direct-core::RuntimeBuilder`.
+The Windows desktop controller owns its notification-area icon and resource
+tasks in one process within the signed-in user's session.
 
 Desktop sessions, filesystem queues, discovery and outbound reports register
 with the existing core runtime through `spawn_local`. Each receives its own
@@ -324,10 +350,9 @@ reading; CPU and network rates use a monotonic sampling interval. Interface
 capacity comes from Linux sysfs through eDMA, Windows IP Helper, or the macOS
 interface MIB. Receive and transmit capacities are reported separately, so
 asymmetric links retain their actual utilization in the dashboard.
-Volume counters run in a one-shot native probe launched through the existing
-eDMA process API. This keeps a mounted FUSE filesystem free to answer the OS
-volume query on the resident runtime. Discovery releases the catalog lock
-while probing and checks its revision before publishing the new inventory.
+Windows volume counters run in a controller task and return their result
+through the subsystem's asynchronous work queue. Discovery publishes the
+result with the current inventory revision.
 
 Windows discovery, mount helpers and desktop probes use the same windowless
 modec Host process adapter. Tool batches retain their configured concurrency,
@@ -339,7 +364,6 @@ dashboard, displays About information and exits the daemon.
 ```sh
 cargo build -p wasm-direct-controller -p wasm-direct-fs-driver
 wasm-direct-controller --config /absolute/path/config.yaml
-wasm-direct-controller --config /absolute/path/config.yaml --no-tray
 wasm-direct-controller --config /absolute/path/config.yaml login
 ```
 
@@ -562,33 +586,13 @@ encoding path. The desktop worker checks access to its input desktop before
 starting capture. Its existing session watch stops the `gst-launch` capture
 process when access to the input desktop is lost.
 
-When a resident Windows user controller belongs to an earlier logon session,
-desktop enumeration and streaming move to the same account's active session.
-The worker runs capture, KVM, audio and clipboard together, using the existing
-desktop implementation. Resource discovery, authentication and reporting stay
-in the resident controller. A connected logon screen is not treated as an
-active user session; an ambiguous set of active sessions is rejected.
+교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
 
-The isolated launcher uses Task Scheduler's
-[RunEx](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
-with an explicit session ID, the same Windows SID and `InteractiveToken` at
-`HighestAvailable`. Its task has no triggers and can only start this executable's
-desktop worker. WTS account lookup and task registration run in child processes
-through the existing core process operations. The resident event loop retains
-its existing engine and status intervals.
-
-A single-use loopback binding authenticates the worker's actual process SID
-and session before configuration is sent. A start request acknowledges this
-launch only after that authentication and bootstrap transfer; a launch failure
-returns through the existing command outcome. The worker shares the parent's
-`wasm-direct-fs` root. Closing the parent connection stops and settles the
-existing capture and input work. Windows executables use the GUI subsystem so
-launching a worker or tray controller does not create a terminal window;
-redirected command output remains available to the core process adapter.
-The worker keeps its loopback accept stream in the eDMA work that submitted
-it, driving capture and HTTP service together until both have closed.
-GStreamer probes on Windows use the packaged modec Host's existing hidden
-process adapter, with the same probe deadlines and process-status interval.
+Windows starts the packaged controller in the signed-in user's desktop
+session. That process owns the tray icon, display enumeration, capture, KVM,
+clipboard and filesystem tasks. Resource owners receive asynchronous work
+through core tasks and pipes. The GUI executable keeps native tool output
+inside the eDMA process adapter.
 
 Closing a stream releases held input before settling its connections. The
 authenticated relay's explicit stop remains observable during cleanup: a
@@ -596,6 +600,4 @@ direct input channel that closes first does not turn that requested stop into
 a connection-aborted record. A lost connection without a stop retains its
 error, as do capture and protocol errors.
 
-This path uses an already signed-in Windows account. Launching a user worker
-from a LocalSystem service needs a separate, protected service-to-user binding;
-the user task does not supply that binding or unlock a Windows session.
+The package's `windows.startupTask` activates this same desktop controller.

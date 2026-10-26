@@ -105,13 +105,14 @@ async fn materialize(
         None => None,
     };
     let present = bundled.is_some();
+    // 교시: "최초 설치 이후에는 반드시 자동 업데이트를 통해 업데이트해야만
+    // 한다." One content identity gives each loaded module its own path.
     let path = bundled.unwrap_or_else(|| {
         settings
             .state
             .join("runtime")
             .join("drivers")
             .join(&driver.kind)
-            .join(&driver.version)
             .join(&driver.sha256)
             .join(&filename)
     });
@@ -200,7 +201,9 @@ async fn executable(settings: &Settings, path: &std::path::Path) -> Result<()> {
     crate::platform::owner_permissions(settings, path).await
 }
 
-async fn download(url: &str) -> Result<wasm_direct_tls::Response> {
+// 교시: "최초 설치 이후에는 반드시 자동 업데이트를 통해 업데이트해야만
+// 한다." The same eDMA transfer supplies native drivers and the MSIX.
+pub(crate) async fn download(url: &str) -> Result<wasm_direct_tls::Response> {
     let mut url = url.to_string();
     for _ in 0..consts::REDIRECTS {
         if !url.starts_with("https://")

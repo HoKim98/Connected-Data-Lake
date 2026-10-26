@@ -616,6 +616,13 @@ pub(crate) struct Unit {
     pair_posted: bool,
     /// The walk before this row posted the panels of this row's kept pass.
     pair_taken: bool,
+    /// By the rows its pass takes (none, one, two): the BF16 product past
+    /// this row's product, barriers and small rows, with its own pass's
+    /// rows, whose first ring panel this row's ring posts behind its last
+    /// weights ([`next_product`]).
+    next: [Option<(Form, Vec<Form>)>; 3],
+    /// This row's ring posted the first ring panel of `next[skip]`.
+    next_posted: Option<usize>,
 }
 
 impl Unit {
@@ -704,6 +711,18 @@ impl Unit {
     /// kept pass.
     pub(crate) fn pair_taken(&self) -> bool {
         self.pair_taken
+    }
+
+    /// The BF16 product (with its pass's rows) past this row's product and
+    /// the `skip` rows its pass takes, whose first ring panel this row's
+    /// ring posts behind its last weights.
+    pub(crate) fn next(&self, skip: usize) -> Option<&(Form, Vec<Form>)> {
+        self.next.get(skip)?.as_ref()
+    }
+
+    /// This row's ring posts the first ring panel of `next(skip)`.
+    pub(crate) fn next_post(&mut self, skip: usize) {
+        self.next_posted = Some(skip);
     }
 
     fn push_block(&mut self, block: Block) -> BlockId {
@@ -906,6 +925,9 @@ pub(crate) struct Compiled {
     /// The step whose BF16 product takes the first panel a step before it
     /// posted ([`Unit::prefetched`]).
     panel: Option<usize>,
+    /// That panel is the first ring panel of the product's pass with the
+    /// products right past it ([`pass_rows`]): the pass alone takes it.
+    pass: bool,
     /// The step whose BF16 product takes the panels a fused MXFP4 product
     /// before it posted into the far buffers ([`Unit::far_taken`]).
     far: Option<usize>,
@@ -998,6 +1020,8 @@ fn early_product(
         pair: None,
         pair_posted: false,
         pair_taken: false,
+        next: [None, None, None],
+        next_posted: None,
     };
     (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
         .then(|| (at, next.clone()))
@@ -1090,6 +1114,8 @@ fn first_product(
         pair: None,
         pair_posted: false,
         pair_taken: false,
+        next: [None, None, None],
+        next_posted: None,
     };
     (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
         .then(|| (at, next.clone()))
@@ -1172,9 +1198,84 @@ fn panel_product(
         pair: None,
         pair_posted: false,
         pair_taken: false,
+        next: [None, None, None],
+        next_posted: None,
     };
     (super::dpe::gemm_program(next, &mut unit) == Ok(true) && unit.consumed)
         .then(|| (at, next.clone()))
+}
+
+/// The `Gemm` rows right past the BF16 product at `at` over its A whose
+/// pass with it ([`super::dpe::paired_program`]) takes the first ring panel
+/// a step before it posts, the most rows first.
+fn pass_rows(steps: &[Step], at: usize, pes: u8) -> Option<Vec<Form>> {
+    let Step::Row(first) = &steps[at] else {
+        return None;
+    };
+    let rows = steps[at + 1..]
+        .iter()
+        .take(2)
+        .map_while(|step| match step {
+            Step::Row(next)
+                if next.row == Opcode::Gemm
+                    && next.operand(0) == first.operand(0) =>
+            {
+                Some(next.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (1..=rows.len()).rev().find_map(|count| {
+        let mut unit = Unit {
+            pes,
+            first_block: 0,
+            blocks: Vec::new(),
+            commands: Vec::new(),
+            pool: Vec::new(),
+            scratch: 0,
+            tabled: false,
+            early: None,
+            posted: false,
+            place: None,
+            staged: false,
+            staged_place: None,
+            consumed: false,
+            held: false,
+            prefetched: true,
+            far: None,
+            far_posted: false,
+            far_taken: false,
+            pair: None,
+            pair_posted: false,
+            pair_taken: false,
+            next: [None, None, None],
+            next_posted: None,
+        };
+        (super::dpe::paired_program(first, &rows[..count], &mut unit)
+            == Ok(true)
+            && unit.consumed)
+            .then(|| rows[..count].to_vec())
+    })
+}
+
+/// The step of the BF16 product past the product at `index` and the `skip`
+/// `Gemm` rows its pass takes, past barriers and small rows
+/// ([`panel_product`]), its form and its own pass's rows ([`pass_rows`]).
+fn next_product(
+    steps: &[Step],
+    index: usize,
+    pes: u8,
+    skip: usize,
+) -> Option<(usize, Form, Vec<Form>)> {
+    let last = index + skip;
+    if steps.get(index + 1..=last)?.iter().any(
+        |step| !matches!(step, Step::Row(form) if form.row == Opcode::Gemm),
+    ) {
+        return None;
+    }
+    let (at, product) = panel_product(steps, last, pes, false)?;
+    let rows = pass_rows(steps, at, pes).unwrap_or_default();
+    Some((at, product, rows))
 }
 
 /// The step of the `Gemm` right past the BF16 product at `index` whose kept
@@ -1212,6 +1313,8 @@ fn pair_product(
         pair: None,
         pair_posted: false,
         pair_taken: true,
+        next: [None, None, None],
+        next_posted: None,
     };
     (super::dpe::paired_program(first, std::slice::from_ref(second), &mut unit)
         == Ok(true)
@@ -2019,6 +2122,7 @@ pub(crate) fn compile_kept(
         place: None,
         table: None,
         panel: None,
+        pass: false,
         far: None,
         pair: None,
     };
@@ -2057,6 +2161,24 @@ pub(crate) fn compile_kept(
         let pair = (compiled.far == Some(index) && compiled.pair.is_none())
             .then(|| pair_product(steps, index, pes))
             .flatten();
+        // A BF16 product's ring posts the first ring panel of the next BF16
+        // product past it (past the rows its pass takes) behind its last
+        // weights.
+        let next = match step {
+            Step::Row(form)
+                if early.is_none()
+                    && far.is_none()
+                    && pair.is_none()
+                    && compiled.far.is_none()
+                    && form.row == Opcode::Gemm
+                    && form.operand(1).is_some_and(|b| {
+                        b.encoding == operator::Encoding::Bf16
+                    }) =>
+            {
+                [0, 1, 2].map(|skip| next_product(steps, index, pes, skip))
+            }
+            _ => [None, None, None],
+        };
         let fresh = |compiled: &mut Compiled| Unit {
             pes,
             first_block: compiled.blocks.len() as u32,
@@ -2081,6 +2203,10 @@ pub(crate) fn compile_kept(
                 .map(|(_, first, second)| (first.clone(), second.clone())),
             pair_posted: false,
             pair_taken: compiled.pair == Some(index),
+            next: next
+                .clone()
+                .map(|held| held.map(|(_, form, rows)| (form, rows))),
+            next_posted: None,
         };
         let first = compiled.commands.len();
         let mut taken = None;
@@ -2211,7 +2337,7 @@ pub(crate) fn compile_kept(
         {
             // Each row of the run writes bytes no other row of it touches.
             let mut run = Vec::new();
-            while run.is_empty()
+            while run.len() < 2
                 && let Some(Step::Row(next)) = steps.get(index + 1 + run.len())
                 && next.row == Opcode::Gemm
                 && next.operand(0) == form.operand(0)
@@ -2303,6 +2429,13 @@ pub(crate) fn compile_kept(
                     compiled.constants = unit.pool;
                 }
             }
+        }
+        // The first ring panel of a pass stands for that pass alone.
+        if taken.is_none() && compiled.pass && compiled.panel == Some(index) {
+            return Err((
+                index,
+                String::from("posted ring panel off its pass"),
+            ));
         }
         match step {
             _ if taken.is_some() => {}
@@ -2443,6 +2576,12 @@ pub(crate) fn compile_kept(
         {
             compiled.pair = Some(*at);
         }
+        // This row's ring posted the next product's first ring panel.
+        let rode = unit.next_posted.and_then(|skip| {
+            next[skip]
+                .as_ref()
+                .map(|(at, _, rows)| (*at, !rows.is_empty()))
+        });
         // The row ahead of a BF16 product past barriers and small rows alone
         // posts that product's first panel behind its own commands. An
         // `Attend` row posts none: its kept probability rows sit at the
@@ -2451,15 +2590,28 @@ pub(crate) fn compile_kept(
         if compiled.posted.is_none()
             && compiled.panel.is_none()
             && compiled.far.is_none()
+            && rode.is_none()
             && !unit.staged
             && !matches!(step, Step::Row(form) if form.row == Opcode::Attend)
             && let Some((at, product)) = panel_product(steps, index, pes, false)
         {
+            // A product whose pass with the products right past it rings
+            // over their panels takes the pass's first ring panel.
             let mark = unit.pool.len();
-            if super::dpe::panel_post(&product, &mut unit).is_ok() {
+            let pass = pass_rows(steps, at, pes).filter(|rows| {
+                super::dpe::pass_post(&product, rows, &mut unit).is_ok()
+            });
+            if pass.is_some() {
                 compiled.panel = Some(at);
+                compiled.pass = true;
             } else {
                 unit.pool.truncate(mark);
+                if super::dpe::panel_post(&product, &mut unit).is_ok() {
+                    compiled.panel = Some(at);
+                    compiled.pass = false;
+                } else {
+                    unit.pool.truncate(mark);
+                }
             }
         }
         compiled.step_blocks.push(compiled.blocks.len());
@@ -2511,6 +2663,11 @@ pub(crate) fn compile_kept(
                 ));
             }
             compiled.panel = None;
+            compiled.pass = false;
+        }
+        if let Some((at, pass)) = rode {
+            compiled.panel = Some(at);
+            compiled.pass = pass;
         }
         // Far panels posted for a product that took none of them stand in
         // flight with no reader: the stage takes no schedule.

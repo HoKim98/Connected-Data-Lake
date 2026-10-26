@@ -11,6 +11,7 @@ CDL_STAGING=
 CDL_OUTPUT=
 CDL_MAKEAPPX=
 CDL_RUNTIME=
+CDL_CRT=
 CDL_IDENTITY=${WASM_DIRECT_MSIX_IDENTITY:-}
 CDL_PUBLISHER=${WASM_DIRECT_MSIX_PUBLISHER:-}
 CDL_PUBLISHER_NAME=${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}
@@ -27,6 +28,7 @@ while [ "$#" -gt 0 ]; do
         --output) CDL_OUTPUT=$2 ;;
         --makeappx) CDL_MAKEAPPX=$2 ;;
         --runtime) CDL_RUNTIME=$2 ;;
+        --crt) CDL_CRT=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         --version) CDL_VERSION=$2 ;;
         --arch) CDL_ARCH=$2 ;;
@@ -50,13 +52,13 @@ CDL_PUBLISHER=${CDL_PUBLISHER:-${WASM_DIRECT_MSIX_PUBLISHER:-}}
 CDL_PUBLISHER_NAME=${CDL_PUBLISHER_NAME:-${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}}
 
 [ -n "$CDL_SOURCE" ] && [ -n "$CDL_STAGING" ] && [ -n "$CDL_OUTPUT" ] \
-    && [ -n "$CDL_MAKEAPPX" ] && [ -n "$CDL_IDENTITY" ] \
+    && [ -n "$CDL_MAKEAPPX" ] && [ -n "$CDL_RUNTIME" ] \
+    && [ -n "$CDL_CRT" ] && [ -n "$CDL_IDENTITY" ] \
     && [ -n "$CDL_PUBLISHER" ] && [ -n "$CDL_PUBLISHER_NAME" ] \
     && [ -n "$CDL_VERSION" ] \
-    || fail 'Required: --source --staging --output --makeappx --version and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
+    || fail 'Required: --source --runtime --crt --staging --output --makeappx --version and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
 case "$CDL_ARCH" in
     x86_64) CDL_PACKAGE_ARCH=x64 ;;
-    aarch64) CDL_PACKAGE_ARCH=arm64 ;;
     *) fail "Invalid Windows architecture: $CDL_ARCH" ;;
 esac
 [ "$(basename -- "$CDL_OUTPUT")" = "wasm-direct-installer-windows-11-$CDL_ARCH.msix" ] \
@@ -74,7 +76,7 @@ printf '[Files]\r\n' > "$CDL_MAPPING"
 
 mapped_file() {
     mkdir -p "$(dirname -- "$CDL_STAGING/$2")"
-    cp "$1" "$CDL_STAGING/$2"
+    cp -f "$1" "$CDL_STAGING/$2"
     printf '"%s" "%s"\r\n' \
         "$(wslpath -w "$CDL_STAGING/$2")" "$2" >> "$CDL_MAPPING"
 }
@@ -85,7 +87,7 @@ jq -e 'type == "object"' "$CDL_SOURCE/configuration.json" >/dev/null
 mapped_file "$CDL_SOURCE/configuration.json" configuration.json
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
 for CDL_KIND in \
-    wasm-direct-controller wasm-direct-modec-host \
+    wasm-direct-controller wasm-direct-controller-engine wasm-direct-modec-host \
     wasm-direct-fs-driver wasm-direct-nvme-driver wireguard winfsp winspd
 do
     CDL_ENTRY=$(jq -er --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
@@ -116,19 +118,32 @@ EOF
     mapped_file "$CDL_SOURCE/$CDL_FILENAME" "$CDL_KIND$CDL_EXTENSION"
 done
 mapped_file "$CDL_DIRECTORY/../../LICENSE" LICENSE
-if [ -n "$CDL_RUNTIME" ]; then
-    [ "$CDL_ARCH" = x86_64 ] || fail 'The supplied desktop runtime requires Windows x64.'
-    CDL_RUNTIME=$(CDPATH= cd -- "$CDL_RUNTIME" && pwd -P)
-    for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
-        [ -s "$CDL_RUNTIME/bin/$CDL_PROGRAM" ] || fail "Missing desktop runtime program: $CDL_PROGRAM"
+CDL_CRT=$(CDPATH= cd -- "$CDL_CRT" && pwd -P)
+for CDL_LIBRARY in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do
+    [ -s "$CDL_CRT/$CDL_LIBRARY" ] || fail "Missing redistributable library: $CDL_LIBRARY"
+done
+for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
+    mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
+done
+CDL_RUNTIME=$(CDPATH= cd -- "$CDL_RUNTIME" && pwd -P)
+for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
+    [ -s "$CDL_RUNTIME/bin/$CDL_PROGRAM" ] || fail "Missing desktop runtime program: $CDL_PROGRAM"
+done
+[ -d "$CDL_RUNTIME/lib/gstreamer-1.0" ] || fail 'The desktop runtime plugin directory is required.'
+[ -d "$CDL_RUNTIME/share/licenses" ] || fail 'The desktop runtime licenses directory is required.'
+find "$CDL_RUNTIME" -type f -print |
+    while IFS= read -r CDL_PATH; do
+        CDL_RELATIVE=${CDL_PATH#"$CDL_RUNTIME"/}
+        case "$CDL_RELATIVE" in
+            bin/*.dll)
+                [ ! -f "$CDL_CRT/${CDL_RELATIVE#bin/}" ] || continue
+                ;;
+        esac
+        mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/$CDL_RELATIVE"
     done
-    [ -d "$CDL_RUNTIME/lib/gstreamer-1.0" ] || fail 'The desktop runtime plugin directory is required.'
-    find "$CDL_RUNTIME" -type f -print |
-        while IFS= read -r CDL_PATH; do
-            CDL_RELATIVE=${CDL_PATH#"$CDL_RUNTIME"/}
-            mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/$CDL_RELATIVE"
-        done
-fi
+for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
+    mapped_file "$CDL_LIBRARY" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/bin/$(basename -- "$CDL_LIBRARY")"
+done
 for CDL_LOGO in Logo44.png Logo50.png Logo150.png; do
     mapped_file "$CDL_ASSETS/$CDL_LOGO" "Assets/$CDL_LOGO"
 done

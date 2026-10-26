@@ -1,4 +1,6 @@
-pub(super) const RELEASE_BYTES: usize = 64 << 20;
+// 교시: "최초 설치 이후에는 반드시 자동 업데이트를 통해 업데이트해야만
+// 한다." Release packages include their offline runtime dependencies.
+pub(super) const RELEASE_BYTES: usize = usize::MAX;
 pub(super) const REDIRECTS: usize = 6;
 #[cfg(unix)]
 pub(super) const EXECUTABLE_BIT: u32 = 0o100;

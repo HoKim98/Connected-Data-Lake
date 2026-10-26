@@ -323,7 +323,13 @@ async fn read_response(
     halt: &dyn Halt,
     limit: Option<usize>,
 ) -> Result<Option<Response>> {
-    let mut decoder = ResponseDecoder::new();
+    // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위
+    // 주기로 버전을 확인해 무중단 롤아웃을 한다."
+    // Meter owns the caller's byte limit before bytes reach the decoder.
+    let mut decoder = match limit {
+        Some(_) => ResponseDecoder::with_body_capacity(usize::MAX),
+        None => ResponseDecoder::new(),
+    };
     let mut meter = limit.map(Meter::new);
     let mut pending = Vec::new();
     loop {
@@ -375,7 +381,11 @@ async fn read_plain(
     halt: &dyn Halt,
     limit: Option<usize>,
 ) -> Result<Option<Response>> {
-    let mut decoder = ResponseDecoder::new();
+    // Meter also owns the caller's byte limit for a plaintext connection.
+    let mut decoder = match limit {
+        Some(_) => ResponseDecoder::with_body_capacity(usize::MAX),
+        None => ResponseDecoder::new(),
+    };
     let mut meter = limit.map(Meter::new);
     loop {
         let Some(chunk) = recv_some_halting(fd, PLAIN_READ, halt).await? else {

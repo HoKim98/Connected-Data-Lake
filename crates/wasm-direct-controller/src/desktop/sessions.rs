@@ -54,7 +54,7 @@ enum Command {
 
 enum Event {
     Command(Result<Command>),
-    Completed(String),
+    Completed(Result<String>),
 }
 
 impl Sessions {
@@ -182,26 +182,19 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                         };
                         complete(reply, value).await;
                     } else {
-                        let prepared =
-                            async {
-                                super::validate(&settings, &start).await?;
-                                #[cfg(windows)]
-                                let target =
-                                    super::session::target(&settings).await?;
-                                #[cfg(windows)]
-                                if target.is_none() {
-                                    super::gstreamer::check_desktop()?;
-                                }
-                                #[cfg(not(windows))]
-                            let target: Option<u32> = None;
-                                let (stop, work) = Signal::open().await?;
-                                Ok::<_, wasm_direct_core::error::Error>((
-                                    target, stop, work,
-                                ))
-                            }
-                            .await;
+                        let prepared = async {
+                            super::validate(&settings, &start).await?;
+                            // 교시: "트레이 아이콘이 컨트롤러여야 한다고"
+                            #[cfg(windows)]
+                            super::gstreamer::check_desktop()?;
+                            let (stop, work) = Signal::open().await?;
+                            Ok::<_, wasm_direct_core::error::Error>((
+                                stop, work,
+                            ))
+                        }
+                        .await;
                         match prepared {
-                            Ok((target, stop, work)) => {
+                            Ok((stop, work)) => {
                                 let id = start.session.clone();
                                 active.insert(
                                     id.clone(),
@@ -212,13 +205,12 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                                         replies: Vec::new(),
                                     },
                                 );
-                                workers.push(spawn_local(async move {
+                                workers.push(crate::task::run(async move {
                                     capture(
-                                        settings, user.sub, start, target,
-                                        stop, reply,
+                                        settings, user.sub, start, stop, reply,
                                     )
                                     .await;
-                                    id
+                                    Ok(id)
                                 }));
                             }
                             Err(error) => complete(reply, Err(error)).await,
@@ -262,8 +254,12 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     answer = Err(error);
                     break;
                 }
-                Event::Completed(id) => {
+                Event::Completed(Ok(id)) => {
                     answer = answer.and(finish(&mut active, &id).await);
+                }
+                Event::Completed(Err(error)) => {
+                    answer = Err(error);
+                    break;
                 }
             }
         }
@@ -272,7 +268,10 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
         answer = answer.and(current.stop.stop().await);
     }
     while let Some(id) = workers.next().await {
-        answer = answer.and(finish(&mut active, &id).await);
+        match id {
+            Ok(id) => answer = answer.and(finish(&mut active, &id).await),
+            Err(error) => answer = answer.and(Err(error)),
+        }
     }
     if let Some(reply) = closing {
         complete(
@@ -293,20 +292,10 @@ async fn capture(
     settings: Settings,
     owner: String,
     start: Start,
-    target: Option<u32>,
     stop: Signal,
     reply: Reply<Value>,
 ) {
     let result = async {
-        #[cfg(windows)]
-        if let Some(target) = target {
-            return super::session::run(
-                &settings, target, &owner, &start, stop, reply,
-            )
-            .await;
-        }
-        #[cfg(not(windows))]
-        let _ = target;
         complete(
             reply,
             Ok(json!({"session":start.session,"state":"connecting"})),
@@ -316,6 +305,15 @@ async fn capture(
     }
     .await;
     if let Err(error) = result {
+        // 교시: "로그 파일은 ... 오류 등 중요 진단 정보만 포함해야 한다."
+        if let Some(diagnostics) = &settings.diagnostics {
+            let _ = diagnostics
+                .write(
+                    crate::platform::DiagnosticLevel::Error,
+                    format_args!("desktop session {}: {error}", start.session),
+                )
+                .await;
+        }
         crate::relay::trace(format_args!("desktop session ended: {error}"));
         let path = format!("desktop/{}/state.yaml", start.session);
         if let Ok((_, key)) =

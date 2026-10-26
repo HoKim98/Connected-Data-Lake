@@ -1,4 +1,6 @@
-//! Native Windows package deployment for an explicit local installation.
+//! Native Windows package deployment inside the controller process.
+
+mod consts;
 
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_void, ptr::null_mut, time::Duration};
@@ -27,18 +29,6 @@ unsafe extern "system" {
     fn WindowsDeleteString(value: Object) -> i32;
 }
 
-const PACKAGE_MANAGER: &str = "Windows.Management.Deployment.PackageManager";
-const ADD_OPTIONS: &str = "Windows.Management.Deployment.AddPackageOptions";
-const URI: &str = "Windows.Foundation.Uri";
-const MANAGER_IID: GUID =
-    GUID::from_u128(0x1aa79035_cc71_4b2e_80a6_c7041d8579a7);
-const OPTIONS_IID: GUID =
-    GUID::from_u128(0x05cee018_f68f_422b_95a4_66679ec77fc0);
-const URI_FACTORY_IID: GUID =
-    GUID::from_u128(0x44a9796f_723e_4fdf_a218_033e75b0c084);
-const ASYNC_INFO_IID: GUID =
-    GUID::from_u128(0x00000036_0000_0000_c000_000000000046);
-
 type Object = *mut c_void;
 
 #[repr(C)]
@@ -46,7 +36,7 @@ struct Inspectable {
     query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> i32,
     _add_ref: unsafe extern "system" fn(Object) -> u32,
     release: unsafe extern "system" fn(Object) -> u32,
-    _inspectable: [*const c_void; 3],
+    _inspectable: [*const c_void; consts::INSPECTABLE_METHODS],
 }
 
 #[repr(C)]
@@ -59,8 +49,10 @@ struct Manager {
 #[repr(C)]
 struct AddOptions {
     base: Inspectable,
-    _settings: [*const c_void; 27],
+    _settings: [*const c_void; consts::ADD_OPTIONS_METHODS_BEFORE_UNSIGNED],
     allow_unsigned: unsafe extern "system" fn(Object, u8) -> i32,
+    _defer_registration: *const c_void,
+    defer_registration: unsafe extern "system" fn(Object, u8) -> i32,
 }
 
 #[repr(C)]
@@ -72,7 +64,7 @@ struct UriFactory {
 #[repr(C)]
 struct Operation {
     base: Inspectable,
-    _handlers: [*const c_void; 4],
+    _handlers: [*const c_void; consts::ASYNC_HANDLERS],
     results: unsafe extern "system" fn(Object, *mut Object) -> i32,
 }
 
@@ -98,8 +90,7 @@ struct Apartment;
 
 impl Apartment {
     fn open() -> Result<Self> {
-        const MULTITHREADED: u32 = 1;
-        check(unsafe { RoInitialize(MULTITHREADED) })?;
+        check(unsafe { RoInitialize(consts::MULTITHREADED) })?;
         Ok(Self)
     }
 }
@@ -177,6 +168,11 @@ impl Drop for Interface {
 }
 
 fn check(status: i32) -> Result<()> {
+    // 교시: "최초 설치 이후에는 반드시 자동 업데이트를 통해 업데이트해야만
+    // 한다."
+    if status == consts::APP_IN_USE {
+        return Err(ErrorKind::ResourceBusy.into());
+    }
     if status < 0 {
         return Err(Error::from_raw_os_error(status));
     }
@@ -184,7 +180,24 @@ fn check(status: i32) -> Result<()> {
 }
 
 pub async fn install(path: &str, allow_unsigned: bool) -> Result<()> {
-    let path = super::super::absolute_path(path).await?;
+    deploy(path, allow_unsigned, false).await
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+// 끊기지 않게 하는 것을 포함한다."
+// Windows stages the package and registers it at the next activation. The
+// resident retains its PID, tray, sockets and mounted device owners.
+pub async fn update(path: &str, allow_unsigned: bool) -> Result<()> {
+    deploy(path, allow_unsigned, true).await
+}
+
+async fn deploy(
+    path: &str,
+    allow_unsigned: bool,
+    defer_registration: bool,
+) -> Result<()> {
+    let path =
+        wasm_direct_core::path::PathBuf::try_from(path.replace('\\', "/"))?;
     let metadata = builtins::fs::statx(&path).await?;
     if !metadata.is_file() {
         return Err(ErrorKind::InvalidInput.into());
@@ -199,22 +212,29 @@ pub async fn install(path: &str, allow_unsigned: bool) -> Result<()> {
             location.push(char::from(byte));
             continue;
         }
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         location.push('%');
-        location.push(char::from(HEX[usize::from(byte >> 4)]));
-        location.push(char::from(HEX[usize::from(byte & 15)]));
+        location.push(char::from(consts::URI_HEX[usize::from(byte >> 4)]));
+        location.push(char::from(consts::URI_HEX[usize::from(byte & 15)]));
     }
 
     let _apartment = Apartment::open()?;
-    let manager = Interface::activate(PACKAGE_MANAGER)?.query(&MANAGER_IID)?;
-    let options = Interface::activate(ADD_OPTIONS)?.query(&OPTIONS_IID)?;
+    let manager = Interface::activate(consts::PACKAGE_MANAGER)?
+        .query(&consts::DEPLOYMENT_MANAGER_IID)?;
+    let options = Interface::activate(consts::ADD_OPTIONS)?
+        .query(&consts::OPTIONS_IID)?;
     check(unsafe {
         (options.table::<AddOptions>().allow_unsigned)(
             options.0,
             u8::from(allow_unsigned),
         )
     })?;
-    let factory = Interface::factory(URI, &URI_FACTORY_IID)?;
+    check(unsafe {
+        (options.table::<AddOptions>().defer_registration)(
+            options.0,
+            u8::from(defer_registration),
+        )
+    })?;
+    let factory = Interface::factory(consts::URI, &consts::URI_FACTORY_IID)?;
     let location = Text::new(&location)?;
     let mut uri = null_mut();
     check(unsafe {
@@ -231,14 +251,19 @@ pub async fn install(path: &str, allow_unsigned: bool) -> Result<()> {
         )
     })?;
     let operation = Interface::owned(operation)?;
-    let info = operation.query(&ASYNC_INFO_IID)?;
+    let info = operation.query(&consts::ASYNC_INFO_IID)?;
     loop {
         let mut status = 0;
         check(unsafe {
             (info.table::<AsyncInfo>().status)(info.0, &mut status)
         })?;
         match status {
-            0 => crate::time::sleep(Duration::from_millis(100)).await?,
+            0 => {
+                builtins::time::sleep(Duration::from_millis(
+                    consts::DEPLOYMENT_POLL_MILLISECONDS,
+                ))
+                .await?
+            }
             1 => break,
             2 => return Err(ErrorKind::Interrupted.into()),
             3 => {

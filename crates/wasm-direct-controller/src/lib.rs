@@ -33,6 +33,7 @@ pub mod platform;
 pub mod relay;
 pub mod shutdown;
 mod subsystems;
+mod task;
 pub mod telemetry;
 mod time;
 pub mod tool;
@@ -49,6 +50,8 @@ use wasm_direct_core::{RuntimeBuilder, result::Result};
 
 #[derive(Clone)]
 pub struct Settings {
+    #[cfg(all(windows, feature = "inventory"))]
+    pub probes: Option<tool::Probes>,
     pub diagnostics: Option<platform::Diagnostics>,
     pub logging: platform::DiagnosticOptions,
     #[cfg(feature = "desktop")]
@@ -80,6 +83,8 @@ impl Settings {
 
     pub fn tools(&self) -> tool::Tools {
         tool::Tools {
+            #[cfg(all(windows, feature = "inventory"))]
+            probes: self.probes.clone(),
             dirs: tool::default_dirs(self.environment.path.as_deref()),
             scratch: self
                 .state
@@ -92,16 +97,12 @@ impl Settings {
 }
 
 pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
-    resident(runtime, settings, None)
+    resident(runtime, settings)
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
-pub fn resident(
-    runtime: RuntimeBuilder,
-    mut settings: Settings,
-    service: Option<alloc::string::String>,
-) -> Result<()> {
+pub fn resident(runtime: RuntimeBuilder, mut settings: Settings) -> Result<()> {
     if settings.subsystems.is_empty() {
         return runtime.try_block_on(core::future::pending());
     }
@@ -119,37 +120,98 @@ pub fn resident(
         )
         .await?;
         settings.diagnostics = Some(diagnostics.clone());
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
+        // The process owns one release queue for its API and tray workers.
+        #[cfg(feature = "lifecycle")]
+        let (updates, updates_work) = if settings.subsystems.lifecycle() {
+            let (updates, work) = update::Updates::open(&settings).await?;
+            (Some(updates), Some(work))
+        } else {
+            (None, None)
+        };
         #[cfg(unix)]
         platform::install_stop_handler(&settings)?;
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        #[cfg(all(windows, feature = "inventory"))]
+        let probes = if settings.subsystems.inventory() {
+            let (probes, workers) = tool::Probes::open(runtime.clone()).await?;
+            settings.probes = Some(probes.clone());
+            Some((probes, workers))
+        } else {
+            None
+        };
         let answer = async {
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+            // 환경에서는 트레이 아이콘을 가져야 한다."
             #[cfg(all(windows, feature = "lifecycle"))]
-            let control = service
-                .as_deref()
-                .map(|name| {
-                    platform::service::Control::open(name, shutdown.clone())
+            let tray = {
+                let owned = settings.clone();
+                let stopped = shutdown.clone();
+                let updates = updates.clone();
+                let runtime = runtime.clone();
+                task::run(async move {
+                    let result =
+                        platform::tray::run(owned, runtime, updates).await;
+                    let closed = stopped.request().await.map(|_| ());
+                    result.and(closed)
                 })
-                .transpose()?;
+            };
             let owned = settings.clone();
             let service_shutdown = shutdown.clone();
-            let task = wasm_direct_core::future::spawn_local(async move {
-                let result = daemon::serve(owned, runtime).await;
+            let startup_diagnostics = diagnostics.clone();
+            #[cfg(feature = "lifecycle")]
+            let current = updates.clone();
+            let task = task::run(async move {
+                let result = daemon::serve(
+                    owned,
+                    runtime,
+                    #[cfg(feature = "lifecycle")]
+                    current,
+                )
+                .await;
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                if let Err(error) = &result {
+                    let _ = startup_diagnostics
+                        .write(
+                            platform::DiagnosticLevel::Error,
+                            format_args!("Data Pond controller: {error}"),
+                        )
+                        .await;
+                }
                 let signaled = service_shutdown.request().await.map(|_| ());
                 result.and(signaled)
             });
-            #[cfg(not(all(windows, feature = "lifecycle")))]
-            let _ = service;
-            let result = task.await;
             #[cfg(all(windows, feature = "lifecycle"))]
-            let result = match control {
-                Some(control) => {
-                    let closed = control.close(&result);
-                    result.and(closed)
-                }
-                None => result,
+            let result = {
+                let (controller, tray) =
+                    wasm_direct_core::futures::join!(task, tray);
+                controller.and(tray)
             };
+            #[cfg(not(all(windows, feature = "lifecycle")))]
+            let result = task.await;
             result
         }
         .await;
+        #[cfg(feature = "lifecycle")]
+        let answer = match (updates, updates_work) {
+            (Some(updates), Some(work)) => {
+                let closed = updates.close().await;
+                let joined = work.await;
+                answer.and(closed).and(joined)
+            }
+            _ => answer,
+        };
+        #[cfg(all(windows, feature = "inventory"))]
+        let answer = match probes {
+            Some((probes, workers)) => {
+                let closed = probes.close().await;
+                drop(workers);
+                answer.and(closed)
+            }
+            None => answer,
+        };
         let closed = shutdown.close().await;
         let joined = shutdown_work.await;
         let result = answer.and(closed).and(joined);

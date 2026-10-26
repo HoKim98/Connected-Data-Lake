@@ -18,8 +18,6 @@ mod macos_audio;
 mod media;
 mod sessions;
 pub use sessions::Sessions;
-#[cfg(windows)]
-pub mod session;
 mod trace;
 use crate::Settings;
 use alloc::{
@@ -27,10 +25,10 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{net::SocketAddr, time::Duration};
+use core::{cell::Cell, net::SocketAddr, time::Duration};
 use serde_json::{Value, json};
 use wasm_direct_console::{
-    desktop::{Input, Start},
+    desktop::{Capabilities, Encoder, Input, Start},
     storage,
 };
 use wasm_direct_core::{
@@ -167,9 +165,8 @@ pub(crate) async fn remote_capabilities(
 pub async fn capabilities(settings: &Settings) -> Result<Value> {
     #[cfg(windows)]
     {
-        if let Some(target) = session::target(settings).await? {
-            return session::capabilities(settings, target).await;
-        }
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
         gstreamer::check_desktop()?;
     }
     Ok(serde_json::to_value(
@@ -270,6 +267,155 @@ async fn send_json(
     value: &Value,
 ) -> Result<()> {
     sender.send(true, &serde_json::to_vec(value)?).await
+}
+
+struct Video {
+    encoder: Encoder,
+    process: u64,
+    stream: OwnedFd,
+    bytes: Vec<u8>,
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// Automatic selection uses the encoder that produces this session's video.
+// A registered plugin alone does not establish a working hardware session.
+async fn start_video(
+    settings: &Settings,
+    program: &str,
+    cap: &Capabilities,
+    start: &Start,
+    preferred: Encoder,
+    listener: &OwnedFd,
+    port: u16,
+    stop: &control::Signal,
+) -> Result<Option<Video>> {
+    let mut encoders = alloc::vec![preferred.clone()];
+    if start.options.encoder == "auto" {
+        encoders.extend(
+            cap.encoders
+                .iter()
+                .filter(|encoder| {
+                    encoder.codec == start.options.codec
+                        && encoder.name != preferred.name
+                })
+                .cloned(),
+        );
+    }
+    let mut failure = ErrorKind::NotFound.into();
+    for encoder in encoders {
+        if stopping(settings, stop).await? {
+            return Ok(None);
+        }
+        let args =
+            capture::video_args(settings, cap, &start.options, &encoder, port)
+                .await?;
+        let Some(process) = process(
+            settings,
+            program,
+            &args,
+            &format!("{}-video", start.session),
+            stop,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let finished = Cell::new(false);
+        let connected = Cell::new(false);
+        let first = async {
+            let stream = builtins::socket::accept(listener.as_raw_fd()).await?;
+            connected.set(true);
+            let mut bytes = Vec::with_capacity(consts::VIDEO_RECEIVE_BYTES);
+            let received = builtins::socket::recv(
+                stream.as_raw_fd(),
+                &mut bytes,
+                consts::VIDEO_RECEIVE_BYTES as u64,
+                true,
+            )
+            .await;
+            match received {
+                Ok(count) if count != 0 => Ok((stream, bytes)),
+                result => {
+                    let _ = stream.close().await;
+                    result?;
+                    Err(ErrorKind::ConnectionAborted.into())
+                }
+            }
+        }
+        .fuse();
+        let watch = async {
+            let started = crate::tool::now_ms().await;
+            while !finished.get() {
+                if stopping(settings, stop).await?
+                    || builtins::process::status(process).await? != -1
+                {
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
+                if crate::tool::now_ms().await.saturating_sub(started)
+                    >= consts::ENCODER_START_MILLISECONDS
+                {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                builtins::time::sleep(Duration::from_millis(
+                    consts::WATCH_TICK_MS,
+                ))
+                .await?;
+            }
+            Ok(())
+        }
+        .fuse();
+        futures::pin_mut!(first, watch);
+        let result = futures::select_biased! {
+            result = first => result,
+            result = watch => result.and_then(|_| Err(ErrorKind::ConnectionAborted.into())),
+        };
+        finished.set(true);
+        if !first.is_terminated() {
+            let _ = builtins::process::terminate(process).await;
+            if !connected.get() {
+                if let Ok(wake) = builtins::socket::connect_tcp(
+                    SocketAddr::from(([127, 0, 0, 1], port)),
+                )
+                .await
+                {
+                    let _ = wake.close().await;
+                }
+            }
+            if let Ok((stream, _)) = first.await {
+                let _ = stream.close().await;
+            }
+        }
+        if !watch.is_terminated() {
+            let _ = watch.await;
+        }
+        match result {
+            Ok((stream, bytes)) => {
+                return Ok(Some(Video {
+                    encoder,
+                    process,
+                    stream,
+                    bytes,
+                }));
+            }
+            Err(error) => {
+                let _ = builtins::process::terminate(process).await;
+                let _ = builtins::process::release(process).await;
+                if let Some(diagnostics) = &settings.diagnostics {
+                    let _ = diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format_args!(
+                                "desktop encoder {}: {error}",
+                                encoder.name
+                            ),
+                        )
+                        .await;
+                }
+                failure = error;
+            }
+        }
+    }
+    Err(failure)
 }
 async fn run(
     settings: &Settings,
@@ -401,30 +547,16 @@ async fn stream(
     }
     let launch = launch?;
     let (video_listener, video_port) = listener().await?;
-    let args = capture::video_args(
-        &settings,
-        &cap,
-        &start.options,
-        &encoder,
-        video_port,
-    )
-    .await?;
-    if stopping(settings, &stop).await? {
-        let _ = controls.release().await;
-        let _ = video_listener.close().await;
-        return Ok(());
-    }
-    let Some(video_process) = process(
-        &settings,
-        &launch,
-        &args,
-        &format!("{}-video", start.session),
-        &stop,
-    )
-    .await?
-    else {
-        let _ = video_listener.close().await;
-        return Ok(());
+    let video = start_video(
+        settings, &launch, &cap, start, encoder,
+        &video_listener, video_port, &stop,
+    ).await;
+    let Video { encoder, process: video_process, stream: video_stream, bytes: first_video } = match video {
+        Ok(Some(video)) => video,
+        result => {
+            let _ = video_listener.close().await;
+            return result.map(|_| ());
+        }
     };
     let mut audio_process = None;
     let mut audio_listener = None;
@@ -462,11 +594,13 @@ async fn stream(
             let clipboard_commands = builtins::pipe::pipe2(consts::CLIPBOARD_REQUESTS).await?;
             let answer = {
             let video = async {
-                let stream =
-                    builtins::socket::accept(video_listener.as_raw_fd()).await?;
+                let stream = video_stream;
                 let mut parser =
                     media::Stream::new(wasm_direct_console::desktop::VIDEO);
                 let result = async {
+                    for packet in parser.feed(&first_video)? {
+                        sender.send(false, &packet).await?;
+                    }
                     loop {
                         let mut bytes = Vec::<u8>::with_capacity(consts::VIDEO_RECEIVE_BYTES);
                         let n = trace::measure!(

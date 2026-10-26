@@ -19,6 +19,7 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     future::{LocalJoinHandle, spawn_local},
+    futures::future::FusedFuture,
     path::PathBuf,
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -42,10 +43,9 @@ struct Projection {
 }
 
 struct Worker {
-    process: u64,
+    task: LocalJoinHandle<Result<()>>,
     record: String,
     completion: String,
-    output: [String; 2],
     started: i64,
     observed: bool,
 }
@@ -96,7 +96,7 @@ impl State {
 
 impl Exports {
     // 교시: "wasm-direct-core task spawn + pipe2"
-    // One task owns the gesture, projections and child processes. Requests
+    // One task owns the gesture, projections and transfer tasks. Requests
     // move through its pipe; each reply has its own receiving endpoint.
     pub(crate) async fn open(
         settings: Settings,
@@ -329,7 +329,6 @@ impl State {
         )
         .await?;
         let result = async {
-            let executable = crate::platform::executable().await?;
             // A projection may take time to mount. A new click or Escape
             // during that work invalidates the original drop.
             if !self
@@ -340,7 +339,7 @@ impl State {
             {
                 return Ok(json!({"accepted":false,"cancelled":true}));
             }
-            self.start(settings, &executable, &record, &completion, paths.len())
+            self.start(settings, &record, &completion, paths.len())
                 .await
         }
         .await;
@@ -354,49 +353,25 @@ impl State {
     async fn start(
         &mut self,
         settings: &Settings,
-        executable: &str,
         record: &str,
         completion: &str,
         count: usize,
     ) -> Result<Value> {
-        let scratch = settings.tools().scratch;
-        builtins::fs::mkdir(
-            &PathBuf::try_from(scratch.as_str())?,
-            PRIVATE_DIRECTORY_MODE,
-            true,
-        )
-        .await?;
-        let id = record
-            .strip_prefix("desktop/drag/")
-            .ok_or(ErrorKind::InvalidInput)?;
-        let output = [
-            format!("{scratch}/drag-{id}.out"),
-            format!("{scratch}/drag-{id}.err"),
-        ];
         let started = builtins::clock::wall_clock_now().await?.as_second();
-        let process = builtins::process::spawn(
-            executable,
-            &[
-                "native-drag",
-                "--root",
-                settings.filesystem.root(),
-                "--request",
-                record,
-            ],
-            &scratch,
-            &output[0],
-            &output[1],
-        )
-        .await?;
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+        // 교시: "wasm-direct-core task spawn + pipe2"
+        let root = settings.filesystem.root();
+        let request = record.to_string();
+        let task =
+            spawn_local(async move { super::drag_files(root, &request).await });
         self.workers.push(Worker {
-            process,
+            task,
             record: record.into(),
             completion: completion.into(),
-            output,
             started,
             observed: false,
         });
-        // The acknowledgement ends the browser request. The child and its
+        // The acknowledgement ends the browser request. The task and its
         // data object remain alive while the native target extracts files.
         let result = async {
             loop {
@@ -417,7 +392,12 @@ impl State {
                         );
                     }
                 }
-                if builtins::process::status(process).await? != -1 {
+                if self
+                    .workers
+                    .iter()
+                    .find(|worker| worker.record == record)
+                    .is_some_and(|worker| worker.task.is_terminated())
+                {
                     bail!(
                         Other,
                         "the desktop file export ended before its handoff"
@@ -436,14 +416,14 @@ impl State {
             }
         }
         .await;
-        if result.is_err() {
-            let _ = builtins::process::terminate(process).await;
-        }
         if let Some(worker) = self
             .workers
             .iter_mut()
-            .find(|worker| worker.process == process)
+            .find(|worker| worker.record == record)
         {
+            if result.is_err() {
+                worker.task.abort();
+            }
             worker.observed = true;
         }
         result
@@ -574,25 +554,18 @@ impl State {
                 index += 1;
                 continue;
             }
-            let status = builtins::process::status(worker.process).await;
             if !all
-                && status.as_ref().is_ok_and(|code| *code == -1)
+                && !worker.task.is_terminated()
                 && age < PROJECTION_LIFETIME_SECONDS
             {
                 index += 1;
                 continue;
             }
-            if status.as_ref().is_ok_and(|code| *code == -1) {
-                let _ = builtins::process::terminate(worker.process).await;
+            if !worker.task.is_terminated() {
+                worker.task.abort();
             }
-            let _ = builtins::process::release(worker.process).await;
             let _ = settings.filesystem.delete(&worker.record).await;
             let _ = settings.filesystem.delete(&worker.completion).await;
-            for path in &worker.output {
-                if let Ok(path) = PathBuf::try_from(path.as_str()) {
-                    let _ = builtins::fs::unlink(&path).await;
-                }
-            }
             workers.swap_remove(index);
         }
         let projections = &mut self.projections;

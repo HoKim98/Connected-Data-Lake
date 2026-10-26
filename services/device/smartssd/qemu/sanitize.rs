@@ -330,9 +330,24 @@ pub(crate) unsafe fn prepare(n: *mut NvmeCtrl) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn nvme_start_ctrl(n: *mut NvmeCtrl) -> i32 {
     unsafe {
+        if !crate::arbitration::supported(n) {
+            return -1;
+        }
         let status = nvme_start_ctrl_native(n);
         if status == 0 {
+            if crate::arbitration::prepare(n).is_err() {
+                return -1;
+            }
+            if crate::power::prepare(n).is_err() {
+                return -1;
+            }
             if crate::namespace::prepare(n).is_err() {
+                return -1;
+            }
+            if crate::crypto::restore(n).is_err() {
+                return -1;
+            }
+            if crate::firmware::prepare(n).is_err() {
                 return -1;
             }
             if crate::errors::prepare(n).is_err() {
@@ -1234,10 +1249,12 @@ pub unsafe extern "C" fn nvme_enqueue_req_completion(
             }
             refresh_lists(&mut records, key(n));
         }
+        crate::crypto::completion(n, req);
         crate::namespace::completion(n, req);
         crate::errors::completion(n, req);
         crate::telemetry::completion(n, req);
         crate::persistent::completion(n, req);
+        crate::interrupts::completion(cq, req);
         nvme_enqueue_req_completion_native(cq, req);
     }
 }
@@ -1275,6 +1292,10 @@ pub unsafe extern "C" fn nvme_clear_events(n: *mut NvmeCtrl, kind: u8) {
 pub unsafe extern "C" fn nvme_exit(device: *mut ffi::PCIDevice) {
     unsafe {
         let n: *mut NvmeCtrl = device.cast();
+        crate::arbitration::close(n);
+        crate::power::close(n);
+        crate::interrupts::close(n);
+        crate::firmware::close(n);
         crate::namespace::close(n);
         crate::persistent::close(n);
         crate::diagnostic::close(n);

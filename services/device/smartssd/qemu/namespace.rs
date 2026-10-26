@@ -94,7 +94,11 @@ fn layout(flbas: u8, dps: u8) -> Result<(u32, u16), u16> {
 
 impl Store {
     fn allocated(&self) -> u64 {
-        self.entries.iter().map(|e| e.bytes).sum()
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.csi, 0 | 2))
+            .map(|entry| entry.bytes)
+            .sum()
     }
 
     fn image(&self, serial: u64) -> PathBuf {
@@ -188,6 +192,7 @@ impl Store {
                 || size > i64::MAX as u64
                 || count > 256
                 || row[7] > 1
+                || !matches!(row[4], 0 | 2 | 3 | 4)
                 || (row[7] == 0 && count > 1)
                 || (image == 0 && !self.bases.contains(&(id, size)))
                 || (image != 0
@@ -205,7 +210,9 @@ impl Store {
                     return Err(bad());
                 }
             }
-            allocated = allocated.checked_add(size).ok_or_else(bad)?;
+            if matches!(row[4], 0 | 2) {
+                allocated = allocated.checked_add(size).ok_or_else(bad)?;
+            }
             self.entries.push(Entry {
                 id,
                 csi: row[4],
@@ -252,6 +259,35 @@ pub(crate) unsafe fn gate(n: *mut NvmeCtrl) -> bool {
             .unwrap()
             .iter()
             .any(|s| s.key == key(n) && s.busy)
+    }
+}
+
+pub(crate) unsafe fn fixed_namespace(
+    n: *mut NvmeCtrl,
+    req: *mut NvmeRequest,
+) -> bool {
+    // SAFETY: BQL retains allocated namespaces, including detached endpoints.
+    // CP and SLM define their topology at initialization. Their command-set
+    // rules reject Namespace Management while permitting Namespace Attachment.
+    unsafe {
+        let cmd = ptr::addr_of!((*req).cmd);
+        if matches!(dispatch::word(cmd, 44) >> 24, 3 | 4) {
+            return true;
+        }
+        if dispatch::word(cmd, 40) & 15 != 1 {
+            return false;
+        }
+        let id = dispatch::word(cmd, 4);
+        let namespaces = if (*n).subsys.is_null() {
+            &(*n).namespaces
+        } else {
+            &(*(*n).subsys).namespaces
+        };
+        namespaces.iter().copied().any(|ns| {
+            !ns.is_null()
+                && matches!((*ns).csi, 3 | 4)
+                && (id == u32::MAX || (*ns).params.nsid == id)
+        })
     }
 }
 
@@ -351,6 +387,9 @@ unsafe fn materialize(
         if !ready {
             ffi::error_free(error);
             ffi::object_unparent(device.cast());
+        } else {
+            (*ns).id_ns_ind.nstat = 1;
+            (*ns).id_ns_ind.endgrpid = (*ns).id_ns.endgid;
         }
         ffi::object_unref(device.cast());
         if ready {
@@ -477,8 +516,19 @@ pub(crate) unsafe fn prepare(n: *mut NvmeCtrl) -> io::Result<()> {
                     {
                         let size =
                             u64::try_from((*ns).size).map_err(|_| bad())?;
-                        store.capacity =
-                            store.capacity.checked_add(size).ok_or_else(bad)?;
+                        if size == 0
+                            || ((*ns).csi == 0
+                                && layout((*ns).id_ns.flbas, (*ns).id_ns.dps)
+                                    .is_err())
+                        {
+                            return Err(bad());
+                        }
+                        if matches!((*ns).csi, 0 | 2) {
+                            store.capacity = store
+                                .capacity
+                                .checked_add(size)
+                                .ok_or_else(bad)?;
+                        }
                         store.bases.push(((*ns).params.nsid, size));
                         let controllers = peers(n)
                             .into_iter()
@@ -572,6 +622,8 @@ pub(crate) unsafe fn prepare(n: *mut NvmeCtrl) -> io::Result<()> {
                 if entry.csi == 0 {
                     (*ns).id_ns.flbas = entry.flbas;
                     (*ns).id_ns.dps = entry.dps;
+                    (*ns).id_ns_ind.nstat = 1;
+                    (*ns).id_ns_ind.endgrpid = (*ns).id_ns.endgid;
                     nvme_ns_init_format(ns);
                 }
             }

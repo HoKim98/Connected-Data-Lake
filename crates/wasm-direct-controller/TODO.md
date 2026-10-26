@@ -1,15 +1,17 @@
-- [ ] 서명 없는 `wasm-direct-installer-windows-11-x86_64.msix`를 로컬 Windows에 설치하고 상주 서비스를 기동하여 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 로컬 컨트롤러를 제어한다.
-- [ ] Windows의 단일 JSON과 생애주기 로그를 Microsoft 공식 앱 데이터 경로에 저장하고, Windows 설정의 데이터 사용량 집계와 초기화 버튼에 연결한다.
-- [ ] Data Pond와 각종 이미지의 투명 배경을 적용하고 Chrome headless 화면에서 확인한다.
+- [ ] 사용자 세션의 단일 컨트롤러 프로세스가 Data Pond 트레이와 모든 서브시스템 task를 소유하도록 적용한다. MSIX 자동 시작과 자동 업데이트를 연결하고 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 로컬 제어·투명 패널 아이콘·Explorer 복원 동작을 실행한다.
+- [ ] 단일 컨트롤러의 트레이 우클릭 메뉴와 콘솔 열기·종료를 복구한다.
+- [ ] 원격 데스크톱 설정 표시·적용과 파일시스템을 포함한 모든 컨트롤러 기능이 브라우저의 클릭·입력부터 실제 기능 응답까지 0.1초 이내로 동작하도록 구현하고 Chrome headless의 실제 콘솔 조작으로 확인한다.
+- [ ] 사용자 `LocalCacheFolder`의 JSON·로그 저장 수명을 Windows 설정의 데이터 사용량 집계·초기화 버튼에 연결하고 실제 콘솔 화면에서 실행한다.
+- [ ] Data Pond와 컨트롤러·단축·앱 아이콘을 포함한 각종 이미지의 투명 배경을 적용하고 Chrome headless 화면에서 확인한다. Windows Data Pond의 패널 아이콘을 상시 표시한다.
 - [ ] 별도 `wasm-direct-console-relay` Deployment와 Ingress `/relay` 경로를 구현한다. 단일 `/relay/session` WS가 살아있는 동안만 머신 UUID별 컨트롤러를 보유하고 `/relay/<uuid>/v1`로 전체 API를 전달한다. 사용자 검증은 로컬 컨트롤러에서 수행하고 로컬 계정 연결을 보존한다.
 - [ ] 콘솔은 로컬 컨트롤러를 우선하고, 없으면 `GET /relay`의 현재 사용자 컨트롤러를 자동 선택한다. 살아있는 연결이 없을 때만 설치 안내로 이동한다. VPN 홀펀칭도 릴레이 세션으로 연결한다.
 - [ ] Windows Chrome headless에서 ho.kim으로 console.mobilex.kr의 각 기능을 직접 조작하고, 화면·브라우저 로그·컨트롤러 로그로 실행 결과를 대조한다.
 - [ ] 자동 업데이트 중 마운트·VPN·원격 접속과 진행 중인 입출력을 유지하고 Chrome headless에서 실제 연결 연속성을 확인한다. 설치 동의를 자동 업데이트 동의로 적용하며 사용자 창을 띄우지 않는다. 수동 업데이트는 컨트롤러 종료 등 무중단 업데이트가 불가능한 경우에만 수행한다.
+- [ ] MSIX 패키지 교체와 사용자 세션의 단일 컨트롤러 활성화를 연결하고, 자동 활성화한 프로세스의 지속 실행을 보장한다.
 - [ ] MSIX의 드라이버 설치·승격·제거 수명과 Store 배포 경로를 실제 요구 동작에 맞게 완성한다. Partner Center 발급 식별자·게시자 정보·IARC 등급·심사 계정을 제출 양식에 반영하고 게시자 법적 정보·지역별 고지를 개인정보 처리방침에 반영한다.
-- [ ] Windows GUI 설치 마법사에서 최초 설치·수동 업데이트·삭제와 프로그램 및 기능 연동을 제공하고 `install.ps1`·`update.ps1`을 제거한다. 설치 파일·버전 manifest는 `get.mobilex.kr`의 별도 SCRATCH 이미지 볼륨에서 제공한다.
 - [ ] get Deployment의 릴리스 manifest를 기본 30분, 개발 환경에서는 Clap 설정으로 30초마다 확인한다. 버전별 마이그레이션이나 통신 호환성 분기를 추가하지 않는다.
-- [ ] 교체되는 명령 엔진뿐 아니라 실제 컨트롤러 구현을 교체하면서 마운트·VPN·원격 접속의 소유 수명과 진행 중 입출력을 유지한다.
-- [ ] Windows 설치 파일을 `wasm-direct-installer-windows-11-x86_64.msix`로 게시하고 콘솔 다운로드로 설치·재설치·프로그램 추가/제거의 확인 창 없는 종료·삭제를 실행한다. 컨트롤러·설정·모든 의존성을 설치 파일에 포함해 오프라인으로 설치한다.
+- [ ] 교체되는 명령 엔진뿐 아니라 실제 컨트롤러 구현을 교체하면서 마운트·VPN·원격 접속의 소유 수명과 진행 중 입출력을 유지한다. 트레이 전용 core 작업자와 엔진 구독 경로를 실행 중인 상주 프로세스에 활성화하고 트레이 클릭과 엔진 교체를 실제 콘솔에서 실행한다.
+- [ ] Windows MSIX의 최초 설치와 프로그램 추가/제거의 종료·삭제를 공식 패키지 절차로 실행한다. 커널 드라이버를 포함한 모든 의존성이 새 PC에서도 오프라인 최초 설치에 함께 적용되도록 완성한다. 설치 이후의 패키지 갱신은 자동 업데이트로 실행한다.
 - [ ] Windows 준비 후 macOS 설치·수동 업데이트·삭제 마법사를 구현한다. brew 설치는 추가 교시 전까지 구현하지 않는다.
 - [ ] 설치용 shell script를 `https://get.mobilex.kr` 하나로 통합하고 주요 Linux 배포판·BusyBox·macOS의 Bourne shell과 호환되는 `curl | sh`를 제공한다. 내부에서 Linux·macOS와 Linux 배포판을 구분하고, macOS는 설치 마법사를 제공한다. MinGW 등 Windows 환경에서는 Windows 설치 마법사 안내 후 오류로 종료한다. WSL은 별도 분기 없이 Linux로 처리한다.
 - [ ] Windows 준비 후 Linux 배포판별 deb·rpm·Arch 패키지와 다운로드 버튼, 배포판을 감지해 패키지와 의존성을 설치하는 `curl | sh` 명령을 제공한다. 수동 업데이트·삭제는 패키지 관리자를 사용하며 명령은 Monokai·Fira Code로 표시한다.

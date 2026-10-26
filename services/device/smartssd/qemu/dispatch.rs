@@ -514,7 +514,10 @@ pub unsafe extern "C" fn nvme_io_cmd(
 ) -> u16 {
     // SAFETY: QEMU dispatches an owned request under its device context.
     unsafe {
-        if crate::namespace::gate(n) {
+        if crate::namespace::gate(n)
+            || crate::firmware::gate(n)
+            || crate::crypto::gate(n)
+        {
             return 0x82;
         }
         crate::sanitize::prepare(n);
@@ -576,7 +579,10 @@ pub unsafe extern "C" fn nvme_admin_cmd(
 ) -> u16 {
     // SAFETY: Read the fixed command layout and select only attached endpoints.
     unsafe {
-        if crate::namespace::gate(n) {
+        if crate::namespace::gate(n)
+            || crate::firmware::gate(n)
+            || (crate::crypto::gate(n) && (*req).cmd.opcode != 8)
+        {
             return 0x400c;
         }
         crate::sanitize::prepare(n);
@@ -591,6 +597,35 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         let cmd = ptr::addr_of!((*req).cmd);
         let op = (*cmd).opcode;
         let cns = word(cmd, 40) as u8;
+        if matches!(op, 9 | 10) && cns == 1 {
+            return crate::arbitration::command(n, req);
+        }
+        if matches!(op, 9 | 10) && cns == 2 {
+            return crate::power::command(n, req);
+        }
+        if matches!(op, 9 | 10) && matches!(cns, 8 | 9) {
+            return crate::interrupts::command(n, req);
+        }
+        if op == 6 && cns == 1 {
+            crate::crypto::refresh(n);
+        }
+        if op == 0x80 && (word(cmd, 40) >> 9) & 7 > 2 {
+            return INVALID_FIELD;
+        }
+        if op == 0x1a {
+            return directive_receive(n, req);
+        }
+        if crate::firmware::enabled(n) {
+            if matches!(op, 0x10 | 0x11) {
+                return crate::firmware::command(n, req);
+            }
+            if op == 2 && cns == 3 {
+                return crate::firmware::log(n, req);
+            }
+        }
+        if op == 0x0d && crate::namespace::fixed_namespace(n, req) {
+            return INVALID_FIELD;
+        }
         if crate::namespace::enabled(n) {
             if op == 0x0d {
                 return crate::namespace::command(n, req);
@@ -635,7 +670,7 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         {
             // Mixed command sets use per-namespace formatting. FNA advertises
             // this scope and retains it when the last endpoint is detached.
-            if word(cmd, 4) == u32::MAX || ((word(cmd, 40) >> 9) & 7) > 1 {
+            if word(cmd, 4) == u32::MAX {
                 return INVALID_FIELD;
             }
         }
@@ -644,6 +679,15 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         }
         if op == 0x80 && crate::execution::defer(n, req, true) {
             return 0xffff;
+        }
+        if op == 0x80 && (word(cmd, 40) >> 9) & 7 == 2 {
+            return crate::crypto::start(n, req);
+        }
+        if op == 0x80 {
+            let status = crate::crypto::format_gate(n, req);
+            if status != 0 {
+                return status;
+            }
         }
         let csi = (word(cmd, 44) >> 24) as u8;
         let nsid = word(cmd, 4);
@@ -720,7 +764,7 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         }
         if op == 6 && crate::nvme_sigbpf_present(n) {
             if cns == 1 {
-                (*n).id_ctrl.fna = 1 << 3;
+                (*n).id_ctrl.fna = ((*n).id_ctrl.fna & 4) | (1 << 3);
                 (*n).id_ctrl.ocfs =
                     (u16::from_le((*n).id_ctrl.ocfs) | (1 << 4)).to_le();
             } else if cns == 0x1c {
@@ -792,6 +836,39 @@ pub unsafe extern "C" fn nvme_admin_cmd(
     }
 }
 
+unsafe fn directive_receive(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> u16 {
+    // SAFETY: BQL retains the controller and its attached namespaces through
+    // the synchronous transfer. NUMD is widened before zero-based decoding;
+    // the transfer stops at the end of the returned directive structure.
+    unsafe {
+        let cmd = ptr::addr_of!((*req).cmd);
+        let fields = word(cmd, 44);
+        let nsid = word(cmd, 4);
+        if (*cmd).flags != 0 || nsid == u32::MAX || fields & 0xffff != 1 {
+            return INVALID_FIELD;
+        }
+        if nsid == 0 || nsid > u32::from_le((*n).id_ctrl.nn) {
+            return INVALID_NSID;
+        }
+        let ns = namespace(n, nsid);
+        if ns.is_null() {
+            return INVALID_FIELD;
+        }
+        let mut response = [0_u8; 4096];
+        response[0] = 1;
+        response[32] = 1;
+        let group = (*ns).endgrp;
+        if !group.is_null() && (*group).fdp.enabled {
+            response[0] |= 1 << 2;
+            response[32] |= 1 << 2;
+            response[64] |= 1 << 2;
+        }
+        let length = ((u64::from(word(cmd, 40)) + 1) * 4)
+            .min(response.len() as u64) as usize;
+        to_host(n, req, &mut response[..length])
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nvme_cmd_effects(
     n: *mut NvmeCtrl,
@@ -804,7 +881,12 @@ pub unsafe extern "C" fn nvme_cmd_effects(
     unsafe {
         let sanitize = crate::sanitize::prepare(n);
         let namespaces = crate::namespace::enabled(n);
-        if !crate::nvme_sigbpf_present(n) && !sanitize && !namespaces {
+        let firmware = crate::firmware::enabled(n);
+        if !crate::nvme_sigbpf_present(n)
+            && !sanitize
+            && !namespaces
+            && !firmware
+        {
             return nvme_cmd_effects_native(n, csi, length, offset, req);
         }
         if offset >= 4096 {
@@ -819,6 +901,11 @@ pub unsafe extern "C" fn nvme_cmd_effects(
         if namespaces {
             response[0x0d * 4..0x0e * 4]
                 .copy_from_slice(&0x1000fu32.to_le_bytes());
+        }
+        if firmware {
+            response[0x10 * 4..0x11 * 4]
+                .copy_from_slice(&0x20001_u32.to_le_bytes());
+            response[0x11 * 4..0x12 * 4].copy_from_slice(&1_u32.to_le_bytes());
         }
         for opcode in [0x85, 0x88, 0x89] {
             response[opcode * 4..opcode * 4 + 4]
@@ -989,11 +1076,15 @@ pub unsafe extern "C" fn nvme_ctrl_reset(
     // SAFETY: Reset serializes the controller and owns its namespace traversal.
     unsafe {
         (*n).sigbpf_change_count = 0;
+        crate::arbitration::close(n);
+        crate::power::close(n);
+        crate::interrupts::close(n);
         crate::events::reset(n);
         let diagnostic = crate::diagnostic::pause(n);
         let paused = crate::sanitize::pause(n);
         crate::persistent::reset(n);
         nvme_ctrl_reset_native(n, reset);
+        crate::firmware::reset(n);
         drop(paused);
         drop(diagnostic);
         crate::errors::reset(n);

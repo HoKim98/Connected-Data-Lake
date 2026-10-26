@@ -28,13 +28,27 @@ sigbpf_bindings = rust.bindgen(
     '--allowlist-var', '^(qemu_loglevel|LOG_TRACE)$',
     '--no-layout-tests', '--no-doc-comments', '--no-derive-debug', '--no-derive-default',
   ])
+sigbpf_crypto_layout = configure_file(input: '../../block/crypto.c',
+  output: 'sigbpf-crypto-layout.h', copy: true)
+sigbpf_crypto_bindings = rust.bindgen(
+  input: sigbpf_crypto_layout,
+  output: 'sigbpf-crypto-bindings.rs',
+  include_directories: include_directories('../..', '../../include', '../../linux-headers', '../../block'),
+  dependencies: [glib, declare_dependency(sources: genh)],
+  c_args: ['-include', 'qemu/osdep.h', '-include', 'crypto/blockpriv.h', '-include', 'qemu/main-loop.h'],
+  args: [
+    '--allowlist-type', '^(BlockCrypto|QCryptoBlock|QCryptoBlockCreateOptions|QCryptoBlockOpenOptions)$',
+    '--allowlist-function', '^(qcrypto_block_(create|free|get_info|get_payload_offset)|qapi_free_QCryptoBlockInfo|qdict_get_try_str|bdrv_(co_pwritev|co_flush|drain_poll|do_drained_begin_quiesce|drained_end|child_refresh_perms|graph_co_rdlock|graph_co_rdunlock|graph_rdlock_main_loop|graph_rdunlock_main_loop|op_block_all|op_unblock_all|skip_filters|next_all_states|pwrite_sync|is_read_only)|qemu_coroutine_(create|enter)|qemu_in_(main_thread|coroutine)|geteuid|error_free)$',
+    '--allowlist-var', '^O_NOFOLLOW$',
+    '--wrap-unsafe-ops', '--no-layout-tests', '--no-doc-comments', '--no-derive-debug', '--no-derive-default',
+  ])
 sigbpf_bridge = static_library(
   'nvme_sigbpf',
-  structured_sources(['sigbpf.rs', 'dispatch.rs', 'copy.rs', 'diagnostic.rs', 'telemetry.rs', 'persistent.rs', 'namespace.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings]),
+  structured_sources(['sigbpf.rs', 'dispatch.rs', 'copy.rs', 'diagnostic.rs', 'telemetry.rs', 'persistent.rs', 'namespace.rs', 'firmware.rs', 'interrupts.rs', 'arbitration.rs', 'power.rs', 'crypto.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings, sigbpf_crypto_bindings]),
   rust_abi: 'c',
   rust_args: ['-Cpanic=abort'],
   override_options: ['rust_std=2021'])
 system_ss.add(when: 'CONFIG_NVME_PCI', if_true: [
   files('ctrl.c', 'dif.c', 'ns.c', 'subsys.c', 'nguid.c'),
-  declare_dependency(link_with: sigbpf_bridge),
+  declare_dependency(link_with: sigbpf_bridge, link_args: ['-Wl,--wrap=qcrypto_block_open']),
 ])

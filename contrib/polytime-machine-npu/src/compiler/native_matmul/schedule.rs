@@ -3157,7 +3157,6 @@ pub(crate) fn groups_of(
                 || part.element != product.element
                 || part.weights.stride != product.weights.stride
                 || part.weights.align != product.weights.align
-                || part.output.stride != product.output.stride
                 || part.post.iter().flatten().count()
                     != usize::from(bias.is_some())
                 || wide_of(bias) != wide_of(&part_bias[0])
@@ -3320,6 +3319,8 @@ pub(crate) fn groups_of(
         }
         _ => None,
     };
+    let bias_wide =
+        matches!(biased, Some(Post::Add(Run::Channels { wide: true, .. })));
     // The two weight buffers, the upper buffer of a posted first panel and
     // the far buffers of panels a fused MXFP4 product posts.
     let buffers = [
@@ -3489,8 +3490,20 @@ pub(crate) fn groups_of(
         .step_by(span as usize)
         .map(|row0| (row0, (product.rows - row0).min(block_rows)))
         .collect::<Vec<_>>();
-    // Two parts take the kept path of one panel a part, each panel's
-    // channels whole in its part.
+    // Two parts take the kept path of one panel a part over one output
+    // stride, each panel's channels whole in its part; parts of three
+    // panels or more over one block of at most as many rows as a K group's
+    // slices, no part carrying a bias, take one ring over their panels in
+    // turn.
+    let ringed = blocks.len() == 1
+        && panels.len() >= 3
+        && blocks[0].1 <= group
+        && part_bias.iter().all(Option::is_none);
+    let kept_parts = panels.len() == 2
+        && parts.len() == 2
+        && parts
+            .iter()
+            .all(|part| part.output.stride == product.output.stride);
     if parts.len() > 1
         && (split_rows
             || staged
@@ -3499,8 +3512,7 @@ pub(crate) fn groups_of(
                 per != pgroups * slice_channels
                     || local + per * pes64 > parts[owner].channels
             })
-            || panels.len() != 2
-            || parts.len() != 2)
+            || !(ringed || kept_parts))
     {
         return Err(String::from("K-group parts off one shared pass"));
     }
@@ -3594,7 +3606,8 @@ pub(crate) fn groups_of(
                     shared: &mut BTreeMap<Vec<u8>, BlockId>,
                     first: u64,
                     per: u64,
-                    pgroups: u64|
+                    pgroups: u64,
+                    offset: u64|
      -> Result<(), String> {
         let (owner, local) = part_of(first);
         let (Some(Post::Add(Run::Channels { at, wide })), Some(_)) =
@@ -3609,7 +3622,7 @@ pub(crate) fn groups_of(
             let channel = local + channel_of(pe, per);
             let transfer = Transfer::new(
                 at.offset((channel * bytes) as i64),
-                Address::zero(SLICE_WINDOW + EPILOGUE_RUN),
+                Address::zero(SLICE_WINDOW + EPILOGUE_RUN + offset),
             )
             .fragments(
                 run_fragment(at.align() | (channel * bytes) | run, run)?,
@@ -3622,18 +3635,42 @@ pub(crate) fn groups_of(
         schedule.dma(slots, 12)?;
         Ok(())
     };
-    let bias_load = |schedule: &mut Schedule| -> Result<(), String> {
-        let (Some(_), Some((piece, fill))) = (biased, bias_fill) else {
+    let bias_load = |schedule: &mut Schedule,
+                     offset: u64,
+                     wait: bool|
+     -> Result<(), String> {
+        let (Some(step), Some((piece, fill))) = (biased, bias_fill) else {
             return Ok(());
         };
-        schedule.wait_dma(12);
+        if wait {
+            schedule.wait_dma(12);
+        }
+        let at = u32::try_from(EPILOGUE_RUN + offset)
+            .map_err(|_| String::from("bias run"))?;
         match fill {
             Some(fill) => {
+                let fill = if offset == 0 {
+                    fill
+                } else {
+                    let wide = matches!(
+                        step,
+                        Post::Add(Run::Channels { wide: true, .. })
+                    );
+                    schedule.place(
+                        bias_main(u64::from(at), entries, wide)?.bytes(),
+                        256,
+                    )
+                };
                 schedule.load_sfr(0xff_0180, piece, 0, 64)?;
                 schedule.load_main_into(1, fill)?;
                 schedule.exec_main(1, 0x20b);
             }
             None => {
+                let piece = if offset == 0 {
+                    piece
+                } else {
+                    schedule.place(&stationary::vrf_image_at(at, entries)?, 256)
+                };
                 schedule.load_trf(piece)?;
                 schedule.exec(true, 0x241);
             }
@@ -3645,12 +3682,12 @@ pub(crate) fn groups_of(
     // enter once block b's DPE pass leaves the input buffer, and block b's
     // gather and rows run beside that pass on tags of their own.
     let resident = panels.len() == 1 && !staged;
-    // One block of fewer rows than a K group's slices over three panels or
-    // more streams its weights through a ring of SRAM slots.
+    // One block of at most as many rows as a K group's slices over three
+    // panels or more streams its weights through a ring of SRAM slots.
     let ring = !resident
         && blocks.len() == 1
         && panels.len() >= 3
-        && blocks[0].1 < group;
+        && blocks[0].1 <= group;
     // A first panel posted ahead of the product: one part, one block whose
     // input rows end below the upper buffer, two panels or more on the two
     // buffers, each panel within one buffer; on the ring, whole chunks
@@ -3659,7 +3696,7 @@ pub(crate) fn groups_of(
     if prefetch != Prefetch::None
         && !pair
         && (resident
-            || parts.len() != 1
+            || (parts.len() != 1 && !ring)
             || split_rows
             || blocks.len() != 1
             || panels.len() < 2
@@ -3782,7 +3819,7 @@ pub(crate) fn groups_of(
         // ahead of the weights.
         schedule.preamble(table)?;
         if let Some(&(first, per, pgroups)) = panels.first() {
-            bias_run(schedule, &mut shared, first, per, pgroups)?;
+            bias_run(schedule, &mut shared, first, per, pgroups, 0)?;
         }
         if let Some(&first_block) = blocks.first() {
             input(schedule, &mut shared, first_block, false)?;
@@ -3800,10 +3837,10 @@ pub(crate) fn groups_of(
         schedule.load_trf(trf[0])?;
         schedule.exec(true, 0x141);
     }
-    // One block of fewer rows than a K group's slices over three panels or
-    // more streams its weights through a ring of SRAM slots: every slot's
-    // transfer is in flight while the panels before it compute, and a slot
-    // takes the panel `slots` further on once its TRF load retires.
+    // One block of at most as many rows as a K group's slices over three
+    // panels or more streams its weights through a ring of SRAM slots: every
+    // slot's transfer is in flight while the panels before it compute, and a
+    // slot takes the panel `slots` further on once its TRF load retires.
     if ring {
         let (row0, rows) = blocks[0];
         let ring_end = if staged || biased.is_some() {
@@ -3845,12 +3882,13 @@ pub(crate) fn groups_of(
          -> Result<(), String> {
             let (first, per, pgroups) = panels[panel];
             let buffer = bases[slot];
+            let (owner, local) = part_of(first);
             let (mut whole, mut part) = ([None; MAX_PES], [None; MAX_PES]);
             for pe in 0..pes {
-                let source = product
+                let source = parts[owner]
                     .weights
                     .at
-                    .offset(((first + channel_of(pe, per)) * ws) as i64);
+                    .offset(((local + channel_of(pe, per)) * ws) as i64);
                 let transfer =
                     Transfer::new(source, Address::zero(SLICE_WINDOW + buffer))
                         .fragments(whole_w, row)
@@ -3892,11 +3930,26 @@ pub(crate) fn groups_of(
             schedule.prefetch = Prefetch::Taken;
             return Ok(());
         }
-        // The first panel's bias run rides the engine ahead of the zero
-        // fills, the inputs and the ring weights.
+        // Every panel's bias run rides the engine ahead of the zero fills,
+        // the inputs and the ring weights, each into a run of its own where
+        // the runs fit the epilogue run's area, else the first panel's.
         schedule.preamble(table)?;
-        if let Some(&(first, per, pgroups)) = panels.first() {
-            bias_run(schedule, &mut shared, first, per, pgroups)?;
+        let bias_step = (slice_channels * if bias_wide { 4 } else { 2 })
+            .next_multiple_of(32);
+        let all_runs = !staged
+            && panels.len() as u64 * bias_step <= EPILOGUE_STAGE - EPILOGUE_RUN;
+        for (index, &(first, per, pgroups)) in panels.iter().enumerate() {
+            if index > 0 && !all_runs {
+                break;
+            }
+            bias_run(
+                schedule,
+                &mut shared,
+                first,
+                per,
+                pgroups,
+                index as u64 * bias_step,
+            )?;
         }
         // The short slices' zero columns: once per slot, before any chunk
         // lands over them.
@@ -4004,6 +4057,15 @@ pub(crate) fn groups_of(
             if index + slots < panels.len() {
                 ring_weights(schedule, &mut shared, index + slots, slot)?;
             }
+            // The next product's first panel rides behind the ring's last
+            // weights into the upper buffer's slot once its last TRF load
+            // left it.
+            if bases[slot] == RING_HIGH
+                && index + slots >= panels.len()
+                && let Some(riders) = schedule.riders.take()
+            {
+                schedule.append(&riders)?;
+            }
             if index == 0 {
                 schedule.wait_dma(0);
                 if short_chunks {
@@ -4013,7 +4075,11 @@ pub(crate) fn groups_of(
                     schedule.wait_dma(2);
                 }
             }
-            bias_load(schedule)?;
+            if all_runs {
+                bias_load(schedule, index as u64 * bias_step, index == 0)?;
+            } else {
+                bias_load(schedule, 0, true)?;
+            }
             schedule.load_main(main)?;
             if deferred {
                 schedule.set_sfr(
@@ -4023,15 +4089,21 @@ pub(crate) fn groups_of(
                 )?;
             }
             schedule.exec(false, 0x2f);
-            // The next panel's bias run rides the engine behind this panel's
-            // DPE pass.
-            if let Some(&(first, per, pgroups)) = panels.get(index + 1) {
-                bias_run(schedule, &mut shared, first, per, pgroups)?;
+            // Without a run each, the next panel's bias run rides the engine
+            // behind this panel's DPE pass.
+            if !all_runs
+                && let Some(&(first, per, pgroups)) = panels.get(index + 1)
+            {
+                bias_run(schedule, &mut shared, first, per, pgroups, 0)?;
             }
             if deferred {
                 continue;
             }
             let out_row = per * out_element;
+            // Each panel's rows go to its own part's Y.
+            let (owner, local) = part_of(first);
+            let output = parts[owner].output;
+            let ys = output.stride;
             let (mut gathers, mut finals) = ([None; MAX_PES], [None; MAX_PES]);
             for pe in 0..pes {
                 let gather = Transfer::new(
@@ -4048,13 +4120,12 @@ pub(crate) fn groups_of(
                 );
                 gathers[pe] =
                     Some(schedule.descriptor(&gather, pe, &mut shared)?);
-                let channel = first + channel_of(pe, per);
-                let destination = product
-                    .output
+                let channel = local + channel_of(pe, per);
+                let destination = output
                     .at
                     .offset((row0 * ys + channel * out_element) as i64);
                 let frag = run_fragment(
-                    product.output.bits(row0) | ys | (channel * out_element),
+                    output.bits(row0) | ys | (channel * out_element),
                     out_row,
                 )?;
                 let transfer = Transfer::new(
@@ -4110,13 +4181,19 @@ pub(crate) fn groups_of(
             }
             schedule.dma(gathers, 0)?;
             schedule.wait_dma(0);
-            // Runs of panels of one width share one store per PE.
+            // Runs of panels of one width within one part share one store
+            // per PE, into that part's Y.
             let mut index = 0;
             while index < panels.len() {
                 let (first, per, _) = panels[index];
+                let (owner, local) = part_of(first);
+                let output = parts[owner].output;
+                let ys = output.stride;
                 let count = panels[index..]
                     .iter()
-                    .take_while(|&&(_, held, _)| held == per)
+                    .take_while(|&&(held_first, held, _)| {
+                        held == per && part_of(held_first).0 == owner
+                    })
                     .count();
                 let out_row = per * out_element;
                 let step = per * pes64 * out_element;
@@ -4180,13 +4257,12 @@ pub(crate) fn groups_of(
                 } else {
                     let mut finals = [None; MAX_PES];
                     for (pe, place) in finals.iter_mut().enumerate().take(pes) {
-                        let channel = first + channel_of(pe, per);
-                        let destination = product
-                            .output
+                        let channel = local + channel_of(pe, per);
+                        let destination = output
                             .at
                             .offset((row0 * ys + channel * out_element) as i64);
                         let frag = run_fragment(
-                            product.output.bits(row0)
+                            output.bits(row0)
                                 | ys
                                 | (channel * out_element)
                                 | step,
@@ -4255,7 +4331,7 @@ pub(crate) fn groups_of(
         // panel's weights with the second panel's weights.
         schedule.preamble(table)?;
         if !resident && let Some(&(first, per, pgroups)) = panels.first() {
-            bias_run(schedule, &mut shared, first, per, pgroups)?;
+            bias_run(schedule, &mut shared, first, per, pgroups, 0)?;
         }
         if !resident {
             input(schedule, &mut shared, (row0, rows), false)?;
@@ -4353,7 +4429,7 @@ pub(crate) fn groups_of(
                 schedule.wait_dma(2);
             }
             if !resident || block == 0 {
-                bias_load(schedule)?;
+                bias_load(schedule, 0, true)?;
             }
             schedule.load_main(main)?;
             schedule.exec(false, 0x2f);
@@ -4362,7 +4438,7 @@ pub(crate) fn groups_of(
             if !resident
                 && let Some(&(first, per, pgroups)) = panels.get(index + 1)
             {
-                bias_run(schedule, &mut shared, first, per, pgroups)?;
+                bias_run(schedule, &mut shared, first, per, pgroups, 0)?;
             }
             // The first block's fill zeroed the short slices' columns for
             // every block of no more rows.

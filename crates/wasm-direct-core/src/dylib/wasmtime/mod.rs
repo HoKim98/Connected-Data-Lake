@@ -64,6 +64,12 @@ const impl Default for WasmtimeEngineBuilder {
 }
 
 impl WasmtimeEngineBuilder {
+    /// Reserves stable linear-memory addresses for a guest's mapped pools.
+    pub fn with_memory_size(mut self, bytes: u64) -> Self {
+        self.memory_size = Byte::from_u64(bytes);
+        self
+    }
+
     /// Creates a new [`WasmtimeEngine`].
     pub fn build(&self) -> Result<WasmtimeEngine> {
         let &Self { memory_size } = self;

@@ -42,14 +42,6 @@ struct Options {
     // 환경을 구축할 수 있다."
     #[arg(long, env = consts::ENV_UPDATE_SECONDS)]
     update_secs: Option<u64>,
-    #[arg(long)]
-    no_tray: bool,
-    #[arg(long)]
-    service: bool,
-    // 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다."
-    #[cfg(windows)]
-    #[arg(long, default_value = consts::NAME)]
-    service_name: String,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -66,35 +58,6 @@ enum Command {
         #[arg(long)]
         allow_unsigned: bool,
     },
-    #[cfg(feature = "lifecycle")]
-    #[command(hide = true)]
-    Engine {
-        #[arg(long)]
-        ready: core::net::SocketAddr,
-        #[arg(long)]
-        diagnostics: core::net::SocketAddr,
-    },
-    /// Locate this Windows account's interactive desktop.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    #[cfg(feature = "desktop")]
-    DesktopSession,
-    /// Start the desktop worker in the bound Windows user session.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    #[cfg(feature = "desktop")]
-    DesktopLaunch {
-        #[arg(long)]
-        binding: String,
-    },
-    /// Run capture, input and clipboard for one authenticated parent.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    #[cfg(feature = "desktop")]
-    DesktopWorker {
-        #[arg(long)]
-        binding: String,
-    },
     /// Run a modec command with its saved session binding on stdin.
     #[cfg(feature = "modec")]
     Modec {
@@ -104,33 +67,6 @@ enum Command {
         session_file: Option<String>,
         #[arg(long, requires = "session_file")]
         binding_file: Option<String>,
-    },
-    /// Read OS volume counters outside the resident filesystem service.
-    #[command(hide = true)]
-    #[cfg(feature = "inventory")]
-    DiskSnapshot,
-    /// Read Windows topology and storage outside the resident service.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    #[cfg(feature = "inventory")]
-    InventorySnapshot,
-    /// Inspect an OS mount outside the resident filesystem service.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    #[cfg(feature = "filesystem")]
-    MountSnapshot {
-        #[arg(long)]
-        target: String,
-    },
-    /// Run one native desktop file export worker.
-    #[cfg(any(target_os = "linux", windows))]
-    #[command(hide = true)]
-    #[cfg(feature = "desktop")]
-    NativeDrag {
-        #[arg(long)]
-        root: String,
-        #[arg(long)]
-        request: String,
     },
     /// Open the configured console's existing Keycloak login.
     Login,
@@ -209,46 +145,11 @@ fn main() -> Result<()> {
     // 없게 하라."
     #[cfg(windows)]
     let _host = platform::Host::open()?;
-    #[cfg(all(windows, feature = "lifecycle"))]
-    if options.service {
-        return platform::service::dispatch(
-            &options.service_name,
-            service_entry,
-        );
-    }
     run(options)
-}
-
-// 교시: "애초에 모든 코드에 lock, mutex, rwlock, semaphore, 공유자원이나
-// 이와 비슷한 것을 구현할 수 없다."
-#[cfg(all(windows, feature = "lifecycle"))]
-extern "system" fn service_entry(count: u32, arguments: *mut *mut u16) {
-    // SAFETY: SCM owns the counted UTF-16 argument vector for this callback.
-    let arguments = unsafe {
-        windows_service::service_dispatcher::parse_service_arguments(
-            count, arguments,
-        )
-    };
-    if let Some(name) = arguments.first() {
-        let _ = service_main(name.to_string_lossy().into_owned());
-    }
-}
-
-#[cfg(all(windows, feature = "lifecycle"))]
-pub(crate) fn service_main(name: String) -> Result<()> {
-    let mut options = Options::parse();
-    options.no_tray = true;
-    options.service = false;
-    run_with_service(options, Some(name))
 }
 
 #[cfg(feature = "host")]
 fn run(options: Options) -> Result<()> {
-    run_with_service(options, None)
-}
-
-#[cfg(feature = "host")]
-fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
     #[cfg(all(windows, feature = "lifecycle"))]
     if let Some(Command::PackageInstall {
         path,
@@ -258,33 +159,6 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
         return options
             .runtime
             .try_block_on(platform::package::install(path, *allow_unsigned));
-    }
-    #[cfg(feature = "lifecycle")]
-    if let Some(Command::Engine { ready, diagnostics }) = &options.command {
-        return options.runtime.try_block_on(
-            wasm_direct_controller::engine::run(*ready, *diagnostics),
-        );
-    }
-    #[cfg(windows)]
-    #[cfg(feature = "desktop")]
-    if matches!(&options.command, Some(Command::DesktopSession)) {
-        return options
-            .runtime
-            .try_block_on(wasm_direct_controller::desktop::session::locate());
-    }
-    #[cfg(windows)]
-    #[cfg(feature = "desktop")]
-    if let Some(Command::DesktopLaunch { binding }) = &options.command {
-        return options.runtime.try_block_on(
-            wasm_direct_controller::desktop::session::launch(binding),
-        );
-    }
-    #[cfg(windows)]
-    #[cfg(feature = "desktop")]
-    if let Some(Command::DesktopWorker { binding }) = &options.command {
-        return options.runtime.try_block_on(
-            wasm_direct_controller::desktop::session::worker(binding),
-        );
     }
     #[cfg(feature = "modec")]
     if let Some(Command::Modec {
@@ -297,71 +171,6 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
             work,
             session_file.as_deref().zip(binding_file.as_deref()),
         ));
-    }
-    #[cfg(windows)]
-    #[cfg(feature = "filesystem")]
-    if let Some(Command::MountSnapshot { target }) = &options.command {
-        return options.runtime.try_block_on(async {
-            let mounted = wasm_direct_controller::mount::snapshot(target)?;
-            let bytes = if mounted {
-                &b"true\n"[..]
-            } else {
-                &b"false\n"[..]
-            };
-            wasm_direct_core::builtins::pipe::write(
-                bytes,
-                1,
-                bytes.len() as u64,
-                false,
-            )
-            .await
-            .map(|_| ())
-        });
-    }
-    #[cfg(feature = "inventory")]
-    if matches!(&options.command, Some(Command::DiskSnapshot)) {
-        let mut bytes = serde_json::to_vec(
-            &wasm_direct_controller::telemetry::disk_snapshot(),
-        )?;
-        bytes.push(b'\n');
-        return options.runtime.try_block_on(async {
-            wasm_direct_core::builtins::pipe::write(
-                &bytes,
-                1,
-                bytes.len() as u64,
-                false,
-            )
-            .await
-            .map(|_| ())
-        });
-    }
-    #[cfg(windows)]
-    #[cfg(feature = "inventory")]
-    if matches!(&options.command, Some(Command::InventorySnapshot)) {
-        let mut bytes = serde_json::to_vec(
-            &wasm_direct_controller::discovery::snapshot()?,
-        )?;
-        bytes.push(b'\n');
-        return options.runtime.try_block_on(async {
-            wasm_direct_core::builtins::pipe::write(
-                &bytes,
-                1,
-                bytes.len() as u64,
-                false,
-            )
-            .await
-            .map(|_| ())
-        });
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    #[cfg(feature = "desktop")]
-    if let Some(Command::NativeDrag { root, request }) = &options.command {
-        return options.runtime.try_block_on(
-            wasm_direct_controller::desktop::drag_files(
-                root.clone().leak(),
-                request,
-            ),
-        );
     }
     #[cfg(feature = "lifecycle")]
     if let Some(Command::StoreCollect { root }) = &options.command {
@@ -403,6 +212,8 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
         .clone()
         .try_block_on(configuration::load(&platform::native_path(&config)?))?;
     let settings = Settings {
+        #[cfg(all(windows, feature = "inventory"))]
+        probes: None,
         #[cfg(feature = "desktop")]
         clipboard: None,
         #[cfg(any(feature = "filesystem", feature = "desktop"))]
@@ -471,42 +282,18 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
             // 일이 없게 하라."
             #[cfg(windows)]
             platform::logs(&settings.state.to_string_lossy())?;
-            #[cfg(windows)]
-            {
-                wasm_direct_controller::resident(
-                    options.runtime,
-                    settings,
-                    service,
-                )
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = service;
-                wasm_direct_controller::run(options.runtime, settings)
-            }
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+            // 환경에서는 트레이 아이콘을 가져야 한다."
+            wasm_direct_controller::run(options.runtime, settings)
         }
         #[cfg(feature = "modec")]
         Command::Modec { .. } => unreachable!(),
-        #[cfg(feature = "lifecycle")]
-        Command::Engine { .. } => unreachable!(),
         #[cfg(all(windows, feature = "lifecycle"))]
         Command::PackageInstall { .. } => unreachable!(),
         #[cfg(feature = "lifecycle")]
         Command::StoreImport { .. } | Command::StoreCollect { .. } => {
             unreachable!()
         }
-        #[cfg(feature = "inventory")]
-        Command::DiskSnapshot => unreachable!(),
-        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-        Command::NativeDrag { .. } => unreachable!(),
-        #[cfg(all(windows, feature = "filesystem"))]
-        Command::MountSnapshot { .. } => unreachable!(),
-        #[cfg(all(windows, feature = "inventory"))]
-        Command::InventorySnapshot => unreachable!(),
-        #[cfg(all(windows, feature = "desktop"))]
-        Command::DesktopSession
-        | Command::DesktopLaunch { .. }
-        | Command::DesktopWorker { .. } => unreachable!(),
     }
 }
 

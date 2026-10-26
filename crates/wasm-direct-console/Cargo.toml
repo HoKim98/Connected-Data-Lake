@@ -38,6 +38,7 @@ serde-json = { workspace = true, features = [
 ] }
 sha2 = { workspace = true }
 spin = { workspace = true, features = ["rwlock"] }
+wasm-direct-controller-api = { path = "../wasm-direct-controller-api" }
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-clock",

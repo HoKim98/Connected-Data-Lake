@@ -1,0 +1,40 @@
+[package]
+name = "wasm-direct-controller-engine"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+desktop = []
+filesystem = []
+guest = []
+inventory = []
+lifecycle = ["wasm-direct-core/builtins-process"]
+modec = []
+vpn = []
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+serde-json = { workspace = true, features = ["arbitrary_precision", "std"] }
+wasm-direct-controller-api = { path = "../wasm-direct-controller-api" }
+wasm-direct-core = { workspace = true, features = ["builtins-fs", "builtins-time", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

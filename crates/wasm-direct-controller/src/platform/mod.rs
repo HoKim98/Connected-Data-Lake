@@ -18,7 +18,7 @@ pub use environment::Environment;
 pub use executable::executable;
 pub(crate) mod path;
 #[cfg(all(windows, feature = "lifecycle"))]
-pub mod service;
+pub mod tray;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

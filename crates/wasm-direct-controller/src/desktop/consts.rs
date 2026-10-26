@@ -49,8 +49,6 @@ pub(super) const LISTENER_PORT_COUNT: u16 = 16384;
 pub(super) const LISTENER_BACKLOG: i32 = 4;
 pub(super) const DISCOVERY_TIMEOUT_SECONDS: u64 = 20;
 pub(super) const SOURCE_PROBE_TIMEOUT_SECONDS: u64 = 5;
-pub(super) const ENCODER_PROBE_TIMEOUT_SECONDS: u64 = 10;
-pub(super) const CAPTURE_PROBE_TIMEOUT_SECONDS: u64 = 3;
 
 #[cfg(windows)]
 pub(super) const WORKER_BINDING_FIELDS: usize = 4;
@@ -78,6 +76,49 @@ pub(super) const GST_ENVIRONMENT: [(&str, &str); 5] = [
 ];
 pub(super) const GST_PRELOAD_COUNT: usize = 15;
 pub(super) const GST_PRELOAD_BYTES: usize = 8 * 1024;
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+pub(super) const ENCODER_START_MILLISECONDS: u64 = 5_000;
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+#[cfg(windows)]
+pub(super) const WINDOWS_PLUGINS: [&str; 21] = [
+    "gstaom.dll",
+    "gstamfcodec.dll",
+    "gstaudioconvert.dll",
+    "gstaudioparsers.dll",
+    "gstaudioresample.dll",
+    "gstcoreelements.dll",
+    "gstd3d11.dll",
+    "gstgdp.dll",
+    "gstnvcodec.dll",
+    "gstopenh264.dll",
+    "gstopus.dll",
+    "gstqsv.dll",
+    "gsttcp.dll",
+    "gsttypefindfunctions.dll",
+    "gstvideoconvertscale.dll",
+    "gstvideoparsersbad.dll",
+    "gstvolume.dll",
+    "gstvpx.dll",
+    "gstwasapi.dll",
+    "gstwasapi2.dll",
+    "gstx264.dll",
+];
+#[cfg(windows)]
+pub(super) const WINDOWS_ENCODER_PLUGINS: [(&str, &str); 7] = [
+    ("gstaom.dll", "av1enc"),
+    ("gstamfcodec.dll", "amf"),
+    ("gstnvcodec.dll", "nv"),
+    ("gstopenh264.dll", "openh264"),
+    ("gstqsv.dll", "qsv"),
+    ("gstvpx.dll", "vp9enc"),
+    ("gstx264.dll", "x264"),
+];
+#[cfg(windows)]
+pub(super) const DISPLAY_ENCODERS: [(&str, &str); 3] = [
+    ("VEN_8086", "qsv"),
+    ("VEN_10DE", "nvd3d11"),
+    ("VEN_1002", "amf"),
+];
 pub(super) const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 // Capture negotiates progressive eight-bit I420/NV12 from its first caps.

@@ -246,6 +246,9 @@ pub struct Namespace<R: Runtime> {
     reachable: Vec<u32>,
 }
 
+#[cfg(all(feature = "qemu", target_os = "linux"))]
+pub(crate) struct Firmware<P>(BTreeMap<u16, Program<P>>);
+
 impl<R: Runtime> Namespace<R> {
     pub fn new(
         id: u32,
@@ -741,6 +744,50 @@ impl<R: Runtime> Namespace<R> {
     #[cfg(all(feature = "qemu", target_os = "linux"))]
     pub(crate) fn runtime(&self) -> &R {
         &self.runtime
+    }
+
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
+    pub(crate) fn stage_firmware(
+        &mut self,
+        images: Vec<(u16, Vec<u8>)>,
+    ) -> Result<Firmware<R::Program>, Status> {
+        let mut staged = BTreeMap::new();
+        for (index, bytes) in images {
+            self.index(index)?;
+            if bytes.len() > self.limits.program_bytes as usize
+                || staged.contains_key(&index)
+                || self.programs.get(&index).is_some_and(|p| !p.fixed)
+            {
+                return Err(Status::PROGRAM_DATA);
+            }
+            // Admission executes the same kernel path as program activation.
+            // Firmware installation leaves each device program inactive.
+            drop(self.runtime.activate(0, &bytes)?);
+            let length = bytes.len();
+            staged.insert(
+                index,
+                Program {
+                    kind: 0,
+                    identifier_kind: 0,
+                    identifier: 0,
+                    fixed: true,
+                    bytes,
+                    pieces: alloc::vec![0..length],
+                    active: None,
+                    using: Arc::new(AtomicU32::new(0)),
+                },
+            );
+        }
+        Ok(Firmware(staged))
+    }
+
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
+    pub(crate) fn install_firmware(&mut self, mut image: Firmware<R::Program>) {
+        // QEMU closes subsystem admission and drains every outstanding owner
+        // before installing an already admitted image. Downloaded programs and
+        // their memory range sets retain their state across activation.
+        self.programs.retain(|_, p| !p.fixed);
+        self.programs.append(&mut image.0);
     }
 
     pub fn power_on(&mut self) {

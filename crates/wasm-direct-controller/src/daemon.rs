@@ -1664,17 +1664,25 @@ async fn supervise(state: Rc<State>) -> Result<()> {
     }
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
+    #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     // 교시: "wasm-direct-core task spawn + pipe2 로"
-    spawn_local(serve_owned(settings, runtime)).await
+    serve_owned(
+        settings,
+        runtime,
+        #[cfg(feature = "lifecycle")]
+        updates,
+    )
+    .await
 }
 
 async fn serve_owned(
     mut settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
+    #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
     #[cfg(unix)]
@@ -1745,13 +1753,6 @@ async fn serve_owned(
         let (exports, work) =
             crate::desktop::export::Exports::open(settings.clone()).await?;
         (Some(exports), Some(work))
-    } else {
-        (None, None)
-    };
-    #[cfg(feature = "lifecycle")]
-    let (updates, updates_work) = if settings.subsystems.lifecycle() {
-        let (updates, work) = crate::update::Updates::open(&settings).await?;
-        (Some(updates), Some(work))
     } else {
         (None, None)
     };
@@ -1944,21 +1945,21 @@ async fn serve_owned(
             },
         );
     }
-    let reports = spawn_local(bridge(state.clone()));
-    let supervision = spawn_local(supervise(state.clone()));
-    let collection: futures::future::Either<LocalJoinHandle<Result<()>>, _> = {
+    let reports = crate::task::run(bridge(state.clone()));
+    let supervision = crate::task::run(supervise(state.clone()));
+    let collection = {
         #[cfg(feature = "desktop")]
         if state.settings.subsystems.desktop() {
             let collecting = state.clone();
-            futures::future::Either::Left(spawn_local(async move {
+            futures::future::Either::Left(crate::task::run(async move {
                 crate::clipboard::maintain(&collecting.settings).await
             }))
         } else {
-            futures::future::Either::Right(core::future::pending())
+            futures::future::Either::Right(core::future::pending::<Result<()>>())
         }
         #[cfg(not(feature = "desktop"))]
         {
-            futures::future::Either::Right(core::future::pending())
+            core::future::pending::<Result<()>>()
         }
     };
     let reports = reports.fuse();
@@ -2063,12 +2064,6 @@ async fn serve_owned(
         #[cfg(feature = "modec")]
         if let Some(channels) = &state.channels {
             channels.close().await;
-        }
-        #[cfg(feature = "lifecycle")]
-        if let (Some(updates), Some(work)) = (&state.updates, updates_work) {
-            phase!("updates");
-            owners_closed = owners_closed.and(updates.close().await);
-            owners_closed = owners_closed.and(work.await);
         }
         #[cfg(feature = "modec")]
         if let Some(restoring) = restoring {

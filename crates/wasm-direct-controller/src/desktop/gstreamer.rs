@@ -2,8 +2,7 @@
 use super::{
     capture,
     consts::{
-        CAPTURE_PROBE_TIMEOUT_SECONDS, DISCOVERY_TIMEOUT_SECONDS,
-        ENCODER_PROBE_TIMEOUT_SECONDS, GST_ENVIRONMENT, GST_PRELOAD_BYTES,
+        DISCOVERY_TIMEOUT_SECONDS, GST_ENVIRONMENT, GST_PRELOAD_BYTES,
         GST_PRELOAD_COUNT, H264_CAPS, SOURCE_PROBE_TIMEOUT_SECONDS,
     },
 };
@@ -136,6 +135,13 @@ pub(super) async fn plugins(program: &str) -> Result<Vec<String>> {
             continue;
         };
         for entry in entries {
+            // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+            // Capture loads its own media facilities. Unrelated installed
+            // plugins do not participate in desktop startup.
+            #[cfg(windows)]
+            if !super::consts::WINDOWS_PLUGINS.contains(&entry.name.as_str()) {
+                continue;
+            }
             if !matches!(entry.kind, EntryKind::File | EntryKind::Link)
                 || !(entry.name.ends_with(".so")
                     || entry.name.ends_with(".dll")
@@ -163,10 +169,22 @@ pub(super) async fn arguments(
     program: &str,
     args: &[String],
 ) -> Result<Vec<String>> {
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
     let mut arguments = Vec::new();
     let mut group = Vec::new();
     let mut bytes = 0;
     for plugin in plugins(program).await? {
+        #[cfg(windows)]
+        if args.iter().any(|arg| arg == "-q") {
+            let selected = super::consts::WINDOWS_ENCODER_PLUGINS
+                .iter()
+                .find(|(name, _)| plugin.ends_with(name));
+            if let Some((_, prefix)) = selected {
+                if !args.iter().any(|arg| arg.starts_with(prefix)) {
+                    continue;
+                }
+            }
+        }
         if !group.is_empty()
             && (group.len() == GST_PRELOAD_COUNT
                 || bytes + plugin.len() > GST_PRELOAD_BYTES)
@@ -249,6 +267,15 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
         )
         .await;
     if !listing.ok() {
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+        if let Some(diagnostics) = &settings.diagnostics {
+            diagnostics
+                .write(
+                    crate::platform::DiagnosticLevel::Error,
+                    format!("GStreamer discovery: {}", listing.reason()),
+                )
+                .await?;
+        }
         bail!(
             Other,
             "cannot query GStreamer elements: {}",
@@ -304,28 +331,13 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     }
     let audio_sources = if cfg!(windows) {
         if available.contains(&"wasapi2src") {
-            let mut sources = Vec::new();
-            #[cfg(windows)]
-            if let Ok(launch) = program(settings, "gst-launch-1.0").await {
-                let mut args = vec![String::from("-q")];
-                args.extend(system_audio_source());
-                args.extend(
-                    ["num-buffers=2", "!", "fakesink"].map(String::from),
-                );
-                if settings
-                    .tools()
-                    .run(
-                        job(&launch, &args).await?,
-                        Duration::from_secs(SOURCE_PROBE_TIMEOUT_SECONDS),
-                    )
-                    .await
-                    .ok()
-                {
-                    sources.push(String::from("system-audio"));
-                }
-            }
-            sources.push(String::from("system-loopback"));
-            sources
+            // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+            // WASAPI loopback produces buffers when sound is playing.
+            // Discover the installed source without waiting for audio frames.
+            vec![
+                String::from("system-audio"),
+                String::from("system-loopback"),
+            ]
         } else {
             Vec::new()
         }
@@ -471,49 +483,89 @@ fn encoder_args(options: &Options, encoder: &Encoder) -> Vec<String> {
     args
 }
 
+#[cfg(windows)]
+fn display_encoder(monitor: &Monitor) -> Result<Option<&'static str>> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{
+            DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW,
+            MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW,
+            MonitorFromRect,
+        },
+    };
+    let rectangle = RECT {
+        left: monitor.x,
+        top: monitor.y,
+        right: monitor.x.saturating_add(monitor.width as i32),
+        bottom: monitor.y.saturating_add(monitor.height as i32),
+    };
+    let handle = unsafe { MonitorFromRect(&rectangle, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
+    if handle.is_null()
+        || unsafe {
+            GetMonitorInfoW(handle, (&raw mut info).cast::<MONITORINFO>())
+        } == 0
+    {
+        return Err(wasm_direct_core::error::Error::last_os_error());
+    }
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // The capture texture belongs to the selected display adapter. Select
+    // its encoder rather than a factory on a different graphics adapter.
+    let mut index = 0;
+    loop {
+        let mut adapter = DISPLAY_DEVICEW::default();
+        adapter.cb = core::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        if unsafe {
+            EnumDisplayDevicesW(core::ptr::null(), index, &mut adapter, 0)
+        } == 0
+        {
+            return Ok(None);
+        }
+        if adapter.DeviceName == info.szDevice {
+            let identity = String::from_utf16_lossy(&adapter.DeviceID);
+            return Ok(super::consts::DISPLAY_ENCODERS.iter().find_map(
+                |(vendor, encoder)| {
+                    identity.contains(vendor).then_some(*encoder)
+                },
+            ));
+        }
+        index += 1;
+    }
+}
+
 pub async fn select_encoder(
-    settings: &Settings,
+    _settings: &Settings,
     cap: &Capabilities,
     options: &Options,
 ) -> Result<Encoder> {
-    let launch = program(settings, "gst-launch-1.0").await?;
-    for encoder in cap.encoders.iter().filter(|e| {
-        e.codec == options.codec
-            && (options.encoder == "auto" || options.encoder == e.name)
-    }) {
-        let mut args = [
-            "-q",
-            "videotestsrc",
-            "num-buffers=2",
-            "!",
-            "video/x-raw,format=NV12,width=320,height=240,framerate=30/1",
-            "!",
-            "videoconvert",
-            "!",
-        ]
-        .map(String::from)
-        .to_vec();
-        args.extend(encoder_args(options, encoder));
-        args.extend(["!", "fakesink", "sync=false"].map(String::from));
-        let exit = settings
-            .tools()
-            .run(
-                job(&launch, &args).await?,
-                Duration::from_secs(ENCODER_PROBE_TIMEOUT_SECONDS),
-            )
-            .await;
-        if exit.ok() {
-            return Ok(encoder.clone());
-        }
-        if options.encoder != "auto" {
-            bail!(
-                Other,
-                "selected GStreamer encoder cannot initialize: {}",
-                exit.reason()
-            );
+    // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+    #[cfg(windows)]
+    if options.encoder == "auto" {
+        let monitor = cap
+            .monitors
+            .iter()
+            .find(|monitor| monitor.id == options.monitor)
+            .or_else(|| cap.monitors.iter().find(|monitor| monitor.primary))
+            .ok_or(ErrorKind::NotFound)?;
+        if let Some(prefix) = display_encoder(monitor)? {
+            if let Some(encoder) = cap.encoders.iter().find(|encoder| {
+                encoder.codec == options.codec
+                    && encoder.name.starts_with(prefix)
+            }) {
+                return Ok(encoder.clone());
+            }
         }
     }
-    bail!(NotFound, "no usable {} encoder is available", options.codec)
+    cap.encoders
+        .iter()
+        .find(|encoder| {
+            encoder.codec == options.codec
+                && (options.encoder == "auto"
+                    || options.encoder == encoder.name)
+        })
+        .cloned()
+        .ok_or_else(|| ErrorKind::NotFound.into())
 }
 
 /// Fit desktop coordinates once. All monitors use this same transform,
@@ -581,58 +633,14 @@ async fn source(
         if handle.is_null() {
             bail!(NotFound, "selected monitor is no longer connected");
         }
-        let launch = program(_settings, "gst-launch-1.0").await?;
-        let mut selected = None;
-        for api in ["dxgi", "wgc", "gdi"] {
-            let mut candidate = if api == "gdi" {
-                vec![
-                    "gdiscreencapsrc".into(),
-                    format!("monitor={}", monitor.id),
-                    "cursor=true".into(),
-                ]
-            } else {
-                vec![
-                    "d3d11screencapturesrc".into(),
-                    format!("monitor-handle={}", handle as usize),
-                    format!("capture-api={api}"),
-                    "show-cursor=true".into(),
-                ]
-            };
-            let mut probe = vec![String::from("-q")];
-            probe.extend(candidate.iter().cloned());
-            probe.extend(
-                ["num-buffers=2", "!", "fakesink", "sync=false"]
-                    .map(String::from),
-            );
-            if _settings
-                .tools()
-                .run(
-                    job(&launch, &probe).await?,
-                    Duration::from_secs(CAPTURE_PROBE_TIMEOUT_SECONDS),
-                )
-                .await
-                .ok()
-            {
-                // Some virtual displays expose GDI without a DXGI/WGC
-                // capture surface. Keep conversion and encoding on the GPU.
-                if api == "gdi" && gpu {
-                    candidate.extend(
-                        [
-                            "!",
-                            "videoconvert",
-                            "!",
-                            "video/x-raw,format=BGRA",
-                            "!",
-                            "d3d11upload",
-                        ]
-                        .map(String::from),
-                    );
-                }
-                selected = Some(candidate);
-                break;
-            }
-        }
-        selected.ok_or_else(|| ErrorKind::NotFound)?
+        // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+        // The selected monitor feeds the actual encoder directly.
+        vec![
+            "d3d11screencapturesrc".into(),
+            format!("monitor-handle={}", handle as usize),
+            "capture-api=dxgi".into(),
+            "show-cursor=true".into(),
+        ]
     };
     #[cfg(target_os = "macos")]
     let mut args = vec![

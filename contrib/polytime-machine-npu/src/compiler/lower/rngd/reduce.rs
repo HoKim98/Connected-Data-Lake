@@ -2975,8 +2975,19 @@ fn normalize(form: &Form, pes: u8) -> Result<Option<Plan>, String> {
     }
     // The widest group first: the supplied RMS Main `0x8e40` spreads a row
     // of 896 columns over a group of 16 slices.
-    let widths = groups(width, pes).collect::<Vec<_>>();
-    for group in widths.into_iter().rev() {
+    // The widest group whose rows take slices of their own at once first,
+    // then the wider groups.
+    let count = x.extents[..x.rank - 1].iter().product::<u64>();
+    let room = SLICES * u64::from(pes.clamp(1, 4));
+    let mut widths = groups(width, pes).collect::<Vec<_>>();
+    widths.sort_by_key(|&group| (count * group > room, group));
+    let fitting = widths
+        .iter()
+        .filter(|&&group| count * group <= room)
+        .count();
+    widths[..fitting].reverse();
+    widths[fitting..].reverse();
+    for group in widths {
         let Some((rows, walks)) = Rows::of(x, &walks, pes, group) else {
             continue;
         };

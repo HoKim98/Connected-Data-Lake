@@ -12,6 +12,7 @@ use super::{
     driver::{DeviceBuffer, DmaDirection, DmaTransfer, RngdSession},
     write_watch::WriteWatch,
 };
+use crate::consts::runtime::resident::PROFILE_CALLS;
 use crate::consts::runtime::write_watch::{HOT_BYTES, HOT_CALLS, QUIET_RUNS};
 use crate::layout::{CopyFragment, CopySlice, TaskTensorBinding};
 use crate::stage::{DeviceStage, PublicPort, StageSet};
@@ -2473,8 +2474,8 @@ impl ResidentProgram {
             }
             if timing.calls % 16 == 0 {
                 timing.report_window();
-                profiled = true;
             }
+            profiled = timing.calls % PROFILE_CALLS == 0;
         }
         if profiled {
             self.report_profile();

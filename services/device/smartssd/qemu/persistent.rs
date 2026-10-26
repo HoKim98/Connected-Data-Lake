@@ -585,6 +585,46 @@ pub unsafe extern "C" fn nvme_format_ns_cb(opaque: *mut c_void, ret: i32) {
     }
 }
 
+pub(crate) fn format_track(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> bool {
+    let mut stores = STORES.lock().unwrap();
+    let Some(owner) = stores
+        .iter_mut()
+        .flat_map(|s| &mut s.controllers)
+        .find(|c| c.address == n as usize)
+    else {
+        return false;
+    };
+    if !owner.formats.iter().any(|(r, _)| *r == req as usize) {
+        owner.formats.push((req as usize, true));
+    }
+    true
+}
+
+pub(crate) unsafe fn format_begin(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
+    unsafe {
+        if !format_track(n, req) {
+            return;
+        }
+        let cmd = ptr::addr_of!((*req).cmd);
+        let mut data = [0; 12];
+        data[..4].copy_from_slice(&dispatch::word(cmd, 4).to_le_bytes());
+        data[4] = (*n).id_ctrl.fna;
+        data[8..12].copy_from_slice(&dispatch::word(cmd, 40).to_le_bytes());
+        event(n, 7, 1, &data);
+    }
+}
+
+unsafe fn format_end(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
+    unsafe {
+        let cmd = ptr::addr_of!((*req).cmd);
+        let mut data = [0; 12];
+        data[..4].copy_from_slice(&dispatch::word(cmd, 4).to_le_bytes());
+        data[5] = if (*req).status == 0 { 0 } else { 3 };
+        data[8..10].copy_from_slice(&((*req).status << 1).to_le_bytes());
+        event(n, 8, 2, &data);
+    }
+}
+
 pub(crate) unsafe fn completion(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
     unsafe {
         if (*(*req).sq).sqid != 0 {
@@ -599,6 +639,9 @@ pub(crate) unsafe fn completion(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
             data[17] = (dispatch::word(cmd, 40) & 7) as u8;
             data[18] = ((*req).status >> 8 & 7) as u8;
             data[19] = (*req).status as u8;
+            if let Some(record) = crate::firmware::completion(n, req) {
+                data = record;
+            }
             event(n, 2, 1, &data);
         }
         if (*cmd).opcode == 0x80 {
@@ -618,13 +661,7 @@ pub(crate) unsafe fn completion(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
             let (_, modified) = owner.formats.swap_remove(index);
             drop(stores);
             if modified {
-                let mut data = [0; 12];
-                data[..4]
-                    .copy_from_slice(&dispatch::word(cmd, 4).to_le_bytes());
-                data[5] = if (*req).status == 0 { 0 } else { 3 };
-                data[8..10]
-                    .copy_from_slice(&((*req).status << 1).to_le_bytes());
-                event(n, 8, 2, &data);
+                format_end(n, req);
             }
         }
     }

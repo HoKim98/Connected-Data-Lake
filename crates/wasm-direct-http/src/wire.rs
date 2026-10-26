@@ -1,5 +1,8 @@
 //! HTTP/1.1 wire framing for a caller-owned byte stream.
 
+mod consts;
+use consts::{BODY_MAX, HEAD_MAX, MAX_HEADERS};
+
 use alloc::{
     format,
     string::{String, ToString},
@@ -12,11 +15,6 @@ use wasm_direct_core::{
 };
 
 use crate::HttpMethod;
-
-const BODY_MAX: usize = 16 << 20;
-const HEAD_MAX: usize = 64 << 10;
-const WIRE_MAX: usize = BODY_MAX * 2 + HEAD_MAX;
-const MAX_HEADERS: usize = 128;
 
 /// One request before it is written to a caller-owned stream.
 pub struct HttpRequest<'a> {
@@ -106,6 +104,7 @@ enum Chunk {
 
 /// Incrementally validates one HTTP/1.1 response on a caller-owned stream.
 pub struct ResponseDecoder {
+    body_limit: usize,
     bytes: Vec<u8>,
     head: Option<Head>,
     chunk: Chunk,
@@ -122,7 +121,14 @@ impl Default for ResponseDecoder {
 
 impl ResponseDecoder {
     pub const fn new() -> Self {
+        Self::with_body_capacity(BODY_MAX)
+    }
+
+    // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위
+    // 주기로 버전을 확인해 무중단 롤아웃을 한다."
+    pub const fn with_body_capacity(body_limit: usize) -> Self {
         Self {
+            body_limit,
             bytes: Vec::new(),
             head: None,
             chunk: Chunk::Size,
@@ -137,7 +143,9 @@ impl ResponseDecoder {
         if self.complete && !bytes.is_empty() {
             bail!(InvalidData, "HTTP response has trailing bytes");
         }
-        if self.bytes.len().saturating_add(bytes.len()) > WIRE_MAX {
+        let wire_limit =
+            self.body_limit.saturating_mul(2).saturating_add(HEAD_MAX);
+        if self.bytes.len().saturating_add(bytes.len()) > wire_limit {
             bail!(InvalidData, "HTTP response exceeds capacity");
         }
         self.bytes.extend_from_slice(bytes);
@@ -155,7 +163,7 @@ impl ResponseDecoder {
             if end + 4 > HEAD_MAX {
                 bail!(InvalidData, "HTTP response head exceeds capacity");
             }
-            let head = parse_head(&self.bytes[..end + 4])?;
+            let head = parse_head(&self.bytes[..end + 4], self.body_limit)?;
             if (100..200).contains(&head.status) {
                 if head.status == 101 {
                     bail!(Unsupported, "HTTP protocol upgrade is unsupported");
@@ -181,7 +189,7 @@ impl ResponseDecoder {
             }
             Framing::Chunked => self.consume_chunks()?,
             Framing::Close => {
-                if self.bytes.len() - offset > BODY_MAX {
+                if self.bytes.len() - offset > self.body_limit {
                     bail!(InvalidData, "HTTP response body exceeds capacity");
                 }
                 false
@@ -225,7 +233,8 @@ impl ResponseDecoder {
                         return Ok(false);
                     }
                     if &self.bytes[end..framed] != b"\r\n"
-                        || self.decoded.len().saturating_add(size) > BODY_MAX
+                        || self.decoded.len().saturating_add(size)
+                            > self.body_limit
                     {
                         bail!(InvalidData, "invalid HTTP chunk data");
                     }
@@ -287,7 +296,7 @@ fn empty_headers() -> [httparse::Header<'static>; MAX_HEADERS] {
     ::core::array::from_fn(|_| httparse::EMPTY_HEADER)
 }
 
-fn parse_head(bytes: &[u8]) -> Result<Head> {
+fn parse_head(bytes: &[u8], body_limit: usize) -> Result<Head> {
     let mut headers_buf = empty_headers();
     let mut parsed = httparse::Response::new(&mut headers_buf);
     let complete = parsed.parse(bytes).map_err(|_| ErrorKind::InvalidData)?;
@@ -323,7 +332,7 @@ fn parse_head(bytes: &[u8]) -> Result<Head> {
         }
         Framing::Chunked
     } else if let Some(length) = length {
-        if length > BODY_MAX {
+        if length > body_limit {
             bail!(InvalidData, "HTTP body exceeds capacity");
         }
         Framing::Length(length)

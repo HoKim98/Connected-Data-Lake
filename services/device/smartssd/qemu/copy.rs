@@ -51,7 +51,9 @@ pub unsafe extern "C" fn nvme_abort(
                         && !acb.is_null()
                         && (ptr::eq((*acb).aiocb_info, &COPY_INFO)
                             || ptr::eq((*acb).aiocb_info, &PENDING_INFO)
-                            || crate::execution::owns(acb))
+                            || crate::execution::owns(acb)
+                            || crate::power::owns(acb)
+                            || crate::crypto::owns(acb))
                     {
                         (*current).status = 7;
                         ffi::blk_aio_cancel_async(acb);

@@ -7,7 +7,7 @@ use core::future::pending;
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, OwnedFd, RawFd},
-    future::{DynFuture, spawn_local},
+    future::DynFuture,
     futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -32,7 +32,7 @@ enum Command {
 enum Event {
     Command(Result<Command>),
     Accepted(Result<Option<OwnedFd>>),
-    Completed(OwnedFd),
+    Completed(Result<OwnedFd>),
 }
 
 impl Connections {
@@ -151,20 +151,20 @@ async fn run(
                 Event::Accepted(Ok(Some(socket))) => {
                     let server = server.as_ref().unwrap();
                     active.insert(socket.as_raw_fd());
-                    let work = if once {
+                    let work: DynFuture<'static, Result<OwnedFd>> = if once {
                         let response =
                             server.handle_raw_once(socket.as_raw_fd());
-                        spawn_local(async move {
+                        Box::pin(crate::task::run(async move {
                             response.await;
-                            socket
-                        })
+                            Ok(socket)
+                        }))
                     } else {
                         let response =
                             server.handle_raw_many(socket.as_raw_fd());
-                        spawn_local(async move {
+                        Box::pin(crate::task::run(async move {
                             response.await;
-                            socket
-                        })
+                            Ok(socket)
+                        }))
                     };
                     workers.push(work);
                 }
@@ -177,9 +177,13 @@ async fn run(
                         }
                     }
                 }
-                Event::Completed(socket) => {
+                Event::Completed(Ok(socket)) => {
                     active.remove(&socket.as_raw_fd());
                     answer = answer.and(socket.close().await);
+                }
+                Event::Completed(Err(error)) => {
+                    answer = Err(error);
+                    break;
                 }
             }
         }
@@ -196,7 +200,10 @@ async fn run(
         shutdown(fd);
     }
     while let Some(socket) = workers.next().await {
-        answer = answer.and(socket.close().await);
+        match socket {
+            Ok(socket) => answer = answer.and(socket.close().await),
+            Err(error) => answer = answer.and(Err(error)),
+        }
     }
     let answer = answer.and(commands.close().await);
     complete(finished, answer).await;

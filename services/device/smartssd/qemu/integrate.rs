@@ -29,7 +29,7 @@ fn expose(source: String, name: &str) -> String {
     for (at, _) in source.match_indices(&needle) {
         let start = source[..at].rfind('\n').map_or(0, |p| p + 1);
         let prefix = &source[start..at];
-        if !["static ", "void ", "uint16_t ", "bool "]
+        if !["static ", "void ", "uint16_t ", "bool ", "int ", "NvmeAtomic *"]
             .iter()
             .any(|p| prefix.starts_with(p))
             || prefix.contains(['(', ';', '{', '}'])
@@ -64,6 +64,10 @@ fn expose(source: String, name: &str) -> String {
         output.replace_range(start..end, &replacement);
     }
     output
+}
+
+fn publish(source: String, name: &str) -> String {
+    expose(source, name).replacen(&format!("{name}_native("), &format!("{name}("), 1)
 }
 
 fn main() {
@@ -159,20 +163,42 @@ fn main() {
         "nvme_smart_info",
         "nvme_smart_event",
         "nvme_format_ns_cb",
+        "nvme_irq_assert",
+        "nvme_irq_deassert",
+        "nvme_free_cq",
+        "nvme_init_ctrl",
+        "nvme_create_sq",
+        "nvme_free_sq",
+        "nvme_process_sq",
     ] {
         if !controller.contains(&format!("{function}_native(")) {
             controller = expose(controller, function);
         }
+    }
+    for function in [
+        "nvme_addr_read",
+        "nvme_get_atomic",
+        "nvme_atomic_write_check",
+        "nvme_update_sq_tail",
+        "nvme_update_sq_eventidx",
+        "nvme_req_clear",
+    ] {
+        controller = publish(controller, function);
     }
     fs::write(directory.join("ctrl.c"), controller).unwrap();
     for name in [
         "sigbpf.rs",
         "dispatch.rs",
         "copy.rs",
+        "crypto.rs",
         "diagnostic.rs",
         "telemetry.rs",
         "persistent.rs",
         "namespace.rs",
+        "firmware.rs",
+        "interrupts.rs",
+        "arbitration.rs",
+        "power.rs",
         "sanitize.rs",
         "events.rs",
         "errors.rs",
@@ -182,7 +208,7 @@ fn main() {
         fs::copy(component.join(name), directory.join(name)).unwrap();
     }
     let config = directory.join("sigbpf-cbindgen.toml");
-    fs::write(&config, "language = \"C\"\nno_includes = true\nusize_is_size_t = true\ndocumentation = false\ninclude_guard = \"SIGBPF_EXPORTS_H\"\n[export]\nitem_types = [\"functions\"]\nexclude = [\"nvme_sigbpf_open\", \"nvme_sigbpf_close\", \"nvme_sigbpf_reset\", \"nvme_sigbpf_call\", \"nvme_sigbpf_present\", \"nvme_sigbpf_reachability\", \"nvme_attach_ns\"]\n").unwrap();
+    fs::write(&config, "language = \"C\"\nno_includes = true\nusize_is_size_t = true\ndocumentation = false\ninclude_guard = \"SIGBPF_EXPORTS_H\"\n[export]\nitem_types = [\"functions\"]\nexclude = [\"nvme_sigbpf_open\", \"nvme_sigbpf_close\", \"nvme_sigbpf_reset\", \"nvme_sigbpf_call\", \"nvme_sigbpf_present\", \"nvme_sigbpf_reachability\", \"nvme_attach_ns\", \"__wrap_qcrypto_block_open\", \"__real_qcrypto_block_open\"]\n").unwrap();
     run(Command::new(&args[2])
         .arg(directory.join("sigbpf.rs"))
         .arg("--config")

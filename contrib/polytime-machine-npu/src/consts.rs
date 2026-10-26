@@ -4341,6 +4341,10 @@ pub(crate) mod compiler {
         /// walk holds none of.
         pub(crate) const EXPLAIN_DEPTH: u32 = 5;
 
+        /// Fewest multiply-adds of a `Gemm` an evaluating walk parts over the
+        /// host's threads.
+        pub(crate) const PARTED_MACS: u64 = 1 << 24;
+
         /// Field-deriving walks a data walk takes to settle the fields it
         /// keys.
         pub(crate) const DATA_ROUNDS: usize = 4;
@@ -5095,6 +5099,11 @@ pub(crate) mod runtime {
         pub(crate) const ARGV_LIMIT: usize = (0x2b_0000 - 0x2a_1000) / 8;
 
         pub(crate) const TASK_LIMIT: u32 = 4096;
+    }
+
+    pub(crate) mod resident {
+        /// Calls between two readouts of the lead PEs' stage profile pairs.
+        pub(crate) const PROFILE_CALLS: u64 = 64;
     }
 
     pub(crate) mod write_watch {

@@ -1,10 +1,12 @@
-//! Package identity and the machine store provisioned by Windows deployment.
+//! Package identity and application data stores owned by Windows.
+//!
+//! 교시: "로그 정보, JSON 설정 파일도 Microsoft 가 정의한 데이터
+//! 디렉토리에서 관리해야 하고"
 
 mod consts;
+mod user;
 #[cfg(feature = "lifecycle")]
-mod install;
-#[cfg(feature = "lifecycle")]
-pub use install::install;
+pub use wasm_direct_controller_engine::package::install;
 
 use alloc::{string::String, vec, vec::Vec};
 use core::ptr::null_mut;
@@ -17,7 +19,8 @@ use wasm_direct_core::{
 use windows_sys::Win32::{
     Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_SUCCESS},
     Storage::Packaging::Appx::{
-        GetCurrentPackageFamilyName, GetCurrentPackagePath,
+        GetCurrentPackageFamilyName, GetCurrentPackageFullName,
+        GetCurrentPackagePath,
     },
     System::Registry::{
         HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
@@ -26,6 +29,7 @@ use windows_sys::Win32::{
 };
 
 pub struct Package {
+    pub full_name: String,
     pub installation: PathBuf,
     pub state: PathBuf,
 }
@@ -58,6 +62,14 @@ impl Package {
         }
         let family = string(&buffer)?;
         length = buffer.len() as u32;
+        let status = unsafe {
+            GetCurrentPackageFullName(&mut length, buffer.as_mut_ptr())
+        };
+        if status != ERROR_SUCCESS {
+            return Err(Error::from_raw_os_error(status as i32));
+        }
+        let full_name = string(&buffer)?;
+        length = buffer.len() as u32;
         let status =
             unsafe { GetCurrentPackagePath(&mut length, buffer.as_mut_ptr()) };
         if status != ERROR_SUCCESS {
@@ -65,6 +77,13 @@ impl Package {
         }
         let installation =
             PathBuf::try_from(string(&buffer)?.replace('\\', "/"))?;
+        if !user::is_system()? {
+            return Ok(Some(Self {
+                full_name,
+                installation,
+                state: user::state(&family)?,
+            }));
+        }
         length = (buffer.len() * size_of::<u16>()) as u32;
         let status = unsafe {
             RegGetValueW(
@@ -85,6 +104,7 @@ impl Package {
             .join(&family)
             .join(consts::MACHINE);
         Ok(Some(Self {
+            full_name,
             installation,
             state,
         }))
@@ -104,4 +124,3 @@ impl Package {
         self.installation.join(consts::TEMPLATE)
     }
 }
-
