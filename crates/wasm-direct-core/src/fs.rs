@@ -108,6 +108,48 @@ const impl From<&::libc::dirent> for DirEntry {
     }
 }
 
+#[cfg(all(feature = "edma-windows", windows))]
+impl TryFrom<&windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW>
+    for DirEntry
+{
+    type Error = crate::error::Error;
+
+    #[inline]
+    fn try_from(
+        value: &::windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
+    ) -> crate::result::Result<Self> {
+        use alloc::string::String;
+
+        use crate::error::ErrorKind;
+
+        let length = value
+            .cFileName
+            .iter()
+            .position(|&unit| unit == 0)
+            .ok_or(ErrorKind::InvalidData)?;
+        let name = String::from_utf16(&value.cFileName[..length])
+            .map_err(|_| ErrorKind::InvalidData)?;
+        if name.len() >= 256 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+
+        let mut name_bytes = [0; 256];
+        name_bytes[..name.len()].copy_from_slice(name.as_bytes());
+
+        let ty = if value.dwFileAttributes & 1024 != 0 {
+            10
+        } else if value.dwFileAttributes & 16 != 0 {
+            4
+        } else {
+            8
+        };
+        Ok(Self {
+            name: name_bytes,
+            ty,
+        })
+    }
+}
+
 impl fmt::Debug for DirEntry {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -250,6 +292,45 @@ impl From<&::libc::statx> for FileMetadata {
                 Duration::new_unchecked(secs, nsecs)
             },
             size: value.stx_size,
+        }
+    }
+}
+
+#[cfg(all(feature = "edma-windows", windows))]
+impl
+    From<&::windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION>
+    for FileMetadata
+{
+    #[inline]
+    fn from(
+        value: &::windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION,
+    ) -> Self {
+        use crate::primitive::{Primitive, SplitPrimitive, U64Primitive};
+
+        let ticks = u64::from_halves(
+            value.ftLastWriteTime.dwHighDateTime,
+            value.ftLastWriteTime.dwLowDateTime,
+        );
+        let mode = if value.dwFileAttributes & 1024 != 0 {
+            0o12_0000
+        } else if value.dwFileAttributes & 16 != 0 {
+            0o4_0000
+        } else {
+            0o10_0000
+        };
+
+        Self {
+            mode: mode
+                | if value.dwFileAttributes & 1 != 0 {
+                    0o444
+                } else {
+                    0o644
+                },
+            mtime: Duration::new_unchecked(
+                (ticks / 10_000_000).to_i64() - 11_644_473_600,
+                ((ticks % 10_000_000) * 100).try_to_i32().unwrap(),
+            ),
+            size: u64::from_halves(value.nFileSizeHigh, value.nFileSizeLow),
         }
     }
 }

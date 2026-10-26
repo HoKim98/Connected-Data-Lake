@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Error Information entries and persistent controller error counters.
 
-use crate::{INVALID_FIELD, dispatch, ffi};
+use crate::{dispatch, ffi, INVALID_FIELD};
 use ffi::{NvmeCtrl, NvmeRequest};
 use std::{
     collections::VecDeque,
-    ffi::{CStr, c_void},
+    ffi::{c_void, CStr},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::PathBuf,

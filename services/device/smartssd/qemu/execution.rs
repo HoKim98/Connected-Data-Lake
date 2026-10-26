@@ -5,7 +5,9 @@
 //! endpoint invocation and retained RAM. A controller gate serializes memory
 //! commands while program management observes the invocation's live loans.
 
-use crate::{copy, dispatch, ffi, End, Endpoint, Mapping, Run, NAMESPACES};
+use crate::{
+    copy, dispatch, ffi, Access, End, Endpoint, Mapping, Run, NAMESPACES,
+};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
@@ -48,6 +50,7 @@ struct Work {
     invocation: *mut c_void,
     run: Run,
     end: End,
+    access: Access,
     _payload: dispatch::Payload,
     owners: Vec<copy::Owner>,
     result: u64,
@@ -168,6 +171,13 @@ unsafe extern "C" fn completed(opaque: *mut c_void, ret: i32) {
                 work.result.to_le(),
             );
         }
+        let written: Vec<_> = work
+            .owners
+            .iter()
+            .map(|owner| (*owner.ns).params.nsid)
+            .filter(|&nsid| (work.access)(work.invocation, nsid) & 2 != 0)
+            .collect();
+        crate::sanitize::finish_access(controller, req, &written);
         let owners = mem::take(&mut work.owners);
         drop(work);
         (*req).aiocb = ptr::null_mut();
@@ -201,9 +211,12 @@ pub(crate) unsafe fn start(
     // Every mapped SLM backend and the payload remain owned through completion.
     unsafe {
         let endpoint = (*ns).sigbpf.cast::<Endpoint>();
-        let (Some(begin), Some(run_fn), Some(end)) =
-            ((*endpoint).begin, (*endpoint).run, (*endpoint).end)
-        else {
+        let (Some(begin), Some(run_fn), Some(end), Some(access)) = (
+            (*endpoint).begin,
+            (*endpoint).run,
+            (*endpoint).end,
+            (*endpoint).access,
+        ) else {
             return 6;
         };
         let mut mappings = Vec::new();
@@ -215,10 +228,6 @@ pub(crate) unsafe fn start(
             }
             let state = (*peer).sigbpf.cast::<Endpoint>();
             if state.is_null() || (*state).memory.is_null() {
-                continue;
-            }
-            if crate::sanitize::namespace_status(controller, index as u32) != 0
-            {
                 continue;
             }
             owners.push(copy::Owner::acquire(peer));
@@ -244,10 +253,34 @@ pub(crate) unsafe fn start(
         if status != 0 {
             return status;
         }
+        owners.retain(|owner| {
+            owner.ns == ns
+                || access(invocation, (*owner.ns).params.nsid) & 1 != 0
+        });
+        let namespaces: Vec<_> = owners
+            .iter()
+            .filter(|owner| owner.ns != ns)
+            .map(|owner| (*owner.ns).params.nsid)
+            .collect();
+        for &nsid in &namespaces {
+            let status = crate::sanitize::namespace_status(controller, nsid);
+            if status != 0 {
+                end(invocation);
+                return status;
+            }
+        }
+        let status =
+            crate::sanitize::begin_access(controller, req, &namespaces);
+        if status != 0 {
+            crate::sanitize::finish_access(controller, req, &[]);
+            end(invocation);
+            return status;
+        }
         let work = Box::into_raw(Box::new(Work {
             invocation,
             run: run_fn,
             end,
+            access,
             _payload: payload,
             owners,
             result: 0,

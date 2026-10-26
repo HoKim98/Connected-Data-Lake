@@ -42,6 +42,7 @@ struct Invocation {
     mappings: Vec<Mapping>,
     data: *mut u8,
     length: usize,
+    written: Vec<u32>,
 }
 
 fn topology(
@@ -114,17 +115,21 @@ pub unsafe extern "C" fn sigbpf_nvme_begin(
         } else {
             unsafe { slice::from_raw_parts(data, length) }
         };
-        let execution =
-            match namespace.begin(&command, payload, &LocalMemory(mappings)) {
-                Ok(execution) => execution,
-                Err(status) => return status.0,
-            };
+        let execution = match namespace.begin(
+            &command,
+            payload,
+            &LocalMemory(mappings, None),
+        ) {
+            Ok(execution) => execution,
+            Err(status) => return status.0,
+        };
         let job = Box::new(Invocation {
             execution,
             runtime: namespace.runtime().worker(),
             mappings: mappings.to_vec(),
             data,
             length,
+            written: Vec::new(),
         });
         unsafe { invocation.write(Box::into_raw(job).cast()) };
         0
@@ -153,12 +158,27 @@ pub unsafe extern "C" fn sigbpf_nvme_run(
         let completion = job.execution.run(
             &mut job.runtime,
             data,
-            &mut LocalMemory(&job.mappings),
+            &mut LocalMemory(&job.mappings, Some(&mut job.written)),
         );
         unsafe { result.write(completion.result) };
         completion.status.0
     }))
     .unwrap_or(Status::INTERNAL.0)
+}
+
+/// Inspect a retained invocation before worker submission or after joining it.
+/// Bit zero describes the admitted range set; bit one records a mutable loan.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_access(
+    invocation: *const c_void,
+    namespace: u32,
+) -> u8 {
+    if invocation.is_null() {
+        return 0;
+    }
+    let job = unsafe { &*invocation.cast::<Invocation>() };
+    u8::from(job.execution.references(namespace))
+        | (u8::from(job.written.contains(&namespace)) << 1)
 }
 
 /// Release the program and range loans after completion or joined cancellation.
@@ -169,7 +189,7 @@ pub unsafe extern "C" fn sigbpf_nvme_end(invocation: *mut c_void) {
     }
 }
 
-struct LocalMemory<'a>(&'a [Mapping]);
+struct LocalMemory<'a>(&'a [Mapping], Option<&'a mut Vec<u32>>);
 
 impl LocalMemory<'_> {
     fn mapping(&self, namespace: u32) -> Option<&Mapping> {
@@ -203,6 +223,13 @@ impl Memory for LocalMemory<'_> {
         length: usize,
     ) -> Option<&mut [u8]> {
         let address = self.address(namespace, start, length)?;
+        if length != 0 {
+            if let Some(written) = self.1.as_mut() {
+                if !written.contains(&namespace) {
+                    written.push(namespace);
+                }
+            }
+        }
         Some(unsafe { slice::from_raw_parts_mut(address, length) })
     }
 
@@ -223,6 +250,13 @@ impl Memory for LocalMemory<'_> {
     ) -> Option<()> {
         let from = self.address(source, start, length)?;
         let to = self.address(destination, target, length)?;
+        if length != 0 {
+            if let Some(written) = self.1.as_mut() {
+                if !written.contains(&destination) {
+                    written.push(destination);
+                }
+            }
+        }
         unsafe {
             ptr::copy(from, to, length);
         }
@@ -397,7 +431,7 @@ pub unsafe extern "C" fn sigbpf_nvme_command(
         {
             return Status::FIELD.0;
         }
-        let mut memory = LocalMemory(mappings);
+        let mut memory = LocalMemory(mappings, None);
         let completion = match endpoint {
             Endpoint::Compute {
                 namespace,

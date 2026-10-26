@@ -10,9 +10,9 @@ Windows 설치·삭제는 Microsoft의 MSIX 절차를 사용합니다. 패키지
 
 ```sh
 sh hack/controller/package-windows.sh \
-  --source "/mnt/build/connected-data-lake/target/controller-build/downloads" \
-  --staging "/mnt/build/connected-data-lake/target/controller-build/msix-content" \
-  --output "/mnt/build/connected-data-lake/target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix" \
+  --source "target/controller-build/downloads" \
+  --staging "target/controller-build/msix-content" \
+  --output "target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix" \
   --makeappx "/mnt/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/makeappx.exe" \
   --version "<빌드의 증가하는 4자리 버전>"
 ```

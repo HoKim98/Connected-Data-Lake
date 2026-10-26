@@ -13,6 +13,8 @@ pub mod blocking;
 pub mod io_uring;
 #[cfg(feature = "edma-tokio")]
 pub mod tokio;
+#[cfg(all(feature = "edma-windows", windows))]
+pub mod windows;
 
 #[cfg(feature = "clap")]
 use alloc::string::String;
@@ -45,11 +47,13 @@ use crate::{
         all(feature = "edma-io-uring", target_os = "linux"),
         feature = "edma-tokio",
         all(feature = "edma-blocking", unix),
+        all(feature = "edma-windows", windows),
     )),
 ))]
 compile_error!(
     "the `runtime` feature needs an eDMA this target admits: turn on \
-`edma-io-uring` on Linux, `edma-blocking` on unix, or `edma-tokio` anywhere"
+`edma-io-uring` on Linux, `edma-windows` on Windows, \
+`edma-blocking` on unix, or `edma-tokio` anywhere"
 );
 
 #[derive(Copy, Debug, Hash)]
@@ -61,6 +65,8 @@ pub enum EDMAKind {
     IoUring,
     #[cfg(feature = "edma-tokio")]
     Tokio,
+    #[cfg(all(feature = "edma-windows", windows))]
+    Windows,
 }
 
 impl ::core::str::FromStr for EDMAKind {
@@ -75,6 +81,8 @@ impl ::core::str::FromStr for EDMAKind {
             "io-uring" => Ok(Self::IoUring),
             #[cfg(feature = "edma-tokio")]
             "tokio" => Ok(Self::Tokio),
+            #[cfg(all(feature = "edma-windows", windows))]
+            "iocp" | "windows" => Ok(Self::Windows),
             _ => bail!(InvalidInput, "invalid eDMA: {s}"),
         }
     }
@@ -88,6 +96,7 @@ impl TryDefault for EDMAKind {
             all(feature = "edma-io-uring", target_os = "linux", not(miri)) => {
                 Ok(Self::IoUring)
             }
+            all(feature = "edma-windows", windows) => Ok(Self::Windows),
             feature = "edma-tokio" => Ok(Self::Tokio),
             all(feature = "edma-blocking", unix) => Ok(Self::Blocking),
             _ => bail!(Unsupported, "none of eDMAs are available"),
@@ -112,6 +121,8 @@ impl EDMAKind {
             EDMAKind::IoUring => "io-uring",
             #[cfg(feature = "edma-tokio")]
             EDMAKind::Tokio => "tokio",
+            #[cfg(all(feature = "edma-windows", windows))]
+            EDMAKind::Windows => "windows",
         }
     }
 }
@@ -147,6 +158,10 @@ pub struct EDMABuilder {
     #[cfg(feature = "edma-tokio")]
     #[cfg_attr(feature = "clap", command(flatten))]
     pub tokio: self::tokio::LocalTokioBuilder,
+
+    #[cfg(all(feature = "edma-windows", windows))]
+    #[cfg_attr(feature = "clap", command(flatten))]
+    pub windows: self::windows::LocalIocpBuilder,
 }
 
 #[cfg(feature = "runtime")]
@@ -189,6 +204,8 @@ impl EDMABuilder {
             io_uring,
             #[cfg(feature = "edma-tokio")]
             tokio,
+            #[cfg(all(feature = "edma-windows", windows))]
+            windows,
         } = self;
 
         // Start an `OpenARK` module
@@ -211,6 +228,11 @@ impl EDMABuilder {
             #[cfg(feature = "edma-tokio")]
             EDMAKind::Tokio => {
                 let module = tokio.build()?;
+                rt.spawn_local_module(module)?
+            }
+            #[cfg(all(feature = "edma-windows", windows))]
+            EDMAKind::Windows => {
+                let module = windows.build()?;
                 rt.spawn_local_module(module)?
             }
         };

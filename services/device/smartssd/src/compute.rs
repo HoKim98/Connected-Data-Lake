@@ -208,6 +208,11 @@ pub struct Execution<P> {
 }
 
 impl<P> Execution<P> {
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
+    pub(crate) fn references(&self, namespace: u32) -> bool {
+        self.ranges.iter().any(|range| range.namespace == namespace)
+    }
+
     /// Run a retained invocation. The caller owns the admitted program and
     /// range set through completion and excludes concurrent memory mutation.
     pub(crate) fn run<R: Runtime<Program = P>, M: Memory>(

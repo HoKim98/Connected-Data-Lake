@@ -97,6 +97,7 @@ macro_rules! define_error_kind {
                             feature = "sys",
                             not(target_os = "none"),
                             not(target_os = "unknown"),
+                            unix,
                         ))]
                         const _: () = debug_assert!(::libc::$libc == $value);
                         $value

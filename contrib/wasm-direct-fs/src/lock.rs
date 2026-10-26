@@ -21,8 +21,18 @@ impl Lock {
     /// Locks the directory `path`; a missing directory comes into being
     /// first.
     pub(crate) async fn directory(path: &str) -> Result<Self> {
+        #[cfg(not(windows))]
         let target = layout::path(path)?;
+        #[cfg(not(windows))]
         let options = FileOptions::default().directory().read_only();
+        #[cfg(windows)]
+        let (target, options) = {
+            // Windows byte-range locks operate on files. The reserved file
+            // has no row suffix and is excluded from logical table listings.
+            layout::mkdir(path).await?;
+            (layout::path(&alloc::format!("{path}/.wasm-direct-lock"))?,
+                FileOptions::default().read_write().create())
+        };
         let fd = match builtins::fs::open_file(&target, options).await {
             Err(error) if layout::missing(&error) => {
                 layout::mkdir(path).await?;

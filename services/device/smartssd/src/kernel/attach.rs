@@ -294,18 +294,34 @@ impl Drop for Btf {
     }
 }
 
-pub(crate) fn block_event_layout(completion: bool) -> io::Result<(u32, [i16; 6])> {
+pub(crate) fn block_event_layout(
+    completion: bool,
+) -> io::Result<(u32, [i16; 6])> {
     // SAFETY: The returned object owns the running kernel's BTF allocation.
     let btf = Btf::owned(unsafe { btf__load_vmlinux_btf() })?;
-    let name = if completion { c"btf_trace_block_rq_complete" } else { c"btf_trace_block_rq_issue" };
-    let id = checked(unsafe { btf__find_by_name_kind(btf.raw(), name.as_ptr(), 8) })? as u32;
+    let name = if completion {
+        c"btf_trace_block_rq_complete"
+    } else {
+        c"btf_trace_block_rq_issue"
+    };
+    let id = checked(unsafe {
+        btf__find_by_name_kind(btf.raw(), name.as_ptr(), 8)
+    })? as u32;
     let request = btf.structure(c"request")?;
     let queue = btf.structure(c"request_queue")?;
     let disk = btf.structure(c"gendisk")?;
-    let fields = [(request, c"q"), (queue, c"disk"), (disk, c"major"), (disk, c"first_minor"), (request, c"__sector"), (request, c"__data_len")];
+    let fields = [
+        (request, c"q"),
+        (queue, c"disk"),
+        (disk, c"major"),
+        (disk, c"first_minor"),
+        (request, c"__sector"),
+        (request, c"__data_len"),
+    ];
     let mut offsets = [0; 6];
     for (index, (kind, name)) in fields.into_iter().enumerate() {
-        offsets[index] = i16::try_from(btf.field(kind, name)?.1).map_err(|_| io::ErrorKind::InvalidData)?;
+        offsets[index] = i16::try_from(btf.field(kind, name)?.1)
+            .map_err(|_| io::ErrorKind::InvalidData)?;
     }
     Ok((id, offsets))
 }
@@ -617,7 +633,7 @@ fn attach_inner(
     attributes.word(4, 4);
     attributes.word(8, record.size);
     attributes.word(12, 1);
-    attributes.word(16, if split.is_some() { 1 << 15 } else { 0 });
+    attributes.word(16, (1 << 13) | if split.is_some() { 1 << 15 } else { 0 });
     // SAFETY: The loaded interface BTF owns its kernel fd for this scope.
     attributes.word(
         48,
@@ -634,7 +650,12 @@ fn attach_inner(
     if attributes.call(2) != 0 {
         return Err(io::Error::last_os_error());
     } // BPF_MAP_UPDATE_ELEM
-    Ok(map)
+    // A kernel link owns registration through fd closure, including process
+    // death. The map holds only its immutable operation and program data.
+    let mut attributes = Attributes([0; 144]);
+    attributes.word(0, map.as_raw_fd().to_unsigned());
+    attributes.word(8, 44); // BPF_STRUCT_OPS
+    descriptor(attributes.call(28)) // BPF_LINK_CREATE
 }
 
 /// Loads an ordinary Linux syscall program for the scalar comparison path.
@@ -698,11 +719,10 @@ pub fn invoke_scalar(
 }
 
 pub fn detach(descriptor: BorrowedFd<'_>) -> io::Result<()> {
-    let key = 0u32;
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, descriptor.as_raw_fd().to_unsigned());
-    attributes.wide(8, core::ptr::from_ref(&key).expose_provenance().to_u64());
-    if attributes.call(3) == 0 {
+    if attributes.call(34) == 0 {
+        // BPF_LINK_DETACH
         Ok(())
     } else {
         Err(io::Error::last_os_error())

@@ -17,6 +17,30 @@ use crate::consts::dns::RESOLV_CONF;
 
 /// Reads the first IPv4 `nameserver` line of the resolver configuration.
 pub(crate) async fn nameserver() -> Result<Ipv4Addr> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{GetNetworkParams, FIXED_INFO_W2KSP1};
+        let mut size = 0u32;
+        // SAFETY: the first call only returns the byte count; the second writes
+        // into owned storage aligned to 8 bytes, retained while its list is read.
+        unsafe {
+            GetNetworkParams(core::ptr::null_mut(), &mut size);
+            let mut storage = alloc::vec![0u64; usize::try_from(size).unwrap_or(0).div_ceil(8)];
+            let parameters = storage.as_mut_ptr().cast::<FIXED_INFO_W2KSP1>();
+            if size == 0 || GetNetworkParams(parameters, &mut size) != 0 {
+                bail!(NotFound, "Windows reported zero DNS server configuration");
+            }
+            let mut entry = core::ptr::addr_of!((*parameters).DnsServerList);
+            while !entry.is_null() {
+                let address = core::ffi::CStr::from_ptr((*entry).IpAddress.String.as_ptr());
+                if let Ok(address) = address.to_str()?.parse::<Ipv4Addr>() { return Ok(address); }
+                entry = (*entry).Next;
+            }
+        }
+        bail!(NotFound, "Windows reported zero IPv4 DNS servers");
+    }
+    #[cfg(not(windows))]
+    {
     let bytes = crate::host::read(RESOLV_CONF).await?;
     let text = String::from_utf8(bytes)?;
     text.lines()
@@ -29,6 +53,7 @@ pub(crate) async fn nameserver() -> Result<Ipv4Addr> {
                 "the resolver configuration requires an IPv4 nameserver"
             )
         })
+    }
 }
 
 /// Appends a name in the label form a question takes.

@@ -2,11 +2,20 @@ use core::{fmt, mem};
 
 use crate::primitive::ShortPrimitive;
 
-const MAX_CPUS: usize = 1024;
+cfg_select! {
+    windows => {
+        const MAX_CPUS: usize = RawCpuSet::BITS.to_usize();
+        type RawCpuSet = usize;
+    }
+    _ => {
+        const MAX_CPUS: usize = 1024;
+        type RawCpuSet = ::libc::cpu_set_t;
+    }
+}
 
 #[derive(Clone)]
 #[repr(transparent)]
-pub struct CpuSet(pub(crate) ::libc::cpu_set_t);
+pub struct CpuSet(pub(crate) RawCpuSet);
 
 const impl Default for CpuSet {
     #[inline]
@@ -30,61 +39,124 @@ impl CpuSet {
     /// Apply the [CpuSet] into the target thread.
     #[cfg(feature = "std")]
     pub fn apply_to(&self, pid: i32) -> crate::result::Result<()> {
-        let cpusetsize = size_of::<::libc::cpu_set_t>();
-        // SAFETY: Valid cpuset, and the error is handled
-        match unsafe { ::libc::sched_setaffinity(pid, cpusetsize, &self.0) } {
-            0 => Ok(()),
+        cfg_select! {
+            windows => {
+                use windows_sys::Win32::{
+                    Foundation::CloseHandle,
+                    System::Threading::{
+                        GetCurrentThread, OpenThread, SetThreadAffinityMask,
+                        THREAD_SET_INFORMATION,
+                    },
+                };
+
+                let thread = if pid == 0 {
+                    unsafe { GetCurrentThread() }
+                } else {
+                    unsafe {
+                        OpenThread(
+                            THREAD_SET_INFORMATION,
+                            0,
+                            pid.cast_unsigned(),
+                        )
+                    }
+                };
+                if thread.is_null() {
+                    return Err(crate::error::ErrorKind::InvalidInput.into());
+                }
+                let ret = unsafe { SetThreadAffinityMask(thread, self.0) };
+                if pid != 0 {
+                    unsafe { CloseHandle(thread) };
+                }
+                match ret {
+                    0 => Err(crate::error::ErrorKind::InvalidInput.into()),
+                    _ => Ok(()),
+                }
+            }
             _ => {
-                let error = crate::error::Error::last_os_error();
-                Err(error)
+                let cpusetsize = size_of::<::libc::cpu_set_t>();
+                // SAFETY: Valid cpuset, and the error is handled
+                match unsafe {
+                    ::libc::sched_setaffinity(pid, cpusetsize, &self.0)
+                } {
+                    0 => Ok(()),
+                    _ => {
+                        let error = crate::error::Error::last_os_error();
+                        Err(error)
+                    }
+                }
+                // match unsafe {
+                //     let policy = ::libc::SCHED_FIFO;
+                //     let param = ::libc::sched_param { sched_priority: 80 };
+                //     ::libc::sched_setscheduler(pid, policy, &param)
+                // } {
+                //     0 => (),
+                //     _ => {
+                //         let error = crate::error::Error::last_os_error();
+                //         return Err(error);
+                //     }
+                // }
+                // match unsafe {
+                //     let native = ::libc::pthread_self();
+                //     let policy = ::libc::SCHED_FIFO;
+                //     let param = ::libc::sched_param { sched_priority: 80 };
+                //     ::libc::pthread_setschedparam(native, policy, &param)
+                // } {
+                //     0 => Ok(()),
+                //     _ => {
+                //         let error = crate::error::Error::last_os_error();
+                //         Err(error)
+                //     }
+                // }
             }
         }
-        // match unsafe {
-        //     let policy = ::libc::SCHED_FIFO;
-        //     let param = ::libc::sched_param { sched_priority: 80 };
-        //     ::libc::sched_setscheduler(pid, policy, &param)
-        // } {
-        //     0 => (),
-        //     _ => {
-        //         let error = crate::error::Error::last_os_error();
-        //         return Err(error);
-        //     }
-        // }
-        // match unsafe {
-        //     let native = ::libc::pthread_self();
-        //     let policy = ::libc::SCHED_FIFO;
-        //     let param = ::libc::sched_param { sched_priority: 80 };
-        //     ::libc::pthread_setschedparam(native, policy, &param)
-        // } {
-        //     0 => Ok(()),
-        //     _ => {
-        //         let error = crate::error::Error::last_os_error();
-        //         Err(error)
-        //     }
-        // }
     }
 
     /// Returns `true` if the specific CPU core is set.
     #[inline]
     pub fn contains(&self, cpu: usize) -> bool {
-        // SAFETY: Valid cpuset
-        unsafe { ::libc::CPU_ISSET(cpu, &self.0) }
+        cfg_select! {
+            windows => cpu < MAX_CPUS && self.0 & (1usize << cpu) != 0,
+            _ => {
+                // SAFETY: Valid cpuset
+                unsafe { ::libc::CPU_ISSET(cpu, &self.0) }
+            }
+        }
     }
 
     /// Returns the current thread's CPU affinity.
     #[cfg(feature = "std")]
     pub fn current() -> crate::result::Result<Self> {
-        let pid = 0; // current PID
-        let mut cpuset = Self::default();
-        let cpusetsize = size_of::<::libc::cpu_set_t>();
-        // SAFETY: Valid cpuset, and the error is handled
-        match unsafe {
-            ::libc::sched_getaffinity(pid, cpusetsize, &mut cpuset.0)
-        } {
-            0 => Ok(cpuset),
+        cfg_select! {
+            windows => {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, GetThreadGroupAffinity,
+                };
+
+                let mut cpuset = mem::MaybeUninit::uninit();
+                match unsafe {
+                    GetThreadGroupAffinity(
+                        GetCurrentThread(),
+                        cpuset.as_mut_ptr(),
+                    )
+                } {
+                    0 => Err(crate::error::ErrorKind::Other.into()),
+                    _ => Ok(Self(unsafe { cpuset.assume_init() }.Mask)),
+                }
+            }
             _ => {
-                let error = crate::error::Error::last_os_error();
-                Err(error)
+                let pid = 0; // current PID
+                let mut cpuset = Self::default();
+                let cpusetsize = size_of::<::libc::cpu_set_t>();
+                // SAFETY: Valid cpuset, and the error is handled
+                match unsafe {
+                    ::libc::sched_getaffinity(pid, cpusetsize, &mut cpuset.0)
+                } {
+                    0 => Ok(cpuset),
+                    _ => {
+                        let error = crate::error::Error::last_os_error();
+                        Err(error)
+                    }
+                }
             }
         }
     }
@@ -92,15 +164,28 @@ impl CpuSet {
     /// Enables the specific CPU core.
     #[inline]
     pub fn insert(&mut self, cpu: usize) {
-        // SAFETY: Valid cpuset
-        unsafe { ::libc::CPU_SET(cpu, &mut self.0) }
+        cfg_select! {
+            windows => {
+                assert!(cpu < MAX_CPUS);
+                self.0 |= 1usize << cpu
+            }
+            _ => {
+                // SAFETY: Valid cpuset
+                unsafe { ::libc::CPU_SET(cpu, &mut self.0) }
+            }
+        }
     }
 
     /// Returns `true` if none of CPU cores are enabled.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        // SAFETY: Valid cpuset
-        unsafe { ::libc::CPU_EQUAL(&self.0, &Self::ZERO.0) }
+        cfg_select! {
+            windows => self.0 == Self::ZERO.0,
+            _ => {
+                // SAFETY: Valid cpuset
+                unsafe { ::libc::CPU_EQUAL(&self.0, &Self::ZERO.0) }
+            }
+        }
     }
 
     /// Starts iterating the CPU core set.
@@ -112,8 +197,13 @@ impl CpuSet {
     /// Returns the number of enabled CPU cores.
     #[inline]
     pub fn len(&self) -> usize {
-        // SAFETY: Valid cpuset
-        unsafe { ::libc::CPU_COUNT(&self.0).to_usize() }
+        cfg_select! {
+            windows => self.0.count_ones().to_usize(),
+            _ => {
+                // SAFETY: Valid cpuset
+                unsafe { ::libc::CPU_COUNT(&self.0).to_usize() }
+            }
+        }
     }
 
     /// Creates a new [CpuSet] with specific CPU core set.

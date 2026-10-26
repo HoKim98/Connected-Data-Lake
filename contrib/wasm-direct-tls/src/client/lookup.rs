@@ -23,6 +23,19 @@ pub(super) async fn resolve(
     if host.is_empty() || host.len() > 253 {
         bail!(InvalidInput, "the host name has an unusable length");
     }
+    #[cfg(all(windows,feature="std"))]
+    {
+        use std::net::ToSocketAddrs;
+        if halt.halted() { return Ok(None); }
+        // Native hosts use Windows' active resolver configuration. Guest
+        // builds retain the TCP DNS path below.
+        return (host,0).to_socket_addrs()?.find_map(|address|match address.ip() {
+            core::net::IpAddr::V4(address)=>Some(address),
+            _=>None,
+        }).map(Some).ok_or_else(||wasm_direct_core::error::ErrorKind::HostUnreachable.into());
+    }
+    #[cfg(not(all(windows,feature="std")))]
+    {
     let resolver = nameserver().await?;
     let (id, message) = question(host).await?;
     let Some(socket) =
@@ -46,4 +59,5 @@ pub(super) async fn resolve(
     }
     .await;
     close(socket, answer).await
+    }
 }

@@ -1,9 +1,10 @@
 #![cfg_attr(all(feature = "alloc", feature = "runtime"), feature(fn_traits))]
 #![cfg_attr(
     all(
-        any(feature = "std", not(target_os = "none")),
         feature = "alloc",
-        not(feature = "foreign-lang-items"),
+        feature = "foreign-lang-items",
+        not(feature = "std"),
+        target_os = "unknown",
     ),
     feature(try_trait_v2)
 )]
@@ -147,7 +148,7 @@ pub mod fd;
 pub mod fs;
 #[cfg(all(feature = "mmap", unix))]
 pub mod mmap;
-#[cfg(all(not(target_os = "none"), not(target_os = "unknown")))]
+#[cfg(target_os = "linux")]
 pub mod signal;
 pub mod sys;
 pub mod thread;

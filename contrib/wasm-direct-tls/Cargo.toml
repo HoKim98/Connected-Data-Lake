@@ -50,6 +50,7 @@ p256 = { workspace = true, features = ["ecdh", "ecdsa", "pkcs8"] }
 p384 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 rand-chacha = { workspace = true }
 rsa = { workspace = true, features = ["sha2"] }
+sha1 = { workspace = true }
 serde-json = { workspace = true, optional = true, features = ["alloc"] }
 sha2 = { workspace = true, features = ["oid"] }
 wasm-direct-core = { workspace = true, features = [
@@ -61,3 +62,6 @@ wasm-direct-core = { workspace = true, features = [
 ] }
 wasm-direct-http = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security_Cryptography"] }

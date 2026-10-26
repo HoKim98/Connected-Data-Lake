@@ -19,7 +19,7 @@ use crate::consts::handshake::{
     CHACHA20_POLY1305, CLIENT_HELLO, CLIENT_SIGNATURE_CONTEXT, DOWNGRADES,
     ECDHE_ECDSA_AES_128_GCM, ECDHE_RSA_AES_128_GCM, ENCRYPTED_EXTENSIONS,
     FINISHED, KEY_UPDATE, RETRY_REQUEST, SECP256R1, SERVER_HELLO,
-    SIGNATURE_CONTEXT, TRUST_BUNDLE, X25519,
+    SIGNATURE_CONTEXT, X25519,
 };
 use crate::consts::scheme::{
     ECDSA_P256_SHA256, ECDSA_P384_SHA384, OFFERED, RSA_PKCS1_SHA256,
@@ -543,7 +543,7 @@ async fn anchors(
         Some(credentials) if !credentials.ca_pem.is_empty() => {
             x509::read_pem(credentials.ca_pem)
         }
-        _ => x509::read_pem(&crate::host::read(TRUST_BUNDLE).await?),
+        _ => x509::read_pem(&crate::host::trust().await?),
     }
 }
 

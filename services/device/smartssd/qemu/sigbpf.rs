@@ -29,7 +29,7 @@ use ffi::{
     Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,
 };
 use std::{
-    ffi::{CStr, c_void},
+    ffi::{c_void, CStr},
     ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -74,6 +74,7 @@ type Begin = unsafe extern "C" fn(
     *mut *mut c_void,
 ) -> u16;
 type Run = unsafe extern "C" fn(*mut c_void, *mut u64) -> u16;
+type Access = unsafe extern "C" fn(*const c_void, u32) -> u8;
 type End = unsafe extern "C" fn(*mut c_void);
 
 struct Endpoint {
@@ -89,6 +90,7 @@ struct Endpoint {
     command: Option<Command>,
     begin: Option<Begin>,
     run: Option<Run>,
+    access: Option<Access>,
     end: Option<End>,
 }
 
@@ -188,6 +190,7 @@ unsafe fn open(
             command: None,
             begin: None,
             run: None,
+            access: None,
             end: None,
         });
         let backend = (*ns).sigbpf_memory;
@@ -237,6 +240,7 @@ unsafe fn open(
         state.command = Some(entry!(c"sigbpf_nvme_command", Command));
         state.begin = Some(entry!(c"sigbpf_nvme_begin", Begin));
         state.run = Some(entry!(c"sigbpf_nvme_run", Run));
+        state.access = Some(entry!(c"sigbpf_nvme_access", Access));
         state.end = Some(entry!(c"sigbpf_nvme_end", End));
         let csi = if state.memory.is_null() { 4 } else { 3 };
         state.endpoint = create((*ns).params.nsid, csi);

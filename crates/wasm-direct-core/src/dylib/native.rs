@@ -3,7 +3,14 @@ extern crate alloc;
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
 
-use libloading::os::unix::Library;
+cfg_select! {
+    windows => {
+        use libloading::os::windows::Library;
+    }
+    _ => {
+        use libloading::os::unix::Library;
+    }
+}
 use pin_project::{pin_project, pinned_drop};
 
 use super::{
@@ -92,7 +99,7 @@ impl NativeWorkModule {
         ) -> Result<*const c_void> {
             let symbol_name = super::get_symbol(namespace, name, kind);
             match unsafe { lib.get::<*const ()>(&symbol_name) } {
-                Ok(symbol) => Ok(symbol.into_raw().cast::<c_void>()),
+                Ok(symbol) => Ok((*symbol).cast::<c_void>()),
                 Err(error) => Err(error!(
                     InvalidData,
                     "invalid {kind:?} symbol: {error:?}"

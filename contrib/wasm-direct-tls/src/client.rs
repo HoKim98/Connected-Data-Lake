@@ -402,7 +402,7 @@ const fn default_port(secure: bool) -> u16 {
 
 /// Splits an `https` or `http` target into its scheme (`true` for https),
 /// host, port and path.
-fn split_target(url: &str) -> Result<(bool, &str, u16, &str)> {
+pub(crate) fn split_target(url: &str) -> Result<(bool, &str, u16, &str)> {
     let (secure, rest) = match url.strip_prefix("https://") {
         Some(rest) => (true, rest),
         None => (

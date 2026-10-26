@@ -1060,7 +1060,9 @@ unsafe fn changed(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> bool {
         match (*ns).csi {
             0 | 2 => matches!((*cmd).opcode, 1 | 8 | 9 | 0x19 | 0x7d),
             3 => matches!((*cmd).opcode, 1 | 4 | 5),
-            4 => (*cmd).opcode == 1,
+            // Execute Program writes the admitted SLM ranges, independently
+            // of the compute namespace named in its SQE.
+            4 => false,
             _ => false,
         }
     }
@@ -1077,11 +1079,26 @@ pub(crate) unsafe fn begin_write(
         if !changed(n, req) {
             return 0;
         }
-        let mut records = RECORDS.lock().unwrap();
         let nsid = dispatch::word(ptr::addr_of!((*req).cmd), 4);
+        begin_access(n, req, &[nsid])
+    }
+}
+
+pub(crate) unsafe fn begin_access(
+    n: *mut NvmeCtrl,
+    req: *mut NvmeRequest,
+    namespaces: &[u32],
+) -> u16 {
+    if namespaces.is_empty() {
+        return 0;
+    }
+    unsafe {
+        let mut records = RECORDS.lock().unwrap();
         for record in records.iter_mut().filter(|r| {
             r.key == key(n)
-                && (r.nsid == 0 || r.nsid == nsid || nsid == u32::MAX)
+                && (r.nsid == 0
+                    || namespaces.contains(&r.nsid)
+                    || namespaces.contains(&u32::MAX))
         }) {
             if record.state.status & record.erased_bit() != 0 {
                 let mut state = record.state;
@@ -1100,6 +1117,50 @@ pub(crate) unsafe fn begin_write(
         }
         refresh_lists(&mut records, key(n));
         0
+    }
+}
+
+/// Joined workers report mutable loans before the native completion releases
+/// their request. Unused ranges recover their prior erased state; any possible
+/// partial write keeps its durable dirty state regardless of completion status.
+pub(crate) unsafe fn finish_access(
+    n: *mut NvmeCtrl,
+    req: *mut NvmeRequest,
+    written: &[u32],
+) {
+    unsafe {
+        let mut records = RECORDS.lock().unwrap();
+        for record in records.iter_mut().filter(|r| r.key == key(n)) {
+            let Some(index) =
+                record.writers.iter().position(|r| *r == req as usize)
+            else {
+                continue;
+            };
+            record.writers.swap_remove(index);
+            if if record.nsid == 0 {
+                !written.is_empty()
+            } else {
+                written.contains(&record.nsid)
+            } {
+                record.restore_erased = false;
+            }
+            restore_idle(record, req);
+        }
+        refresh_lists(&mut records, key(n));
+    }
+}
+
+unsafe fn restore_idle(record: &mut Record, req: *mut NvmeRequest) {
+    if record.writers.is_empty() && record.restore_erased {
+        let mut state = record.state;
+        state.status |= record.erased_bit();
+        if record.save(state).is_err() {
+            unsafe { (*req).status = INTERNAL };
+            state.failure = 1;
+            state.status = 3;
+        }
+        record.state = state;
+        record.restore_erased = false;
     }
 }
 
@@ -1131,17 +1192,7 @@ pub unsafe extern "C" fn nvme_enqueue_req_completion(
                         record.restore_erased = false;
                     }
                 }
-                if record.writers.is_empty() && record.restore_erased {
-                    let mut state = record.state;
-                    state.status |= record.erased_bit();
-                    if record.save(state).is_err() {
-                        (*req).status = INTERNAL;
-                        state.failure = 1;
-                        state.status = 3;
-                    }
-                    record.state = state;
-                    record.restore_erased = false;
-                }
+                restore_idle(record, req);
             }
             refresh_lists(&mut records, key(n));
         }

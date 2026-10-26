@@ -11,8 +11,10 @@ use crate::{
 /// Validates the given [`RawFd`].
 #[cfg_attr(
     not(all(
-        feature = "edma-blocking",
-        unix,
+        any(
+            all(feature = "edma-blocking", unix),
+            all(feature = "edma-windows", windows),
+        ),
         any(
             feature = "builtins-fs",
             feature = "builtins-pipe",
@@ -21,8 +23,8 @@ use crate::{
     )),
     expect(
         dead_code,
-        reason = "every call site sits in the blocking eDMA rings for \
-files, pipes and sockets, so a build that leaves out `edma-blocking`, or \
+        reason = "every call site sits in the host eDMA rings for \
+files, pipes and sockets, so a build that leaves out `edma-blocking` and `edma-windows`, or \
 leaves out all three of those builtins, compiles this guard for the \
 descriptor types alone"
     )
@@ -306,11 +308,7 @@ mod owned {
             }
 
             cfg_select! {
-                all(
-                    feature = "sys",
-                    not(target_os = "none"),
-                    not(target_os = "unknown"),
-                ) => {
+                all(feature = "sys", unix) => {
                     let fd = self.as_raw_fd();
                     let _ = unsafe { ::libc::close(fd) };
                 }
