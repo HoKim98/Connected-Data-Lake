@@ -69,12 +69,15 @@ pub(super) const WORKER_ACCOUNT_UNITS: u32 = 65536;
 #[cfg(windows)]
 pub(super) const WORKER_DOMAIN_UNITS: u32 = 32768;
 
-#[cfg(windows)]
-pub(super) const REGISTRY_DIRECTORY: &str = "runtime/gstreamer";
-#[cfg(windows)]
-pub(super) const REGISTRY_FILE: &str = "registry.bin";
-#[cfg(windows)]
-pub(super) const REGISTRY_VARIABLE: &str = "GST_REGISTRY_1_0";
+pub(super) const GST_ENVIRONMENT: [(&str, &str); 5] = [
+    ("GST_REGISTRY_DISABLE", "yes"),
+    ("GST_REGISTRY_UPDATE", "no"),
+    ("GST_REGISTRY_FORK", "no"),
+    ("GST_DEBUG_NO_COLOR", "1"),
+    ("ORC_CODE", "backup"),
+];
+pub(super) const GST_PRELOAD_COUNT: usize = 15;
+pub(super) const GST_PRELOAD_BYTES: usize = 8 * 1024;
 pub(super) const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 // Capture negotiates progressive eight-bit I420/NV12 from its first caps.

@@ -14,19 +14,38 @@ file or the CI secret environment.
 | `WASM_DIRECT_PACKAGE_MAINTAINER` | Linux package maintainer |
 | `WASM_DIRECT_MACOS_IDENTIFIER` | macOS package and launch daemon identifier |
 | `WASM_DIRECT_MACOS_SIGNING_IDENTITY` | Installed Developer ID Installer identity |
+| `WASM_DIRECT_MACOS_NOTARY_PROFILE` | Keychain profile used by Apple's notarytool |
 | `WASM_DIRECT_CONSOLE_ORIGIN` | Package homepage |
 | `WASM_DIRECT_RELEASE_ORIGIN` | Installer catalog and binary download origin |
 | `WASM_DIRECT_SUPPORT_EMAIL` | Private Store submission contact |
 
 [Windows packaging](windows/README.md) uses the installed Windows SDK.
 [Linux payload assembly](../../hack/controller/package-linux.sh) includes the
-controller, filesystem driver, installed runtime and system service.
+controller, filesystem and NVMe drivers, installed runtime and boot service. Select
+`--distribution`, `--release`, `--format` and `--dependencies` together with a
+payload built for that distribution. The dependency input contains native
+runtime package names. Debian and RPM builders also inspect ELF dependencies.
+Alpine selects OpenRC; Debian, RPM and Arch packages select systemd.
+The binary directory includes `kubectl`. The runtime root supplies its license
+under `opt/wasm-direct/licenses/kubectl/LICENSE` alongside the GStreamer licenses.
+The `package-tools` stage in `Containerfile.controller-runtime` provides the
+matching Ubuntu libraries and ELF dependency metadata for package assembly.
 [Native packaging](../../hack/controller/package-unix.sh) produces the selected
 distribution format or a macOS Installer package from a complete local payload.
+The macOS package includes its removal wizard, uses Developer ID signing and
+attaches Apple's notarization tickets during the build. Its local payload
+contains the controller and runtime components used by the Installer wizard.
 [Publication](../../hack/controller/publish.sh) renders the single POSIX
 [installer](../../hack/controller/install.sh) and the package catalog.
 
-Keep build output under the configured Cargo target directory. Package metadata
-necessarily contains its publisher and identity; `.env` exclusion prevents those
-inputs from being committed, not from appearing in the distributed package.
-The `.env` file itself is never copied into a package or public image.
+Keep build output under repository-relative `target/`. Package metadata carries
+the publisher and identity required by the operating system. Private input
+values belong in the ignored `.env`; generated packages and their build logs
+belong under `target/`. Package file lists select the required runtime files.
+
+The public catalog uses seven tab-separated columns: platform, distribution,
+release, architecture, format, content checksum and package file name.
+Windows uses `msix` for the Microsoft-signed installation package and
+`msix-submission` for its unsigned Store submission download. Each catalog entry
+requires a completed package in
+`installers/<platform>/<distribution>/<release>/<arch>/<format>/`.

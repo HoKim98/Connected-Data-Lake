@@ -17,7 +17,6 @@ version = { workspace = true }
 # release mode; libc serves the raw shared mappings (regionpoke maps Device-DAX
 # through mmap(2)) and the process groups of the campaigns.
 autobins = false
-default-run = "wasm-direct-example-cxl-experiments"
 publish = false
 
 [lints]
@@ -90,7 +89,15 @@ tracing = [
 ]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "string", "usage"] }
+clap = { workspace = true, features = [
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "string",
+    "usage",
+] }
 dynstat = { workspace = true }
 libc = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["std"] }

@@ -1,6 +1,10 @@
 //! Package identity and the machine store provisioned by Windows deployment.
 
 mod consts;
+#[cfg(feature = "lifecycle")]
+mod install;
+#[cfg(feature = "lifecycle")]
+pub use install::install;
 
 use alloc::{string::String, vec, vec::Vec};
 use core::ptr::null_mut;
@@ -101,62 +105,3 @@ impl Package {
     }
 }
 
-#[cfg(feature = "lifecycle")]
-pub async fn session() -> Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Launch {
-        console_origin: String,
-        controller_url: String,
-    }
-
-    let package = Package::current()?.ok_or(ErrorKind::NotFound)?;
-    let bytes = crate::configuration::read(&package.template()).await?;
-    if bytes.len() > crate::consts::CONFIG_BYTES {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    let launch: Launch = serde_json::from_slice(&bytes)?;
-    let address = launch
-        .controller_url
-        .strip_prefix("http://")
-        .and_then(|value| value.parse::<core::net::SocketAddr>().ok())
-        .filter(|value| value.ip().is_loopback() && value.port() != 0)
-        .ok_or(ErrorKind::InvalidData)?;
-    if !launch.console_origin.starts_with("https://")
-        || launch
-            .console_origin
-            .bytes()
-            .any(|byte| byte <= 32 || byte == 127)
-    {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    let (shutdown, work) = crate::shutdown::Signal::open().await?;
-    let result = super::windows::tray(&launch.console_origin, &shutdown).await;
-    let stopped = if result.is_ok() {
-        stop(address).await
-    } else {
-        Ok(())
-    };
-    let closed = shutdown.close().await;
-    let joined = work.await;
-    result.and(stopped).and(closed).and(joined)
-}
-
-#[cfg(feature = "lifecycle")]
-async fn stop(address: core::net::SocketAddr) -> Result<()> {
-    let mut client = wasm_direct_http::HttpClient::connect(address).await?;
-    let result = async {
-        let mut request = client.post(consts::LIFECYCLE);
-        request.header("Host", &address.to_string())?;
-        request.header("Content-Type", "application/json")?;
-        let response = request.body(consts::STOP).await?.response().await?;
-        let status = response.status();
-        let _ = response.body().await?;
-        if status != 200 {
-            return Err(ErrorKind::ConnectionAborted.into());
-        }
-        Ok(())
-    }
-    .await;
-    result.and(client.close().await)
-}

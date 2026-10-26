@@ -242,9 +242,10 @@ impl Capture {
             return Ok(None);
         }
         let path = path.ok_or(ErrorKind::NotFound)?;
+        let plugins = super::gstreamer::arguments(launch, &[]).await?;
         let tap = Tap::new()?;
         let args = super::gstreamer::audio_args(&tap.source(), port);
-        let pipeline = Pipeline::new(&path, &args[1..].join(" "))?;
+        let pipeline = Pipeline::new(&path, &args[1..].join(" "), &plugins)?;
         Ok(Some(Self {
             pipeline,
             _tap: tap,

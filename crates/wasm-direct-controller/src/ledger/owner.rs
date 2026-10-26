@@ -10,10 +10,13 @@ use wasm_direct_core::{
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
-use wasm_direct_fs::Filesystem;
 
 type Operation = Box<
-    dyn for<'a> FnOnce(&'a mut Ledger, Filesystem) -> DynFuture<'a, ()> + Send,
+    dyn for<'a> FnOnce(
+            &'a mut Ledger,
+            &'a crate::configuration::Owner,
+        ) -> DynFuture<'a, ()>
+        + Send,
 >;
 
 enum Command {
@@ -21,8 +24,6 @@ enum Command {
     Close(TypedTx<Result<()>>),
 }
 
-// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-// wasm-direct-core task spawn + pipe2 로"
 #[derive(Clone)]
 pub(crate) struct Owner {
     commands: TypedTx<Command, RawFd>,
@@ -31,13 +32,13 @@ pub(crate) struct Owner {
 impl Owner {
     pub(crate) async fn open(
         ledger: Ledger,
-        filesystem: Filesystem,
+        preferences: crate::configuration::Owner,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let commands = builtins::pipe::pipe2(REQUESTS).await?;
         let owner = Self {
             commands: commands.tx.detach(),
         };
-        let work = spawn_local(run(ledger, filesystem, commands));
+        let work = spawn_local(run(ledger, preferences, commands));
         Ok((owner, work))
     }
 
@@ -47,12 +48,12 @@ impl Owner {
         persist: bool,
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
-        let execute: Operation = Box::new(move |ledger, filesystem| {
+        let execute: Operation = Box::new(move |ledger, preferences| {
             Box::pin(async move {
                 let answer = if persist {
                     let mut pending = ledger.clone();
                     match function(&mut pending) {
-                        Ok(answer) => match pending.save(filesystem).await {
+                        Ok(answer) => match pending.save(preferences).await {
                             Ok(()) => {
                                 *ledger = pending;
                                 Ok(answer)
@@ -97,20 +98,19 @@ impl Owner {
         function: impl FnOnce(&mut Ledger) -> Result<(T, bool)> + Send + 'static,
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
-        let execute: Operation = Box::new(move |ledger, filesystem| {
+        let execute: Operation = Box::new(move |ledger, preferences| {
             Box::pin(async move {
                 let mut pending = ledger.clone();
                 let answer = match function(&mut pending) {
                     Ok((answer, false)) => Ok(answer),
-                    Ok((answer, true)) => {
-                        match pending.save(filesystem).await {
-                            Ok(()) => {
-                                *ledger = pending;
-                                Ok(answer)
-                            }
-                            Err(error) => Err(error),
+                    Ok((answer, true)) => match pending.save(preferences).await
+                    {
+                        Ok(()) => {
+                            *ledger = pending;
+                            Ok(answer)
                         }
-                    }
+                        Err(error) => Err(error),
+                    },
                     Err(error) => Err(error),
                 };
                 let _ = reply.tx.send(answer).await;
@@ -151,17 +151,17 @@ impl Owner {
 
 async fn run(
     mut ledger: Ledger,
-    filesystem: Filesystem,
+    preferences: crate::configuration::Owner,
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
     let result = async {
         loop {
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
-                    operation(&mut ledger, filesystem).await;
+                    operation(&mut ledger, &preferences).await;
                 }
                 Command::Close(reply) => {
-                    let answer = ledger.save(filesystem).await;
+                    let answer = ledger.save(&preferences).await;
                     let _ = reply.send(answer).await;
                     let _ = reply.close().await;
                     return Ok(());

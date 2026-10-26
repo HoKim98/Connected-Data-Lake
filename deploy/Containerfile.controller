@@ -10,4 +10,5 @@ RUN apt-get update \
 ENV PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
 ENV LD_LIBRARY_PATH=/opt/wasm-direct/lib
+ENV GST_REGISTRY_DISABLE=yes GST_REGISTRY_UPDATE=no GST_REGISTRY_FORK=no GST_DEBUG_NO_COLOR=1 ORC_CODE=backup
 ENTRYPOINT ["/opt/wasm-direct/bin/wasm-direct-controller"]

@@ -430,6 +430,27 @@ pub(crate) unsafe fn to_host(
     }
 }
 
+pub(crate) unsafe fn from_host(
+    n: *mut NvmeCtrl,
+    req: *mut NvmeRequest,
+    data: &mut [u8],
+) -> u16 {
+    // SAFETY: The request owns the scatter list for this bounded DMA transfer.
+    unsafe {
+        let sg = ptr::addr_of_mut!((*req).sg);
+        let status = ffi::nvme_map_dptr(
+            n,
+            sg,
+            data.len(),
+            ptr::addr_of_mut!((*req).cmd),
+        );
+        if status != 0 {
+            return status;
+        }
+        transfer(sg, data.as_mut_ptr(), data.len(), false)
+    }
+}
+
 unsafe fn reachability(
     n: *mut NvmeCtrl,
     req: *mut NvmeRequest,
@@ -493,6 +514,9 @@ pub unsafe extern "C" fn nvme_io_cmd(
 ) -> u16 {
     // SAFETY: QEMU dispatches an owned request under its device context.
     unsafe {
+        if crate::namespace::gate(n) {
+            return 0x82;
+        }
         crate::sanitize::prepare(n);
         let status = crate::sanitize::gate(n, req);
         if status != 0 {
@@ -552,6 +576,9 @@ pub unsafe extern "C" fn nvme_admin_cmd(
 ) -> u16 {
     // SAFETY: Read the fixed command layout and select only attached endpoints.
     unsafe {
+        if crate::namespace::gate(n) {
+            return 0x400c;
+        }
         crate::sanitize::prepare(n);
         let status = crate::sanitize::gate(n, req);
         if status != 0 {
@@ -564,6 +591,35 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         let cmd = ptr::addr_of!((*req).cmd);
         let op = (*cmd).opcode;
         let cns = word(cmd, 40) as u8;
+        if crate::namespace::enabled(n) {
+            if op == 0x0d {
+                return crate::namespace::command(n, req);
+            }
+            if op == 0x15 {
+                return crate::namespace::attachment(n, req);
+            }
+            if op == 6 {
+                crate::namespace::refresh(n);
+                if cns == 0 && word(cmd, 4) == u32::MAX {
+                    return crate::namespace::common(n, req);
+                }
+            }
+        }
+        if op == 2 && cns == 0x0d {
+            return crate::persistent::log(n, req);
+        }
+        if op == 2 && cns == 0 && (*n).id_ctrl.lpa & (1 << 4) != 0 {
+            return crate::persistent::supported(n, req);
+        }
+        if op == 0x14 {
+            return crate::diagnostic::command(n, req);
+        }
+        if op == 2 && cns == 6 {
+            return crate::diagnostic::log(n, req);
+        }
+        if op == 2 && matches!(cns, 7 | 8) {
+            return crate::telemetry::log(n, req);
+        }
         if matches!(op, 0x84 | 0x8c) {
             return crate::sanitize::command(n, req);
         }
@@ -620,7 +676,11 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         }
         if op == 0x80 && !ns.is_null() && !(*ns).sigbpf.is_null() {
             if (*ns).csi == 3 {
-                return execute(n, ns, req, true);
+                let status = execute(n, ns, req, true);
+                if status == 0 {
+                    crate::diagnostic::abort(n, Some(nsid), 4);
+                }
+                return status;
             }
             return INVALID_NSID;
         }
@@ -692,7 +752,30 @@ pub unsafe extern "C" fn nvme_admin_cmd(
                 (*req).cmd.nsid = u32::MAX;
             }
         }
+        let previous = if op == 9 && cns == 0x0e {
+            Some(crate::persistent::before_timestamp(n))
+        } else {
+            None
+        };
         let status = nvme_admin_cmd_native(n, req);
+        if status == 0 {
+            if let Some(previous) = previous {
+                crate::persistent::changed_timestamp(n, previous);
+            }
+        }
+        if status == 0 && op == 9 && cns == 0x0b {
+            crate::telemetry::notify(n);
+        }
+        if op == 0x80 && matches!(status, 0 | 0xffff) && (*req).status == 0 {
+            let global = nsid == u32::MAX
+                || (*n).id_ctrl.fna & 1 != 0
+                || (word(cmd, 40) >> 9 & 7 != 0 && (*n).id_ctrl.fna & 2 != 0);
+            crate::diagnostic::abort(
+                n,
+                if global { None } else { Some(nsid) },
+                4,
+            );
+        }
         if smart && nsid == 0 {
             (*req).cmd.nsid = 0;
         }
@@ -720,7 +803,8 @@ pub unsafe extern "C" fn nvme_cmd_effects(
     // SAFETY: QEMU has checked the log request and owns its command tables.
     unsafe {
         let sanitize = crate::sanitize::prepare(n);
-        if !crate::nvme_sigbpf_present(n) && !sanitize {
+        let namespaces = crate::namespace::enabled(n);
+        if !crate::nvme_sigbpf_present(n) && !sanitize && !namespaces {
             return nvme_cmd_effects_native(n, csi, length, offset, req);
         }
         if offset >= 4096 {
@@ -732,6 +816,10 @@ pub unsafe extern "C" fn nvme_cmd_effects(
             response.as_mut_ptr(),
             1024,
         );
+        if namespaces {
+            response[0x0d * 4..0x0e * 4]
+                .copy_from_slice(&0x1000fu32.to_le_bytes());
+        }
         for opcode in [0x85, 0x88, 0x89] {
             response[opcode * 4..opcode * 4 + 4]
                 .copy_from_slice(&1_u32.to_le_bytes());
@@ -886,6 +974,7 @@ pub unsafe extern "C" fn nvme_detach_ns(
     // SAFETY: QEMU detaches the slot before publishing the topology change.
     unsafe {
         let association = crate::events::single_member(n, ns);
+        crate::diagnostic::abort(n, Some((*ns).params.nsid), 3);
         nvme_detach_ns_native(n, ns);
         (*n).sigbpf_change_count = (*n).sigbpf_change_count.wrapping_add(1);
         crate::events::topology(n, association);
@@ -901,9 +990,12 @@ pub unsafe extern "C" fn nvme_ctrl_reset(
     unsafe {
         (*n).sigbpf_change_count = 0;
         crate::events::reset(n);
+        let diagnostic = crate::diagnostic::pause(n);
         let paused = crate::sanitize::pause(n);
+        crate::persistent::reset(n);
         nvme_ctrl_reset_native(n, reset);
         drop(paused);
+        drop(diagnostic);
         crate::errors::reset(n);
     }
 }

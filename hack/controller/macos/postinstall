@@ -12,7 +12,3 @@ case "$CDL_IDENTIFIER" in
     ''|.*|*[!a-zA-Z0-9.-]*) printf '%s\n' 'Invalid launch daemon identifier.' >&2; exit 1 ;;
 esac
 /bin/launchctl enable "system/$CDL_IDENTIFIER"
-if /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
-    exit 0
-fi
-/bin/launchctl bootstrap system "$CDL_PLIST"

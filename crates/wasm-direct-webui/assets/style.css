@@ -130,7 +130,7 @@ nav{display:grid;gap:5px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--amber);flex-shrink:0}
 .connected .dot{background:var(--accent)}
 .sidebar-link{border:0;padding:12px 0;background:none;color:var(--muted);font-size:11px}
-.app{margin-left:224px;min-height:100vh;display:flex;flex-direction:column}
+.app{margin-left:224px;min-width:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 .topbar{height:68px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 30px;background:var(--surface);border-bottom:1px solid var(--border)}
 .breadcrumb{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
 .breadcrumb strong{color:var(--text);font-weight:550}
@@ -579,16 +579,15 @@ h1{font-size:24px}
 .storage-summary-row{font-size:13px}
 @media(min-width:761px){
   /* 교시: "처리방침 버튼 좌측 탭으로 옮기지? 대시보드 스크롤바 없어야 한다는 원칙 위반이네?" */
-  .overview-main{height:calc(100dvh - 68px);min-height:0;flex:none;display:flex;flex-direction:column;padding-bottom:26px}
+  .app:has(>.overview-main:not(.dashboard-overflow)){height:100dvh;min-height:0}
+  .overview-main{height:auto;min-height:0;flex:1;display:flex;flex-direction:column;padding-bottom:max(26px,env(safe-area-inset-bottom))}
+  .sidebar{bottom:auto;height:100dvh;padding-bottom:max(22px,env(safe-area-inset-bottom))}
   .overview-main .page-heading{flex-shrink:0;margin-bottom:22px}
   .dashboard{flex:1;min-height:0;grid-template-rows:auto auto minmax(0,1fr)}
   .overview-main .overview-network,.overview-main .overview-attention,.overview-main .overview-storage{height:auto;grid-row:3;min-height:0;max-height:none;overflow:hidden}
   .overview-main .overview-attention,.overview-main .overview-storage{display:flex;flex-direction:column}
   .overview-main .storage-summary,.overview-main .attention-list{overflow:auto;scrollbar-width:thin;min-height:0}
   .overview-main .network-preview .topology{min-height:0}
-}
-@media(min-width:761px) and (max-width:1150px){
-  .overview-main{height:calc(100dvh - 60px)}
 }
 @media(min-width:1151px){
   .gauge-card{padding:19px 20px}
@@ -1062,6 +1061,13 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .installation-command .command-url{color:var(--monokai-yellow)}
 .installation-command .command-pipe{color:var(--monokai-red)}
 .installation-download{max-width:100%;width:100%}
+.installation-download>p{max-width:560px;word-break:keep-all;overflow-wrap:anywhere}
+.installation-packages{min-width:0;max-width:100%}
+.installation-packages .button{white-space:normal;text-align:center}
+.installation-command{min-width:0;width:min(100%,560px)}
+.installation-command code{flex:1;min-width:0}
+.installation-submission{display:grid;justify-items:center;gap:10px;width:100%;padding-top:18px;border-top:1px solid var(--border)}
+.installation-submission .button{white-space:normal}
 @media (prefers-color-scheme:dark){.installation-os{filter:invert(1)}}
 @media (prefers-color-scheme:dark){.installation-platforms img{filter:invert(1)}}
 @media(max-width:760px){.installation{gap:24px;min-height:0;padding:12px 0}.installation-features{grid-template-columns:1fr;gap:10px}.installation-features>li{padding:16px}.installation-os{width:64px;height:64px}}

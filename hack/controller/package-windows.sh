@@ -10,6 +10,7 @@ CDL_SOURCE=
 CDL_STAGING=
 CDL_OUTPUT=
 CDL_MAKEAPPX=
+CDL_RUNTIME=
 CDL_IDENTITY=${WASM_DIRECT_MSIX_IDENTITY:-}
 CDL_PUBLISHER=${WASM_DIRECT_MSIX_PUBLISHER:-}
 CDL_PUBLISHER_NAME=${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}
@@ -25,6 +26,7 @@ while [ "$#" -gt 0 ]; do
         --staging) CDL_STAGING=$2 ;;
         --output) CDL_OUTPUT=$2 ;;
         --makeappx) CDL_MAKEAPPX=$2 ;;
+        --runtime) CDL_RUNTIME=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         --version) CDL_VERSION=$2 ;;
         --arch) CDL_ARCH=$2 ;;
@@ -57,18 +59,21 @@ case "$CDL_ARCH" in
     aarch64) CDL_PACKAGE_ARCH=arm64 ;;
     *) fail "Invalid Windows architecture: $CDL_ARCH" ;;
 esac
+[ "$(basename -- "$CDL_OUTPUT")" = "wasm-direct-installer-windows-11-$CDL_ARCH.msix" ] \
+    || fail 'Use the canonical Windows MSIX file name.'
 [ -x "$CDL_MAKEAPPX" ] || fail "MakeAppx does not exist: $CDL_MAKEAPPX"
 CDL_ASSETS=$CDL_DIRECTORY/../../deploy/controller/windows/msix
-CDL_SOURCE=$(CDPATH= cd -- "$CDL_SOURCE" && pwd)
+CDL_SOURCE=$(CDPATH= cd -- "$CDL_SOURCE" && pwd -P)
 mkdir -p "$CDL_STAGING/Assets" "$(dirname -- "$CDL_OUTPUT")"
-CDL_STAGING=$(CDPATH= cd -- "$CDL_STAGING" && pwd)
-CDL_OUTPUT=$(CDPATH= cd -- "$(dirname -- "$CDL_OUTPUT")" && pwd)/$(basename -- "$CDL_OUTPUT")
+CDL_STAGING=$(CDPATH= cd -- "$CDL_STAGING" && pwd -P)
+CDL_OUTPUT=$(CDPATH= cd -- "$(dirname -- "$CDL_OUTPUT")" && pwd -P)/$(basename -- "$CDL_OUTPUT")
 CDL_LOG=${CDL_LOG:-$CDL_STAGING/makeappx.log}
 mkdir -p "$(dirname -- "$CDL_LOG")"
 CDL_MAPPING=$CDL_STAGING/package.map
 printf '[Files]\r\n' > "$CDL_MAPPING"
 
 mapped_file() {
+    mkdir -p "$(dirname -- "$CDL_STAGING/$2")"
     cp "$1" "$CDL_STAGING/$2"
     printf '"%s" "%s"\r\n' \
         "$(wslpath -w "$CDL_STAGING/$2")" "$2" >> "$CDL_MAPPING"
@@ -110,6 +115,20 @@ EOF
         || fail "Artifact SHA-256 differs: $CDL_KIND"
     mapped_file "$CDL_SOURCE/$CDL_FILENAME" "$CDL_KIND$CDL_EXTENSION"
 done
+mapped_file "$CDL_DIRECTORY/../../LICENSE" LICENSE
+if [ -n "$CDL_RUNTIME" ]; then
+    [ "$CDL_ARCH" = x86_64 ] || fail 'The supplied desktop runtime requires Windows x64.'
+    CDL_RUNTIME=$(CDPATH= cd -- "$CDL_RUNTIME" && pwd -P)
+    for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
+        [ -s "$CDL_RUNTIME/bin/$CDL_PROGRAM" ] || fail "Missing desktop runtime program: $CDL_PROGRAM"
+    done
+    [ -d "$CDL_RUNTIME/lib/gstreamer-1.0" ] || fail 'The desktop runtime plugin directory is required.'
+    find "$CDL_RUNTIME" -type f -print |
+        while IFS= read -r CDL_PATH; do
+            CDL_RELATIVE=${CDL_PATH#"$CDL_RUNTIME"/}
+            mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/$CDL_RELATIVE"
+        done
+fi
 for CDL_LOGO in Logo44.png Logo50.png Logo150.png; do
     mapped_file "$CDL_ASSETS/$CDL_LOGO" "Assets/$CDL_LOGO"
 done

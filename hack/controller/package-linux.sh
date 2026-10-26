@@ -22,6 +22,11 @@ CDL_RUNTIME=
 CDL_OUT=
 CDL_VERSION=
 CDL_ARCH=
+CDL_DISTRIBUTION=ubuntu
+CDL_RELEASE=26.04
+CDL_FORMAT=deb
+CDL_DEPENDENCIES_FILE=
+CDL_APK_KEY=
 CDL_ORIGIN=${WASM_DIRECT_RELEASE_ORIGIN:-}
 CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CDL_ENV_FILE=$CDL_DIRECTORY/../../.env
@@ -34,6 +39,11 @@ while [ "$#" -gt 0 ]; do
         --out) CDL_OUT=$2 ;;
         --version) CDL_VERSION=$2 ;;
         --arch) CDL_ARCH=$2 ;;
+        --distribution) CDL_DISTRIBUTION=$2 ;;
+        --release) CDL_RELEASE=$2 ;;
+        --format) CDL_FORMAT=$2 ;;
+        --dependencies) CDL_DEPENDENCIES_FILE=$2 ;;
+        --apk-signing-key) CDL_APK_KEY=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         *) fail "Unknown argument: $1" ;;
     esac
@@ -57,6 +67,13 @@ esac
 case "$CDL_ARCH" in x86_64|aarch64) ;; *) fail 'Invalid Linux architecture.' ;; esac
 case "$CDL_VERSION" in ''|.*|*[!a-zA-Z0-9.+-]*) fail 'Invalid package version.' ;; esac
 CDL_ASSETS=$CDL_DIRECTORY/../../deploy/controller/linux
+case "$CDL_DISTRIBUTION:$CDL_FORMAT" in
+    ubuntu:deb|debian:deb|fedora:rpm|rhel:rpm|suse:rpm|opensuse:rpm|arch:pacman|alpine:apk) ;;
+    *) fail 'Select the native package format for the Linux distribution.' ;;
+esac
+CDL_DEPENDENCIES_FILE=${CDL_DEPENDENCIES_FILE:-$CDL_ASSETS/$CDL_DISTRIBUTION.dependencies}
+[ -s "$CDL_DEPENDENCIES_FILE" ] || fail 'Supply --dependencies with native runtime package names.'
+CDL_DEPENDENCIES=$(cat "$CDL_DEPENDENCIES_FILE")
 mkdir -p "$CDL_OUT"
 CDL_OUT=$(CDPATH= cd -- "$CDL_OUT" && pwd)
 CDL_PAYLOAD=$(mktemp -d "$CDL_OUT/.linux-payload.XXXXXX")
@@ -73,7 +90,7 @@ printf '[]\n' > "$CDL_MANIFEST"
 #   Assemble Installed Files                              #
 ###########################################################
 
-for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver; do
+for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver wasm-direct-nvme-driver; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     CDL_SHA256=$(sha256sum "$CDL_BIN/$CDL_KIND")
     CDL_SHA256=${CDL_SHA256%% *}
@@ -88,15 +105,22 @@ for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver; do
         "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
     mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
 done
-[ -x "$CDL_BIN/kubectl" ] || fail 'The verified kubectl executable is required.'
+[ -x "$CDL_BIN/kubectl" ] || fail 'The kubectl executable is required.'
+[ -s "$CDL_RUNTIME/opt/wasm-direct/licenses/kubectl/LICENSE" ] \
+    || fail 'The kubectl license is required.'
 install -m 755 "$CDL_BIN/kubectl" "$CDL_PAYLOAD/opt/wasm-direct/bin/kubectl"
 install -m 755 "$CDL_DIRECTORY/enroll.sh" "$CDL_PAYLOAD/opt/wasm-direct/bin/controller-enroll"
 cp -a "$CDL_RUNTIME/opt/wasm-direct/lib" "$CDL_PAYLOAD/opt/wasm-direct/lib"
-cp -a "$CDL_RUNTIME/opt/wasm-direct/licenses/gstreamer" "$CDL_PAYLOAD/opt/wasm-direct/licenses/gstreamer"
+cp -a "$CDL_RUNTIME/opt/wasm-direct/licenses/." "$CDL_PAYLOAD/opt/wasm-direct/licenses/"
 install -m 644 "$CDL_DIRECTORY/../../LICENSE" \
     "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller/copyright"
 install -m 644 "$CDL_ASSETS/wasm-direct-controller.service" \
     "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+if [ "$CDL_FORMAT" = apk ]; then
+    rm "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+    mkdir -p "$CDL_PAYLOAD/etc/init.d"
+    install -m 755 "$CDL_DIRECTORY/alpine/init" "$CDL_PAYLOAD/etc/init.d/wasm-direct-controller"
+fi
 jq --slurpfile drivers "$CDL_MANIFEST" \
     '{consoleOrigin, issuer, clientId, controllerUrl, releaseManifest,
       updateIntervalSeconds, vpn,
@@ -111,12 +135,12 @@ CDL_CONFIG_SIZE=$(wc -c < "$CDL_PAYLOAD/etc/wasm-direct/controller.json")
 [ "$CDL_CONFIG_SIZE" -le 4096 ] || fail 'The installed configuration exceeds 4 KiB.'
 
 ###########################################################
-#   Build Ubuntu Package                                  #
+#   Build Distribution Package                            #
 ###########################################################
 
-CDL_DEPENDENCIES=$(cat "$CDL_ASSETS/ubuntu.dependencies")
 sh "$CDL_DIRECTORY/package-unix.sh" --payload "$CDL_PAYLOAD" \
     --env-file "$CDL_ENV_FILE" \
-    --out "$CDL_OUT" --format deb --distribution ubuntu --release 26.04 \
+    --out "$CDL_OUT" --format "$CDL_FORMAT" \
+    --distribution "$CDL_DISTRIBUTION" --release "$CDL_RELEASE" \
     --arch "$CDL_ARCH" --version "$CDL_VERSION" \
-    --depends "$CDL_DEPENDENCIES"
+    --depends "$CDL_DEPENDENCIES" --apk-signing-key "$CDL_APK_KEY"

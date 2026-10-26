@@ -186,6 +186,9 @@ pub(crate) unsafe fn completion(n: *mut NvmeCtrl, req: *mut NvmeRequest) {
             }
         }
         entry[31] = (*cmd).opcode;
+        if let Some(capacity) = crate::namespace::capacity_error(req) {
+            entry[32..40].copy_from_slice(&capacity.to_le_bytes());
+        }
         if state.push(entry).is_ok() {
             (*req).status = status;
         } else {
@@ -319,6 +322,9 @@ pub unsafe extern "C" fn nvme_c2h(
                     );
                 }
             }
+        }
+        if crate::persistent::capture(req, data, length) {
+            return 0;
         }
         nvme_c2h_native(n, data, length, req)
     }

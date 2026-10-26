@@ -114,7 +114,6 @@ as_root() {
 
 CDL_CATALOG=$(download "$CDL_INDEX")
 
-# /etc/os-release also selects the Linux package inside WSL.
 CDL_SELECTED=
 for CDL_DISTRIBUTION in $CDL_DISTRIBUTIONS; do
     for CDL_VERSION in "$CDL_RELEASE" "${CDL_RELEASE%%.*}" any; do
@@ -138,7 +137,6 @@ for CDL_DISTRIBUTION in $CDL_DISTRIBUTIONS; do
 done
 [ -n "$CDL_SELECTED" ] || fail "No installer is published for $CDL_PLATFORM/$CDL_RELEASE/$CDL_ARCH."
 
-# Keep metadata in memory; the downloaded native package is the only file.
 CDL_SHA=${CDL_SELECTED%%"$CDL_TAB"*}
 CDL_FILE=${CDL_SELECTED#*"$CDL_TAB"}
 case "$CDL_FILE" in
@@ -150,10 +148,17 @@ case "$CDL_FORMAT:$CDL_FILE" in
     deb:*.deb|rpm:*.rpm|pacman:*.pkg.tar.zst|apk:*.apk|pkg:*.pkg) ;;
     *) fail 'Invalid package format for this distribution.' ;;
 esac
-CDL_STAGE=$(mktemp -d "${TMPDIR:-/tmp}/data-pond-install.XXXXXX")
-trap 'rm -rf "$CDL_STAGE"' 0
+CDL_ATTEMPT=0
+while :; do
+    CDL_PACKAGE=${TMPDIR:-/tmp}/data-pond-$$-$CDL_ATTEMPT-$CDL_FILE
+    if (set -C; : > "$CDL_PACKAGE") 2>/dev/null; then
+        break
+    fi
+    CDL_ATTEMPT=$((CDL_ATTEMPT + 1))
+    [ "$CDL_ATTEMPT" -lt 100 ] || fail 'Cannot create the downloaded package file.'
+done
+trap 'rm -f "$CDL_PACKAGE"' 0
 trap 'exit 1' 1 2 3 15
-CDL_PACKAGE=$CDL_STAGE/$CDL_FILE
 download "${CDL_INDEX%/*}/$CDL_FILE" > "$CDL_PACKAGE"
 CDL_ACTUAL=$(digest "$CDL_PACKAGE")
 [ "${CDL_ACTUAL%% *}" = "$CDL_SHA" ] || fail "SHA-256 mismatch: $CDL_FILE."
@@ -182,11 +187,9 @@ case "$CDL_FORMAT" in
         as_root pacman --upgrade --noconfirm "$CDL_PACKAGE"
         ;;
     apk)
-        # HTTPS catalog verification above authenticates this local package.
         as_root apk add --allow-untrusted "$CDL_PACKAGE"
         ;;
     pkg)
-        # The macOS wizard reads its complete local package without fetching.
         /usr/bin/open -W -a Installer "$CDL_PACKAGE"
         ;;
 esac

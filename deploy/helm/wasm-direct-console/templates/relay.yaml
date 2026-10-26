@@ -1,6 +1,13 @@
-{{/* 교시: "콘솔 릴레이 서버를 wasm-direct-console-relay 로 별도로 구현하라." */}}
 {{- if .Values.relay.enabled }}
 {{- $name := printf "%s-relay" (include "console.fullname" .) }}
+{{- $active := .Values.relay.activeDeploymentName | default "" }}
+{{- if not $active }}
+{{- $service := lookup "v1" "Service" .Release.Namespace $name }}
+{{- if $service }}
+{{- $active = dig "spec" "selector" "app.kubernetes.io/name" $name $service }}
+{{- end }}
+{{- end }}
+{{- $active = $active | default $name }}
 {{- $config := dict "consoleOrigin" .Values.console.origin "issuer" .Values.keycloak.issuer "clientId" .Values.keycloak.clientId "jwks" .Values.keycloak.jwks }}
 apiVersion: v1
 kind: ConfigMap
@@ -77,13 +84,12 @@ metadata:
   name: {{ $name }}
 spec:
   selector:
-    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/name: {{ $active | quote }}
   ports:
     - name: http
       port: 80
       targetPort: http
 ---
-{{/* 교시: "릴레이 서버는 https://console.mobilex.kr/relay/session 단일 WS endpoint 를 가진다." */}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

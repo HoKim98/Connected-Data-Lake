@@ -156,6 +156,9 @@ fn main() {
         "nvme_update_dsm_limits",
         "nvme_process_aers",
         "nvme_c2h",
+        "nvme_smart_info",
+        "nvme_smart_event",
+        "nvme_format_ns_cb",
     ] {
         if !controller.contains(&format!("{function}_native(")) {
             controller = expose(controller, function);
@@ -166,6 +169,10 @@ fn main() {
         "sigbpf.rs",
         "dispatch.rs",
         "copy.rs",
+        "diagnostic.rs",
+        "telemetry.rs",
+        "persistent.rs",
+        "namespace.rs",
         "sanitize.rs",
         "events.rs",
         "errors.rs",

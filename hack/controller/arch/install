@@ -1,0 +1,29 @@
+#!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+post_install() {
+    systemctl enable wasm-direct-controller.service >/dev/null || return 1
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || return 1
+        systemctl start wasm-direct-controller.service || return 1
+    fi
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ]; then
+        systemctl stop wasm-direct-controller.service || return 1
+    fi
+    systemctl disable wasm-direct-controller.service >/dev/null || return 1
+}
+
+post_remove() {
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || return 1
+    fi
+}

@@ -1,15 +1,22 @@
-# 교시: "콘솔 릴레이 서버를 wasm-direct-console-relay 로 별도로 구현하라."
 [package]
 name = "wasm-direct-console-relay"
 
 authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
 edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
 license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
 rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
 workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
 default = []
@@ -18,26 +25,40 @@ server = [
     "dep:hmac",
     "dep:sha1",
     "dep:sha2",
+    "wasm-direct-core/builtins-full",
     "wasm-direct-core/clap",
     "wasm-direct-core/edma-io-uring",
     "wasm-direct-core/edma-windows",
-    "wasm-direct-core/builtins-full",
 ]
+
+[dependencies]
+wasm-direct-core = { workspace = true, features = [
+    "builtins-pipe",
+    "builtins-socket",
+    "std",
+] }
+wasm-direct-console = { workspace = true, features = ["std"] }
+wasm-direct-tls = { workspace = true, features = ["std"] }
+
+# Clap
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
+
+# Core
+base64 = { workspace = true, features = ["alloc"] }
+hmac = { workspace = true, optional = true }
+httparse = { workspace = true }
+sha1 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+# Serde
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
 
 [[bin]]
 name = "wasm-direct-console-relay"
 path = "src/main.rs"
 required-features = ["server"]
-
-[dependencies]
-base64 = { workspace = true, features = ["alloc"] }
-clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
-hmac = { workspace = true, optional = true }
-httparse = { workspace = true }
-serde = { workspace = true, features = ["alloc", "derive"] }
-serde-json = { workspace = true, features = ["alloc"] }
-sha1 = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
-wasm-direct-console = { workspace = true, features = ["std"] }
-wasm-direct-core = { workspace = true, features = ["std", "builtins-socket", "builtins-pipe"] }
-wasm-direct-tls = { workspace = true, features = ["std"] }

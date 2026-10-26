@@ -1,5 +1,5 @@
 //! GStreamer ownership for native capture devices confined to one process.
-use alloc::{ffi::CString, string::String};
+use alloc::{ffi::CString, string::String, vec, vec::Vec};
 use core::{
     cell::Cell,
     ffi::{CStr, c_char, c_void},
@@ -48,7 +48,11 @@ fn message(error: *mut GError) -> String {
 }
 
 impl Pipeline {
-    pub(super) fn new(path: &str, description: &str) -> Result<Self> {
+    pub(super) fn new(
+        path: &str,
+        description: &str,
+        args: &[String],
+    ) -> Result<Self> {
         // SAFETY: the caller resolves the installed GStreamer runtime. Every
         // loaded symbol below has the declared GStreamer/GLib C signature.
         let library = unsafe {
@@ -105,9 +109,23 @@ impl Pipeline {
                     .map_err(|_| ErrorKind::InvalidData)?,
                 _library: library,
             };
+            let mut input = vec![b"data-pond-audio\0".to_vec()];
+            for arg in args {
+                input.push(
+                    CString::new(arg.as_str())
+                        .map_err(|_| ErrorKind::InvalidInput)?
+                        .into_bytes_with_nul(),
+                );
+            }
+            let mut pointers = input
+                .iter_mut()
+                .map(|arg| arg.as_mut_ptr().cast::<c_char>())
+                .collect::<Vec<_>>();
+            let mut argc = pointers.len() as i32;
+            pointers.push(ptr::null_mut());
+            let mut argv = pointers.as_mut_ptr();
             let mut error = ptr::null_mut();
-            let initialized =
-                init(ptr::null_mut(), ptr::null_mut(), &mut error);
+            let initialized = init(&mut argc, &mut argv, &mut error);
             if initialized == 0 || !error.is_null() {
                 let reason = message(error);
                 if !error.is_null() {

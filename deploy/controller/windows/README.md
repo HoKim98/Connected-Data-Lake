@@ -11,13 +11,14 @@ Windows 설치·삭제는 Microsoft의 MSIX 절차를 사용합니다. 패키지
 ```sh
 sh hack/controller/package-windows.sh \
   --source "target/controller-build/downloads" \
+  --runtime "target/controller-build/gstreamer-runtime" \
   --staging "target/controller-build/msix-content" \
   --output "target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix" \
   --makeappx "/mnt/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/makeappx.exe" \
   --version "<빌드의 증가하는 4자리 버전>"
 ```
 
-스크립트는 `jq`, `sha256sum`, `wslpath`와 지정한 Windows SDK의 MakeAppx를 사용합니다. `--arch`는 기본 `x86_64`이며 `aarch64`도 받을 수 있습니다. MakeAppx 출력은 스테이징 폴더의 `makeappx.log`에 저장하며 `--log`로 경로를 지정할 수 있습니다. 이 로그와 생성된 매니페스트에도 식별값이 들어갈 수 있으므로 저장소 밖의 기존 target을 사용합니다.
+스크립트는 `jq`, `sha256sum`, `wslpath`와 지정한 Windows SDK의 MakeAppx를 사용합니다. `--arch`는 기본 `x86_64`이며 `aarch64`도 받을 수 있습니다. 출력 파일명은 `wasm-direct-installer-windows-11-<arch>.msix` 형식으로 고정합니다. MakeAppx 출력은 스테이징 폴더의 `makeappx.log`에 저장하며 `--log`로 경로를 지정합니다. 로그와 생성된 매니페스트는 식별값을 포함하므로 저장소 기준 `target/`의 비공개 빌드 산출물로 관리합니다.
 
 교시: "설치 중에는 인터넷에 접근하는 일이 없어야 한다. 즉, 설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
@@ -34,11 +35,13 @@ sh hack/controller/package-windows.sh \
 | `configuration.json`, `manifest.json` | 읽기 전용 기본 설정과 릴리스 목록 |
 | `AppxManifest.xml`, `Assets\*.png` | Windows 패키지 선언과 기존 Data Pond 심볼 |
 
-매니페스트와 아이콘 원본은 [msix](msix/)에 있습니다. MakeAppx는 명시적인 `/f` 파일 목록으로 직접 실행하므로 스테이징 폴더에 남은 다른 파일을 패키지에 추가하지 않습니다. 의미 검사를 생략하는 `/nv`를 사용하지 않습니다. 패키징 과정에는 인터넷 요청이나 자체 서명 단계가 없습니다. [MakeAppx 파일 목록](https://learn.microsoft.com/en-us/windows/msix/package/create-app-package-with-makeappx-tool)
+데스크톱 기능을 포함하는 배포 패키지는 `--runtime`에 `bin/gst-launch-1.0.exe`, `bin/gst-inspect-1.0.exe`, `lib/gstreamer-1.0`과 의존 DLL·라이선스가 들어 있는 디렉터리를 전달합니다. MakeAppx가 각 로컬 파일을 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 포함하며 Windows 패키지 배포가 파일 수명주기를 관리합니다. 패키지 루트의 `LICENSE`는 Data Pond 라이선스를 제공합니다.
+
+매니페스트와 아이콘 원본은 [msix](msix/)에 있습니다. MakeAppx는 명시적인 `/f` 파일 목록으로 직접 실행하고 전체 패키지 의미 검사를 수행합니다. 패키징은 로컬 입력으로 unsigned MSIX를 생성합니다. [MakeAppx 파일 목록](https://learn.microsoft.com/en-us/windows/msix/package/create-app-package-with-makeappx-tool)
 
 ## Windows가 관리하는 실행과 데이터
 
-시작 메뉴 앱과 `desktop:StartupTask`는 `wasm-direct-controller.exe package-session`을 실행합니다. 로그인 실행은 첫 앱 실행 후 활성화됩니다. 이 프로세스는 트레이와 서비스 IPC를 맡습니다. `desktop6:Service`는 LocalSystem 계정의 `wasm-direct-controller`를 자동 시작하고, 서비스만 리소스 연결·HTTP·진단 로그를 소유합니다. 설치·삭제 시 SCM과 로그인 실행의 등록은 Windows 배포가 처리합니다. [서비스 선언](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service), [로그인 실행 선언](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop-startuptask)
+`desktop6:Service`는 LocalSystem 계정의 `wasm-direct-controller`를 자동 시작하고, 서비스가 리소스 연결·HTTP·진단 로그를 소유합니다. `AppListEntry="none"`과 `--no-tray`는 로컬 화면을 Windows 설치 절차에 한정합니다. 서비스 등록과 제거는 Windows 패키지 배포가 처리합니다. [서비스 선언](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service)
 
 설치 위치는 Windows가 관리하는 패키지 볼륨입니다. 실행 코드는 `GetCurrentPackagePath`로 실제 위치를 조회하며 `Program Files` 아래에 앱을 다시 설치하지 않습니다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 

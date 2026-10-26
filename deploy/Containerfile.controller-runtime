@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
 # Build the bundled desktop runtime for the native controller package.
 # Export this stage and pass its root to hack/controller/package-linux.sh.
 FROM ubuntu:26.04 AS desktop-codecs
@@ -38,6 +42,10 @@ RUN meson setup base-build gst-plugins-base-1.28.8 --buildtype release \
     && cp gst-plugin-webrtc-0.15.4/LICENSE-MPL-2.0 /build/licenses/gst-plugin-webrtc-MPL-2.0 \
     && cp gst-plugin-rtp-0.15.4/LICENSE-MPL-2.0 /build/licenses/gst-plugin-rtp-MPL-2.0 \
     && cp gst-plugins-base-1.28.8/COPYING /build/licenses/gstreamer-SDP-LGPL-2.1
+
+FROM desktop-codecs AS package-tools
+RUN apt-get update && apt-get install -y --no-install-recommends jq dpkg-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 FROM scratch
 COPY --from=desktop-codecs /build/runtime/ /opt/wasm-direct/lib/

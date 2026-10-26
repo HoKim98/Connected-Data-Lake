@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 교시: "Windows 설치 마법사의 경우, MSIX 로 빌드하라." -->
+<!-- Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+     Use of this source code is governed by a GPL-3-style license that can be
+     found in the LICENSE file. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
-  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:appdata="http://schemas.microsoft.com/appx/manifest/appdata/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap10 desktop desktop6 appdata rescap">
+  IgnorableNamespaces="uap uap10 desktop6 appdata rescap">
   <Identity
     Name="@IDENTITY@"
     Publisher="@PUBLISHER@"
@@ -18,7 +19,6 @@
     <DisplayName>Data Pond</DisplayName>
     <PublisherDisplayName>@PUBLISHER_NAME@</PublisherDisplayName>
     <Logo>Assets\Logo50.png</Logo>
-    <!-- 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다." -->
     <appdata:ApplicationData>
       <appdata:MachineFolder />
     </appdata:ApplicationData>
@@ -35,25 +35,15 @@
       Executable="wasm-direct-controller.exe"
       uap10:RuntimeBehavior="packagedClassicApp"
       uap10:TrustLevel="mediumIL"
-      uap10:Parameters="package-session">
+      uap10:Parameters="--no-tray --subsystem lifecycle,inventory,filesystem,desktop,vpn,relay daemon">
       <uap:VisualElements
         DisplayName="Data Pond"
         Description="브라우저에서 파일, 장치, 원격 데스크톱을 관리합니다."
+        AppListEntry="none"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Logo150.png"
         Square44x44Logo="Assets\Logo44.png" />
       <Extensions>
-        <!-- 교시: "사용자 입장에선 설치 마법사 및 설치 스크립트 외엔 다른 설치 과정이 일절 없어야 한다." -->
-        <desktop:Extension
-          Category="windows.startupTask"
-          Executable="wasm-direct-controller.exe"
-          EntryPoint="Windows.FullTrustApplication"
-          uap10:Parameters="package-session">
-          <desktop:StartupTask
-            TaskId="DataPondStartup"
-            Enabled="true"
-            DisplayName="Data Pond" />
-        </desktop:Extension>
         <desktop6:Extension
           Category="windows.service"
           Executable="wasm-direct-controller.exe"

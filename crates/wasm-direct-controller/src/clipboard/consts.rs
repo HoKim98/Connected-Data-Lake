@@ -1,12 +1,13 @@
 //! Clipboard owner queues and reference lifetimes.
 
-// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
-// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub(super) const COMMANDS: i32 = 64;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const OFFER_SECONDS: i64 = 600;
 pub(super) const RETAIN_SECONDS: i64 = 86400;
 pub(super) const ACCOUNT_LIMIT: usize = 64;
+pub(super) const OFFER_LIMIT: usize = 256;
+pub(super) const OFFERS_BYTES: usize = 4 << 20;
+pub(super) const LEASE_LIMIT: usize = 4096;
 pub(super) const SNAPSHOT_ATTEMPTS: usize = 3;
 #[cfg(windows)]
 pub(super) const COMMIT_TICK_MS: u64 = 4;

@@ -1,15 +1,12 @@
-//! Release discovery and command-engine activation share one eDMA owner.
+//! Release admission pins each controller generation through its active calls.
 
 mod consts;
 
-use crate::{
-    Settings, driver,
-    engine::{
-        Process,
-        command::{Plan, Request},
-    },
+use crate::{Settings, driver, engine::Process};
+use alloc::{
+    boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec,
 };
-use alloc::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
+use core::time::Duration;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_direct_console::{config::Driver, io};
@@ -22,7 +19,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use consts::{COMMANDS, KIND, REPLIES};
+use consts::{COMMANDS, KIND, REPLIES, RETIRE_MILLISECONDS};
 
 type Reply<T> = TypedTx<Result<T>>;
 
@@ -35,7 +32,7 @@ pub(crate) struct Updates {
 enum Command {
     Poll(Box<Settings>, Reply<()>),
     Refresh(Box<Settings>, Reply<Release>),
-    Plan(Request, Reply<Plan>),
+    Acquire(Reply<Arc<Process>>),
     Read(Reply<Release>),
     Close(Reply<()>),
 }
@@ -43,6 +40,7 @@ enum Command {
 enum Event {
     Command(Result<Command>),
     Prepared(Result<Prepared>),
+    Retire(Result<()>),
 }
 
 #[derive(Clone, Serialize)]
@@ -51,13 +49,15 @@ pub(crate) struct Release {
     pub updated: bool,
     pub version: String,
     pub resident_version: String,
-    pub process: u32,
+    pub process: u64,
+    pub draining: Vec<u64>,
     #[serde(skip)]
     pub drivers: Vec<Driver>,
 }
 
 struct State {
-    process: Process,
+    process: Arc<Process>,
+    retired: Vec<Arc<Process>>,
     diagnostics: Option<crate::platform::Diagnostics>,
     resident: String,
     drivers: Vec<Driver>,
@@ -82,7 +82,8 @@ impl Updates {
         let commands = builtins::pipe::pipe2(COMMANDS).await?;
         let work = spawn_local(run(
             State {
-                process,
+                process: Arc::new(process),
+                retired: Vec::new(),
                 diagnostics: settings.diagnostics.clone(),
                 resident: current,
                 drivers: settings.config.drivers.clone(),
@@ -133,8 +134,8 @@ impl Updates {
             .await
     }
 
-    pub(crate) async fn plan(&self, request: Request) -> Result<Plan> {
-        self.request(|reply| Command::Plan(request, reply)).await
+    pub(crate) async fn acquire(&self) -> Result<Arc<Process>> {
+        self.request(Command::Acquire).await
     }
 
     pub(crate) async fn read(&self) -> Result<Release> {
@@ -164,10 +165,22 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
                     }
                 }
                 .fuse();
-                futures::pin_mut!(prepared);
+                let retired = async {
+                    if state.retired.is_empty() {
+                        core::future::pending().await
+                    } else {
+                        builtins::time::sleep(Duration::from_millis(
+                            RETIRE_MILLISECONDS,
+                        ))
+                        .await
+                    }
+                }
+                .fuse();
+                futures::pin_mut!(prepared, retired);
                 futures::select! {
                     value = command => Event::Command(value),
                     value = prepared => Event::Prepared(value),
+                    value = retired => Event::Retire(value),
                 }
             };
             match event {
@@ -179,8 +192,8 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
                     state.queued.push_back((*settings, reply));
                     state.next();
                 }
-                Event::Command(Ok(Command::Plan(request, reply))) => {
-                    complete(reply, state.process.plan(request).await).await;
+                Event::Command(Ok(Command::Acquire(reply))) => {
+                    complete(reply, Ok(state.process.clone())).await;
                 }
                 Event::Command(Ok(Command::Read(reply))) => {
                     complete(reply, Ok(state.release(false))).await;
@@ -189,6 +202,24 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
                     break (Ok(()), Some(reply));
                 }
                 Event::Command(Err(error)) => break (Err(error), None),
+                Event::Retire(result) => {
+                    if let Err(error) = result {
+                        break (Err(error), None);
+                    }
+                    if let Err(error) = state.retire().await {
+                        if let Some(diagnostics) = &state.diagnostics {
+                            let _ = diagnostics
+                                .write(
+                                    crate::platform::DiagnosticLevel::Error,
+                                    alloc::format!(
+                                        "controller retirement: {error}"
+                                    ),
+                                )
+                                .await;
+                        }
+                    }
+                    continue;
+                }
                 Event::Prepared(prepared) => {
                     state.work.take();
                     let result = state.activate(prepared).await;
@@ -238,7 +269,20 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
     for (_, reply) in state.queued {
         complete(reply, Err(ErrorKind::Interrupted.into())).await;
     }
-    let cleaned = state.process.close().await;
+    state.retired.push(state.process);
+    let cleaned = async {
+        while !state.retired.is_empty() {
+            retire(&mut state.retired).await?;
+            if !state.retired.is_empty() {
+                builtins::time::sleep(Duration::from_millis(
+                    RETIRE_MILLISECONDS,
+                ))
+                .await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
     if let Some(reply) = close {
         complete(reply, cleaned).await;
     } else {
@@ -248,6 +292,10 @@ async fn run(mut state: State, commands: TypedRx<Command>) -> Result<()> {
 }
 
 impl State {
+    async fn retire(&mut self) -> Result<()> {
+        retire(&mut self.retired).await
+    }
+
     fn next(&mut self) {
         if self.work.is_none()
             && let Some((settings, reply)) = self.queued.pop_front()
@@ -298,10 +346,7 @@ impl State {
         }));
     }
 
-    // 교시: "사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다. 즉, 로컬
-    // 컨트롤러의 무중단 롤아웃이 가능해야 한다."
-    // This SQ admits complete plans. A new engine is already listening before
-    // selection changes, and the old engine has no outstanding plan reply.
+    // Selection changes after readiness; existing calls retain their owner.
     async fn activate(
         &mut self,
         prepared: Result<Prepared>,
@@ -309,15 +354,17 @@ impl State {
         let prepared = prepared?;
         let updated = prepared.process.is_some();
         if let Some(process) = prepared.process {
-            let retired = core::mem::replace(&mut self.process, process);
-            retired.close().await?;
+            let retired =
+                core::mem::replace(&mut self.process, Arc::new(process));
+            self.retired.push(retired);
             crate::relay::trace(alloc::format!(
-                "command engine activated: {} process {}",
+                "controller generation activated: {} process {}",
                 self.process.sha256,
                 self.process.process,
             ));
         }
         self.drivers = prepared.drivers;
+        self.retire().await?;
         Ok(self.release(updated))
     }
 
@@ -327,7 +374,28 @@ impl State {
             version: self.process.sha256.clone(),
             resident_version: self.resident.clone(),
             process: self.process.process,
+            draining: self
+                .retired
+                .iter()
+                .map(|process| process.process)
+                .collect(),
             drivers: self.drivers.clone(),
         }
     }
+}
+
+async fn retire(generations: &mut Vec<Arc<Process>>) -> Result<()> {
+    let mut index = 0;
+    while index < generations.len() {
+        if Arc::strong_count(&generations[index]) == 1 {
+            let generation = generations.swap_remove(index);
+            match Arc::try_unwrap(generation) {
+                Ok(process) => process.close().await?,
+                Err(generation) => generations.push(generation),
+            }
+        } else {
+            index += 1;
+        }
+    }
+    Ok(())
 }

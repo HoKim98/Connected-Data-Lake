@@ -170,8 +170,12 @@ unsafe fn plain_media(n: *mut NvmeCtrl) -> bool {
             let mut bs = ffi::blk_bs((*ns).blkconf.blk);
             while !bs.is_null() {
                 let format = CStr::from_ptr(ffi::bdrv_get_format_name(bs));
-                if !matches!(format.to_bytes(), b"raw" | b"file" | b"throttle")
-                {
+                // The error-injection filter forwards to its sole child and
+                // keeps no independent copy or snapshot of namespace data.
+                if !matches!(
+                    format.to_bytes(),
+                    b"raw" | b"file" | b"throttle" | b"blkdebug"
+                ) {
                     return false;
                 }
                 let child = ffi::bdrv_primary_child(bs);
@@ -328,10 +332,22 @@ pub unsafe extern "C" fn nvme_start_ctrl(n: *mut NvmeCtrl) -> i32 {
     unsafe {
         let status = nvme_start_ctrl_native(n);
         if status == 0 {
+            if crate::namespace::prepare(n).is_err() {
+                return -1;
+            }
             if crate::errors::prepare(n).is_err() {
                 return -1;
             }
+            if crate::diagnostic::prepare(n).is_err() {
+                return -1;
+            }
+            if crate::telemetry::prepare(n).is_err() {
+                return -1;
+            }
             prepare(n);
+            if crate::persistent::prepare(n).is_err() {
+                return -1;
+            }
         }
         status
     }
@@ -397,6 +413,16 @@ pub(crate) unsafe fn namespace_status(n: *mut NvmeCtrl, nsid: u32) -> u16 {
                     0
                 }
             })
+    }
+}
+
+pub(crate) unsafe fn active(n: *mut NvmeCtrl) -> bool {
+    unsafe {
+        RECORDS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|record| record.key == key(n) && record.state.active())
     }
 }
 
@@ -513,6 +539,7 @@ pub(crate) unsafe fn command(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> u16 {
             nvme_clear_events_native(controller, 6);
             crate::events::clear_sanitize(controller, nsid);
         }
+        crate::persistent::sanitize_start(n, nsid, fields, state.pattern);
         launch(n, nsid, state, req);
         0
     }
@@ -765,6 +792,9 @@ unsafe fn launch(
     command: *mut NvmeRequest,
 ) {
     unsafe {
+        for controller in controllers(n) {
+            crate::diagnostic::abort(controller, None, 9);
+        }
         let passes = if state.command & 7 == 3 {
             let value = (state.command >> 4) & 15;
             if value == 0 {
@@ -847,6 +877,7 @@ unsafe fn finish(raw: *mut Job, success: bool) {
     unsafe {
         let job = Box::from_raw(raw);
         let origin = job.origin;
+        let final_state;
         {
             let mut records = RECORDS.lock().unwrap();
             let record = records
@@ -877,6 +908,7 @@ unsafe fn finish(raw: *mut Job, success: bool) {
                 state.failure = 1;
             }
             record.state = state;
+            final_state = state;
             record.job = 0;
             if job.nsid == 0 {
                 for record in records
@@ -899,6 +931,12 @@ unsafe fn finish(raw: *mut Job, success: bool) {
             refresh_lists(&mut records, job.key);
         }
         if !origin.is_null() {
+            crate::persistent::sanitize_end(
+                origin,
+                job.nsid,
+                final_state.progress,
+                final_state.status,
+            );
             crate::events::sanitize(origin, job.nsid);
         }
         drop(job);
@@ -1196,7 +1234,10 @@ pub unsafe extern "C" fn nvme_enqueue_req_completion(
             }
             refresh_lists(&mut records, key(n));
         }
+        crate::namespace::completion(n, req);
         crate::errors::completion(n, req);
+        crate::telemetry::completion(n, req);
+        crate::persistent::completion(n, req);
         nvme_enqueue_req_completion_native(cq, req);
     }
 }
@@ -1234,6 +1275,9 @@ pub unsafe extern "C" fn nvme_clear_events(n: *mut NvmeCtrl, kind: u8) {
 pub unsafe extern "C" fn nvme_exit(device: *mut ffi::PCIDevice) {
     unsafe {
         let n: *mut NvmeCtrl = device.cast();
+        crate::namespace::close(n);
+        crate::persistent::close(n);
+        crate::diagnostic::close(n);
         let identity = key(n);
         while RECORDS
             .lock()
@@ -1268,6 +1312,7 @@ pub unsafe extern "C" fn nvme_exit(device: *mut ffi::PCIDevice) {
         crate::events::reset(n);
         nvme_exit_native(device);
         crate::errors::close(n);
+        crate::telemetry::close(n);
         RECORDS.lock().unwrap().retain(|r| {
             r.key != identity || !r.controllers.is_empty() || r.job != 0
         });

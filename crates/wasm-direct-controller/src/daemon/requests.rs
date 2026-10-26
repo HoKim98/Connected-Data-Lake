@@ -1,11 +1,15 @@
 //! The request queue owns operation starts and the resident update handoff.
+mod consts;
 
 use super::State;
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(feature = "lifecycle")]
 use super::handoff;
-#[cfg(all(windows, feature = "lifecycle"))]
-use alloc::collections::{BTreeMap, btree_map::Entry};
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    rc::Rc,
+    string::{String, ToString},
+    vec::Vec,
+};
 use serde_json::Value;
 use wasm_direct_console::User;
 use wasm_direct_core::{
@@ -18,9 +22,8 @@ use wasm_direct_core::{
 };
 
 use super::consts::{REPLIES, REQUESTS};
+use consts::{CACHE_BYTES, CACHE_ENTRIES};
 
-// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-// wasm-direct-core task spawn + pipe2 로"
 pub(super) struct Requests {
     commands: TypedTx<Command>,
 }
@@ -41,9 +44,39 @@ pub(super) enum Operation {
     },
 }
 
+impl Operation {
+    async fn run(self, state: &Rc<State>) -> Result<Value> {
+        match self {
+            Self::Stop => state
+                .settings
+                .shutdown
+                .request()
+                .await
+                .map(|_| serde_json::json!({"shutdown": true})),
+            Self::Local {
+                path,
+                method,
+                token,
+                body,
+            } => state.dispatch(&path, &method, &token, &body).await,
+            Self::Remote {
+                user,
+                path,
+                method,
+                body,
+            } => state.execute(&user, &path, &method, None, &body).await,
+        }
+    }
+}
+
 pub(super) enum Command {
     Execute(Operation, TypedTx<Result<Value>>),
-    #[cfg(all(windows, feature = "lifecycle"))]
+    Remote {
+        key: String,
+        operation: Operation,
+        reply: TypedTx<Result<Value>>,
+    },
+    #[cfg(feature = "lifecycle")]
     Browser {
         key: String,
         token: String,
@@ -60,24 +93,106 @@ enum Event {
 
 enum Completed {
     Direct,
-    #[cfg(all(windows, feature = "lifecycle"))]
-    Browser(String, handoff::Reply),
+    Remote(String, Result<Value>),
+    #[cfg(feature = "lifecycle")]
+    Browser {
+        key: String,
+        answer: handoff::Reply,
+        retained: bool,
+    },
 }
 
-// 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
-// 식으로 작업 큐를 구성해 처리해야 한다."
+struct Cache<T> {
+    entries: BTreeMap<String, (T, usize)>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+}
+
+impl<T: Clone> Cache<T> {
+    fn get(&mut self, key: &str) -> Option<T> {
+        let answer = self.entries.get(key)?.0.clone();
+        self.order.retain(|entry| entry != key);
+        self.order.push_back(key.into());
+        Some(answer)
+    }
+
+    fn insert(&mut self, key: String, answer: T, size: usize) {
+        let size = size.saturating_add(key.len());
+        if size > CACHE_BYTES {
+            return;
+        }
+        if let Some((_, size)) = self.entries.remove(&key) {
+            self.bytes -= size;
+            self.order.retain(|entry| entry != &key);
+        }
+        while self.entries.len() >= CACHE_ENTRIES
+            || self.bytes + size > CACHE_BYTES
+        {
+            let Some(retired) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((_, bytes)) = self.entries.remove(&retired) {
+                self.bytes -= bytes;
+            }
+        }
+        self.bytes += size;
+        self.order.push_back(key.clone());
+        self.entries.insert(key, (answer, size));
+    }
+}
+
 #[derive(Default)]
 struct Pending {
-    #[cfg(all(windows, feature = "lifecycle"))]
+    remote: BTreeMap<String, Vec<TypedTx<Result<Value>>>>,
+    remote_completed: Cache<Result<Value>>,
+    #[cfg(feature = "lifecycle")]
     browser: BTreeMap<String, Vec<TypedTx<Result<handoff::Reply>>>>,
+    #[cfg(feature = "lifecycle")]
+    browser_completed: Cache<handoff::Reply>,
 }
 
 impl Pending {
     async fn finish(&mut self, completed: Completed) {
         match completed {
             Completed::Direct => (),
-            #[cfg(all(windows, feature = "lifecycle"))]
-            Completed::Browser(key, answer) => {
+            Completed::Remote(key, answer) => {
+                let size = match &answer {
+                    Ok(value) => serde_json::to_vec(value)
+                        .map(|bytes| bytes.len())
+                        .unwrap_or(CACHE_BYTES + 1),
+                    Err(error) => error.to_string().len(),
+                };
+                self.remote_completed
+                    .insert(key.clone(), answer.clone(), size);
+                if let Some(replies) = self.remote.remove(&key) {
+                    for reply in replies {
+                        complete(reply, answer.clone()).await;
+                    }
+                }
+            }
+            #[cfg(feature = "lifecycle")]
+            Completed::Browser {
+                key,
+                answer,
+                retained,
+            } => {
+                if retained && let Ok(bytes) = serde_json::to_vec(&answer) {
+                    self.browser_completed.insert(
+                        key.clone(),
+                        answer.clone(),
+                        bytes.len(),
+                    );
+                }
                 if let Some(replies) = self.browser.remove(&key) {
                     for reply in replies {
                         complete(reply, Ok(answer.clone())).await;
@@ -119,7 +234,20 @@ impl Requests {
             .await?
     }
 
-    #[cfg(all(windows, feature = "lifecycle"))]
+    pub(super) async fn remote(
+        &self,
+        key: String,
+        operation: Operation,
+    ) -> Result<Value> {
+        self.request(|reply| Command::Remote {
+            key,
+            operation,
+            reply,
+        })
+        .await?
+    }
+
+    #[cfg(feature = "lifecycle")]
     pub(super) async fn browser(
         &self,
         key: String,
@@ -178,43 +306,45 @@ pub(super) async fn run(
                     } else {
                         let state = state.clone();
                         workers.push(spawn_local(async move {
-                            let answer = match operation {
-                                Operation::Stop => {
-                                    state
-                                        .settings
-                                        .shutdown
-                                        .request().await.map(|_| serde_json::json!({"shutdown": true}))
-                                }
-                                Operation::Local {
-                                    path,
-                                    method,
-                                    token,
-                                    body,
-                                } => {
-                                    state
-                                        .dispatch(&path, &method, &token, &body)
-                                        .await
-                                }
-                                Operation::Remote {
-                                    user,
-                                    path,
-                                    method,
-                                    body,
-                                } => {
-                                    state
-                                        .execute(
-                                            &user, &path, &method, None, &body,
-                                        )
-                                        .await
-                                }
-                            };
+                            let answer = operation.run(&state).await;
                             complete(reply, answer).await;
                             Completed::Direct
                         }));
                     }
                     command.set(commands.next().fuse());
                 }
-                #[cfg(all(windows, feature = "lifecycle"))]
+                Event::Command(Ok(Command::Remote {
+                    key,
+                    operation,
+                    reply,
+                })) => {
+                    if state.settings.shutdown.stopped().await? {
+                        complete(reply, Err(ErrorKind::Interrupted.into()))
+                            .await;
+                    } else if let Some(answer) =
+                        pending.remote_completed.get(&key)
+                    {
+                        complete(reply, answer).await;
+                    } else {
+                        match pending.remote.entry(key.clone()) {
+                            Entry::Occupied(mut entry) => {
+                                entry.get_mut().push(reply);
+                            }
+                            Entry::Vacant(entry) => {
+                                entry.insert(alloc::vec![reply]);
+                                let state = state.clone();
+                                workers.push(spawn_local(async move {
+                                    Completed::Remote(
+                                        key,
+                                        operation.run(&state).await,
+                                    )
+                                }));
+                            }
+                        }
+                    }
+                    command.set(commands.next().fuse());
+                }
+                #[cfg(feature = "lifecycle")]
                 Event::Command(Ok(Command::Browser {
                     key,
                     token,
@@ -223,6 +353,10 @@ pub(super) async fn run(
                 })) => {
                     if state.settings.shutdown.stopped().await? {
                         complete(reply, Ok(handoff::Reply::Resume)).await;
+                    } else if let Some(answer) =
+                        pending.browser_completed.get(&key)
+                    {
+                        complete(reply, Ok(answer)).await;
                     } else {
                         match pending.browser.entry(key.clone()) {
                             Entry::Occupied(mut entry) => {
@@ -232,11 +366,16 @@ pub(super) async fn run(
                                 entry.insert(alloc::vec![reply]);
                                 let state = state.clone();
                                 workers.push(spawn_local(async move {
+                                    let retained = request.retained();
                                     let answer = handoff::execute(
-                                        &state, &key, &token, request,
+                                        &state, &token, request,
                                     )
                                     .await;
-                                    Completed::Browser(key, answer)
+                                    Completed::Browser {
+                                        key,
+                                        answer,
+                                        retained,
+                                    }
                                 }));
                             }
                         }

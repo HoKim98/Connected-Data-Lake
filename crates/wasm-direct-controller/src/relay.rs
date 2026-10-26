@@ -98,39 +98,25 @@ pub struct Identity {
 
 impl Identity {
     pub async fn load(settings: &Settings) -> Result<Self> {
-        if let (Some(identity), _) =
-            storage::read(settings.filesystem, "controller/identity.json")
-                .await?
-        {
-            return Ok(identity);
-        }
-        let mut random = [0u8; 64];
-        builtins::clock::fill_random(&mut random).await?;
-        let identity = Self {
-            id: wasm_direct_fs::hex(&random[..32]),
-            secret: wasm_direct_fs::hex(&random[32..]),
-        };
-        storage::write(
-            settings.filesystem,
-            "controller/identity.json",
-            &identity,
-            None,
-        )
-        .await?;
-        Ok(identity)
+        settings
+            .preferences
+            .as_ref()
+            .ok_or(ErrorKind::NotConnected)?
+            .read(|state| {
+                state
+                    .identity
+                    .clone()
+                    .ok_or_else(|| ErrorKind::NotFound.into())
+            })
+            .await
     }
 
     pub async fn info(&self) -> ControllerInfo {
         // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를
         // 지원하는 경우 그 값을 그대로 사용하고"
-        let machine = crate::platform::machine_id().await;
-        let machine = wasm_direct_console::identity::native(&machine)
-            .unwrap_or_else(|| {
-                wasm_direct_console::identity::hardware("machine", &[&machine])
-            });
         ControllerInfo {
             id: self.id.clone(),
-            machine,
+            machine: self.id.clone(),
             name: crate::platform::hostname()
                 .await
                 .unwrap_or_else(|| "local".into()),

@@ -1,4 +1,3 @@
-// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
 use clap::Parser;
 use wasm_direct_console_relay::{consts, server};
 use wasm_direct_core::{RuntimeBuilder, result::Result};

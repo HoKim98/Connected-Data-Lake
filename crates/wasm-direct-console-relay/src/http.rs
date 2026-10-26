@@ -1,5 +1,4 @@
 //! HTTP request heads retain the controller's own API and authentication.
-// 교시: "해당 URL 은 릴레이에 등록된 컨트롤러 하나의 UUID 에 대응하며"
 
 use alloc::{format, string::String, vec::Vec};
 use wasm_direct_core::{builtins, error::ErrorKind, fd::RawFd, result::Result};
@@ -18,6 +17,9 @@ impl Head {
         let mut bytes = Vec::new();
         loop {
             if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                if end + 4 > consts::HEADER_BYTES {
+                    return Err(ErrorKind::InvalidData.into());
+                }
                 let mut headers =
                     [httparse::EMPTY_HEADER; consts::HEADER_COUNT];
                 let mut request = httparse::Request::new(&mut headers);
@@ -97,7 +99,6 @@ pub async fn response(fd: RawFd, status: u16, body: &[u8]) -> Result<()> {
     builtins::socket::send_exact(body, fd).await
 }
 
-// 교시: "백엔드 전체 API 를 노출한다."
 // Complete each HTTP exchange at its declared body length. Upgraded streams
 // retain their byte stream until either peer closes the connection.
 #[cfg(feature = "server")]
@@ -108,7 +109,17 @@ pub async fn forward(
 ) -> Result<()> {
     let mut bytes = Vec::new();
     let (end, mut remaining) = loop {
-        let part = channel.recv().await?.ok_or(ErrorKind::UnexpectedEof)?;
+        let Some(part) = channel.recv().await? else {
+            if bytes.is_empty() {
+                return response(
+                    fd,
+                    502,
+                    b"{\"error\":\"controller_unavailable\"}",
+                )
+                .await;
+            }
+            return Err(ErrorKind::UnexpectedEof.into());
+        };
         bytes.extend_from_slice(&part);
         let mut headers = [httparse::EMPTY_HEADER; consts::HEADER_COUNT];
         let mut response = httparse::Response::new(&mut headers);

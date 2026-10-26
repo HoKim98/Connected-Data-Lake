@@ -1,20 +1,43 @@
-# 교시: "Cargo.toml 등 모든 코드/설정/주석은 wasm-direct-core 의 정렬 스타일을 반드시 준수해야 한다."
 [package]
 name = "wasm-direct-controller"
 
-default-run = "wasm-direct-controller"
 authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
 edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
 license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
 rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
 workspace = true
 
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
 [features]
-# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
 default = []
+desktop = [
+    "dep:libloading",
+    "dep:polyasm-format",
+    "dep:polytime-backend-interpret",
+    "dep:polytime-core",
+    "dep:wasm-direct-fs-driver",
+    "dep:wasm-direct-fs-websocket",
+    "host",
+]
+desktop-trace = ["desktop"]
+filesystem = [
+    "dep:polyasm-format",
+    "dep:polytime-backend-interpret",
+    "dep:polytime-core",
+    "dep:wasm-direct-fs-driver",
+    "dep:wasm-direct-fs-websocket",
+    "host",
+]
 host = [
     "dep:anyhow",
     "dep:base64",
@@ -32,38 +55,14 @@ host = [
     "dep:wasm-direct-tls",
     "dep:windows-sys",
 ]
-desktop = [
-    "host",
-    "dep:libloading",
-    "dep:polyasm-format",
-    "dep:polytime-backend-interpret",
-    "dep:polytime-core",
-    "dep:wasm-direct-fs-driver",
-    "dep:wasm-direct-fs-websocket",
-]
-desktop-trace = ["desktop"]
-filesystem = [
-    "host",
-    "dep:polyasm-format",
-    "dep:polytime-backend-interpret",
-    "dep:polytime-core",
-    "dep:wasm-direct-fs-driver",
-    "dep:wasm-direct-fs-websocket",
-]
-inventory = ["host", "dep:sysinfo"]
+inventory = ["dep:sysinfo", "host"]
 inventory-trace = ["inventory"]
-lifecycle = ["host", "dep:libloading", "dep:windows-service"]
+lifecycle = ["dep:libloading", "dep:windows-service", "host"]
 lifecycle-trace = ["lifecycle"]
-relay = ["host", "dep:wasm-direct-console-relay"]
-modec = ["host", "modec/commands", "modec/archive-host"]
+modec = ["host", "modec/archive-host", "modec/commands"]
 modec-host = ["modec"]
-# 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
-vpn = ["host", "dep:wasm-direct-vpn", "wasm-direct-fs-driver/shell-icon"]
-
-[[bin]]
-name = "wasm-direct-modec-host"
-path = "src/bin/modec_host.rs"
-required-features = ["modec-host"]
+relay = ["dep:wasm-direct-console-relay", "host"]
+vpn = ["dep:wasm-direct-vpn", "host", "wasm-direct-fs-driver/shell-icon"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
@@ -71,90 +70,102 @@ base64 = { workspace = true, optional = true, features = ["std"] }
 clap = { workspace = true, features = [
     "derive",
     "env",
-    "std",
-    "help",
-    "usage",
     "error-context",
+    "help",
+    "std",
+    "usage",
 ] }
 libloading = { workspace = true, optional = true }
 modec = { workspace = true, optional = true }
 polyasm-format = { workspace = true, optional = true }
+polylogy-graph = { workspace = true, optional = true, features = ["std"] }
+polylogy-probe = { workspace = true, optional = true, features = [
+    "snmp",
+    "std",
+] }
 polytime-backend-interpret = { workspace = true, optional = true }
 polytime-core = { workspace = true, optional = true }
-polylogy-graph = { workspace = true, optional = true, features = ["std"] }
-polylogy-probe = { workspace = true, optional = true, features = ["std", "snmp"] }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
 serde-yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true, features = ["std"] }
-sysinfo = { workspace = true, optional = true, features = ["system", "disk", "network"] }
+sysinfo = { workspace = true, optional = true, features = [
+    "disk",
+    "network",
+    "system",
+] }
 wasm-direct-console = { workspace = true, optional = true, features = ["std"] }
-wasm-direct-console-relay = { path = "../wasm-direct-console-relay", optional = true }
-wasm-direct-fs = { workspace = true, optional = true, features = ["std"] }
-wasm-direct-fs-driver = { optional = true, path = "../wasm-direct-fs-driver", default-features = false }
-wasm-direct-fs-websocket = { workspace = true, optional = true }
+wasm-direct-console-relay = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = [
-    "std",
+    "builtins-full",
+    "builtins-process",
     "clap",
     "edma-io-uring",
     "edma-windows",
-    "builtins-full",
-    "builtins-process",
-    "epipe-filesrc",
     "epipe-filesink",
+    "epipe-filesrc",
     "epipe-runtime",
-] }
-wasm-direct-http = { workspace = true, optional = true, features = [
     "std",
-    "serde-json",
+] }
+wasm-direct-fs = { workspace = true, optional = true, features = ["std"] }
+wasm-direct-fs-driver = { workspace = true, optional = true }
+wasm-direct-fs-websocket = { workspace = true, optional = true }
+wasm-direct-http = { workspace = true, optional = true, features = [
     "runtime",
+    "serde-json",
+    "std",
 ] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-vpn = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-service = { workspace = true, optional = true }
 windows-sys = { workspace = true, optional = true, features = [
-    "Win32_Foundation",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
-    "Win32_Networking_WinSock",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
-    "Win32_System_Performance",
-    "Win32_Graphics_Gdi",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_UI_Shell",
-    "Win32_System_LibraryLoader",
-    "Win32_System_RemoteDesktop",
-    "Win32_System_StationsAndDesktops",
-    "Win32_System_Console",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Environment",
-    "Win32_System_Registry",
-    "Win32_System_ApplicationInstallationAndServicing",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-    "Win32_Storage_FileSystem",
-    "Win32_Storage_Packaging_Appx",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_System_DataExchange",
-    "Win32_System_Memory",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Ole",
-    "Win32_UI_Shell_Common",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
-    "Win32_System_Ioctl",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
+[[bin]]
+name = "wasm-direct-modec-host"
+path = "src/bin/modec_host.rs"
+required-features = ["modec-host"]

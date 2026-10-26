@@ -14,16 +14,8 @@ pub(super) const PRIVATE_KEY_LOW_MASK: u8 = 248;
 pub(super) const PRIVATE_KEY_HIGH_MASK: u8 = 127;
 pub(super) const PRIVATE_KEY_HIGH_BIT: u8 = 64;
 pub(super) const INTERFACE_ID_CHARS: usize = 12;
-pub(super) const PRIVATE_KEY_PATH: &str = "vpn/private-key";
-pub(super) const PREFERENCES_PATH: &str = "vpn/preferences";
-pub(super) const PAIRS_PATH: &str = "vpn/pairs";
-pub(super) const PENDING_SUFFIX: &str = ".pending";
 #[cfg(windows)]
 pub(super) const IPV4_BITS: u8 = 32;
-#[cfg(windows)]
-pub(super) const NETWORKS_SUFFIX: &str = ".networks";
-#[cfg(windows)]
-pub(super) const ENDPOINT_SUFFIX: &str = ".endpoint";
 
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
 #[cfg(windows)]

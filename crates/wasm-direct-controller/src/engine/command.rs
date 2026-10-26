@@ -1,38 +1,17 @@
-//! Commands cross a process boundary without Rust object layouts.
-// 교시: "버전 차이에 따른 마이그레이션은 없다고 했다. 통신 상황에서도
-// 마찬가지로, 상대방이 나와 같은 버전을 사용하고 있으므로 호환성을
-// 챙겨야 할 이유가 전혀 없음을 항상 가정한다."
-use alloc::{string::String, vec::Vec};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use wasm_direct_core::{error::ErrorKind, result::Result};
+//! Each controller generation executes API orchestration through resource
+//! calls.
 
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Action {
-    Workspace,
-    Profile,
-    Catalog,
-    WorkspaceRead,
-    Modec,
-    Status,
-    Desktop,
-    Telemetry,
-    DesktopCreate,
-    DesktopRemove,
-    DesktopStart,
-    DesktopStop,
-    Peer,
-    Vpn,
-    Remote,
-    FilesExport,
-    FilesCreate,
-    Shutdown,
-    Files,
-    Shares,
-    Mount,
-    Unmount,
-    Resources,
+use alloc::{format, string::String, vec::Vec};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use wasm_direct_console::control::Operation;
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    result::Result,
+};
+
+pub(crate) trait Resources {
+    async fn call(&mut self, call: Call) -> Result<Value>;
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,64 +19,312 @@ pub(crate) struct Request {
     pub path: String,
     pub method: String,
     pub body: Vec<u8>,
+    pub controller: String,
+    pub console_origin: String,
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Plan {
-    pub action: Action,
-    pub path: String,
-    pub method: String,
-    pub body: Vec<u8>,
+pub(crate) enum Call {
+    Workspace {
+        path: String,
+        method: String,
+        body: Vec<u8>,
+    },
+    WorkspaceRead,
+    Profile(Value),
+    Fetch {
+        address: String,
+        method: String,
+        body: Vec<u8>,
+    },
+    Document,
+    Activity,
+    Reporting,
+    Modec {
+        command: Value,
+        refresh: bool,
+        enroll: bool,
+    },
+    DesktopCapabilities,
+    Telemetry,
+    DesktopCreate(Value),
+    DesktopStart(Value),
+    DesktopRemove(String),
+    DesktopStop(String),
+    DesktopProxy {
+        remote: Value,
+        address: String,
+    },
+    PeerAddress(String),
+    Peer,
+    VpnConnect(Value),
+    VpnConfigure(Value),
+    VpnAgree(Value),
+    VpnPrepare(Option<Value>),
+    RecordVpn,
+    RemoteDesktop(String),
+    FilesExport {
+        location: String,
+        path: String,
+        read_only: bool,
+    },
+    FilesCreate(Value),
+    PeerFilesystem {
+        controller: String,
+        location: String,
+    },
+    Files(Value),
+    SharedRead {
+        root: usize,
+        name: String,
+    },
+    Shares,
+    Mount(Value),
+    Unmount(String),
 }
 
-// 교시: "로컬 컨트롤러의 무중단 롤아웃이 가능해야 한다."
-// This decision runs in the selected executable, while already admitted
-// native operations and streams remain in their single resident owners.
-pub(crate) fn prepare(request: Request) -> Result<Plan> {
-    let Request { path, method, body } = request;
-    let action = match (method.as_str(), path.as_str()) {
-        (_, "/v1/dashboards" | "/v1/notifications") => Action::Workspace,
-        (_, path) if path.starts_with("/v1/notifications/") => {
-            Action::Workspace
-        }
-        ("PUT", "/v1/profile") => Action::Profile,
-        (_, path) if path.starts_with("/v1/catalog/controllers") => {
-            Action::Catalog
-        }
-        ("GET", "/v1/workspace") => Action::WorkspaceRead,
-        ("POST", "/v1/modec") => Action::Modec,
-        ("GET", "/v1/status") => Action::Status,
-        ("GET", "/v1/desktop") => Action::Desktop,
-        ("GET", "/v1/telemetry") => Action::Telemetry,
-        ("POST", "/v1/desktop/sessions") => Action::DesktopCreate,
-        ("DELETE", path) if path.starts_with("/v1/desktop/sessions/") => {
-            Action::DesktopRemove
-        }
-        ("POST", "/v1/desktop/start") => Action::DesktopStart,
-        ("POST", "/v1/desktop/stop") => Action::DesktopStop,
-        ("GET", "/v1/peer") => Action::Peer,
-        ("POST", "/v1/vpn") => Action::Vpn,
-        ("POST", "/v1/remote") => Action::Remote,
-        ("POST", "/v1/files/export") => Action::FilesExport,
-        ("POST", "/v1/files/sessions") => Action::FilesCreate,
-        ("POST", "/v1/shutdown") => Action::Shutdown,
-        ("POST", "/v1/files") => Action::Files,
-        ("GET", "/v1/shares") => Action::Shares,
-        ("POST", "/v1/mount") => Action::Mount,
-        ("POST", "/v1/umount") => Action::Unmount,
-        ("GET", "/v1/resources" | "/v1/local") => Action::Resources,
-        _ => return Err(ErrorKind::NotFound.into()),
-    };
-    let body = if body.is_empty() {
-        body
-    } else {
-        // A complete command is decoded before it reaches a native owner.
-        serde_json::to_vec(&serde_json::from_slice::<Value>(&body)?)?
-    };
-    Ok(Plan {
-        action,
+fn string(value: &Value) -> Result<&str> {
+    value.as_str().ok_or_else(|| ErrorKind::InvalidInput.into())
+}
+
+pub(crate) async fn execute(
+    owner: &mut impl Resources,
+    request: Request,
+) -> Result<Value> {
+    let Request {
         path,
         method,
         body,
-    })
+        controller,
+        console_origin,
+    } = request;
+    if path == "/v1/healthz" && method == "GET" {
+        return Ok(json!({"controller":true}));
+    }
+    if path == "/v1/dashboards"
+        || path == "/v1/notifications"
+        || path.starts_with("/v1/notifications/")
+    {
+        return owner.call(Call::Workspace { path, method, body }).await;
+    }
+    if path == "/v1/profile" && method == "PUT" {
+        let profile: wasm_direct_console::model::Profile =
+            serde_json::from_slice(&body)?;
+        owner
+            .call(Call::Profile(serde_json::to_value(&profile)?))
+            .await?;
+        return Ok(json!({"profile":profile}));
+    }
+    if path.starts_with("/v1/catalog/controllers") {
+        return owner
+            .call(Call::Fetch {
+                address: format!("{console_origin}/api/{}", &path[12..]),
+                method,
+                body,
+            })
+            .await;
+    }
+    if path == "/v1/workspace" && method == "GET" {
+        return owner.call(Call::WorkspaceRead).await;
+    }
+    #[cfg(feature = "modec")]
+    if path == "/v1/modec" && method == "POST" {
+        let command: crate::modec::Control = serde_json::from_slice(&body)?;
+        let refresh = matches!(
+            &command,
+            crate::modec::Control::Talk { .. }
+                | crate::modec::Control::Start { .. }
+                | crate::modec::Control::Resume { .. }
+        );
+        let enroll = matches!(
+            &command,
+            crate::modec::Control::Start { .. }
+                | crate::modec::Control::Resume { .. }
+        );
+        return owner
+            .call(Call::Modec {
+                command: serde_json::from_slice(&body)?,
+                refresh,
+                enroll,
+            })
+            .await;
+    }
+    if path == "/v1/status" && method == "GET" {
+        let mut status = owner.call(Call::Activity).await?;
+        status["reporting"] = owner.call(Call::Reporting).await?;
+        return Ok(status);
+    }
+    #[cfg(feature = "desktop")]
+    if path == "/v1/desktop" && method == "GET" {
+        return owner.call(Call::DesktopCapabilities).await;
+    }
+    #[cfg(feature = "inventory")]
+    if path == "/v1/telemetry" && method == "GET" {
+        return owner.call(Call::Telemetry).await;
+    }
+    #[cfg(feature = "desktop")]
+    if path == "/v1/desktop/sessions" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        let target = string(&value["controller"])?;
+        if target == controller {
+            let mut created = owner.call(Call::DesktopCreate(value)).await?;
+            let result = created["result"].take();
+            if let Err(error) = owner
+                .call(Call::DesktopStart(created["start"].take()))
+                .await
+            {
+                if let Some(id) = result["session"].as_str() {
+                    let _ = owner.call(Call::DesktopRemove(id.into())).await;
+                }
+                return Err(error);
+            }
+            return Ok(result);
+        }
+        let address = owner.call(Call::PeerAddress(target.into())).await?;
+        let address = string(&address)?.to_string();
+        let remote = owner
+            .call(Call::Fetch {
+                address: format!("{address}/v1/desktop/sessions"),
+                method,
+                body,
+            })
+            .await?;
+        return owner.call(Call::DesktopProxy { remote, address }).await;
+    }
+    #[cfg(feature = "desktop")]
+    if method == "DELETE"
+        && let Some(id) = path.strip_prefix("/v1/desktop/sessions/")
+    {
+        let value: Value = serde_json::from_slice(&body)?;
+        let target = string(&value["controller"])?;
+        owner.call(Call::DesktopRemove(id.into())).await?;
+        if target == controller {
+            return owner.call(Call::DesktopStop(id.into())).await;
+        }
+        let address = owner.call(Call::PeerAddress(target.into())).await?;
+        return owner
+            .call(Call::Fetch {
+                address: format!("{}{path}", string(&address)?),
+                method,
+                body,
+            })
+            .await;
+    }
+    #[cfg(feature = "desktop")]
+    if path == "/v1/desktop/start" && method == "POST" {
+        return owner
+            .call(Call::DesktopStart(serde_json::from_slice(&body)?))
+            .await;
+    }
+    #[cfg(feature = "desktop")]
+    if path == "/v1/desktop/stop" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        return owner
+            .call(Call::DesktopStop(string(&value["session"])?.into()))
+            .await;
+    }
+    if path == "/v1/peer" && method == "GET" {
+        return owner.call(Call::Peer).await;
+    }
+    #[cfg(feature = "vpn")]
+    if path == "/v1/vpn" && method == "POST" {
+        let mut value: Value = serde_json::from_slice(&body)?;
+        let call = match value["operation"].as_str() {
+            Some("connect") => Call::VpnConnect(value["peer"].take()),
+            Some("configure") => Call::VpnConfigure(value["options"].take()),
+            Some("agree") => Call::VpnAgree(value["agreement"].take()),
+            Some("prepare") => Call::VpnPrepare(value.get("config").cloned()),
+            _ => bail!(InvalidInput, "invalid VPN operation"),
+        };
+        let result = owner.call(call).await;
+        owner.call(Call::RecordVpn).await?;
+        return result;
+    }
+    if path == "/v1/remote" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        let operation: Operation =
+            serde_json::from_value(value["operation"].clone())?;
+        let address = owner
+            .call(Call::PeerAddress(string(&value["controller"])?.into()))
+            .await?;
+        let address = string(&address)?.to_string();
+        #[cfg(feature = "desktop")]
+        if operation == Operation::Desktop {
+            return owner.call(Call::RemoteDesktop(address)).await;
+        }
+        let (method, path) = operation.route();
+        return owner
+            .call(Call::Fetch {
+                address: format!("{address}{path}"),
+                method: method.into(),
+                body: serde_json::to_vec(&value["body"])?,
+            })
+            .await;
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/files/export" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        return owner
+            .call(Call::FilesExport {
+                location: string(&value["location"])?.into(),
+                path: value["path"].as_str().unwrap_or_default().into(),
+                read_only: value["readOnly"].as_bool().unwrap_or(false),
+            })
+            .await;
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/files/sessions" && method == "POST" {
+        let mut value: Value = serde_json::from_slice(&body)?;
+        let target = string(&value["controller"])?;
+        if target != controller {
+            let session = owner
+                .call(Call::PeerFilesystem {
+                    controller: target.into(),
+                    location: string(&value["location"])?.into(),
+                })
+                .await?;
+            value["connections"] = serde_json::to_value(
+                crate::daemon::filesystem_connections(&session)?,
+            )?;
+        }
+        return owner.call(Call::FilesCreate(value)).await;
+    }
+    if path == "/v1/shutdown" && method == "POST" {
+        return Ok(json!({"shutdown":true}));
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/files" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        if value.get("operation").is_some() {
+            return owner.call(Call::Files(value)).await;
+        }
+        let root = value["root"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(ErrorKind::InvalidInput)?;
+        let name = string(&value["path"])?.to_string();
+        return owner.call(Call::SharedRead { root, name }).await;
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/shares" && method == "GET" {
+        return Ok(json!({"shares":owner.call(Call::Shares).await?}));
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/mount" && method == "POST" {
+        return owner
+            .call(Call::Mount(serde_json::from_slice(&body)?))
+            .await;
+    }
+    #[cfg(feature = "filesystem")]
+    if path == "/v1/umount" && method == "POST" {
+        let value: Value = serde_json::from_slice(&body)?;
+        return owner
+            .call(Call::Unmount(string(&value["id"])?.into()))
+            .await;
+    }
+    if method == "GET" && matches!(path.as_str(), "/v1/resources" | "/v1/local")
+    {
+        return owner.call(Call::Document).await;
+    }
+    Err(ErrorKind::NotFound.into())
 }

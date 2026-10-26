@@ -75,7 +75,7 @@ publish() {
     [ "${#2}" -le 128 ] || fail 'Published file name exceeds 128 bytes.'
     CDL_FILE_SHA=$(digest "$1")
     CDL_FILE_SHA=${CDL_FILE_SHA%% *}
-    if [ -e "$CDL_DOWNLOADS/$2" ]; then
+    if [ -e "$CDL_DOWNLOADS/$2" ] && [ "$CDL_PLATFORM" != windows ]; then
         cmp -s "$1" "$CDL_DOWNLOADS/$2" || fail "Immutable file differs: $2"
     fi
     cp "$1" "$CDL_DOWNLOADS/$2"
@@ -108,6 +108,7 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         linux:pacman) CDL_EXTENSION=.pkg.tar.zst; CDL_MAGIC=28b52ffd ;;
         linux:apk) CDL_EXTENSION=.apk; CDL_MAGIC=1f8b ;;
         macos:pkg) CDL_EXTENSION=.pkg; CDL_MAGIC=78617221 ;;
+        windows:msix|windows:msix-submission) CDL_EXTENSION=.msix; CDL_MAGIC=504b0304 ;;
         *) fail "Invalid native package target: $CDL_GROUP" ;;
     esac
     set -- "$CDL_GROUP"/*"$CDL_EXTENSION"
@@ -118,10 +119,31 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         "$CDL_MAGIC"*) ;;
         *) fail "Invalid native package content: $CDL_PACKAGE" ;;
     esac
+    if [ "$CDL_FORMAT" = msix ]; then
+        unzip -Z1 "$CDL_PACKAGE" | grep -Fx AppxSignature.p7x >/dev/null \
+            || fail 'The Windows installation catalog requires the Microsoft-signed package.'
+    fi
+    if [ "$CDL_FORMAT" = msix-submission ]; then
+        if unzip -Z1 "$CDL_PACKAGE" | grep -Fx AppxSignature.p7x >/dev/null; then
+            fail 'The Store submission catalog requires the unsigned package.'
+        fi
+    fi
     CDL_PACKAGE_SHA=$(digest "$CDL_PACKAGE")
     CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
     CDL_FILENAME=data-pond-$CDL_PACKAGE_SHA$CDL_EXTENSION
+    if [ "$CDL_PLATFORM" = windows ]; then
+        CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
+        if [ "$CDL_FORMAT" = msix-submission ] \
+            && [ -d "$CDL_SOURCE/windows/$CDL_DISTRIBUTION/$CDL_RELEASE/$CDL_ARCH/msix" ]; then
+            fail 'Select one Windows MSIX publication role.'
+        fi
+    fi
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
+    CDL_PUBLIC_NAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
+    if [ "$CDL_PLATFORM" = windows ]; then
+        CDL_PUBLIC_NAME=$CDL_FILENAME
+    fi
+    install -m 644 "$CDL_PACKAGE" "$CDL_DOWNLOADS/$CDL_PUBLIC_NAME"
 done
 
 ###########################################################

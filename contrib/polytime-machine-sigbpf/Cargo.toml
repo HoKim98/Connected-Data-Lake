@@ -18,13 +18,20 @@ required-features = ["std"]
 
 [features]
 default = []
-std = ["dep:clap", "dep:libc", "dep:serde_json"]
+std = ["dep:clap", "dep:libc", "dep:serde-json"]
 polytime = ["dep:polytime-machine-ebpf"]
 
 [dependencies]
-clap = { workspace = true, optional = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
 polytime-machine-ebpf = { workspace = true, optional = true }
-serde_json = { path = "../../3rd/json", optional = true }
+serde-json = { workspace = true, optional = true }
 sha2 = { workspace = true }
 # `std` owns `panic_impl` and the global allocator wherever this crate links it.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

@@ -19,11 +19,15 @@ mod ffi {
 }
 
 mod copy;
+mod diagnostic;
 mod dispatch;
 mod errors;
 mod events;
 mod execution;
+mod persistent;
+mod namespace;
 mod sanitize;
+mod telemetry;
 
 use ffi::{
     Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,

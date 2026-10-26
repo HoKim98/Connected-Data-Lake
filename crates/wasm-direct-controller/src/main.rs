@@ -60,12 +60,15 @@ enum Command {
     Daemon,
     #[cfg(all(windows, feature = "lifecycle"))]
     #[command(hide = true)]
-    PackageSession,
-    #[cfg(all(windows, feature = "lifecycle"))]
+    PackageInstall {
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        allow_unsigned: bool,
+    },
+    #[cfg(feature = "lifecycle")]
     #[command(hide = true)]
     Engine {
-        #[arg(long)]
-        parent: u32,
         #[arg(long)]
         ready: core::net::SocketAddr,
         #[arg(long)]
@@ -194,6 +197,8 @@ fn default_state(environment: &platform::Environment) -> Result<PathBuf> {
 #[cfg(feature = "host")]
 fn main() -> Result<()> {
     let options = Options::parse();
+    #[cfg(feature = "desktop")]
+    wasm_direct_controller::desktop::configure_environment()?;
     // 교시: "선택 없으면 HTTP·인증·저장·조사까지 I/O 없이 대기"
     if options.subsystems.is_empty()
         && matches!(options.command, None | Some(Command::Daemon))
@@ -245,18 +250,19 @@ fn run(options: Options) -> Result<()> {
 #[cfg(feature = "host")]
 fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
     #[cfg(all(windows, feature = "lifecycle"))]
-    if matches!(&options.command, Some(Command::PackageSession)) {
-        return options.runtime.try_block_on(platform::package::session());
-    }
-    #[cfg(all(windows, feature = "lifecycle"))]
-    if let Some(Command::Engine {
-        parent,
-        ready,
-        diagnostics,
+    if let Some(Command::PackageInstall {
+        path,
+        allow_unsigned,
     }) = &options.command
     {
+        return options
+            .runtime
+            .try_block_on(platform::package::install(path, *allow_unsigned));
+    }
+    #[cfg(feature = "lifecycle")]
+    if let Some(Command::Engine { ready, diagnostics }) = &options.command {
         return options.runtime.try_block_on(
-            wasm_direct_controller::engine::run(*parent, *ready, *diagnostics),
+            wasm_direct_controller::engine::run(*ready, *diagnostics),
         );
     }
     #[cfg(windows)]
@@ -411,6 +417,8 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
                 .leak(),
         ),
         config: loaded.config,
+        config_path: platform::native_path(&config)?,
+        preferences: None,
         state,
         listen: options.listen,
         share_roots: options.share_root,
@@ -423,7 +431,10 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
     settings.validate()?;
 
     match options.command.unwrap_or(Command::Daemon) {
-        Command::Login => platform::open(&settings.config.console_origin),
+        Command::Login => options.runtime.try_block_on(platform::open(
+            &settings,
+            &settings.config.console_origin,
+        )),
         Command::Hook {
             operation,
             body,
@@ -462,54 +473,24 @@ fn run_with_service(options: Options, service: Option<String>) -> Result<()> {
             platform::logs(&settings.state.to_string_lossy())?;
             #[cfg(windows)]
             {
-                let tray = settings.subsystems.lifecycle()
-                    && !options.no_tray
-                    && platform::desktop(&settings.environment);
                 wasm_direct_controller::resident(
                     options.runtime,
                     settings,
-                    tray,
                     service,
                 )
             }
             #[cfg(not(windows))]
             {
                 let _ = service;
-                #[cfg(feature = "lifecycle")]
-                if settings.subsystems.lifecycle()
-                    && !options.no_tray
-                    && platform::desktop(&settings.environment)
-                {
-                    let service = settings.clone();
-                    let runtime = options.runtime;
-                    let thread = std::thread::spawn(move || {
-                        let answer = wasm_direct_controller::run(
-                            runtime,
-                            service.clone(),
-                        );
-                        service
-                            .shutdown
-                            .store(true, std::sync::atomic::Ordering::Release);
-                        answer
-                    });
-                    let tray = platform::tray(&settings);
-                    settings
-                        .shutdown
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    let service =
-                        thread.join().map_err(|_| ErrorKind::Other)?;
-                    tray?;
-                    return service;
-                }
                 wasm_direct_controller::run(options.runtime, settings)
             }
         }
         #[cfg(feature = "modec")]
         Command::Modec { .. } => unreachable!(),
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         Command::Engine { .. } => unreachable!(),
         #[cfg(all(windows, feature = "lifecycle"))]
-        Command::PackageSession => unreachable!(),
+        Command::PackageInstall { .. } => unreachable!(),
         #[cfg(feature = "lifecycle")]
         Command::StoreImport { .. } | Command::StoreCollect { .. } => {
             unreachable!()

@@ -1,6 +1,7 @@
 //! Controller-owned tunnel keys and endpoint negotiation.
 
 mod consts;
+mod key;
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
 #[cfg(windows)]
 mod icon;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wasm_direct_console::{
-    Document, Resource, ResourceKind, config::Vpn, identity, storage,
+    Document, Resource, ResourceKind, config::Vpn, identity,
 };
 use wasm_direct_core::{
     builtins,
@@ -50,6 +51,9 @@ struct Active {
     descriptor: Descriptor,
     options: Options,
     connections: BTreeMap<String, Connection>,
+    proposals: BTreeMap<String, Pair>,
+    #[cfg(windows)]
+    learned: BTreeMap<String, LearnedEndpoint>,
 }
 
 impl Active {
@@ -80,6 +84,103 @@ pub struct Preferences {
     keepalive: u16,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Stored {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferences: Option<Preferences>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pairs: BTreeMap<String, Pair>,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    networks: BTreeMap<String, Networks>,
+}
+
+fn preferences(settings: &Settings) -> Result<&crate::configuration::Owner> {
+    settings
+        .preferences
+        .as_ref()
+        .ok_or_else(|| ErrorKind::NotConnected.into())
+}
+
+async fn read_pair(settings: &Settings, id: &str) -> Result<Option<Pair>> {
+    let id = id.to_string();
+    preferences(settings)?
+        .read(move |state| {
+            Ok(state
+                .vpn
+                .as_ref()
+                .and_then(|vpn| vpn.pairs.get(&id))
+                .cloned())
+        })
+        .await
+}
+
+async fn write_pair(settings: &Settings, id: &str, pair: Pair) -> Result<()> {
+    let id = id.to_string();
+    preferences(settings)?
+        .change(move |state| {
+            state
+                .vpn
+                .get_or_insert_with(Stored::default)
+                .pairs
+                .insert(id, pair);
+            Ok(())
+        })
+        .await
+}
+
+#[cfg(windows)]
+async fn read_networks(
+    settings: &Settings,
+    id: &str,
+) -> Result<Option<Networks>> {
+    let id = id.to_string();
+    preferences(settings)?
+        .read(move |state| {
+            Ok(state
+                .vpn
+                .as_ref()
+                .and_then(|vpn| vpn.networks.get(&id))
+                .cloned())
+        })
+        .await
+}
+
+#[cfg(windows)]
+async fn write_networks(
+    settings: &Settings,
+    id: &str,
+    networks: Networks,
+) -> Result<()> {
+    let id = id.to_string();
+    preferences(settings)?
+        .change(move |state| {
+            state
+                .vpn
+                .get_or_insert_with(Stored::default)
+                .networks
+                .insert(id, networks);
+            Ok(())
+        })
+        .await
+}
+
+async fn write_preferences(
+    settings: &Settings,
+    value: Preferences,
+) -> Result<()> {
+    preferences(settings)?
+        .change(move |state| {
+            state.vpn.get_or_insert_with(Stored::default).preferences =
+                Some(value);
+            Ok(())
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Configuration {
@@ -103,15 +204,16 @@ struct PeerPreference {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Networks {
+    #[serde(with = "key")]
     local_key: [u8; KEY_BYTES],
+    #[serde(with = "key")]
     remote_key: [u8; KEY_BYTES],
     prefixes: Vec<String>,
 }
 
 // 교시: "모든 데이터는 wasm-direct-fs 체계로 관리되어야 한다."
 #[cfg(windows)]
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone)]
 struct LearnedEndpoint {
     local_key: [u8; KEY_BYTES],
     remote_key: [u8; KEY_BYTES],
@@ -125,8 +227,15 @@ struct LearnedEndpoint {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pair {
+    #[serde(with = "key")]
     local_key: [u8; KEY_BYTES],
+    #[serde(with = "key")]
     remote_key: [u8; KEY_BYTES],
+    #[serde(
+        default,
+        with = "key::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     preshared_key: Option<[u8; KEY_BYTES]>,
 }
 
@@ -537,30 +646,15 @@ impl Owner {
                 active.tunnel.peer_endpoint(&peer.public_key).await?
         {
             peer.endpoint = endpoint.to_string();
-            let path = format!(
-                "{}{ENDPOINT_SUFFIX}",
-                pair_path(&active.descriptor.id, &peer.id),
-            );
-            let (saved, key) =
-                storage::read::<LearnedEndpoint>(settings.filesystem, &path)
-                    .await?;
+            let id = pair_id(&active.descriptor.id, &peer.id);
             let next = LearnedEndpoint {
                 local_key: active.tunnel.public_key,
                 remote_key: peer.public_key,
                 instance: peer.peer.instance.clone(),
                 address: peer.endpoint.clone(),
             };
-            if saved.as_ref() != Some(&next) {
-                storage::write(
-                    settings.filesystem,
-                    &path,
-                    &next,
-                    key.as_deref(),
-                )
-                .await?;
-            }
+            active.learned.insert(id, next);
         }
-        #[cfg(not(windows))]
         let _ = settings;
         Ok(Value::Null)
     }
@@ -824,12 +918,12 @@ impl Owner {
             let published: Vpn = serde_json::from_value(public["vpn"].clone())?;
             config.stun_servers = published.stun_servers;
         }
-        let (preferences, _) =
-            storage::read::<Preferences>(settings.filesystem, PREFERENCES_PATH)
-                .await?;
-        if let Some(preferences) = preferences {
-            config.mtu = preferences.mtu;
-            config.keepalive = preferences.keepalive;
+        let stored = preferences(settings)?
+            .read(|state| Ok(state.vpn.clone().unwrap_or_default()))
+            .await?;
+        if let Some(saved) = stored.preferences {
+            config.mtu = saved.mtu;
+            config.keepalive = saved.keepalive;
         }
         if !(MIN_MTU..=MAX_MTU).contains(&config.mtu)
             || config.stun_servers.len() > MAX_STUN_SERVERS
@@ -843,30 +937,22 @@ impl Owner {
             .into_owned();
         #[cfg(not(windows))]
         let library = String::new();
-        let (saved, _) =
-            storage::read::<Vec<u8>>(settings.filesystem, PRIVATE_KEY_PATH)
-                .await?;
         let mut private_key = [0; KEY_BYTES];
-        if let Some(saved) = saved {
-            private_key.copy_from_slice(
-                saved
-                    .get(..KEY_BYTES)
-                    .filter(|_| saved.len() == KEY_BYTES)
-                    .ok_or(ErrorKind::InvalidData)?,
-            );
+        if !stored.key.is_empty() {
+            private_key = key::decode(&stored.key)?;
         } else {
             builtins::clock::fill_random(&mut private_key).await?;
             private_key[0] &= PRIVATE_KEY_LOW_MASK;
             private_key[KEY_BYTES - 1] = private_key[KEY_BYTES - 1]
                 & PRIVATE_KEY_HIGH_MASK
                 | PRIVATE_KEY_HIGH_BIT;
-            storage::write(
-                settings.filesystem,
-                PRIVATE_KEY_PATH,
-                &private_key.to_vec(),
-                None,
-            )
-            .await?;
+            let value = wasm_direct_fs::hex(&private_key);
+            preferences(settings)?
+                .change(move |state| {
+                    state.vpn.get_or_insert_with(Stored::default).key = value;
+                    Ok(())
+                })
+                .await?;
         }
         let id = identity::hardware("vpn", &[&endpoint.controller]);
         let hash = Sha256::digest(id.as_bytes());
@@ -957,6 +1043,9 @@ impl Owner {
             descriptor,
             options,
             connections: BTreeMap::new(),
+            proposals: BTreeMap::new(),
+            #[cfg(windows)]
+            learned: BTreeMap::new(),
         });
         Ok(result)
     }
@@ -1001,15 +1090,12 @@ impl Owner {
                     .filter(|address| address.port() != 0)
             })
         };
-        let path = pair_path(&active.descriptor.id, &descriptor.id);
+        let id = pair_id(&active.descriptor.id, &descriptor.id);
         #[cfg(windows)]
         let restored = {
-            let (saved, _) = storage::read::<LearnedEndpoint>(
-                settings.filesystem,
-                &format!("{path}{ENDPOINT_SUFFIX}"),
-            )
-            .await?;
-            saved
+            active
+                .learned
+                .get(&id)
                 .filter(|value| {
                     value.local_key == active.tunnel.public_key
                         && value.remote_key == public_key
@@ -1026,8 +1112,7 @@ impl Owner {
             .or(restored)
             .or_else(|| endpoints().next())
             .ok_or(ErrorKind::AddrNotAvailable)?;
-        let (saved, _) =
-            storage::read::<Pair>(settings.filesystem, &path).await?;
+        let saved = read_pair(settings, &id).await?;
         let preshared_key = saved
             .filter(|pair| {
                 pair.local_key == active.tunnel.public_key
@@ -1063,9 +1148,7 @@ impl Owner {
         // 상태를 갱신하거나 제어할 수 있어야 한다."
         #[cfg(windows)]
         let networks = {
-            let path = format!("{path}{NETWORKS_SUFFIX}");
-            let (saved, _) =
-                storage::read::<Networks>(settings.filesystem, &path).await?;
+            let saved = read_networks(settings, &id).await?;
             let prefixes = saved
                 .filter(|saved| {
                     saved.local_key == active.tunnel.public_key
@@ -1142,12 +1225,8 @@ impl Owner {
                 continue;
             }
             let active = self.active.as_ref().ok_or(ErrorKind::NotConnected)?;
-            let path = format!(
-                "{}{PENDING_SUFFIX}",
-                pair_path(&active.descriptor.id, &peer.id)
-            );
-            let (saved, _) =
-                storage::read::<Pair>(settings.filesystem, &path).await?;
+            let id = pair_id(&active.descriptor.id, &peer.id);
+            let saved = active.proposals.get(&id);
             let mut choice = saved
                 .filter(|pair| {
                     pair.local_key == active.tunnel.public_key
@@ -1209,9 +1288,6 @@ impl Owner {
             mtu: active.options.mtu,
             keepalive: active.options.keepalive,
         };
-        let (_, key) =
-            storage::read::<Preferences>(settings.filesystem, PREFERENCES_PATH)
-                .await?;
         // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
         // Retain the applied choices until both the native update and its
         // durable preferences complete. Peer keys and routes stay in place.
@@ -1219,13 +1295,7 @@ impl Owner {
         let result = async {
             active.configure(preferences).await?;
             saving = true;
-            storage::write(
-                settings.filesystem,
-                PREFERENCES_PATH,
-                &preferences,
-                key.as_deref(),
-            )
-            .await
+            write_preferences(settings, preferences).await
         }
         .await;
         if let Err(error) = result {
@@ -1235,21 +1305,7 @@ impl Owner {
                 ));
             }
             if saving {
-                let restored = async {
-                    let (_, key) = storage::read::<Preferences>(
-                        settings.filesystem,
-                        PREFERENCES_PATH,
-                    )
-                    .await?;
-                    storage::write(
-                        settings.filesystem,
-                        PREFERENCES_PATH,
-                        &previous,
-                        key.as_deref(),
-                    )
-                    .await
-                }
-                .await;
+                let restored = write_preferences(settings, previous).await;
                 if let Err(cause) = restored {
                     crate::relay::trace(format_args!(
                         "VPN stored option recovery: {cause}"
@@ -1336,12 +1392,8 @@ impl Owner {
             .address
             .parse::<Ipv4Addr>()
             .map_err(|_| ErrorKind::InvalidData)?;
-        let path = format!(
-            "{}{NETWORKS_SUFFIX}",
-            pair_path(&active.descriptor.id, &peer.id),
-        );
-        let (saved, key) =
-            storage::read::<Networks>(settings.filesystem, &path).await?;
+        let id = pair_id(&active.descriptor.id, &peer.id);
+        let saved = read_networks(settings, &id).await?;
         let next = Networks {
             local_key: active.tunnel.public_key,
             remote_key: peer.public_key,
@@ -1351,10 +1403,7 @@ impl Owner {
             .tunnel
             .networks(&peer.public_key, address, &native)
             .await?;
-        if let Err(error) =
-            storage::write(settings.filesystem, &path, &next, key.as_deref())
-                .await
-        {
+        if let Err(error) = write_networks(settings, &id, next.clone()).await {
             let previous = peer
                 .networks
                 .iter()
@@ -1368,15 +1417,7 @@ impl Owner {
                 prefixes: peer.networks,
                 ..next
             });
-            let (_, key) =
-                storage::read::<Networks>(settings.filesystem, &path).await?;
-            storage::write(
-                settings.filesystem,
-                &path,
-                &previous,
-                key.as_deref(),
-            )
-            .await?;
+            write_networks(settings, &id, previous).await?;
             return Err(error);
         }
         active
@@ -1431,24 +1472,20 @@ impl Owner {
 
     // 교시: "모든 데이터는 wasm-direct-fs 체계로 관리되어야 한다."
     async fn stage_pair(
-        &self,
-        settings: &Settings,
+        &mut self,
+        _settings: &Settings,
         peer: &Connection,
         preshared_key: Option<[u8; KEY_BYTES]>,
     ) -> Result<()> {
-        let active = self.active.as_ref().ok_or(ErrorKind::NotConnected)?;
-        let path = format!(
-            "{}{PENDING_SUFFIX}",
-            pair_path(&active.descriptor.id, &peer.id),
-        );
+        let active = self.active.as_mut().ok_or(ErrorKind::NotConnected)?;
+        let id = pair_id(&active.descriptor.id, &peer.id);
         let pair = Pair {
             local_key: active.tunnel.public_key,
             remote_key: peer.public_key,
             preshared_key,
         };
-        let (_, key) =
-            storage::read::<Pair>(settings.filesystem, &path).await?;
-        storage::write(settings.filesystem, &path, &pair, key.as_deref()).await
+        active.proposals.insert(id, pair);
+        Ok(())
     }
 
     // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
@@ -1466,9 +1503,8 @@ impl Owner {
             .get(&peer.controller)
             .ok_or(ErrorKind::NotFound)?
             .key;
-        let path = pair_path(&active.descriptor.id, &peer.id);
-        let (saved, key) =
-            storage::read::<Pair>(settings.filesystem, &path).await?;
+        let id = pair_id(&active.descriptor.id, &peer.id);
+        let saved = read_pair(settings, &id).await?;
         let pair = Pair {
             local_key: active.tunnel.public_key,
             remote_key: peer.public_key,
@@ -1487,10 +1523,7 @@ impl Owner {
         let connection = active.connections.get_mut(&peer.controller).unwrap();
         connection.key = preshared_key;
         connection.preshared_key = preshared_key.is_some();
-        if let Err(error) =
-            storage::write(settings.filesystem, &path, &pair, key.as_deref())
-                .await
-        {
+        if let Err(error) = write_pair(settings, &id, pair.clone()).await {
             let restored = active
                 .tunnel
                 .configure_peer(
@@ -1516,18 +1549,7 @@ impl Owner {
                 preshared_key: previous,
                 ..pair
             });
-            let restored = async {
-                let (_, key) =
-                    storage::read::<Pair>(settings.filesystem, &path).await?;
-                storage::write(
-                    settings.filesystem,
-                    &path,
-                    &previous,
-                    key.as_deref(),
-                )
-                .await
-            }
-            .await;
+            let restored = write_pair(settings, &id, previous).await;
             if let Err(cause) = restored {
                 crate::relay::trace(format_args!(
                     "VPN stored key recovery: {cause}"
@@ -1589,21 +1611,13 @@ impl Owner {
     }
 
     async fn finish_pair(
-        &self,
-        settings: &Settings,
+        &mut self,
+        _settings: &Settings,
         peer: &Connection,
     ) -> Result<()> {
-        let active = self.active.as_ref().ok_or(ErrorKind::NotConnected)?;
-        let path = format!(
-            "{}{PENDING_SUFFIX}",
-            pair_path(&active.descriptor.id, &peer.id),
-        );
-        let (_, key) =
-            storage::read::<Pair>(settings.filesystem, &path).await?;
-        if let Some(key) = key {
-            settings.filesystem.delete_if(&path, &key).await?;
-            settings.filesystem.flush().await?;
-        }
+        let active = self.active.as_mut().ok_or(ErrorKind::NotConnected)?;
+        let id = pair_id(&active.descriptor.id, &peer.id);
+        active.proposals.remove(&id);
         Ok(())
     }
 
@@ -1622,20 +1636,15 @@ impl Owner {
             .get(controller)
             .ok_or(ErrorKind::NotFound)?
             .clone();
-        let path = pair_path(&active.descriptor.id, &peer.id);
-        let (pending, _) = storage::read::<Pair>(
-            settings.filesystem,
-            &format!("{path}{PENDING_SUFFIX}"),
-        )
-        .await?;
+        let id = pair_id(&active.descriptor.id, &peer.id);
+        let pending = active.proposals.get(&id).cloned();
         let Some(pending) = pending.filter(|pair| {
             pair.local_key == active.tunnel.public_key
                 && pair.remote_key == peer.public_key
         }) else {
             return Ok(None);
         };
-        let (committed, _) =
-            storage::read::<Pair>(settings.filesystem, &path).await?;
+        let committed = read_pair(settings, &id).await?;
         let committed = committed
             .filter(|pair| {
                 pair.local_key == active.tunnel.public_key
@@ -1764,10 +1773,10 @@ impl Owner {
 // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야
 // 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
 // 구분하라."
-fn pair_path(local: &str, remote: &str) -> String {
+fn pair_id(local: &str, remote: &str) -> String {
     let mut peers = [local, remote];
     peers.sort_unstable();
-    format!("{PAIRS_PATH}/{}", identity::hardware("vpn-pair", &peers))
+    identity::hardware("vpn-pair", &peers)
 }
 
 // 교시: "인지가능한 모든 리소스를 등록해야 하므로"

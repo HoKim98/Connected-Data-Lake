@@ -23,7 +23,7 @@ let relayAccount = "", installRedirected = false;
 let localTelemetry, samplingLocal;
 let starting, startupTimer, loadingDashboards, startupFailed=false, startupLogin=false;
 let rendering;
-let installationPlatform, installationPackages=[];
+let installationPlatform, installationPackages=[], installationCatalog="loading";
 const projections=new Map();
 const workspaceInventory=new presentation.WorkspaceInventory();
 function project(key,inputs,compute) {
@@ -502,6 +502,7 @@ async function request(path, method="GET", body, locally=false, target="") {
   // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
   if(/^\/api\/(workspace|dashboards|notifications|profile|controllers)(?:\/|$)/.test(path)) {
     if(!controller)await detect();
+    if(!controller)throw new Error("연결된 컨트롤러가 필요합니다.");
     return fetchRequest(backendBase+path.replace("/api/",path.startsWith("/api/controllers")?"/v1/catalog/":"/v1/"),method,body,120000);
   }
   if(locally) {
@@ -512,27 +513,38 @@ async function request(path, method="GET", body, locally=false, target="") {
 }
 
 // 교시: "백엔드 전체 API 를 노출한다."
-function backendResult(value) {
-  if(!relayMachine || !value || typeof value!=="object")return value;
-  if(typeof value.url==="string" && /^wss?:/.test(value.url)) {
-    const stream=new URL(value.url);
-    if(stream.pathname.startsWith("/v1/")) {
-      const routed=new URL(backendBase+stream.pathname+stream.search);
-      routed.protocol=location.protocol==="https:"?"wss:":"ws:";
-      routed.searchParams.set("relay_owner",claims(tokens.access_token).sub);
+function backendResult(value,route) {
+  if(!route?.machine || !value || typeof value!=="object")return value;
+  if(typeof value.url==="string") {
+    const source=new URL(value.url,route.base);
+    if(["http:","https:","ws:","wss:"].includes(source.protocol) && source.pathname.startsWith("/v1/")) {
+      const routed=new URL(route.base+source.pathname+source.search);
+      if(source.protocol==="ws:" || source.protocol==="wss:")routed.protocol=routed.protocol==="https:"?"wss:":"ws:";
+      routed.searchParams.set("relay_owner",route.owner);
       value.url=routed.href;
     }
   }
-  for(const child of Object.values(value))if(child && typeof child==="object")backendResult(child);
+  for(const child of Object.values(value))if(child && typeof child==="object")backendResult(child,route);
   return value;
 }
 
-async function fetchRequest(url,method,body,timeout,signal) {
+function backendContext() {
+  return {base:backendBase,machine:relayMachine,owner:claims(tokens.access_token).sub,
+    handoff:localInfo?.capabilities?.includes("request-handoff")?localInfo.requestHandoff:null};
+}
+
+function controllerSessionRequest() {
+  const route=backendContext();
+  return (path,method,body)=>fetchRequest(route.base+path,method,body,600000,undefined,route);
+}
+
+async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   const deadline=signal?AbortSignal.any([signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout);
+  const route=endpoint || (backendBase && url.startsWith(backendBase+"/")?backendContext():null);
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-  if(localInfo?.capabilities?.includes("request-handoff") && url.startsWith(backendBase+"/")) {
-    const prefix=new URL(backendBase).pathname.replace(/\/$/,"");
-    return backendResult(await residentRequest(backendBase,localInfo.requestHandoff,new URL(url).pathname.slice(prefix.length),method,body,access,deadline));
+  if(route?.handoff) {
+    const prefix=new URL(route.base).pathname.replace(/\/$/,""),address=new URL(url);
+    return backendResult(await residentRequest(route.base,route.handoff,address.pathname.slice(prefix.length)+address.search,method,body,access,deadline),route);
   }
   const authorization=await access();
   const response=await fetch(url,{
@@ -542,7 +554,7 @@ async function fetchRequest(url,method,body,timeout,signal) {
   }).catch(cause=>{throw new Error("서버에 연결하지 못했습니다. 연결을 확인하고 다시 실행해 주세요.",{cause});});
   const result=await response.json().catch(()=>({}));
   if(!response.ok) {const error=new Error(result.error || `요청이 완료되지 않았습니다 (${response.status}).`);error.status=response.status;throw error;}
-  return backendResult(result);
+  return backendResult(result,route);
 }
 
 async function login() {
@@ -633,6 +645,7 @@ async function logout() {releaseFilePreview();modec.clearFiles();
 const browserPlatform = () => /Windows/i.test(navigator.userAgent)?"windows":/Mac/i.test(navigator.userAgent)?"macos":"linux";
 async function detect() {
   detecting ??= (async()=>{
+    const previous=localId;
     let available=false;
     let base=config.controllerUrl,machine="";
     try {
@@ -641,29 +654,36 @@ async function detect() {
       const response=await fetch(config.controllerUrl+"/v1/info",{signal:AbortSignal.timeout(3500)});
       if(!response.ok)throw response.status;
       const info=await response.json();
-      if(info.controller!==true || info.platform!==browserPlatform())throw info.platform;
+      if(info.controller!==true)throw new Error("컨트롤러 연결을 확인하고 있습니다.");
       localInfo=info;localId=localInfo.controllerId;available=true;
     } catch { /* Automatic discovery retains the last inventory. */ }
     // 교시: "GET 으로 현재 사용자의 살아있는 컨트롤러를 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
     if(!available && tokens) {
       const authorization=await access();
-      const response=await fetch("/relay",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)}).catch(()=>undefined);
-      if(response?.ok) {
-        const controllers=await response.json();
-        for(const remote of controllers) {
-          const target=location.origin+"/relay/"+encodeURIComponent(remote.machine);
-          const infoResponse=await fetch(target+"/v1/info",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(5000)}).catch(()=>undefined);
-          if(!infoResponse?.ok)continue;
-          const info=await infoResponse.json().catch(()=>undefined);
-          if(info?.controller!==true)continue;
-          localInfo=info;localId=info.controllerId;base=target;machine=remote.machine;available=true;break;
-        }
+      const response=await fetch("/relay",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)});
+      if(!response.ok) {
+        const error=new Error("컨트롤러 연결 목록을 불러오는 중입니다.");error.status=response.status;throw error;
       }
+      const controllers=await response.json();
+      if(!Array.isArray(controllers))throw new Error("컨트롤러 연결 목록을 불러오는 중입니다.");
+      const candidates=[...controllers.filter(item=>item.machine===relayMachine),...controllers.filter(item=>item.machine!==relayMachine)];
+      for(const remote of candidates) {
+        if(typeof remote.machine!=="string" || !remote.machine)continue;
+        const target=location.origin+"/relay/"+encodeURIComponent(remote.machine);
+        const infoResponse=await fetch(target+"/v1/info",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(5000)}).catch(()=>undefined);
+        if(!infoResponse?.ok)continue;
+        const info=await infoResponse.json().catch(()=>undefined);
+        if(info?.controller!==true)continue;
+        localInfo=info;localId=info.controllerId;base=target;machine=remote.machine;available=true;break;
+      }
+      if(!available && controllers.length)throw new Error("등록된 컨트롤러에 연결하는 중입니다.");
     }
     if(!available) {localInfo=undefined;localId="";relayAccount="";}
+    if(previous!==localId) {local=undefined;localTelemetry=undefined;relayAccount="";}
     backendBase=base;relayMachine=machine;
     controller=available;
     if(controller && installRedirected) {installRedirected=false;view="overview";writeRoute(routeURL(view,""),true);}
+    if(!controller && user) {installRedirected=true;view="installation";writeRoute(routeURL(view,""),true);}
     const indicator=$("#controller-indicator");
     indicator.className=`connection${controller?" connected":""}`;
     indicator.lastElementChild.textContent=controller?(relayMachine?"연결됨":"이 기기에 연결됨"):"이 기기";
@@ -704,17 +724,23 @@ const button = (action, text, variant = "", data = "") => `<button class="button
 function introduction() {
   const platform=installationPlatform || browserPlatform(),download=config.downloads?.[platform];
   const origin=new URL(config.releaseManifest).origin;
-  const distributions={ubuntu:"Ubuntu",debian:"Debian",fedora:"Fedora",rhel:"Red Hat Enterprise Linux",suse:"SUSE",opensuse:"openSUSE",arch:"Arch Linux",alpine:"Alpine Linux"};
+  const distributions={ubuntu:"Ubuntu",debian:"Debian",fedora:"Fedora",rhel:"Red Hat Enterprise Linux",rocky:"Rocky Linux",almalinux:"AlmaLinux",suse:"SUSE",opensuse:"openSUSE",arch:"Arch Linux",alpine:"Alpine Linux",windows:"Windows",macos:"macOS"};
   const packages=installationPackages.filter(item=>item.platform===platform);
-  const native=platform==="linux"?"":download?`<a class="button primary" href="${escape(download)}">${icon("download")}설치 프로그램 다운로드</a>`:"";
+  const installable=packages.filter(item=>item.format!=="msix-submission"),submissions=packages.filter(item=>item.format==="msix-submission");
+  const native=platform!=="linux" && download && !installable.length?`<a class="button primary" href="${escape(download)}">${icon("download")}${platform==="windows"?"Microsoft Store · MSIX":"macOS 설치 프로그램"}</a>`:"";
   const shell=platform==="linux"?`<div class="installation-command"><code><span class="command-program">curl</span> <span class="command-option">-fsSL</span> <span class="command-url">${escape(origin)}</span> <span class="command-pipe">|</span> <span class="command-program">sh</span></code><button class="button" data-action="installation-copy" aria-label="설치 명령 복사">${icon("copy")}</button></div>`:"";
-  const downloads=packages.map(item=>`<a class="button" href="${escape(item.url)}">${icon("download")}<span>${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`} · ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format)}</small></a>`).join("");
+  const downloads=installable.map(item=>`<a class="button ${platform==="linux"?"":"primary"}" href="${escape(item.url)}">${icon("download")}<span>${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`} · ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format.toUpperCase())}</small></a>`).join("");
+  const submissionURL=platform==="windows"?config.downloads?.["windows-submission"]:undefined;
+  const submissionLinks=submissions.map(item=>`<a class="button" href="${escape(item.url)}">${icon("download")}Microsoft Store 제출용 MSIX · ${escape(item.arch)}</a>`).join("") || (submissionURL?`<a class="button" href="${escape(submissionURL)}">${icon("download")}Microsoft Store 제출용 MSIX</a>`:"");
+  const availability=!downloads && !native?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"설치 파일 목록을 불러오고 있습니다.":installationCatalog==="failed"?"설치 파일 서버에 연결하는 중입니다.":platform==="windows"?"Microsoft Store 서명 패키지를 준비하고 있습니다.":"이 운영체제의 설치 패키지를 준비하고 있습니다."}</p>`:"";
+  const submission=submissionLinks?`<div class="installation-submission"><p>Microsoft Store 게시자용 제출 패키지</p>${submissionLinks}</div>`:"";
+  const guidance=platform==="linux"?"배포판에 맞는 패키지를 선택하거나 설치 명령을 실행하세요.":platform==="windows"?"Windows의 공식 설치 화면에서 Data Pond를 설치하세요.":"패키지를 열고 macOS 설치 프로그램의 안내를 따라주세요.";
   const features=[
     ["folder","파일 탐색 · 마운트","파일을 살펴보고 드라이브로 연결합니다."],
     ["server","리소스 조사","컴퓨팅·스토리지·네트워크를 자동으로 찾습니다."],
     ["monitor","원격 접속","기기 화면을 열고 콘솔에서 제어합니다."],
   ];
-  return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>내 기기의 파일과 리소스를 웹에서 사용하세요.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="설치할 운영체제">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} 컨트롤러</h2>${native}${shell}<div class="installation-packages">${downloads}</div></div></section>`;
+  return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>내 기기의 파일과 리소스를 웹에서 사용하세요.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="설치할 운영체제">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} 컨트롤러</h2><p>${guidance}</p>${native}${shell}<div class="installation-packages">${downloads}</div>${availability}${submission}</div></section>`;
 }
 
 async function readInstallationPackages() {
@@ -726,14 +752,16 @@ async function readInstallationPackages() {
     if(!line)continue;
     const columns=line.split("\t");
     if(columns.length!==7)throw Error("설치 파일 목록을 확인할 수 없습니다.");
-    const [platform,distribution,release,arch,format,sha,file]=columns;
-    if(!["linux","macos"].includes(platform) || !/^[a-f0-9]{64}$/.test(sha) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(file))throw Error("설치 파일 목록을 확인할 수 없습니다.");
+    const [platform,distribution,release,arch,format,,file]=columns;
+    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["msix","msix-submission"]};
+    if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("설치 파일 목록을 확인할 수 없습니다.");
     const key=[platform,distribution,release,arch,format].join("/");
     if(seen.has(key))throw Error("설치 파일 목록을 확인할 수 없습니다.");
     seen.add(key);
     packages.push({platform,distribution,release,arch,format,url:new URL(file,catalog).href});
   }
   installationPackages=packages;
+  installationCatalog="ready";
   if(user && view==="installation")render();
 }
 
@@ -1279,10 +1307,7 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
   const key=`${location.controller}/${location.id}`;
   let session=fileSessions.get(key);
   if(!session || session.closed){
-    const create=(path,method,body)=>{
-      return request("/v1/files/sessions",method,body,true,localId);
-    };
-    session=new FilesystemSession({request:create,token:()=>tokens.access_token,controller:location.controller,location:location.id});fileSessions.set(key,session);
+    session=new FilesystemSession({request:controllerSessionRequest(),token:()=>tokens.access_token,controller:location.controller,location:location.id});fileSessions.set(key,session);
   }
   try {
     const result=await session.call(operation,values,data);
@@ -1517,7 +1542,7 @@ async function startDesktop(id,options) {
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
-  const session=new DesktopSession({request:(path,method,body)=>request(path,method,body,true,localId),token:()=>tokens.access_token,notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
+  const session=new DesktopSession({request:controllerSessionRequest(),token:()=>tokens.access_token,notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;
     if(state.state==="clipboard-local")return controller&&localId&&localId!==id?fileCommand("clipboard-poll",{version:state.version},undefined,{id:"clipboard",controller:localId}):null;
     if(state.state==="clipboard-send")return sendDesktopFiles(id,state.offer);
@@ -1718,7 +1743,7 @@ function renderPage() {
   $("#login").disabled=!config;
   $("#logout").classList.toggle("hidden",!user);
   text($("#user-name"),user ? profile.displayName || user.name || user.username : "");
-  if(startupFailed && !user) {
+  if(startupFailed && (!user || !controller)) {
     if(main.className)main.className="";
     // 교시: "모든 리소스 상태는 신호등 트리아지로 표현한다."
     main.innerHTML=`<section class="panel login-panel">${icon("data-pond")}${status("amber")}${startupLogin?button("login","로그인","primary"):""}</section>`;
@@ -2115,7 +2140,7 @@ main.addEventListener('dragstart',event=>{
   fileDrag={path:row.dataset.file,location:fileLocation,native:controller&&!relayMachine&&localInfo?.nativeFileDrag===true};event.dataTransfer.effectAllowed='copyMove';event.dataTransfer.setData('application/x-wasm-direct-file',row.dataset.file);
   const entry=fileEntry(fileDrag.path);
   if(fileDrag.native)return;
-  if(fileDirectory.export?.expires>Date.now()/1000){const name=entry.name,url=`${fileDirectory.export.url}/${entry.directory?'archive/':''}${encodeURIComponent(name)}`;event.dataTransfer.setData('DownloadURL',`application/octet-stream:${name.replace(/:/g,'_')}${entry.directory?'.tar.gz':''}:${url}`);event.dataTransfer.setData('text/uri-list',url);}
+  if(fileDirectory.export?.expires>Date.now()/1000){const name=entry.name,address=new URL(fileDirectory.export.url,location.origin);address.pathname=address.pathname.replace(/\/$/,"")+`/${entry.directory?'archive/':''}${encodeURIComponent(name)}`;const url=address.href;event.dataTransfer.setData('DownloadURL',`application/octet-stream:${name.replace(/:/g,'_')}${entry.directory?'.tar.gz':''}:${url}`);event.dataTransfer.setData('text/uri-list',url);}
   else if(filePreview?.path===fileDrag.path && filePreview.location===fileDrag.location){const name=fileDrag.path.split('/').at(-1);event.dataTransfer.setData('DownloadURL',`${filePreview.blob.type}:${name.replace(/:/g,'_')}:${filePreview.url}`);event.dataTransfer.setData('text/uri-list',filePreview.url);}
 });
 main.addEventListener('dragend',event=>{
@@ -2171,7 +2196,8 @@ async function start() {
     if(!response.ok) throw new Error("워크스페이스 설정을 불러올 수 없습니다.");
     config=await response.json();
   }
-  readInstallationPackages().catch(error=>{if(user && view==="installation")notice(error.message,true);});
+  config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
+  readInstallationPackages().catch(()=>{installationCatalog="failed";if(user && view==="installation")render();});
   await callback();
   tokens ??= JSON.parse(sessionStorage.getItem("cdl-session") || "null");
   if (!tokens && config.authProxyLogin) {

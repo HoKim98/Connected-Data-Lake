@@ -1,12 +1,11 @@
 //! The relay keeps only the bindings whose WebSocket owner is alive.
-// 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
 
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
-use core::time::Duration;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+use core::time::Duration;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -49,28 +48,27 @@ impl Registry {
         let queue = builtins::pipe::pipe2(consts::COMMANDS).await?;
         let registry = Self(queue.tx.detach());
         spawn_local(async move {
-            let mut entries = BTreeMap::<(String, String), (u64, Live)>::new();
+            let mut entries =
+                BTreeMap::<(String, String), BTreeMap<u64, Live>>::new();
             let mut generation = 0_u64;
             while let Ok(command) = queue.rx.next().await {
                 match command {
                     Command::Join(subject, live, reply) => {
                         generation += 1;
-                        if let Some((_, previous)) = entries.insert(
-                            (subject, live.info.machine.clone()),
-                            (generation, live),
-                        ) {
-                            let _ = previous.link.stop().await;
-                        }
+                        entries
+                            .entry((subject, live.info.machine.clone()))
+                            .or_default()
+                            .insert(generation, live);
                         let _ = reply.send(generation).await;
                         let _ = reply.close().await;
                     }
                     Command::Leave(subject, machine, generation) => {
                         let key = (subject, machine);
-                        if entries
-                            .get(&key)
-                            .is_some_and(|(current, _)| *current == generation)
-                        {
-                            entries.remove(&key);
+                        if let Some(sessions) = entries.get_mut(&key) {
+                            sessions.remove(&generation);
+                            if sessions.is_empty() {
+                                entries.remove(&key);
+                            }
                         }
                     }
                     Command::Find(subject, machine, reply) => {
@@ -82,7 +80,13 @@ impl Registry {
                                         .as_ref()
                                         .is_none_or(|machine| id == machine)
                             })
-                            .map(|(_, (_, live))| live.clone())
+                            .filter_map(|(_, sessions)| {
+                                sessions
+                                    .values()
+                                    .rev()
+                                    .find(|live| live.link.is_open())
+                                    .cloned()
+                            })
                             .collect();
                         let _ = reply.send(live).await;
                         let _ = reply.close().await;
@@ -161,10 +165,29 @@ async fn session(
     registry: Registry,
     fd: RawFd,
     head: &Head,
+    started: &mut bool,
 ) -> Result<()> {
     let nonce = head
         .header("Sec-WebSocket-Key")
         .ok_or(ErrorKind::InvalidInput)?;
+    if head.header("Sec-WebSocket-Version") != Some("13")
+        || !head
+            .header("Upgrade")
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+        || !head.header("Connection").is_some_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+        })
+        || STANDARD
+            .decode(nonce)
+            .map_err(|_| ErrorKind::InvalidInput)?
+            .len()
+            != 16
+        || !head.tail.is_empty()
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
     let accept = STANDARD.encode(
         Sha1::new()
             .chain_update(nonce)
@@ -174,14 +197,19 @@ async fn session(
     let upgraded = format!(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
+    *started = true;
     builtins::socket::send_exact(upgraded.as_bytes(), fd).await?;
     let mut client = Client::accepted(fd);
-    let message = client
-        .split()
-        .0
-        .recv_limit(consts::REGISTER_BYTES)
-        .await?
-        .ok_or(ErrorKind::UnexpectedEof)?;
+    let (mut receiver, _) = client.split();
+    let message = crate::session::deadline(
+        receiver.recv_limit(consts::REGISTER_BYTES),
+        consts::REGISTER_SECONDS,
+    )
+    .await?
+    .ok_or(ErrorKind::UnexpectedEof)?;
+    if !message.text {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let registration: Registration = serde_json::from_slice(&message.bytes)?;
     let machine = &registration.info.machine;
     if machine.len() != 36
@@ -198,7 +226,11 @@ async fn session(
     // A signed local binding avoids keeping an account database in the relay.
     // User API authorization still happens only at the controller.
     let binding = if registration.ticket.is_empty() {
-        let user = match auth::authenticate(config, &registration.token).await
+        let user = match crate::session::deadline(
+            auth::authenticate(config, &registration.token),
+            consts::REGISTER_SECONDS,
+        )
+        .await
         {
             Ok(user) => user,
             Err(error) => {
@@ -277,7 +309,6 @@ async fn session(
     answer
 }
 
-// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
 // Report the failing phase and kind without account tokens or binding keys.
 async fn diagnostic(phase: &str, kind: &ErrorKind) {
     let message = format!("relay {phase}: {kind:?}\n");
@@ -296,8 +327,6 @@ async fn identify(live: &Live, authorization: &str) -> Result<ControllerInfo> {
         consts::IDENTITY_PATH
     );
     let channel = live.link.open(head.into_bytes()).await?;
-    // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근
-    // 불가능한 장치를 보이지 않게 한다"
     let result = {
         let receive = identity_response(&channel);
         let deadline = builtins::time::sleep(Duration::from_secs(
@@ -343,9 +372,7 @@ async fn identity_response(
                 if response.code != Some(200) {
                     return Err(ErrorKind::PermissionDenied.into());
                 }
-                return Ok(serde_json::from_slice(
-                    &bytes[end..end + length],
-                )?);
+                return Ok(serde_json::from_slice(&bytes[end..end + length])?);
             }
         }
     }
@@ -357,13 +384,17 @@ async fn handle(
     key: &[u8],
     registry: Registry,
     fd: RawFd,
+    started: &mut bool,
 ) -> Result<()> {
-    let head = Head::read(fd).await?;
+    let head =
+        crate::session::deadline(Head::read(fd), consts::REGISTER_SECONDS)
+            .await?;
     if head.path == "/healthz" {
+        *started = true;
         return http::response(fd, 200, b"{}").await;
     }
     if head.path == consts::SESSION_PATH && head.method == "GET" {
-        return session(config, key, registry, fd, &head).await;
+        return session(config, key, registry, fd, &head, started).await;
     }
     if head.path == consts::LIST_PATH && head.method == "GET" {
         let authorization = head
@@ -381,6 +412,7 @@ async fn handle(
             }
         }
         controllers.sort_by(|left, right| left.machine.cmp(&right.machine));
+        *started = true;
         return http::response(fd, 200, &serde_json::to_vec(&controllers)?)
             .await;
     }
@@ -389,7 +421,7 @@ async fn handle(
         .strip_prefix("/relay/")
         .ok_or(ErrorKind::NotFound)?;
     let (machine, path) = target.split_once('/').ok_or(ErrorKind::NotFound)?;
-    if path != "v1" && !path.starts_with("v1/") {
+    if path != "v1" && !path.starts_with("v1/") && !path.starts_with("v1?") {
         return Err(ErrorKind::NotFound.into());
     }
     let owner = match head.header("Authorization") {
@@ -412,12 +444,15 @@ async fn handle(
         .next()
         .ok_or(ErrorKind::NotFound)?;
     let channel = live.link.open(head.encode(&format!("/{path}"))).await?;
-    let result = channel.respond(fd, &head.method).await;
+    *started = true;
+    let upgraded = head
+        .header("Upgrade")
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    let result = channel.respond(fd, &head.method, upgraded).await;
     let _ = channel.close().await;
     result
 }
 
-// 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
 pub async fn serve(
     address: core::net::SocketAddr,
     config: Config,
@@ -450,7 +485,18 @@ pub async fn serve(
                 let config = config.clone();
                 let key = key.clone();
                 workers.push(spawn_local(async move {
-                    if let Err(error) = handle(&config, &key, registry, connection.as_raw_fd()).await {
+                    let mut started = false;
+                    if let Err(error) = handle(&config, &key, registry, connection.as_raw_fd(), &mut started).await {
+                        if !started {
+                            let (status, body): (_, &[u8]) = match error.kind() {
+                                ErrorKind::PermissionDenied => (401, b"{\"error\":\"authentication_required\"}"),
+                                ErrorKind::NotFound => (404, b"{\"error\":\"controller_unavailable\"}"),
+                                ErrorKind::InvalidInput | ErrorKind::InvalidData => (400, b"{\"error\":\"invalid_request\"}"),
+                                ErrorKind::TimedOut => (504, b"{\"error\":\"controller_timeout\"}"),
+                                _ => (502, b"{\"error\":\"controller_unavailable\"}"),
+                            };
+                            let _ = http::response(connection.as_raw_fd(), status, body).await;
+                        }
                         let message = format!("relay connection: {error:?}\n");
                         let _ = builtins::pipe::write(message.as_bytes(), 2, message.len() as u64, false).await;
                     }

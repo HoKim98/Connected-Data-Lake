@@ -141,15 +141,9 @@ async fn materialize(
         )
         .await?;
         io::write(&path.to_string_lossy(), &response.body).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(0o700),
-            )?;
-        }
     }
+    #[cfg(unix)]
+    executable(settings, &path).await?;
     if driver.format == "msi" {
         if !cfg!(windows) {
             bail!(InvalidInput, "MSI release does not match this platform");
@@ -194,6 +188,16 @@ async fn materialize(
         }
     }
     Ok(path)
+}
+
+#[cfg(unix)]
+async fn executable(settings: &Settings, path: &std::path::Path) -> Result<()> {
+    let metadata =
+        wasm_direct_core::builtins::fs::statx(&native_path(path)?).await?;
+    if metadata.mode & consts::EXECUTABLE_BIT != 0 {
+        return Ok(());
+    }
+    crate::platform::owner_permissions(settings, path).await
 }
 
 async fn download(url: &str) -> Result<wasm_direct_tls::Response> {

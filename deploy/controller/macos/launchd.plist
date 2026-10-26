@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- 교시: "컨트롤러는 반드시 부팅과 함께 시작." -->
+<!-- Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+     Use of this source code is governed by a GPL-3-style license that can be
+     found in the LICENSE file. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -17,6 +19,14 @@
         <string>--no-tray</string>
         <string>daemon</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>GST_REGISTRY_DISABLE</key><string>yes</string>
+        <key>GST_REGISTRY_UPDATE</key><string>no</string>
+        <key>GST_REGISTRY_FORK</key><string>no</string>
+        <key>GST_DEBUG_NO_COLOR</key><string>1</string>
+        <key>ORC_CODE</key><string>backup</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

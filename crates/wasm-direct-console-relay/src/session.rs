@@ -1,11 +1,10 @@
 //! Each WebSocket and stream table has one eDMA queue owner.
-// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core
-// task spawn + pipe2 로"
 
-use alloc::{collections::BTreeMap, format, vec::Vec};
+use alloc::{collections::BTreeMap, format, sync::Arc, vec::Vec};
 use core::{
     future::{Future, pending},
     net::SocketAddr,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use wasm_direct_core::{
@@ -21,12 +20,16 @@ use wasm_direct_tls::websocket::{Client, Sender};
 
 use crate::consts;
 
-#[derive(Clone, Copy)]
-pub struct Link(TypedTx<Command, RawFd>);
+#[derive(Clone)]
+pub struct Link {
+    commands: TypedTx<Command, RawFd>,
+    live: Arc<AtomicBool>,
+}
 
 enum Command {
     Open(Vec<u8>, TypedTx<Result<Channel>>),
-    Data(u64, Vec<u8>),
+    Data(u64, Vec<u8>, TypedTx<Result<()>>),
+    Consumed(u64),
     Close(u64),
     Stop,
 }
@@ -39,6 +42,33 @@ pub struct Channel {
 
 pub struct Session {
     commands: TypedPipe2<Command>,
+    live: Arc<AtomicBool>,
+}
+
+struct Stream {
+    incoming: TypedTx<Option<Vec<u8>>>,
+    credits: usize,
+    receiving: usize,
+    pending: Option<(Vec<u8>, TypedTx<Result<()>>)>,
+}
+
+impl Stream {
+    fn new(incoming: TypedTx<Option<Vec<u8>>>) -> Self {
+        Self {
+            incoming,
+            credits: consts::CHUNKS as usize,
+            receiving: consts::CHUNKS as usize,
+            pending: None,
+        }
+    }
+
+    async fn close(self) {
+        if let Some((_, reply)) = self.pending {
+            let _ = reply.send(Err(ErrorKind::BrokenPipe.into())).await;
+            let _ = reply.close().await;
+        }
+        let _ = self.incoming.close().await;
+    }
 }
 
 #[derive(Clone)]
@@ -47,10 +77,36 @@ pub struct Target {
     pub origin: alloc::string::String,
 }
 
+pub async fn deadline<T>(
+    work: impl Future<Output = Result<T>>,
+    seconds: u64,
+) -> Result<T> {
+    let timer = builtins::time::sleep(Duration::from_secs(seconds));
+    futures::pin_mut!(work, timer);
+    match futures::future::select(work, timer).await {
+        futures::future::Either::Left((answer, _)) => answer,
+        futures::future::Either::Right((answer, _)) => {
+            answer?;
+            Err(ErrorKind::TimedOut.into())
+        }
+    }
+}
+
 impl Link {
-    pub async fn open(self, head: Vec<u8>) -> Result<Channel> {
+    pub fn is_open(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
+    async fn send(&self, command: Command) -> Result<()> {
+        if !self.is_open() {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        self.commands.send(command).await
+    }
+
+    pub async fn open(&self, head: Vec<u8>) -> Result<Channel> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-        let result = match self.0.send(Command::Open(head, reply.tx)).await {
+        let result = match self.send(Command::Open(head, reply.tx)).await {
             Ok(()) => reply.rx.next().await?,
             Err(error) => Err(error),
         };
@@ -58,18 +114,31 @@ impl Link {
         result
     }
 
-    pub async fn stop(self) -> Result<()> {
-        self.0.send(Command::Stop).await
+    pub async fn stop(&self) -> Result<()> {
+        self.send(Command::Stop).await
     }
 }
 
 impl Channel {
     pub async fn send(&self, bytes: Vec<u8>) -> Result<()> {
-        self.link.0.send(Command::Data(self.id, bytes)).await
+        for bytes in bytes.chunks(consts::CHUNK_BYTES) {
+            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+            let result = match self
+                .link
+                .send(Command::Data(self.id, bytes.to_vec(), reply.tx))
+                .await
+            {
+                Ok(()) => reply.rx.next().await.and_then(|result| result),
+                Err(error) => Err(error),
+            };
+            reply.rx.close().await?;
+            result?;
+        }
+        Ok(())
     }
 
     pub async fn recv(&self) -> Result<Option<Vec<u8>>> {
-        match self.incoming.next().await {
+        let received = match self.incoming.next().await {
             Err(error)
                 if matches!(
                     error.kind(),
@@ -79,14 +148,17 @@ impl Channel {
                 Ok(None)
             }
             result => result,
+        }?;
+        if received.is_some() {
+            self.link.send(Command::Consumed(self.id)).await?;
         }
+        Ok(received)
     }
 
     pub async fn close(self) -> Result<()> {
-        // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
         // Release a blocked producer before submitting its close command.
         let closed = self.incoming.close().await;
-        let notified = self.link.0.send(Command::Close(self.id)).await;
+        let notified = self.link.send(Command::Close(self.id)).await;
         closed.and(notified)
     }
 
@@ -123,14 +195,24 @@ impl Channel {
         }
     }
 
-    // 교시: "백엔드 전체 API 를 노출한다."
     #[cfg(feature = "server")]
-    pub async fn respond(&self, fd: RawFd, method: &str) -> Result<()> {
+    pub async fn respond(
+        &self,
+        fd: RawFd,
+        method: &str,
+        upgraded: bool,
+    ) -> Result<()> {
         let upload = self.upload(fd);
         let download = crate::http::forward(self, fd, method);
         futures::pin_mut!(upload, download);
         match futures::future::select(upload, download).await {
-            futures::future::Either::Left((answer, _)) => answer,
+            futures::future::Either::Left((answer, download)) => {
+                answer?;
+                if upgraded {
+                    return Ok(());
+                }
+                download.await
+            }
             futures::future::Either::Right((answer, _)) => answer,
         }
     }
@@ -172,7 +254,6 @@ async fn local(channel: Channel, target: Target, head: Vec<u8>) {
                     request.push_str("\r\n");
                 }
             }
-            // 교시: "유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
             // A relayed caller uses the browser API, including when Origin
             // was omitted, and cannot enter the loopback installer channel.
             if !core::str::from_utf8(&head[..boundary])?.split("\r\n").any(
@@ -210,11 +291,15 @@ impl Session {
     pub async fn open() -> Result<Self> {
         Ok(Self {
             commands: builtins::pipe::pipe2(consts::COMMANDS).await?,
+            live: Arc::new(AtomicBool::new(true)),
         })
     }
 
     pub fn link(&self) -> Link {
-        Link(self.commands.tx.detach())
+        Link {
+            commands: self.commands.tx.detach(),
+            live: self.live.clone(),
+        }
     }
 
     pub async fn run<F>(
@@ -226,7 +311,7 @@ impl Session {
     where
         F: Future<Output = ()>,
     {
-        let mut channels = BTreeMap::<u64, TypedTx<Option<Vec<u8>>>>::new();
+        let mut channels = BTreeMap::<u64, Stream>::new();
         let mut workers = FuturesUnordered::new();
         let mut next = 0_u64;
         let link = self.link();
@@ -238,7 +323,8 @@ impl Session {
             });
             let command = self.commands.rx.next().fuse();
             let heartbeat = builtins::time::sleep(Duration::from_secs(consts::HEARTBEAT_SECONDS)).fuse();
-            futures::pin_mut!(incoming, command, heartbeat);
+            let idle = builtins::time::sleep(Duration::from_secs(consts::SESSION_SECONDS)).fuse();
+            futures::pin_mut!(incoming, command, heartbeat, idle);
             loop {
                 let received = incoming.next().fuse();
                 let completed = async {
@@ -248,6 +334,7 @@ impl Session {
                 futures::select! {
                     received = received => {
                         let Some(received) = received.ok_or(ErrorKind::UnexpectedEof)?? else { break; };
+                        idle.set(builtins::time::sleep(Duration::from_secs(consts::SESSION_SECONDS)).fuse());
                         if received.text || received.bytes.len() < consts::PACKET_HEADER {
                             return Err(ErrorKind::InvalidData.into());
                         }
@@ -256,45 +343,97 @@ impl Session {
                         match received.bytes[0] {
                             consts::OPEN => {
                                 let address = local_address.clone().ok_or(ErrorKind::InvalidInput)?;
+                                if id == 0 || channels.contains_key(&id) || channels.len() >= consts::STREAMS {
+                                    return Err(ErrorKind::InvalidData.into());
+                                }
                                 let stream = builtins::pipe::pipe2(consts::CHUNKS).await?;
-                                channels.insert(id, stream.tx);
-                                workers.push(spawn_local(local(Channel { id, link, incoming: stream.rx }, address, bytes)));
+                                channels.insert(id, Stream::new(stream.tx));
+                                workers.push(spawn_local(local(Channel { id, link: link.clone(), incoming: stream.rx }, address, bytes)));
                             }
                             consts::DATA => {
-                                if let Some(channel) = channels.get(&id) {
-                                    let _ = channel.send(Some(bytes)).await;
+                                if bytes.len() > consts::CHUNK_BYTES {
+                                    return Err(ErrorKind::InvalidData.into());
+                                }
+                                if let Some(channel) = channels.get_mut(&id) {
+                                    channel.receiving = channel.receiving.checked_sub(1).ok_or(ErrorKind::InvalidData)?;
+                                    if channel.incoming.send(Some(bytes)).await.is_err() {
+                                        if let Some(channel) = channels.remove(&id) {
+                                            channel.close().await;
+                                        }
+                                        packet(sender, consts::CLOSE, id, &[]).await?;
+                                    }
                                 }
                             }
                             consts::CLOSE => {
                                 if let Some(channel) = channels.remove(&id) {
-                                    let _ = channel.close().await;
+                                    channel.close().await;
                                 }
                             }
-                            consts::HEARTBEAT => (),
+                            consts::CREDIT => {
+                                if !bytes.is_empty() {
+                                    return Err(ErrorKind::InvalidData.into());
+                                }
+                                if let Some(channel) = channels.get_mut(&id) {
+                                    if channel.credits >= consts::CHUNKS as usize {
+                                        return Err(ErrorKind::InvalidData.into());
+                                    }
+                                    channel.credits += 1;
+                                    if let Some((bytes, reply)) = channel.pending.take() {
+                                        let result = packet(sender, consts::DATA, id, &bytes).await;
+                                        channel.credits -= 1;
+                                        let _ = reply.send(result).await;
+                                        let _ = reply.close().await;
+                                    }
+                                }
+                            }
+                            consts::HEARTBEAT if id == 0 && bytes.is_empty() => (),
                             _ => return Err(ErrorKind::InvalidData.into()),
                         }
                     },
                     received = command => {
                         match received? {
                             Command::Open(head, reply) => {
+                                if local_address.is_some() || channels.len() >= consts::STREAMS {
+                                    let _ = reply.send(Err(ErrorKind::WouldBlock.into())).await;
+                                    let _ = reply.close().await;
+                                    command.set(self.commands.rx.next().fuse());
+                                    continue;
+                                }
                                 next = next.checked_add(1).ok_or(ErrorKind::InvalidData)?;
                                 let stream = builtins::pipe::pipe2(consts::CHUNKS).await?;
-                                channels.insert(next, stream.tx);
+                                channels.insert(next, Stream::new(stream.tx));
                                 let result = packet(sender, consts::OPEN, next, &head).await;
-                                let channel = Channel { id: next, link, incoming: stream.rx };
+                                let channel = Channel { id: next, link: link.clone(), incoming: stream.rx };
                                 let _ = reply.send(result.map(|()| channel)).await;
                                 let _ = reply.close().await;
                             }
-                            Command::Data(id, bytes) => {
-                                if channels.contains_key(&id) {
-                                    for bytes in bytes.chunks(consts::CHUNK_BYTES) {
-                                        packet(sender, consts::DATA, id, bytes).await?;
+                            Command::Data(id, bytes, reply) => {
+                                let result = match channels.get_mut(&id) {
+                                    Some(channel) if channel.credits != 0 => {
+                                        let result = packet(sender, consts::DATA, id, &bytes).await;
+                                        channel.credits -= 1;
+                                        result
                                     }
+                                    Some(channel) if channel.pending.is_none() => {
+                                        channel.pending = Some((bytes, reply));
+                                        command.set(self.commands.rx.next().fuse());
+                                        continue;
+                                    }
+                                    Some(_) => Err(ErrorKind::WouldBlock.into()),
+                                    None => Err(ErrorKind::BrokenPipe.into()),
+                                };
+                                let _ = reply.send(result).await;
+                                let _ = reply.close().await;
+                            }
+                            Command::Consumed(id) => {
+                                if let Some(channel) = channels.get_mut(&id) {
+                                    channel.receiving += 1;
+                                    packet(sender, consts::CREDIT, id, &[]).await?;
                                 }
                             }
                             Command::Close(id) => {
                                 if let Some(channel) = channels.remove(&id) {
-                                    let _ = channel.close().await;
+                                    channel.close().await;
                                     packet(sender, consts::CLOSE, id, &[]).await?;
                                 }
                             }
@@ -308,21 +447,36 @@ impl Session {
                         packet(sender, consts::HEARTBEAT, 0, &[]).await?;
                         heartbeat.set(builtins::time::sleep(Duration::from_secs(consts::HEARTBEAT_SECONDS)).fuse());
                     },
+                    answer = idle => {
+                        answer?;
+                        return Err(ErrorKind::TimedOut.into());
+                    },
                 }
             }
             Ok(())
         }.await;
-        // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
         // Remove discovery before waiting for outstanding local I/O owners.
+        self.live.store(false, Ordering::Release);
         closed.await;
+        let _ = self.commands.tx.close().await;
         for (_, channel) in channels {
-            let _ = channel.close().await;
+            channel.close().await;
         }
-        // Closing the command reader releases worker submissions during
-        // teardown.
+        while let Ok(command) = self.commands.rx.next().await {
+            match command {
+                Command::Open(_, reply) => {
+                    let _ = reply.send(Err(ErrorKind::BrokenPipe.into())).await;
+                    let _ = reply.close().await;
+                }
+                Command::Data(_, _, reply) => {
+                    let _ = reply.send(Err(ErrorKind::BrokenPipe.into())).await;
+                    let _ = reply.close().await;
+                }
+                _ => (),
+            }
+        }
         let _ = self.commands.rx.close().await;
         while workers.next().await.is_some() {}
-        let _ = self.commands.tx.close().await;
         result
     }
 }

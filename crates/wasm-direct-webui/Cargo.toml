@@ -1,27 +1,45 @@
 [package]
 name = "wasm-direct-webui"
-authors.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs", "assets/*"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
 [lints]
 workspace = true
-[lib]
-crate-type = ["cdylib", "rlib"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
 [features]
 default = []
 desktop-trace = []
-std = ["wasm-direct-console/std", "wasm-direct-fs/std", "wasm-direct-http/std", "wasm-direct-core/std", "wasm-direct-tls/std"]
+std = [
+    "wasm-direct-console/std",
+    "wasm-direct-core/std",
+    "wasm-direct-fs/std",
+    "wasm-direct-http/std",
+    "wasm-direct-tls/std",
+]
+
 [dependencies]
-serde = { workspace = true, features = ["alloc", "derive"] }
 base64 = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc", "raw_value"] }
-spin = { workspace = true, features = ["once", "mutex", "spin_mutex"] }
-wasm-direct-tls.workspace = true
-wasm-direct-console.workspace = true
+spin = { workspace = true, features = ["mutex", "once", "spin_mutex"] }
+wasm-direct-console = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
-wasm-direct-fs.workspace = true
-wasm-direct-fs-websocket.workspace = true
+wasm-direct-fs = { workspace = true }
+wasm-direct-fs-websocket = { workspace = true }
 wasm-direct-http = { workspace = true, features = ["macros", "serde-json"] }
+wasm-direct-tls = { workspace = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]

@@ -1,5 +1,3 @@
-// 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 사용자가 JSON 단일
-// 파일에서 수정가능하다."
 pub(super) const FILES: usize = 5;
 pub(super) const BYTES: usize = 65_535;
 pub(super) const BYTE_CEILING: usize = 1 << 20;

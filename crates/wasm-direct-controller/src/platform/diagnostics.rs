@@ -107,14 +107,11 @@ impl fmt::Write for Text {
 }
 
 impl Diagnostics {
-    // 교시: "로그 파일은 최대 5개까지 존재할 수 있으며, 즉 오래된
-    // 6번째 컨트롤러 로그는 삭제한다."
     pub(crate) async fn open(
         directory: &Path,
         options: DiagnosticOptions,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         options.validate()?;
-        // 교시: "로그 파일의 경우 logs 하위 디렉토리에서 관리한다."
         let directory = directory.to_path_buf().join(DIRECTORY);
         builtins::fs::mkdir(&directory, 0o700, true).await?;
         let stamp = builtins::clock::wall_clock_now().await?.as_microsecond();
@@ -180,8 +177,7 @@ impl Diagnostics {
         }
     }
 
-    // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그
-    // 파일은 하나 뿐이다." Children submit to the resident's writer.
+    // Children submit to the resident's writer.
     pub(crate) fn remote(address: SocketAddr) -> Self {
         Self {
             destination: Destination::Remote(address),
@@ -254,8 +250,6 @@ async fn complete(reply: TypedTx<Result<()>>, answer: Result<()>) {
     let _ = reply.close().await;
 }
 
-// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-// wasm-direct-core task spawn + pipe2 로"
 async fn run(
     path: PathBuf,
     options: DiagnosticOptions,
@@ -314,8 +308,7 @@ async fn run(
 }
 
 async fn persist(path: &Path, records: &VecDeque<String>) -> Result<()> {
-    let file =
-        File::open(path, FileOptions::default().append().write_only()).await?;
+    let file = File::open(path, FileOptions::default().write_only()).await?;
     let result = async {
         let mut offset = 0;
         for record in records {
@@ -328,6 +321,16 @@ async fn persist(path: &Path, records: &VecDeque<String>) -> Result<()> {
                 offset += written as i64;
                 bytes = &bytes[written..];
             }
+        }
+        let padding = [b' '; 1024];
+        while (offset as u64) < file.metadata.size {
+            let count = (file.metadata.size - offset as u64)
+                .min(padding.len() as u64) as usize;
+            let written = file.write_to(offset, &padding[..count]).await?;
+            if written == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            offset += written as i64;
         }
         file.flush().await
     }

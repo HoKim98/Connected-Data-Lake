@@ -500,6 +500,10 @@ async fn connected(
             &control::digest(binding.secret.as_bytes()),
         )?;
         let mut settings = Settings {
+            config_path: crate::platform::native_path(
+                &std::path::Path::new(&bootstrap.state).join(crate::consts::CONFIG)
+            )?,
+            preferences: None,
             diagnostics: Some(crate::platform::Diagnostics::remote(
                 bootstrap.diagnostics,
             )),

@@ -160,9 +160,11 @@ polyverse-render = { path = "contrib/polyverse-render" }
 polyverse-window = { path = "contrib/polyverse-window" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-console = { path = "crates/wasm-direct-console" }
+wasm-direct-console-relay = { path = "crates/wasm-direct-console-relay" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
+wasm-direct-fs-driver = { path = "crates/wasm-direct-fs-driver", default-features = false }
 wasm-direct-fs-websocket = { path = "crates/wasm-direct-fs-websocket" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
@@ -227,6 +229,7 @@ lalrpop = { version = "=0.23", default-features = false }
 lalrpop-util = { version = "=0.23", default-features = false }
 libc = { version = "=0.2", default-features = false }
 libm = { version = "=0.2", default-features = false }
+lzma-rust2 = { version = "=0.23", default-features = false }
 minijinja = { version = "=2.24", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
@@ -241,6 +244,7 @@ rand = { version = "=0.10", default-features = false }
 rayon = { version = "=1.12", default-features = false }
 regex = { version = "=1.12", default-features = false }
 ring = { version = "=0.17", default-features = false }
+ruzstd = { version = "=0.8", default-features = false }
 serde = { version = "=1.0", default-features = false }
 serde-json = { package = "serde_json", version = "=1.0", default-features = false }
 serde-urlencoded = { package = "serde_urlencoded", version = "=0.7", default-features = false }

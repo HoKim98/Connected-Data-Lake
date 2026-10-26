@@ -16,7 +16,7 @@ pub mod desktop;
 #[cfg(feature = "inventory")]
 pub mod discovery;
 pub mod driver;
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(feature = "lifecycle")]
 pub mod engine;
 #[cfg(any(feature = "filesystem", feature = "desktop"))]
 pub mod files;
@@ -36,7 +36,7 @@ mod subsystems;
 pub mod telemetry;
 mod time;
 pub mod tool;
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(feature = "lifecycle")]
 mod update;
 #[cfg(feature = "vpn")]
 mod vpn;
@@ -58,6 +58,8 @@ pub struct Settings {
     pub subsystems: Subsystems,
     pub environment: platform::Environment,
     pub config: Config,
+    pub config_path: wasm_direct_core::path::PathBuf,
+    pub preferences: Option<configuration::Owner>,
     pub state: PathBuf,
     pub listen: std::net::SocketAddr,
     pub share_roots: Vec<PathBuf>,
@@ -90,7 +92,7 @@ impl Settings {
 }
 
 pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
-    resident(runtime, settings, false, None)
+    resident(runtime, settings, None)
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -98,7 +100,6 @@ pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 pub fn resident(
     runtime: RuntimeBuilder,
     mut settings: Settings,
-    tray: bool,
     service: Option<alloc::string::String>,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
@@ -108,6 +109,10 @@ pub fn resident(
     runtime.clone().try_block_on(async move {
         let (shutdown, shutdown_work) = settings.shutdown.attach().await?;
         settings.shutdown = shutdown.clone();
+        configuration::identity(&settings.config_path).await?;
+        let (preferences, preferences_work) =
+            configuration::Owner::open(settings.config_path.clone()).await?;
+        settings.preferences = Some(preferences.clone());
         let (diagnostics, diagnostic_work) = platform::Diagnostics::open(
             &platform::native_path(&settings.state)?,
             settings.logging.clone(),
@@ -131,24 +136,9 @@ pub fn resident(
                 let signaled = service_shutdown.request().await.map(|_| ());
                 result.and(signaled)
             });
-            #[cfg(all(windows, feature = "lifecycle"))]
-            let result = if tray {
-                let tray = async {
-                    let result = platform::tray(&settings).await;
-                    let signaled = shutdown.request().await.map(|_| ());
-                    result.and(signaled)
-                };
-                let (service, tray) =
-                    wasm_direct_core::futures::future::join(task, tray).await;
-                service.and(tray)
-            } else {
-                task.await
-            };
             #[cfg(not(all(windows, feature = "lifecycle")))]
-            let result = {
-                let _ = (tray, service);
-                task.await
-            };
+            let _ = service;
+            let result = task.await;
             #[cfg(all(windows, feature = "lifecycle"))]
             let result = match control {
                 Some(control) => {
@@ -163,6 +153,9 @@ pub fn resident(
         let closed = shutdown.close().await;
         let joined = shutdown_work.await;
         let result = answer.and(closed).and(joined);
+        let closed = preferences.close().await;
+        let joined = preferences_work.await;
+        let result = result.and(closed).and(joined);
         if let Err(error) = &result {
             let _ = diagnostics
                 .write(platform::DiagnosticLevel::Error, error)

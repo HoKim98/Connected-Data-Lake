@@ -1,0 +1,30 @@
+#!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+if ! command -v default_start >/dev/null 2>&1; then
+    exec /sbin/openrc-run "$0" "$@"
+fi
+
+name="Data Pond controller"
+command=/opt/wasm-direct/bin/wasm-direct-controller
+command_args="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay --config /etc/wasm-direct/controller.json --state /var/lib/wasm-direct-controller --no-tray daemon"
+supervisor=supervise-daemon
+respawn_delay=3
+export PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
+export LD_LIBRARY_PATH=/opt/wasm-direct/lib
+export GST_REGISTRY_DISABLE=yes
+export GST_REGISTRY_UPDATE=no
+export GST_REGISTRY_FORK=no
+export GST_DEBUG_NO_COLOR=1
+export ORC_CODE=backup
+
+depend() {
+    need net
+}
+
+start_pre() {
+    checkpath -d -m 0700 -o root:root /var/lib/wasm-direct-controller
+}

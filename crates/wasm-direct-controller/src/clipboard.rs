@@ -11,9 +11,8 @@ use alloc::{
     vec::Vec,
 };
 use consts::*;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasm_direct_console::{control, model::tenant, storage};
+use wasm_direct_console::{control, model::tenant};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -29,8 +28,6 @@ use wasm_direct_fs::Filesystem;
 
 type Reply<T> = TypedTx<Result<T>>;
 
-// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-// wasm-direct-core task spawn + pipe2 로"
 #[derive(Clone)]
 pub struct Owner {
     commands: TypedTx<Command, RawFd>,
@@ -38,7 +35,9 @@ pub struct Owner {
 
 enum Command {
     Snapshot(Box<Settings>, Reply<Snapshot>),
-    Lease(Box<Settings>, String, String, String, Reply<()>),
+    Lease(String, String, String, Reply<()>),
+    Publish(String, Vec<String>, String, Reply<Value>),
+    Resolve(String, String, Reply<Offer>),
     Poll(Box<Settings>, String, Option<String>, Reply<Value>),
     Set(
         Box<Settings>,
@@ -54,7 +53,15 @@ enum Command {
 #[derive(Default)]
 struct State {
     watch: Option<Watcher>,
-    offers: BTreeMap<String, Offers>,
+    accounts: BTreeMap<String, Account>,
+}
+
+#[derive(Default)]
+struct Account {
+    current: Option<(String, String)>,
+    offers: BTreeMap<String, Offer>,
+    leases: BTreeMap<(String, String), Lease>,
+    receipt: Option<String>,
 }
 
 impl Owner {
@@ -99,12 +106,15 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
             Ok(Command::Snapshot(settings, reply)) => {
                 complete(reply, state.snapshot(&settings).await).await
             }
-            Ok(Command::Lease(settings, owner, kind, id, reply)) => {
-                complete(
-                    reply,
-                    write_lease(&settings, &owner, &kind, &id).await,
-                )
-                .await
+            Ok(Command::Lease(owner, kind, id, reply)) => {
+                complete(reply, state.lease(&owner, &kind, &id).await).await
+            }
+            Ok(Command::Publish(owner, paths, version, reply)) => {
+                complete(reply, state.publish(&owner, paths, &version).await)
+                    .await
+            }
+            Ok(Command::Resolve(owner, id, reply)) => {
+                complete(reply, state.resolve(&owner, &id).await).await
             }
             Ok(Command::Poll(settings, owner, previous, reply)) => {
                 complete(
@@ -123,7 +133,7 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                 .await
             }
             Ok(Command::Collect(settings, reply)) => {
-                complete(reply, collect_owned(&settings).await).await
+                complete(reply, state.collect(&settings).await).await
             }
             Ok(Command::Close(reply)) => break (Ok(()), Some(reply)),
             Err(error) => break (Err(error), None),
@@ -133,7 +143,7 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
         Some(watch) => watch.native.close().await,
         None => Ok(()),
     };
-    state.offers.clear();
+    state.accounts.clear();
     if let Some(reply) = closing {
         complete(reply, cleaned).await;
     } else {
@@ -165,13 +175,20 @@ pub(crate) async fn lease(
 ) -> Result<()> {
     owner(settings)?
         .request(|reply| {
-            Command::Lease(
-                Box::new(settings.clone()),
-                subject.into(),
-                kind.into(),
-                id.into(),
-                reply,
-            )
+            Command::Lease(subject.into(), kind.into(), id.into(), reply)
+        })
+        .await
+}
+
+pub(crate) async fn publish(
+    settings: &Settings,
+    subject: &str,
+    paths: Vec<String>,
+    version: &str,
+) -> Result<Value> {
+    owner(settings)?
+        .request(|reply| {
+            Command::Publish(subject.into(), paths, version.into(), reply)
         })
         .await
 }
@@ -193,7 +210,6 @@ pub(crate) async fn poll(
         .await
 }
 
-// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
 // The same owner reads the revision, applies the selection and publishes its
 // receipt. A second request cannot interleave those native clipboard steps.
 pub(crate) async fn set(
@@ -231,23 +247,22 @@ pub(crate) struct Snapshot {
     pub sequence: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone)]
 struct Offer {
     paths: Vec<String>,
     names: Vec<String>,
     expires: i64,
 }
 
-#[derive(Deserialize, Serialize)]
 struct Lease {
     expires: i64,
 }
 
-fn row(owner: &str, kind: &str, id: &str) -> Result<String> {
+fn reference(id: &str) -> Result<()> {
     if !control::valid_id(id) {
         bail!(InvalidInput, "invalid clipboard reference");
     }
-    Ok(format!("clipboard/{}/{kind}/{id}.json", tenant(owner)))
+    Ok(())
 }
 
 pub(crate) async fn token() -> Result<String> {
@@ -268,64 +283,54 @@ fn source(path: &str) -> Result<PathBuf> {
     PathBuf::try_from(&*path)
 }
 
-/// Cache only the current clipboard offer, never file contents on the KVM work.
-#[derive(Default)]
-pub(crate) struct Offers {
-    current: Option<(Vec<String>, Value, i64, String)>,
-}
-
-impl Offers {
-    pub(crate) fn clear(&mut self) {
-        self.current = None;
+impl State {
+    fn account(&mut self, owner: &str) -> Result<&mut Account> {
+        if self.accounts.len() >= ACCOUNT_LIMIT
+            && !self.accounts.contains_key(owner)
+        {
+            bail!(WouldBlock, "too many clipboard accounts");
+        }
+        Ok(self.accounts.entry(owner.into()).or_default())
     }
 
-    pub(crate) async fn publish(
+    async fn publish(
         &mut self,
-        settings: &Settings,
         owner: &str,
         paths: Vec<String>,
         version: &str,
     ) -> Result<Value> {
-        let now = builtins::clock::wall_clock_now().await?.as_second();
-        if let Some((previous, value, expires, revision)) = &mut self.current
-            && previous == &paths
-            && revision == version
-        {
-            if *expires <= now + OFFER_SECONDS / 2 {
-                let id = value["id"].as_str().ok_or(ErrorKind::InvalidData)?;
-                let path = row(owner, "offers", id)?;
-                let (offer, key) =
-                    storage::read::<Offer>(settings.filesystem, &path).await?;
-                let mut offer = offer.unwrap_or(Offer {
-                    paths: previous.clone(),
-                    names: serde_json::from_value(value["names"].clone())?,
-                    expires: now,
-                });
-                offer.expires = now + OFFER_SECONDS;
-                storage::write(
-                    settings.filesystem,
-                    &path,
-                    &offer,
-                    key.as_deref(),
-                )
-                .await?;
-                *expires = offer.expires;
-                value["expires"] = offer.expires.into();
-            }
-            return Ok(value.clone());
-        }
-        if paths.is_empty()
-            || paths.len() > FILES_MAX
-            || paths.iter().map(String::len).sum::<usize>() > PATHS_BYTES
-        {
+        let size = paths.iter().map(String::len).sum::<usize>();
+        if paths.is_empty() || paths.len() > FILES_MAX || size > PATHS_BYTES {
             bail!(InvalidInput, "invalid clipboard file list");
         }
-        let (receipt, _) = storage::read::<String>(
-            settings.filesystem,
-            &format!("clipboard/{}/current.json", tenant(owner)),
-        )
-        .await?;
-        let incoming = receipt.as_deref() == Some(version);
+        let now = builtins::clock::wall_clock_now().await?.as_second();
+        let account = self.account(owner)?;
+        account.offers.retain(|_, offer| offer.expires > now);
+        let incoming = account.receipt.as_deref() == Some(version);
+        if let Some((id, revision)) = &account.current
+            && revision == version
+            && let Some(offer) = account.offers.get_mut(id)
+            && offer.paths == paths
+        {
+            if offer.expires <= now + OFFER_SECONDS / 2 {
+                offer.expires = now + OFFER_SECONDS;
+            }
+            return Ok(json!({
+                "id":id,"names":offer.names,"expires":offer.expires,
+                "incoming":incoming,
+            }));
+        }
+        let retained = account
+            .offers
+            .values()
+            .flat_map(|offer| &offer.paths)
+            .map(String::len)
+            .sum::<usize>();
+        if account.offers.len() >= OFFER_LIMIT
+            || retained.saturating_add(size) > OFFERS_BYTES
+        {
+            bail!(WouldBlock, "clipboard offer capacity reached");
+        }
         let mut names = Vec::new();
         let mut used = BTreeSet::new();
         for path in &paths {
@@ -347,40 +352,50 @@ impl Offers {
         }
         let id = token().await?;
         let expires = now + OFFER_SECONDS;
-        storage::write(
-            settings.filesystem,
-            &row(owner, "offers", &id)?,
-            &Offer {
-                paths: paths.clone(),
-                names: names.clone(),
+        let value = json!({"id":id,"names":names,"expires":expires,"incoming":incoming});
+        account.offers.insert(
+            id.clone(),
+            Offer {
+                paths,
+                names,
                 expires,
             },
-            None,
-        )
-        .await?;
-        let value = json!({"id":id,"names":names,"expires":expires,"incoming":incoming});
-        self.current = Some((paths, value.clone(), expires, version.into()));
+        );
+        account.current = Some((id, version.into()));
         Ok(value)
     }
-}
 
-async fn write_lease(
-    settings: &Settings,
-    owner: &str,
-    kind: &str,
-    id: &str,
-) -> Result<()> {
-    let path = row(owner, kind, id)?;
-    let (_, key) = storage::read::<Lease>(settings.filesystem, &path).await?;
-    let expires =
-        builtins::clock::wall_clock_now().await?.as_second() + RETAIN_SECONDS;
-    storage::write(
-        settings.filesystem,
-        &path,
-        &Lease { expires },
-        key.as_deref(),
-    )
-    .await
+    async fn resolve(&self, owner: &str, id: &str) -> Result<Offer> {
+        reference(id)?;
+        let offer = self
+            .accounts
+            .get(owner)
+            .and_then(|account| account.offers.get(id))
+            .ok_or(ErrorKind::NotFound)?;
+        if offer.expires <= builtins::clock::wall_clock_now().await?.as_second()
+        {
+            bail!(TimedOut, "clipboard reference has expired");
+        }
+        Ok(offer.clone())
+    }
+
+    async fn lease(&mut self, owner: &str, kind: &str, id: &str) -> Result<()> {
+        reference(id)?;
+        if !matches!(kind, "stages" | "exports") {
+            bail!(InvalidInput, "invalid clipboard lease kind");
+        }
+        let key = (kind.into(), id.into());
+        let account = self.account(owner)?;
+        if account.leases.len() >= LEASE_LIMIT
+            && !account.leases.contains_key(&key)
+        {
+            bail!(WouldBlock, "clipboard lease capacity reached");
+        }
+        let expires = builtins::clock::wall_clock_now().await?.as_second()
+            + RETAIN_SECONDS;
+        account.leases.insert(key, Lease { expires });
+        Ok(())
+    }
 }
 
 /// Read a coherent selection. Deferred clipboard rendering can advance the
@@ -450,6 +465,7 @@ impl State {
         previous: Option<&str>,
         expected: Clipboard,
     ) -> Result<Option<String>> {
+        self.account(owner)?;
         let before = self.snapshot(settings).await?;
         if previous.is_some_and(|version| version != before.version) {
             bail!(AlreadyExists, "local clipboard changed during the transfer");
@@ -463,7 +479,7 @@ impl State {
             }
         }
         .unwrap_or_else(|| before.sequence.wrapping_add(1));
-        self.offers.remove(owner);
+        self.account(owner)?.current = None;
         self.committed(settings, owner, &expected, sequence).await
     }
 
@@ -474,7 +490,6 @@ impl State {
         expected: &Clipboard,
         sequence: u64,
     ) -> Result<Option<String>> {
-        // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
         // Windows can briefly retain the selection after the native write.
         // Keep its receipt in this owner task without applying the write again.
         #[cfg(windows)]
@@ -515,11 +530,7 @@ impl State {
             return Ok(None);
         }
         let version = snapshot.version;
-        let path = format!("clipboard/{}/current.json", tenant(owner));
-        let (_, key) =
-            storage::read::<String>(settings.filesystem, &path).await?;
-        storage::write(settings.filesystem, &path, &version, key.as_deref())
-            .await?;
+        self.account(owner)?.receipt = Some(version.clone());
         Ok(Some(version))
     }
 
@@ -535,29 +546,23 @@ impl State {
                 json!({"version":snapshot.version,"sequence":snapshot.sequence}),
             );
         }
-        if self.offers.len() >= ACCOUNT_LIMIT
-            && !self.offers.contains_key(owner)
-        {
-            bail!(WouldBlock, "too many clipboard accounts");
-        }
-        let offers = self.offers.entry(owner.into()).or_default();
+        self.account(owner)?;
         match snapshot.value {
             Some(Clipboard::Files(paths)) => {
-                let offer = offers
-                    .publish(settings, owner, paths, &snapshot.version)
-                    .await?;
+                let offer =
+                    self.publish(owner, paths, &snapshot.version).await?;
                 Ok(
                     json!({"version":snapshot.version,"sequence":snapshot.sequence,"offer":offer}),
                 )
             }
             Some(Clipboard::Text(text)) => {
-                offers.clear();
+                self.account(owner)?.current = None;
                 Ok(
                     json!({"version":snapshot.version,"sequence":snapshot.sequence,"text":text}),
                 )
             }
             None => {
-                offers.clear();
+                self.account(owner)?.current = None;
                 Ok(
                     json!({"version":snapshot.version,"sequence":snapshot.sequence,"text":null}),
                 )
@@ -574,13 +579,9 @@ pub(crate) async fn export(
     id: &str,
     destination: Filesystem,
 ) -> Result<String> {
-    let (offer, _) =
-        storage::read::<Offer>(settings.filesystem, &row(owner, "offers", id)?)
-            .await?;
-    let offer = offer.ok_or(ErrorKind::NotFound)?;
-    if offer.expires <= builtins::clock::wall_clock_now().await?.as_second() {
-        bail!(TimedOut, "clipboard reference has expired");
-    }
+    let offer = self::owner(settings)?
+        .request(|reply| Command::Resolve(owner.into(), id.into(), reply))
+        .await?;
     let directory = token().await?;
     lease(settings, owner, "exports", &directory).await?;
     let result = async {
@@ -657,37 +658,27 @@ pub(crate) async fn export(
     Ok(directory)
 }
 
-/// Delete only owned temporary records after their grace period. A clipboard
-/// that cannot be read leaves native staging untouched; active file references
-/// are retained even after a restart.
-async fn collect_owned(settings: &Settings) -> Result<()> {
-    let fs = settings.filesystem;
-    let now = builtins::clock::wall_clock_now().await?.as_second();
-    let mut clipboard = None;
-    for account in listing(fs, "clipboard").await? {
-        let owner = account["name"]
-            .as_str()
-            .filter(|id| control::valid_id(id))
-            .ok_or(ErrorKind::InvalidData)?;
-        for kind in ["offers", "stages", "exports"] {
-            let parent = format!("clipboard/{owner}/{kind}");
-            for entry in listing(fs, &parent).await? {
-                let name =
-                    entry["name"].as_str().ok_or(ErrorKind::InvalidData)?;
-                let Some(id) = name
-                    .strip_suffix(".json")
-                    .filter(|id| control::valid_id(id))
-                else {
-                    continue;
-                };
-                let path = format!("{parent}/{name}");
-                let (lease, key) = storage::read::<Lease>(fs, &path).await?;
-                let Some(lease) = lease else {
-                    continue;
-                };
-                if lease.expires > now {
-                    continue;
-                }
+impl State {
+    async fn collect(&mut self, settings: &Settings) -> Result<()> {
+        let now = builtins::clock::wall_clock_now().await?.as_second();
+        let mut clipboard = None;
+        for (owner, account) in &mut self.accounts {
+            account.offers.retain(|_, offer| offer.expires > now);
+            if account
+                .current
+                .as_ref()
+                .is_some_and(|(id, _)| !account.offers.contains_key(id))
+            {
+                account.current = None;
+            }
+            let expired = account
+                .leases
+                .iter()
+                .filter(|(_, lease)| lease.expires <= now)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            let owner = tenant(owner);
+            for (kind, id) in expired {
                 if kind == "stages" {
                     if clipboard.is_none() {
                         clipboard = Some(
@@ -700,8 +691,8 @@ async fn collect_owned(settings: &Settings) -> Result<()> {
                             .state
                             .join("runtime")
                             .join("clipboard")
-                            .join(owner)
-                            .join(id),
+                            .join(&owner)
+                            .join(&id),
                     )?;
                     match clipboard.as_ref() {
                         Some(Ok(Clipboard::Text(_))) => (),
@@ -709,10 +700,7 @@ async fn collect_owned(settings: &Settings) -> Result<()> {
                             if !paths.iter().any(|path| {
                                 source(path).is_ok_and(|path| {
                                     path == root
-                                        || path.starts_with(&format!(
-                                            "{}/",
-                                            root.to_string()
-                                        ))
+                                        || path.starts_with(&format!("{}/", root.to_string()))
                                 })
                             }) =>
                         {
@@ -727,28 +715,21 @@ async fn collect_owned(settings: &Settings) -> Result<()> {
                     }
                 } else if kind == "exports" {
                     let store =
-                        crate::files::clipboard_store(settings, owner).await?;
-                    if let Err(error) = store.delete(id).await
+                        crate::files::clipboard_store(settings, &owner).await?;
+                    if let Err(error) = store.delete(&id).await
                         && *error.kind() != ErrorKind::NotFound
                     {
                         return Err(error);
                     }
                     store.flush().await?;
                     store.collect().await?;
+                } else {
+                    bail!(InvalidData, "invalid clipboard lease kind");
                 }
-                if let Some(key) = key {
-                    fs.delete_if(&path, &key).await?;
-                }
+                account.leases.remove(&(kind, id));
             }
         }
-    }
-    fs.flush().await
-}
-
-async fn listing(fs: Filesystem, path: &str) -> Result<Vec<Value>> {
-    match fs.list(path).await {
-        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        result => result,
+        Ok(())
     }
 }
 
@@ -756,11 +737,16 @@ pub(crate) async fn maintain(settings: &Settings) -> Result<()> {
     let mut elapsed = 0;
     while !settings.shutdown.stopped().await? {
         if elapsed == 0 {
-            let result = collect(settings).await;
-            let path = "controller/clipboard-maintenance.json";
-            let (_, key) =
-                storage::read::<Value>(settings.filesystem, path).await?;
-            storage::write(settings.filesystem, path, &json!({"time":builtins::clock::wall_clock_now().await?.as_second(),"error":result.err().map(|error| error.to_string())}), key.as_deref()).await?;
+            if let Err(error) = collect(settings).await
+                && let Some(diagnostics) = &settings.diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Warn,
+                        format!("clipboard maintenance: {error}"),
+                    )
+                    .await;
+            }
         }
         let waited = builtins::time::sleep(core::time::Duration::from_secs(
             MAINTAIN_TICK_SECONDS,

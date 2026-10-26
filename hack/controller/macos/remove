@@ -1,0 +1,23 @@
+#!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+set -eu
+
+[ "$3" = / ] || { printf '%s\n' 'Remove Data Pond from the startup volume.' >&2; exit 1; }
+CDL_IDENTIFIER='@IDENTIFIER@'
+CDL_PLIST=/Library/LaunchDaemons/DataPond.plist
+if /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
+    /bin/launchctl bootout "system/$CDL_IDENTIFIER"
+fi
+/bin/launchctl disable "system/$CDL_IDENTIFIER"
+if [ -f "$CDL_PLIST" ]; then
+    /bin/rm "$CDL_PLIST"
+fi
+if [ -d '/Library/Application Support/Data Pond' ]; then
+    /bin/rm -rf '/Library/Application Support/Data Pond'
+fi
+if /usr/sbin/pkgutil --pkg-info "$CDL_IDENTIFIER" >/dev/null 2>&1; then
+    /usr/sbin/pkgutil --forget "$CDL_IDENTIFIER" >/dev/null
+fi

@@ -1,4 +1,3 @@
-// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub const COMMANDS: i32 = 256;
 pub const REPLIES: i32 = 1;
 pub const CHUNKS: i32 = 32;
@@ -11,6 +10,10 @@ pub const OPEN: u8 = 1;
 pub const DATA: u8 = 2;
 pub const CLOSE: u8 = 3;
 pub const HEARTBEAT: u8 = 4;
+pub const CREDIT: u8 = 5;
+pub const STREAMS: usize = 1024;
+pub const SESSION_SECONDS: u64 = 60;
+pub const REGISTER_SECONDS: u64 = 15;
 pub const HEARTBEAT_SECONDS: u64 = 20;
 pub const RETRY_SECONDS: u64 = 1;
 pub const SESSION_PATH: &str = "/relay/session";

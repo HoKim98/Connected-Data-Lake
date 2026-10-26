@@ -3,6 +3,7 @@ replicaCount: 1
 # 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
 relay:
   enabled: false
+  activeDeploymentName: ""
   existingSecret: ""
   image:
     repository: ""

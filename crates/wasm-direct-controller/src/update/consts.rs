@@ -5,3 +5,4 @@
 pub(super) const COMMANDS: i32 = 32;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const KIND: &str = "wasm-direct-controller";
+pub(super) const RETIRE_MILLISECONDS: u64 = 100;

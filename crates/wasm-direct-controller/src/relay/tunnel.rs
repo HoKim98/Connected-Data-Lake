@@ -1,6 +1,4 @@
 //! Local account bindings own their outbound console relay sessions.
-// 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는
-// 로컬 컨트롤러에 있다."
 
 use alloc::{collections::BTreeMap, format, string::String};
 use core::time::Duration;
@@ -50,11 +48,7 @@ impl Tunnels {
             loop {
                 match queue.rx.next().await? {
                     Command::Bind(user, token) => {
-                        // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는
-                        // 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에
-                        // 있다." A renewed login
-                        // updates the next connection without
-                        // replacing its current live WebSocket.
+                        // Renewed credentials belong to the next connection.
                         if let Some((current, _, _)) =
                             sessions.get_mut(&user.sub)
                         {
@@ -129,7 +123,6 @@ async fn connect(
     user: &User,
     token: &str,
 ) -> Result<Client> {
-    trace("opening local binding").await;
     let subject = user.sub.clone();
     let ticket = ledger
         .read(move |ledger| {
@@ -145,9 +138,11 @@ async fn connect(
         settings.config.console_origin.replacen("http", "ws", 1),
         consts::SESSION_PATH
     );
-    trace("connecting").await;
-    let mut client = Client::connect(&url).await?;
-    trace("WebSocket connected").await;
+    let mut client = wasm_direct_console_relay::session::deadline(
+        Client::connect(&url),
+        consts::REGISTER_SECONDS,
+    )
+    .await?;
     let answer = async {
         let info = identity.info().await;
         let registration = Registration {
@@ -164,10 +159,15 @@ async fn connect(
         sender
             .send(true, &serde_json::to_vec(&registration)?)
             .await?;
-        let received = receiver
-            .recv_limit(consts::REGISTER_BYTES)
-            .await?
-            .ok_or(ErrorKind::UnexpectedEof)?;
+        let received = wasm_direct_console_relay::session::deadline(
+            receiver.recv_limit(consts::REGISTER_BYTES),
+            consts::REGISTER_SECONDS,
+        )
+        .await?
+        .ok_or(ErrorKind::UnexpectedEof)?;
+        if !received.text {
+            return Err(ErrorKind::InvalidData.into());
+        }
         let registered: Registered = serde_json::from_slice(&received.bytes)?;
         let subject = user.sub.clone();
         ledger
@@ -184,10 +184,7 @@ async fn connect(
     }
     .await;
     match answer {
-        Ok(()) => {
-            trace("registered").await;
-            Ok(client)
-        }
+        Ok(()) => Ok(client),
         Err(error) => {
             let _ = client.close().await;
             Err(error)
@@ -195,16 +192,8 @@ async fn connect(
     }
 }
 
-// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
 async fn trace(message: impl core::fmt::Display) {
-    let message = format!("console relay: {message}\n");
-    let _ = builtins::pipe::write(
-        message.as_bytes(),
-        2,
-        message.len() as u64,
-        false,
-    )
-    .await;
+    wasm_direct_core::tracing::warn!("console relay: {message}");
 }
 
 async fn resident(
@@ -253,8 +242,9 @@ async fn resident(
                                 false
                             }
                             Either::Right((_, running)) => {
-                                let _ = link.stop().await;
-                                let _ = running.await;
+                                let _ =
+                                    futures::future::join(link.stop(), running)
+                                        .await;
                                 true
                             }
                         }

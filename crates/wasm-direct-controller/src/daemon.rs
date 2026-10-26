@@ -1,8 +1,10 @@
 //! Loopback HTTP hook service and periodic discovery on one local core runtime.
 mod catalog;
 mod consts;
+#[cfg(feature = "lifecycle")]
+mod engine;
 mod enrollments;
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(feature = "lifecycle")]
 mod handoff;
 #[cfg(feature = "filesystem")]
 mod mounts;
@@ -61,16 +63,7 @@ macro_rules! phase {
 
 // 교시: "로컬 컨트롤러의 무중단 롤아웃이 가능해야 한다."
 macro_rules! admits {
-    ($plan:ident, $action:ident, $condition:expr) => {{
-        #[cfg(all(windows, feature = "lifecycle"))]
-        {
-            $plan.action == crate::engine::command::Action::$action
-        }
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        {
-            $condition
-        }
-    }};
+    ($plan:ident, $action:ident, $condition:expr) => {{ $condition }};
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -109,7 +102,6 @@ struct State {
     scanner: Option<discovery::Scanner>,
     catalog: catalog::Catalog,
     workspace: workspace::Workspace,
-    #[cfg(windows)]
     #[cfg(feature = "lifecycle")]
     updates: Option<crate::update::Updates>,
     enrollments: enrollments::Enrollments,
@@ -180,7 +172,7 @@ impl State {
     ) -> Result<Value> {
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
         // 즉각 가능하게 한다."
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         if method == "POST" && path == handoff::PATH {
             let user = self.authenticate(&token).await?;
             let request: handoff::Request = serde_json::from_slice(&body)?;
@@ -217,6 +209,7 @@ impl State {
     async fn remote_request(
         &self,
         user: &wasm_direct_console::User,
+        id: &str,
         path: &str,
         method: &str,
         body: &[u8],
@@ -224,13 +217,17 @@ impl State {
         if self.settings.shutdown.stopped().await? {
             return Err(ErrorKind::Interrupted.into());
         }
+        let key = serde_json::to_string(&(&user.sub, id))?;
         self.requests
-            .execute(requests::Operation::Remote {
-                user: user.clone(),
-                path: path.into(),
-                method: method.into(),
-                body: body.into(),
-            })
+            .remote(
+                key,
+                requests::Operation::Remote {
+                    user: user.clone(),
+                    path: path.into(),
+                    method: method.into(),
+                    body: body.into(),
+                },
+            )
             .await
     }
 
@@ -472,6 +469,7 @@ impl State {
         Ok(session)
     }
 
+    #[cfg(not(feature = "lifecycle"))]
     async fn execute(
         &self,
         user: &wasm_direct_console::User,
@@ -480,26 +478,6 @@ impl State {
         token: Option<&str>,
         body: &[u8],
     ) -> Result<Value> {
-        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
-        // 끊기지 않게 하는 것을 포함한다."
-        #[cfg(all(windows, feature = "lifecycle"))]
-        let plan = {
-            let request = crate::engine::command::Request {
-                path: path.into(),
-                method: method.into(),
-                body: body.into(),
-            };
-            match &self.updates {
-                Some(updates) => updates.plan(request).await?,
-                None => crate::engine::command::prepare(request)?,
-            }
-        };
-        #[cfg(all(windows, feature = "lifecycle"))]
-        let (path, method, body) = (
-            plan.path.as_str(),
-            plan.method.as_str(),
-            plan.body.as_slice(),
-        );
         // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
         // frontend 일 뿐이다."
         if admits!(
@@ -954,11 +932,6 @@ impl State {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Journal {
-    outcome: Option<Outcome>,
-}
-
 async fn bridge_pause(state: &State, ticks: usize) -> Result<()> {
     for _ in 0..ticks {
         if state.settings.shutdown.stopped().await? {
@@ -1024,24 +997,6 @@ async fn execute_command(
     user: &wasm_direct_console::User,
     command: &wasm_direct_console::control::Command,
 ) -> Result<Outcome> {
-    let path = format!(
-        "controller/commands/{}/{}.json",
-        wasm_direct_console::model::tenant(&user.sub),
-        command.id
-    );
-    let (old, key) =
-        storage::read::<Journal>(state.settings.filesystem, &path).await?;
-    if let Some(old) = old {
-        return Ok(old.outcome.unwrap_or_else(||Outcome{id:command.id.clone(),state:CommandState::Uncertain,
-            result:Value::Null,error:Some("controller restarted during this operation; inspect its reported state before retrying".into())}));
-    }
-    storage::write(
-        state.settings.filesystem,
-        &path,
-        &Journal { outcome: None },
-        key.as_deref(),
-    )
-    .await?;
     let body = serde_json::to_vec(&command.request.body)?;
     let (method, route) = command.request.operation.route();
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -1051,7 +1006,9 @@ async fn execute_command(
     let completion = builtins::pipe::pipe2(consts::REPLIES).await?;
     let (complete, complete_work) = crate::shutdown::Signal::open().await?;
     let execution = async {
-        let result = state.remote_request(user, route, method, &body).await;
+        let result = state
+            .remote_request(user, &command.id, route, method, &body)
+            .await;
         let signalled = complete.request().await.map(|_| ());
         let sent = completion.tx.send(true).await;
         let closed = completion.tx.close().await;
@@ -1112,17 +1069,6 @@ async fn execute_command(
             error: Some(error.to_string()),
         },
     };
-    let (_, key) =
-        storage::read::<Journal>(state.settings.filesystem, &path).await?;
-    storage::write(
-        state.settings.filesystem,
-        &path,
-        &Journal {
-            outcome: Some(outcome.clone()),
-        },
-        key.as_deref(),
-    )
-    .await?;
     Ok(outcome)
 }
 
@@ -1377,7 +1323,7 @@ async fn bridge(state: Rc<State>) -> Result<()> {
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
 // 예외는 없다."
 #[cfg(feature = "filesystem")]
-fn filesystem_connections(session: &Value) -> Result<Vec<Value>> {
+pub(crate) fn filesystem_connections(session: &Value) -> Result<Vec<Value>> {
     let queues = session["queues"].as_u64().ok_or(ErrorKind::InvalidData)?;
     Ok((1..=queues).map(|id| json!({
         "url":session["url"],
@@ -1454,7 +1400,7 @@ async fn handle_request(
     // 교시: "설치 마법사는 최초 설치, 수동 업데이트 (이미 설치되어있는데
     // 새 설치 마법사를 켠 경우), 삭제 (프로그램 및 기능 연동) 를 지원해야
     // 한다."
-    #[cfg(all(windows, feature = "lifecycle"))]
+    #[cfg(feature = "lifecycle")]
     if !peer && origin.is_none() && method == "POST" && path == "/v1/lifecycle"
     {
         let body = handle.body().await?;
@@ -1533,16 +1479,16 @@ async fn handle_request(
         )))]
         let native_file_drag = false;
         // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         let request_handoff = handoff::info();
-        #[cfg(not(all(windows, feature = "lifecycle")))]
+        #[cfg(not(feature = "lifecycle"))]
         let request_handoff = Value::Null;
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         let release = match &state.updates {
             Some(updates) => serde_json::to_value(updates.read().await?)?,
             None => Value::Null,
         };
-        #[cfg(not(all(windows, feature = "lifecycle")))]
+        #[cfg(not(feature = "lifecycle"))]
         let release = Value::Null;
         (
             200,
@@ -1646,7 +1592,7 @@ async fn response(
 
 async fn supervise(state: Rc<State>) -> Result<()> {
     let mut elapsed = 0;
-    #[cfg(all(windows, feature = "lifecycle"))]
+    #[cfg(feature = "lifecycle")]
     let mut next_update = 0;
     loop {
         if state.settings.shutdown.stopped().await? {
@@ -1668,7 +1614,7 @@ async fn supervise(state: Rc<State>) -> Result<()> {
         elapsed += 1;
         // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
         // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         if let Some(updates) = &state.updates {
             let now = crate::tool::now_ms().await;
             if now >= next_update {
@@ -1732,24 +1678,21 @@ async fn serve_owned(
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            &settings.state,
-            std::fs::Permissions::from_mode(0o700),
-        )?;
-    }
-    let mut ledger = Ledger::load(settings.filesystem).await?;
+    crate::platform::owner_permissions(&settings, &settings.state).await?;
+    let preferences = settings
+        .preferences
+        .as_ref()
+        .ok_or(ErrorKind::NotConnected)?;
+    let identity = relay::Identity::load(&settings).await?;
+    let mut ledger = Ledger::load(preferences).await?;
     // 교시: "부팅 시 마운트 등 컨트롤러 생애주기를 벗어나는 일관성은
     // 내가 추후 원칙과 작업방법을 교시할 것이다."
     #[cfg(feature = "filesystem")]
     for document in ledger.documents.values_mut() {
         document.mounts.clear();
     }
-    ledger.save(settings.filesystem).await?;
     let (ledger, ledger_work) =
-        crate::ledger::Owner::open(ledger, settings.filesystem).await?;
-    let identity = relay::Identity::load(&settings).await?;
+        crate::ledger::Owner::open(ledger, preferences.clone()).await?;
     let (peer, mut peer_server) = if settings.subsystems.filesystem()
         || settings.subsystems.desktop()
         || settings.subsystems.vpn()
@@ -1805,7 +1748,7 @@ async fn serve_owned(
     } else {
         (None, None)
     };
-    #[cfg(all(windows, feature = "lifecycle"))]
+    #[cfg(feature = "lifecycle")]
     let (updates, updates_work) = if settings.subsystems.lifecycle() {
         let (updates, work) = crate::update::Updates::open(&settings).await?;
         (Some(updates), Some(work))
@@ -1881,7 +1824,7 @@ async fn serve_owned(
         scanner,
         catalog,
         workspace,
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         updates,
         enrollments,
         requests,
@@ -2121,7 +2064,7 @@ async fn serve_owned(
         if let Some(channels) = &state.channels {
             channels.close().await;
         }
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(feature = "lifecycle")]
         if let (Some(updates), Some(work)) = (&state.updates, updates_work) {
             phase!("updates");
             owners_closed = owners_closed.and(updates.close().await);

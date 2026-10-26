@@ -8,14 +8,14 @@ mod identity;
 pub use identity::{machine_id, volume_name};
 mod environment;
 mod executable;
+#[cfg(unix)]
+mod permissions;
+#[cfg(unix)]
+pub(crate) use permissions::owner as owner_permissions;
 #[cfg(windows)]
 pub mod package;
 pub use environment::Environment;
 pub use executable::executable;
-#[cfg(all(target_os = "linux", feature = "lifecycle"))]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 pub(crate) mod path;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub mod service;
@@ -299,60 +299,28 @@ pub fn install_stop_handler(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-pub fn desktop(environment: &Environment) -> bool {
+pub async fn open(settings: &Settings, url: &str) -> Result<()> {
+    use wasm_direct_core::builtins::process;
+
     #[cfg(windows)]
-    {
-        environment.session.as_deref() != Some("Services")
-    }
-    #[cfg(target_os = "linux")]
-    {
-        environment.display.is_some() || environment.wayland_display.is_some()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos::desktop()
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        false
-    }
-}
-
-#[cfg(all(windows, feature = "lifecycle"))]
-pub async fn tray(settings: &Settings) -> Result<()> {
-    windows::tray(&settings.config.console_origin, &settings.shutdown).await
-}
-
-#[cfg(all(not(windows), feature = "lifecycle"))]
-pub fn tray(settings: &Settings) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::tray(settings)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos::tray(settings)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        let _ = settings;
-        Ok(())
-    }
-}
-
-pub fn open(url: &str) -> Result<()> {
-    #[cfg(windows)]
-    {
-        windows::open(url)
-    }
+    let arguments = ["url.dll,FileProtocolHandler", url];
     #[cfg(not(windows))]
-    {
-        let program = if cfg!(target_os = "macos") {
-            "/usr/bin/open"
-        } else {
-            "xdg-open"
-        };
-        std::process::Command::new(program).arg(url).spawn()?;
-        Ok(())
+    let arguments = [url];
+    let program = settings
+        .tools()
+        .resolve(consts::URL_OPENER)
+        .await
+        .ok_or(ErrorKind::NotFound)?;
+    let path = native_path(std::path::Path::new(&program))?;
+    let directory = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let handle =
+        process::spawn(&program, &arguments, directory, "", "").await?;
+    match process::status(handle).await? {
+        -1 => Ok(()),
+        0 => process::release(handle).await,
+        code => {
+            process::release(handle).await?;
+            wasm_direct_core::error::bail!(Other, "browser opener exits {code}")
+        }
     }
 }

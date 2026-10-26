@@ -1,6 +1,7 @@
-//! One atomically published YAML document for all users of this OS session.
+//! Live resource graphs and compact account settings owned by one resident.
 mod consts;
 mod owner;
+use crate::configuration::{self, Account};
 pub(crate) use owner::Owner;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,7 +13,6 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
-use wasm_direct_fs::Filesystem;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -20,12 +20,8 @@ pub struct Ledger {
     pub active: Option<User>,
     pub documents: BTreeMap<String, Document>,
     pub cloud_links: BTreeMap<String, User>,
-    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이
-    // 정보는 로컬 컨트롤러에 있다."
     #[cfg(feature = "relay")]
     pub relay_bindings: BTreeMap<String, String>,
-    #[serde(skip)]
-    key: Option<String>,
     #[serde(skip)]
     cloud_generations: BTreeMap<String, u64>,
 }
@@ -65,44 +61,61 @@ impl Ledger {
             && self.cloud_links.remove(owner).is_some()
     }
 
-    // 교시: "마이그레이션은 모두 일회성으로 실시하고, 코드를 남기지 않는다."
-    pub async fn load(fs: Filesystem) -> Result<Self> {
-        match fs.read_keyed(consts::DOCUMENT).await {
-            Ok((bytes, key)) => {
-                // JSON is the YAML 1.2 flow form. Decode this document as
-                // YAML so flattened Polylogy bodies receive numeric scalars.
-                let mut ledger: Self = serde_yaml::from_slice(&bytes)
-                    .map_err(|_| ErrorKind::InvalidData)?;
-                ledger.key = Some(key);
-                Ok(ledger)
+    pub async fn load(preferences: &configuration::Owner) -> Result<Self> {
+        let state = preferences.read(|state| Ok(state.clone())).await?;
+        let mut ledger = Self::default();
+        for (subject, account) in state.accounts {
+            let user = User {
+                sub: subject.clone(),
+                ..User::default()
+            };
+            if account.cloud {
+                ledger.cloud_links.insert(subject.clone(), user.clone());
             }
-            Err(error) if *error.kind() == ErrorKind::NotFound => {
-                Ok(Self::default())
+            #[cfg(feature = "relay")]
+            if !account.relay.is_empty() {
+                ledger.relay_bindings.insert(subject.clone(), account.relay);
             }
-            Err(error) => Err(error),
+            let document = ledger.document(&user);
+            if let Some(profile) = account.profile {
+                document.profile = profile;
+            }
         }
+        ledger.active = state.active.map(|sub| User {
+            sub,
+            ..User::default()
+        });
+        Ok(ledger)
     }
 
-    pub async fn save(&mut self, fs: Filesystem) -> Result<()> {
-        let row = fs
-            .write_if(
-                consts::DOCUMENT,
-                &serde_json::to_vec(self)?,
-                self.key.as_deref(),
-            )
-            .await?;
-        if row.is_null() {
-            bail!(
-                AlreadyExists,
-                "stored data changed; retry with its current key"
-            );
+    pub async fn save(&self, preferences: &configuration::Owner) -> Result<()> {
+        let mut accounts = BTreeMap::<String, Account>::new();
+        for (subject, document) in &self.documents {
+            let account = accounts.entry(subject.clone()).or_default();
+            if !document.profile.display_name.is_empty()
+                || !document.profile.group_by.is_empty()
+            {
+                account.profile = Some(document.profile.clone());
+            }
         }
-        // The write answers its own committed object. A later read can both
-        // reload the whole document and adopt another writer's newer key.
-        let key = row["object"].as_str().ok_or(ErrorKind::InvalidData)?;
-        fs.flush().await?;
-        self.key = Some(key.into());
-        Ok(())
+        for subject in self.cloud_links.keys() {
+            accounts.entry(subject.clone()).or_default().cloud = true;
+        }
+        #[cfg(feature = "relay")]
+        for (subject, ticket) in &self.relay_bindings {
+            accounts.entry(subject.clone()).or_default().relay = ticket.clone();
+        }
+        let active = self.active.as_ref().map(|user| user.sub.clone());
+        if let Some(subject) = &active {
+            accounts.entry(subject.clone()).or_default();
+        }
+        preferences
+            .change(move |state| {
+                state.accounts = accounts;
+                state.active = active;
+                Ok(())
+            })
+            .await
     }
 
     pub fn document(&mut self, user: &User) -> &mut Document {

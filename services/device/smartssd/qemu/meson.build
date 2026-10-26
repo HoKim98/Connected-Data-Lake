@@ -9,7 +9,9 @@ sigbpf_bindings = rust.bindgen(
            '-include', 'migration/blocker.h', '-include', 'system/hostmem.h',
            '-include', 'qemu/log.h', '-include', 'system/block-backend.h',
            '-include', 'qemu/main-loop.h', '-include', 'block/thread-pool.h',
-           '-include', 'block/block_int.h'],
+           '-include', 'block/block_int.h', '-include', 'qemu/timer.h',
+           '-include', 'system/runstate.h', '-include', 'qemu/notify.h',
+           '-include', 'qobject/qdict.h', '-include', 'hw/core/qdev-properties.h'],
   args: [
     '--allowlist-type', '^(NvmeCtrl|NvmeNamespace|NvmeCmd|NvmeRequest|NvmeSg|NvmeResetType|DeviceState|MemoryRegion|HostMemoryBackend|Error|GModule|AIOCBInfo)$',
     '--allowlist-function', '^(host_memory_backend_.*|memory_region_(size|get_ram_ptr|from_host|ref|unref)|migrate_(add|del)_blocker|error_setg_internal|g_module_(open|close|symbol|error)|g_malloc0|g_free|nvme_map_dptr|address_space_(map|unmap)|dma_buf_(read|write)|qemu_iovec_((to|from)_buf|init|add|destroy|reset)|qemu_log|qemu_aio_(get|unref)|qemu_bh_(new_full|schedule|schedule_idle|delete)|blk_(aio_(preadv|pwritev|pwrite_zeroes|flush|cancel_async)|ref|unref|inc_in_flight|dec_in_flight|getlength|drain)|object_(ref|unref))$',
@@ -18,12 +20,17 @@ sigbpf_bindings = rust.bindgen(
     '--opaque-type', '^BlockDriverState$',
     '--allowlist-type', '^BlockDriverState$',
     '--allowlist-function', '^(aio_poll|qemu_get_aio_context)$',
+    '--allowlist-function', '^qemu_clock_get_ns$',
+    '--allowlist-function', '^(timer_init_full|timer_mod_ns|timer_del)$',
+    '--allowlist-function', '^error_free$',
+    '--allowlist-function', '^(qdev_(new|realize|unrealize|prop_set_drive_err)|object_unparent|blk_new_open|qdict_(new|put_str))$',
+    '--allowlist-function', '^(qemu_register_shutdown_notifier|notifier_remove)$',
     '--allowlist-var', '^(qemu_loglevel|LOG_TRACE)$',
     '--no-layout-tests', '--no-doc-comments', '--no-derive-debug', '--no-derive-default',
   ])
 sigbpf_bridge = static_library(
   'nvme_sigbpf',
-  structured_sources(['sigbpf.rs', 'dispatch.rs', 'copy.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings]),
+  structured_sources(['sigbpf.rs', 'dispatch.rs', 'copy.rs', 'diagnostic.rs', 'telemetry.rs', 'persistent.rs', 'namespace.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings]),
   rust_abi: 'c',
   rust_args: ['-Cpanic=abort'],
   override_options: ['rust_std=2021'])

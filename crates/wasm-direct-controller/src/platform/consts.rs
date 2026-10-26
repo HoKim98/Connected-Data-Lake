@@ -1,4 +1,18 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+#[cfg(unix)]
+pub(super) const OWNER_PERMISSIONS: u32 = 0o700;
+#[cfg(unix)]
+pub(super) const OWNER_PERMISSIONS_ARGUMENT: &str = "700";
+#[cfg(unix)]
+pub(super) const PERMISSION_BITS: u32 = 0o777;
+#[cfg(unix)]
+pub(super) const PERMISSIONS_TIMEOUT_MILLISECONDS: u32 = 30_000;
+#[cfg(windows)]
+pub(super) const URL_OPENER: &str = "rundll32";
+#[cfg(target_os = "macos")]
+pub(super) const URL_OPENER: &str = "/usr/bin/open";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(super) const URL_OPENER: &str = "xdg-open";
 #[cfg(windows)]
 pub(super) const WINSOCK_VERSION: u16 = 0x0202;
 #[cfg(windows)]

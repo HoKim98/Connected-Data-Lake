@@ -1,12 +1,17 @@
 //! The resident reads one small JSON configuration and the installed catalog.
+mod owner;
+pub use owner::Owner;
 
 use crate::consts;
 #[cfg(windows)]
 use alloc::string::ToString;
-use alloc::vec::Vec;
-use wasm_direct_console::Config;
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use serde::{Deserialize, Serialize};
+use wasm_direct_console::{Config, model::Profile};
 use wasm_direct_core::{
+    builtins,
     error::{ErrorKind, bail},
+    fd::AsRawFd,
     fs::{self, File, FileOptions},
     path::{Path, PathBuf},
     result::Result,
@@ -18,8 +23,44 @@ pub struct Loaded {
     pub logging: crate::platform::DiagnosticOptions,
 }
 
-// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
-// 파일밖에 없어야 한다. JSON 설정 파일은 4KiB 를 초과할 수 없다."
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Account {
+    #[serde(skip_serializing_if = "disabled")]
+    pub cloud: bool,
+    #[cfg(feature = "relay")]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub relay: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Resident {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::relay::Identity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, Account>,
+    #[cfg(feature = "vpn")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<crate::vpn::Stored>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Document {
+    #[serde(default)]
+    controller: Resident,
+    #[serde(flatten)]
+    options: serde_json::Map<String, serde_json::Value>,
+}
+
+fn disabled(value: &bool) -> bool {
+    !value
+}
+
 pub async fn load(path: &Path) -> Result<Loaded> {
     #[cfg(windows)]
     let package = crate::platform::package::Package::current()?;
@@ -47,10 +88,8 @@ pub async fn load(path: &Path) -> Result<Loaded> {
     if bytes.len() > consts::CONFIG_BYTES {
         bail!(InvalidData, "controller configuration exceeds 4 KiB");
     }
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let fields = value.as_object_mut().ok_or(ErrorKind::InvalidData)?;
-    // 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 사용자가 JSON 단일
-    // 파일에서 수정가능하다."
+    let document: Document = serde_json::from_slice(&bytes)?;
+    let mut fields = document.options;
     let update_secs = fields
         .remove(consts::CONFIG_UPDATE_INTERVAL)
         .map(serde_json::from_value)
@@ -59,12 +98,14 @@ pub async fn load(path: &Path) -> Result<Loaded> {
     if update_secs == 0 {
         bail!(InvalidInput, "updateIntervalSeconds must be positive");
     }
-    let logging = fields
+    let logging: crate::platform::DiagnosticOptions = fields
         .remove(consts::CONFIG_LOGGING)
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
-    let config: Config = serde_json::from_value(value)?;
+    logging.validate()?;
+    let config: Config =
+        serde_json::from_value(serde_json::Value::Object(fields))?;
     #[cfg(windows)]
     let config = {
         let mut config = config;
@@ -83,8 +124,6 @@ pub async fn load(path: &Path) -> Result<Loaded> {
             .ok_or(ErrorKind::InvalidData)?;
         let manifest = PathBuf::try_from(installation.bin.replace('\\', "/"))?
             .join(consts::CONFIG_MANIFEST);
-        // 교시: "설치 중에는 인터넷에 접근하는 일이 없어야 한다. 즉,
-        // 설치는 오프라인 air-gapped 설치를 원칙으로 한다."
         config.drivers = serde_json::from_slice(&fs::read(&manifest).await?)?;
         config
     };
@@ -100,13 +139,96 @@ pub async fn load(path: &Path) -> Result<Loaded> {
     })
 }
 
+pub(crate) async fn state(path: &Path) -> Result<Resident> {
+    Ok(serde_json::from_slice::<Document>(&read(path).await?)?.controller)
+}
+
+pub(crate) async fn change<T>(
+    path: &Path,
+    update: impl FnOnce(&mut Resident) -> Result<T>,
+) -> Result<T> {
+    let stored = read(path).await?;
+    let mut document: Document = serde_json::from_slice(&stored)?;
+    let previous = serde_json::to_vec(&document.controller)?;
+    let result = update(&mut document.controller)?;
+    if previous == serde_json::to_vec(&document.controller)? {
+        return Ok(result);
+    }
+    let mut bytes = serde_json::to_vec(&document)?;
+    if bytes.len() > consts::CONFIG_BYTES {
+        bail!(InvalidData, "controller configuration exceeds 4 KiB");
+    }
+    bytes.resize(bytes.len().max(stored.len()), b' ');
+    let file = File::open(path, FileOptions::default().write_only()).await?;
+    let written = async {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let count =
+                file.write_to(offset as i64, &bytes[offset..]).await? as usize;
+            if count == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            offset += count;
+        }
+        file.flush().await
+    }
+    .await;
+    written.and(file.close().await)?;
+    Ok(result)
+}
+
+pub(crate) async fn identity(path: &Path) -> Result<crate::relay::Identity> {
+    if let Some(identity) = state(path).await?.identity {
+        return Ok(identity);
+    }
+    let mut random = [0u8; 48];
+    builtins::clock::fill_random(&mut random).await?;
+    let machine = crate::platform::machine_id().await;
+    let id = match wasm_direct_console::identity::native(&machine) {
+        Some(id) => id,
+        None => {
+            random[6] = (random[6] & 0x0f) | 0x40;
+            random[8] = (random[8] & 0x3f) | 0x80;
+            wasm_direct_console::identity::native(&wasm_direct_fs::hex(
+                &random[..16],
+            ))
+            .ok_or(ErrorKind::InvalidData)?
+        }
+    };
+    let identity = crate::relay::Identity {
+        id,
+        secret: wasm_direct_fs::hex(&random[16..]),
+    };
+    change(path, move |state| {
+        Ok(state.identity.get_or_insert(identity).clone())
+    })
+    .await
+}
+
 pub(crate) async fn read(path: &Path) -> Result<Vec<u8>> {
     let file = File::open(path, FileOptions::default().read_only()).await?;
     let result = async {
         if file.metadata.size > consts::CONFIG_BYTES as u64 {
             bail!(InvalidData, "controller configuration exceeds 4 KiB");
         }
-        file.read().await
+        let mut bytes = Vec::with_capacity(consts::CONFIG_BYTES + 1);
+        loop {
+            let remaining = consts::CONFIG_BYTES + 1 - bytes.len();
+            let count = builtins::pipe::pread(
+                file.as_raw_fd(),
+                bytes.len() as i64,
+                &mut bytes,
+                remaining as u64,
+                false,
+            )
+            .await?;
+            if bytes.len() > consts::CONFIG_BYTES {
+                bail!(InvalidData, "controller configuration exceeds 4 KiB");
+            }
+            if count == 0 {
+                return Ok(bytes);
+            }
+        }
     }
     .await;
     let closed = file.close().await;

@@ -2,9 +2,7 @@
 
 ## Data Pond — Microsoft Store 등록 양식
 
-교시: "Windows 설치 마법사의 경우, MSIX 로 빌드하라. Windows Store 에 등록하고, 그 링크로 다운로드 링크를 대체할 계획이다. 아래 정보를 crates/wasm-direct-controller/README.md 에 포함하라. 앱 이름은 \"Data Pond\"로 한다. 적절히 모든 양식을 작성하라. 사실과 다른 경우 내가 교시한다."
-
-2026-10-26 기준 제출용 작성안이다. 가격·시장·설명 등 선택 가능한 항목은 아래 값으로 작성한다. 실제 계정이나 인증 기관이 발급하는 값은 발급처를 명시한다. 현재 Microsoft Store에 등록·인증·게시된 앱이라는 의미는 아니다. 실행 완료 범위는 저장소 루트의 [STATUS.md](../../STATUS.md)를 따른다.
+Data Pond의 Partner Center 제출 양식이다. 가격·시장·설명은 아래 입력안을 사용하고, 계정·인증 식별값은 발급처의 실제 값을 사용한다. Store 인증과 게시에는 아래 패키지 제약 해소 및 Microsoft의 승인이 필요하다. 기능별 실행 범위는 [STATUS.md](STATUS.md)에 기록한다.
 
 ### 1. 가격 책정 및 가용성
 
@@ -80,7 +78,7 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | 패키지 언어 | `ko-KR` — 영문 Store 설명은 별도 제공. 설치 화면은 Windows가 제공 |
 | 앱 ID | `DataPond` |
 | 실행 파일 | `wasm-direct-controller.exe` |
-| 앱·로그인 실행 | `package-session` — 사용자 세션의 트레이와 서비스 IPC |
+| 앱 실행 | `AppListEntry="none"`; 로컬 관리는 Windows 패키지 설치·제거 화면과 SCM 서비스가 담당 |
 | 실행 모델 | 네이티브 Win32, `uap10:RuntimeBehavior="packagedClassicApp"`, `uap10:TrustLevel="mediumIL"` |
 | 상주 서비스 | `wasm-direct-controller`, `localSystem`, `auto` — HTTP·리소스·로그의 단일 소유자 |
 | 제한된 기능 | `runFullTrust`, `packagedServices`, `localSystemServices` — 아래 인증 참고사항에 사용 사유 기재 |
@@ -96,9 +94,9 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 
 위 세 패키지 식별값은 Partner Center 발급값을 사용한다. 실제 값은 저장소와 컨테이너 빌드 문맥에서 제외되는 `.env` 또는 CI의 비공개 환경변수에만 설정한다. 공개 문서와 빌드 스크립트에는 기본값을 두지 않는다. 생성된 MSIX에는 Windows가 요구하는 식별 메타데이터가 포함된다. 자체 서명 없이 Partner Center에 제출하고, Store 인증 후 배포되는 패키지는 Microsoft Store가 서명한다. Store Product ID와 게시 링크는 발급값을 사용하며, 사용자 설치 버튼은 제품 게시 후 실제 Store 링크로 교체한다. [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements), [패키지 서명 개요](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`을 직접 포함한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. 별도 EXE 설치 마법사를 실행하거나 자체 프로그램 및 기능 항목을 등록하지 않는다. Windows의 MSIX 배포가 파일·서비스·로그인 실행의 설치와 제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. 기본 위치인 WindowsApps나 버전이 포함된 하위 경로를 코드에 고정하지 않는다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`을 직접 포함한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 서비스의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
-서비스는 `desktop6:Service`, 트레이는 `desktop:StartupTask`로 등록한다. 로그인 실행은 첫 앱 실행 후 활성화된다. LocalSystem 서비스의 Store 제출에는 `packagedServices`와 `localSystemServices` 제한 기능 승인이 모두 필요하다. 현재 선언이 승인이나 설치 실행 완료를 의미하지는 않는다. [서비스 스키마](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service), [로그인 실행](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop-startuptask), [제한 기능](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
+서비스는 `desktop6:Service`의 `StartupType="auto"`와 `--no-tray` 인자로 등록한다. SCM이 부팅 실행과 종료를 관리하며, 사용자 기능은 웹 콘솔에서 제공한다. LocalSystem 서비스의 Store 제출에는 `packagedServices`와 `localSystemServices` 제한 기능 승인이 모두 필요하다. [서비스 스키마](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service), [제한 기능](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
 
 현재 컨트롤러의 WinFsp·WinSpd·VPN 커널 드라이버 의존성은 남아 있다. MSIX는 Windows 드라이버 설치를 지원하지 않는다. `winfsp.msi`·`winspd.msi`·`wireguard.dll`을 패키지에 포함해도 커널 드라이버가 설치되지는 않는다. 따라서 새 PC의 마운트·VPN과 Store 인증은 아직 완료로 표시하지 않는다. 별도 설치 창이나 외부 설치 도구를 실행해 이 제약을 우회하지 않는다. [MSIX 데스크톱 앱 제약](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
 
@@ -120,7 +118,7 @@ Data Pond는 `console.mobilex.kr`의 계정과 연결해 사용하는 Windows �
 
 설치한 PC의 파일과 장치를 브라우저에서 확인하고 제어할 수 있습니다. 파일시스템 화면에서 폴더를 열고 파일을 다루며, 지원하는 디렉토리와 장치를 Windows 드라이브로 마운트할 수 있습니다. 원격 데스크톱으로 연결한 PC의 화면과 입력을 제어하고 장치 및 네트워크 상태를 확인하세요.
 
-사용자 화면은 웹 콘솔에 모여 있습니다. Windows가 앱의 설치와 제거를 관리하며, 상주 컨트롤러는 터미널 창을 표시하지 않습니다. 시작 메뉴의 Data Pond와 로그인 시 실행되는 트레이는 같은 로컬 서비스에 연결됩니다.
+사용자 기능은 웹 콘솔에서 제공합니다. Windows가 설치와 제거를 관리하며, 컨트롤러 서비스는 부팅과 함께 실행됩니다. 로컬 화면은 Windows의 공식 설치·제거 절차에서 제공합니다.
 
 **주요 기능:**
 
@@ -187,7 +185,6 @@ Use the web console for everyday control. Windows manages installation and remov
 | 별도 게시 예약·보류 | 설정하지 않음 |
 | 알림 수신자 | Partner Center 계정 소유자와 `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
 | 변경 유형 | 첫 제출: 새 앱 |
-| 인증 참고사항 작성일 | 2026-10-26 |
 | 심사용 로그인 정보 | 실제 전용 심사 계정의 사용자명·암호를 Partner Center의 비공개 인증 메모에만 입력. 개인 계정을 제공하거나 저장소에 암호를 기록하지 않음 |
 
 **Notes for certification — 입력 문안:**
@@ -224,6 +221,65 @@ Use the web console for everyday control. Windows manages installation and remov
 교시: "privacy.html 는 어디로 갔지?"
 
 [개인정보 처리방침](https://console.mobilex.kr/assets/privacy.html)은 로그인 없이 공개되며 콘솔 좌측 메뉴의 사용자 설정 아래에서 열 수 있다. 원문은 [privacy.html](../wasm-direct-webui/assets/privacy.html)이다. 별도 SCRATCH public 이미지의 image volume에서 서빙하며, 계정·장치·파일·원격 접속·업데이트 정보, 보관과 전송, 열람·삭제 요청 방법을 설명한다. 본 README에 별도 사본을 두지 않고 게시 원문을 갱신한다. 실제 게시자 법적 정보와 지역별 고지는 Store 제출 대상에 맞춰 반영한다.
+
+## Native package distribution
+
+[설치 스크립트](../../hack/controller/install.sh)는 OS·CPU·Linux 배포판을 선택하고
+`get.mobilex.kr`의 `installers.tsv`에서 패키지 경로를 읽는다. 배포 메타데이터는
+메모리에 유지하며 임시 저장소에는 다운로드 패키지 파일 하나를 만든다.
+Linux는 네이티브 패키지 관리자가 의존성 설치를 담당한다. macOS는 다운로드한
+패키지를 Installer로 연다. Windows 계열 셸에는 MSIX 설치 안내를 표시한다.
+WSL은 해당 Linux 배포판의 경로를 사용한다.
+
+| 배포 대상 | 패키지 빌드 입력 | 설치·부팅·제거 |
+| --- | --- | --- |
+| Ubuntu·Debian | `--format deb` | APT 의존성 해결, systemd 서비스, dpkg 제거 |
+| Fedora·RHEL·SUSE | `--format rpm` | DNF·YUM·Zypper 의존성 해결, systemd 서비스, RPM 제거 |
+| Arch Linux | `--format pacman` | ALPM 의존성 해결, systemd 서비스, pacman 제거 |
+| Alpine Linux | `--format apk` | APK 의존성 해결, OpenRC 서비스, apk 제거 |
+| macOS | `--format pkg` | Installer 소개·라이선스·완료 화면, LaunchDaemon, 패키지에 포함된 로컬 제거 마법사 |
+| Windows | MSIX | Windows 패키지 배포 및 SCM 서비스 |
+
+[Linux 패키지 조립](../../hack/controller/package-linux.sh)은 `--distribution`,
+`--release`, `--format`, `--dependencies`를 받는다. `--dependencies`는 해당
+배포판의 런타임 패키지 이름을 담은 파일이며 기본값은
+`deploy/controller/linux/<distribution>.dependencies`다. Ubuntu 입력은
+저장소에 포함한다. 다른 배포판은 해당 배포판에서 만든 실행 파일·런타임과
+의존성 목록을 함께 공급한다. Debian의 ELF 의존성은 `dpkg-shlibdeps`, RPM의
+ELF 의존성은 `rpmbuild`가 수집한다. APK 빌드에는 배포 키를
+`--apk-signing-key`로 공급한다. 각 형식의 패키지 관리자가 서비스 제거를
+처리하며 패키지 갱신 훅은 실행 중인 서비스를 유지한다.
+
+[컨트롤러 이미지](../../deploy/Containerfile.controller)는 `ubuntu:26.04`에
+`controller.deb`를 설치한다. 런타임 의존성은 패키지의 `Depends`에 따라
+APT가 설치한다. 기반 배포판의 LTS 선택은
+[Ubuntu 공식 릴리스 목록](https://ubuntu.com/project/docs/release-team/list-of-releases/)을 따른다.
+
+macOS 빌드는 로컬 payload와 Apple `pkgbuild`·`productbuild`·`xcrun`을 사용한다.
+기본 설정은 4 KiB 이내이며, 실행 파일과 동적 라이브러리는 payload에 함께
+공급한다. `.env`의 `WASM_DIRECT_MACOS_SIGNING_IDENTITY`는 Developer ID
+Installer 인증서, `WASM_DIRECT_MACOS_NOTARY_PROFILE`은 Keychain의 공증
+자격 정보 프로필을 선택한다. 빌드에서 서명·공증을 처리하고 티켓을 패키지에
+첨부하여 오프라인 설치 자료를 완성한다. 설치된
+`/Library/Application Support/Data Pond/Uninstall Data Pond.pkg`는 macOS
+Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설치 영수증을
+정리한다. 실제 패키지 산출에는 macOS 빌드 환경과 해당 인증서·프로필이 필요하다.
+설치 훅은 LaunchDaemon의 부팅 실행을 등록한다. 설치 트랜잭션 내부의 daemon
+실행은 생략하여 설치 중 네트워크 접근을 차단한다. 설치를 마친 상태에서
+서비스를 자동 시작하는 연결에는 OS 설치 완료 이벤트를 처리하는 런타임 작업이
+필요하며, `pkgutil --pkg-info-plist`의 패키지 영수증과 설치 트랜잭션을 함께
+판정해야 한다.
+[Apple의 패키지 배포 지침](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
+[공증 도구](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+[공표 스크립트](../../hack/controller/publish.sh)는 네이티브 패키지를
+`downloads/`에 배치하고 단일 설치 스크립트를 `public/install/controller.sh`에
+생성한다. 별도 배포 이미지가 이 파일들을 서비스한다. 카탈로그의 7개 열은
+`platform`, `distribution`, `release`, `arch`, `format`, `sha256`, `file`이다.
+Windows의 `msix` 행은 Microsoft 서명본의 설치 경로이며 `msix-submission`
+행은 unsigned Store 제출본의 다운로드 경로다. 설치 카탈로그에 넣을 MSIX에는
+패키지 서명이 필요하고, 실제 신뢰 및 설치 판정은 Windows가 수행한다.
+제출본 링크와 사용자 설치 링크는 콘솔에서 별도로 표시한다.
 
 ## Native controller
 

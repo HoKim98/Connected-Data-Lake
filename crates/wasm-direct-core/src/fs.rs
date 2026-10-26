@@ -778,6 +778,14 @@ impl FileOptions {
     }
 
     #[inline]
+    pub const fn truncate(self) -> Self {
+        let Self { flags } = self;
+        Self {
+            flags: flags | libc!(O_TRUNC = 512),
+        }
+    }
+
+    #[inline]
     pub const fn write_only(self) -> Self {
         let Self { flags } = self;
         Self {

@@ -2,7 +2,6 @@
 name = "wasm-direct-example-web-converged-nvme-websocket"
 
 authors = { workspace = true }
-default-run = "wasm-direct-example-web-converged-nvme-websocket"
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
@@ -22,7 +21,14 @@ default = ["tracing"]
 tracing = ["wasm-direct-core/opentelemetry", "wasm-direct-core/tracing"]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+clap = { workspace = true, features = [
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
 libc = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true, features = [
     "builtins-clock",

@@ -1,3 +1,6 @@
+- [ ] 서명 없는 `wasm-direct-installer-windows-11-x86_64.msix`를 로컬 Windows에 설치하고 상주 서비스를 기동하여 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 로컬 컨트롤러를 제어한다.
+- [ ] Windows의 단일 JSON과 생애주기 로그를 Microsoft 공식 앱 데이터 경로에 저장하고, Windows 설정의 데이터 사용량 집계와 초기화 버튼에 연결한다.
+- [ ] Data Pond와 각종 이미지의 투명 배경을 적용하고 Chrome headless 화면에서 확인한다.
 - [ ] 별도 `wasm-direct-console-relay` Deployment와 Ingress `/relay` 경로를 구현한다. 단일 `/relay/session` WS가 살아있는 동안만 머신 UUID별 컨트롤러를 보유하고 `/relay/<uuid>/v1`로 전체 API를 전달한다. 사용자 검증은 로컬 컨트롤러에서 수행하고 로컬 계정 연결을 보존한다.
 - [ ] 콘솔은 로컬 컨트롤러를 우선하고, 없으면 `GET /relay`의 현재 사용자 컨트롤러를 자동 선택한다. 살아있는 연결이 없을 때만 설치 안내로 이동한다. VPN 홀펀칭도 릴레이 세션으로 연결한다.
 - [ ] Windows Chrome headless에서 ho.kim으로 console.mobilex.kr의 각 기능을 직접 조작하고, 화면·브라우저 로그·컨트롤러 로그로 실행 결과를 대조한다.
@@ -6,7 +9,7 @@
 - [ ] Windows GUI 설치 마법사에서 최초 설치·수동 업데이트·삭제와 프로그램 및 기능 연동을 제공하고 `install.ps1`·`update.ps1`을 제거한다. 설치 파일·버전 manifest는 `get.mobilex.kr`의 별도 SCRATCH 이미지 볼륨에서 제공한다.
 - [ ] get Deployment의 릴리스 manifest를 기본 30분, 개발 환경에서는 Clap 설정으로 30초마다 확인한다. 버전별 마이그레이션이나 통신 호환성 분기를 추가하지 않는다.
 - [ ] 교체되는 명령 엔진뿐 아니라 실제 컨트롤러 구현을 교체하면서 마운트·VPN·원격 접속의 소유 수명과 진행 중 입출력을 유지한다.
-- [ ] Windows 설치 파일을 `wasm-direct-installer-windows-11-x86_64.exe`로 게시하고 콘솔 다운로드로 설치·재설치·프로그램 추가/제거의 확인 창 없는 종료·삭제를 실행한다. 컨트롤러·설정·모든 의존성을 설치 파일에 포함해 인터넷 접속과 사용자의 별도 설치 절차 없이 오프라인으로 설치한다.
+- [ ] Windows 설치 파일을 `wasm-direct-installer-windows-11-x86_64.msix`로 게시하고 콘솔 다운로드로 설치·재설치·프로그램 추가/제거의 확인 창 없는 종료·삭제를 실행한다. 컨트롤러·설정·모든 의존성을 설치 파일에 포함해 오프라인으로 설치한다.
 - [ ] Windows 준비 후 macOS 설치·수동 업데이트·삭제 마법사를 구현한다. brew 설치는 추가 교시 전까지 구현하지 않는다.
 - [ ] 설치용 shell script를 `https://get.mobilex.kr` 하나로 통합하고 주요 Linux 배포판·BusyBox·macOS의 Bourne shell과 호환되는 `curl | sh`를 제공한다. 내부에서 Linux·macOS와 Linux 배포판을 구분하고, macOS는 설치 마법사를 제공한다. MinGW 등 Windows 환경에서는 Windows 설치 마법사 안내 후 오류로 종료한다. WSL은 별도 분기 없이 Linux로 처리한다.
 - [ ] Windows 준비 후 Linux 배포판별 deb·rpm·Arch 패키지와 다운로드 버튼, 배포판을 감지해 패키지와 의존성을 설치하는 `curl | sh` 명령을 제공한다. 수동 업데이트·삭제는 패키지 관리자를 사용하며 명령은 Monokai·Fira Code로 표시한다.

@@ -10,6 +10,7 @@ pub(crate) mod export;
 #[cfg(target_os = "macos")]
 mod gst_native;
 mod gstreamer;
+pub use gstreamer::configure_environment;
 pub(crate) mod http;
 pub(crate) mod input;
 #[cfg(target_os = "macos")]
@@ -238,6 +239,7 @@ async fn process(
     name: &str,
     stop: &control::Signal,
 ) -> Result<Option<u64>> {
+    let args = gstreamer::arguments(program, args).await?;
     builtins::fs::mkdir(
         &crate::platform::native_path(&settings.state.join("proc"))?,
         0o700,
@@ -550,7 +552,6 @@ async fn stream(
             // Clipboard requests retain their order until the explicit stop
             // entry drains the session queue.
             let clipboard_work = async {
-                let mut offers = crate::clipboard::Offers::default();
                 loop {
                     let event = clipboard_commands.rx.next().await?;
                     if matches!(event, Input::Stop) { break; }
@@ -569,11 +570,10 @@ async fn stream(
                             Input::ClipboardGet => {
                                 match trace::measure!(timing, 5, 0, 0, crate::clipboard::snapshot(settings)) {
                                     Ok(crate::clipboard::Snapshot {value:Some(input::Clipboard::Text(text)),version,..}) => {
-                                        offers.clear();
                                         Ok(json!({"type":"clipboard","text":text,"version":version}))
                                     }
                                     Ok(crate::clipboard::Snapshot {value:Some(input::Clipboard::Files(paths)),version,..}) if start.options.input => {
-                                        let offer = offers.publish(settings, owner, paths, &version).await?;
+                                        let offer = crate::clipboard::publish(settings, owner, paths, &version).await?;
                                         Ok(json!({"type":"clipboard-files","offer":offer,"version":version}))
                                     }
                                     Ok(_) => Ok(json!({"type":"clipboard","text":null})),
@@ -586,7 +586,6 @@ async fn stream(
                                 let version = trace::measure!(timing, 6, 0, 0,
                                     crate::clipboard::set(settings, owner, None, input::Clipboard::Text(text))
                                 )?;
-                                offers.clear();
                                 Ok(json!({"type":"clipboard-set","version":version}))
                             }
                             _ => bail!(InvalidInput, "invalid clipboard operation"),

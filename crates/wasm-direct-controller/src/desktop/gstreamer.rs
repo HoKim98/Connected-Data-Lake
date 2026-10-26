@@ -3,11 +3,13 @@ use super::{
     capture,
     consts::{
         CAPTURE_PROBE_TIMEOUT_SECONDS, DISCOVERY_TIMEOUT_SECONDS,
-        ENCODER_PROBE_TIMEOUT_SECONDS, H264_CAPS, SOURCE_PROBE_TIMEOUT_SECONDS,
+        ENCODER_PROBE_TIMEOUT_SECONDS, GST_ENVIRONMENT, GST_PRELOAD_BYTES,
+        GST_PRELOAD_COUNT, H264_CAPS, SOURCE_PROBE_TIMEOUT_SECONDS,
     },
 };
 use crate::{Settings, driver, tool::Job};
 use alloc::{
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec,
@@ -66,45 +68,132 @@ pub(super) fn check_desktop() -> Result<()> {
     Ok(())
 }
 
-// 교시: "서로 독립적으로 작업할 수 있게 한다."
-// A worker receives its parent's state path, including when Task Scheduler
-// launches it. Its tools inherit this process-local GStreamer registry.
-#[cfg(windows)]
-async fn registry(settings: &Settings) -> Result<()> {
-    use super::consts::{
-        PRIVATE_DIRECTORY_MODE, REGISTRY_DIRECTORY, REGISTRY_FILE,
-        REGISTRY_VARIABLE,
-    };
-    use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
-
-    let directory = settings.state.join(REGISTRY_DIRECTORY);
-    wasm_direct_core::builtins::fs::mkdir(
-        &crate::platform::native_path(&directory)?,
-        PRIVATE_DIRECTORY_MODE,
-        true,
-    )
-    .await?;
-    let path = directory.join(REGISTRY_FILE);
-    let name = REGISTRY_VARIABLE
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let value = path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    // SAFETY: both UTF-16 buffers remain live for this synchronous call.
-    // Each process has one Settings state; no user environment is changed.
-    if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) } == 0 {
-        return Err(wasm_direct_core::error::Error::last_os_error());
+/// Apply process policy before starting runtime threads or native libraries.
+pub fn configure_environment() -> Result<()> {
+    for (name, value) in GST_ENVIRONMENT {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
+            let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            // SAFETY: both terminated buffers remain live during the call.
+            if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) }
+                == 0
+            {
+                return Err(wasm_direct_core::error::Error::last_os_error());
+            }
+        }
+        #[cfg(unix)]
+        {
+            let name = alloc::ffi::CString::new(name)
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            let value = alloc::ffi::CString::new(value)
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            // SAFETY: startup calls this before runtime threads are created.
+            if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) } != 0 {
+                return Err(wasm_direct_core::error::Error::last_os_error());
+            }
+        }
     }
     Ok(())
 }
 
+pub(super) async fn plugins(program: &str) -> Result<Vec<String>> {
+    use polylogy_probe::sysfs::{self, EntryKind};
+    let program = program.replace('\\', "/");
+    let directory = program
+        .rsplit_once('/')
+        .map(|(directory, _)| directory)
+        .ok_or(ErrorKind::InvalidInput)?;
+    let mut directories = vec![
+        format!("{directory}/../lib/gstreamer-1.0"),
+        format!("{directory}/../lib64/gstreamer-1.0"),
+    ];
+    #[cfg(target_os = "linux")]
+    {
+        directories
+            .insert(0, String::from("/opt/wasm-direct/lib/gstreamer-1.0"));
+        directories.extend([
+            String::from("/usr/lib/gstreamer-1.0"),
+            String::from("/usr/lib64/gstreamer-1.0"),
+        ]);
+        for entry in sysfs::list("/usr/lib").await? {
+            if entry.kind == EntryKind::Directory
+                && (entry.name.ends_with("-linux-gnu")
+                    || entry.name.ends_with("-linux-gnueabihf"))
+            {
+                directories
+                    .push(format!("/usr/lib/{}/gstreamer-1.0", entry.name));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    directories.push(String::from("/Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0"));
+    let mut names = BTreeSet::new();
+    let mut plugins = Vec::new();
+    for directory in directories {
+        let Ok(entries) = sysfs::list(&directory).await else {
+            continue;
+        };
+        for entry in entries {
+            if !matches!(entry.kind, EntryKind::File | EntryKind::Link)
+                || !(entry.name.ends_with(".so")
+                    || entry.name.ends_with(".dll")
+                    || entry.name.ends_with(".dylib"))
+                || !(entry.name.starts_with("libgst")
+                    || entry.name.starts_with("gst"))
+                || !names.insert(entry.name.clone())
+            {
+                continue;
+            }
+            let path = format!("{directory}/{}", entry.name);
+            if path.contains(',') {
+                bail!(InvalidInput, "GStreamer plugin path contains a comma");
+            }
+            plugins.push(path);
+        }
+    }
+    if plugins.is_empty() {
+        bail!(NotFound, "GStreamer runtime contains no native plugins");
+    }
+    Ok(plugins)
+}
+
+pub(super) async fn arguments(
+    program: &str,
+    args: &[String],
+) -> Result<Vec<String>> {
+    let mut arguments = Vec::new();
+    let mut group = Vec::new();
+    let mut bytes = 0;
+    for plugin in plugins(program).await? {
+        if !group.is_empty()
+            && (group.len() == GST_PRELOAD_COUNT
+                || bytes + plugin.len() > GST_PRELOAD_BYTES)
+        {
+            arguments.push(format!("--gst-plugin-load={}", group.join(",")));
+            group.clear();
+            bytes = 0;
+        }
+        bytes += plugin.len() + 1;
+        group.push(plugin);
+    }
+    if !group.is_empty() {
+        arguments.push(format!("--gst-plugin-load={}", group.join(",")));
+    }
+    arguments.extend_from_slice(args);
+    Ok(arguments)
+}
+
+async fn job(program: &str, args: &[String]) -> Result<Job> {
+    let args = arguments(program, args).await?;
+    Ok(Job::new(
+        program,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    ))
+}
+
 pub async fn program(settings: &Settings, name: &str) -> Result<String> {
-    #[cfg(windows)]
-    registry(settings).await?;
     if let Ok(path) = driver::program(settings, name).await {
         return Ok(path);
     }
@@ -155,7 +244,7 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     let listing = settings
         .tools()
         .run(
-            Job::new(&inspect, &[]),
+            job(&inspect, &[]).await?,
             Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
         )
         .await;
@@ -223,11 +312,10 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
                 args.extend(
                     ["num-buffers=2", "!", "fakesink"].map(String::from),
                 );
-                let args = args.iter().map(String::as_str).collect::<Vec<_>>();
                 if settings
                     .tools()
                     .run(
-                        Job::new(&launch, &args),
+                        job(&launch, &args).await?,
                         Duration::from_secs(SOURCE_PROBE_TIMEOUT_SECONDS),
                     )
                     .await
@@ -407,11 +495,10 @@ pub async fn select_encoder(
         .to_vec();
         args.extend(encoder_args(options, encoder));
         args.extend(["!", "fakesink", "sync=false"].map(String::from));
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let exit = settings
             .tools()
             .run(
-                Job::new(&launch, &args),
+                job(&launch, &args).await?,
                 Duration::from_secs(ENCODER_PROBE_TIMEOUT_SECONDS),
             )
             .await;
@@ -517,11 +604,10 @@ async fn source(
                 ["num-buffers=2", "!", "fakesink", "sync=false"]
                     .map(String::from),
             );
-            let args = probe.iter().map(String::as_str).collect::<Vec<_>>();
             if _settings
                 .tools()
                 .run(
-                    Job::new(&launch, &args),
+                    job(&launch, &probe).await?,
                     Duration::from_secs(CAPTURE_PROBE_TIMEOUT_SECONDS),
                 )
                 .await
