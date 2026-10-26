@@ -1,0 +1,173 @@
+# Supply deployment addresses and release URLs with a private --values file.
+replicaCount: 1
+# 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
+relay:
+  enabled: false
+  existingSecret: ""
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+bytecode:
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+# 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로 마운트해 서빙해야 한다."
+public:
+  # 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다."
+  mountPath: /opt/wasm-direct/public
+  document: /assets/index.html
+  # 교시: "https://get.mobilex.kr/ 설치 스크립트 담당자 뭐하지?"
+  installation: /install/controller.sh
+  symbols: /assets/icons.svg
+  dashboardTemplates: /assets/dashboard-templates.json
+  releases: /releases
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+# 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다."
+releases:
+  manifest: ""
+  host: ""
+  tlsSecretName: ""
+  bytecode:
+    image:
+      repository: ""
+      tag: ""
+      pullPolicy: IfNotPresent
+  # 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
+  # The scratch image contains the wasm-direct-fs store releases/.
+  # The store row downloads/manifest.json contains the current Driver array.
+  # Package rows under downloads/ keep the immutable URLs in that array.
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+runtime:
+  edmaKind: io-uring
+  polytimeMode: aot
+  # 교시: "모든 기능은 즉각적으로, 막힘없이, 무제한의 권한으로,
+  # 최고의 성능으로, 최고의 디자인으로 동작해야 한다."
+  workers: 8
+  linker: /opt/wasm-direct/bin/polytime-link
+service:
+  port: 80
+  targetPort: 9000
+console:
+  origin: ""
+  controllerUrl: http://127.0.0.1:17832
+  # 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다."
+  controllerInstallation: null
+  # 교시: "설치 다운로드 버튼도 쉘 스크립트 대신 .exe 등 설치 마법사를 제공해야 한다."
+  downloads: {}
+  # Each release includes kind, platform, arch, version, HTTPS URL and SHA-256.
+  # Native installers declare dependencies in their package metadata.
+  # hack/controller/publish.sh publishes existing packages in installers.tsv.
+  drivers: []
+  # Retain earlier immutable downloads without selecting them for updates.
+  releases: []
+  # 교시: "VPN 홀펀칭 외 목적의 중계란 없다."
+  vpn:
+    stunServers: []
+    mtu: 1420
+    keepalive: 25
+keycloak:
+  namespace: vine
+  realm: ""
+  clientId: kubernetes
+  issuer: ""
+  # Optional public JWKS avoids a cold TLS exchange on the first login.
+  jwks: []
+  # For a confidential existing client, mount its secret instead of exposing it.
+  existingSecret: ""
+  secretKey: client-secret
+  authProxy:
+    enabled: false
+    # Existing cluster SSO can reuse its registered callback.
+    authUrl: ""
+    loginUrl: ""
+    logoutUrl: ""
+ingress:
+  enabled: true
+  className: ""
+  host: ""
+  annotations: {}
+  streams:
+    enabled: true
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  tls:
+    enabled: true
+    secretName: ""
+    clusterIssuer: ""
+streamProxy:
+  # Normalize WebSocket hop headers at the deployment boundary. The existing
+  # gateway continues to execute and authenticate every Guest stream route.
+  enabled: true
+  image: docker.io/library/nginx@sha256:970364228b1e4f932abc22d321932816782cca8a20b85a77552a7cfe9acfb3b5
+  port: 9001
+  # Compress inventory responses at the proxy; the Guest still authenticates
+  # and serves them. Authentication and WebSocket routes retain their path.
+  compressResources: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 16Mi
+    limits:
+      cpu: "2"
+      memory: 128Mi
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClassName: ceph-filesystem
+  size: 5Gi
+maintenance:
+  enabled: false
+  schedule: "15 * * * *"
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+statistics:
+  existingClaim: ""
+  storageClassName: ceph-filesystem
+  size: 5Gi
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+nodeSelector: {}
+tolerations: []
+affinity: {}

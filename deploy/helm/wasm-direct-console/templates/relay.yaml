@@ -1,0 +1,115 @@
+{{/* 교시: "콘솔 릴레이 서버를 wasm-direct-console-relay 로 별도로 구현하라." */}}
+{{- if .Values.relay.enabled }}
+{{- $name := printf "%s-relay" (include "console.fullname" .) }}
+{{- $config := dict "consoleOrigin" .Values.console.origin "issuer" .Values.keycloak.issuer "clientId" .Values.keycloak.clientId "jwks" .Values.keycloak.jwks }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  config.json: {{ $config | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+      annotations:
+        checksum/config: {{ $config | toJson | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: relay
+          image: {{ printf "%s:%s" (required "relay.image.repository is required" .Values.relay.image.repository) (required "relay.image.tag is required" .Values.relay.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.relay.image.pullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct-console-relay]
+          args:
+            - --edma-kind
+            - {{ .Values.runtime.edmaKind | quote }}
+            - --listen
+            - 0.0.0.0:8080
+            - --config
+            - /etc/wasm-direct-relay/config.json
+            - --key
+            - /etc/wasm-direct-relay-key/key
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/wasm-direct-relay
+              readOnly: true
+            - name: key
+              mountPath: /etc/wasm-direct-relay-key
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: key
+          secret:
+            secretName: {{ required "relay.existingSecret is required" .Values.relay.existingSecret }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+{{/* 교시: "릴레이 서버는 https://console.mobilex.kr/relay/session 단일 WS endpoint 를 가진다." */}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+spec:
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tls.secretName | default (printf "%s-tls" (include "console.fullname" .)) }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /relay
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  name: http
+{{- end }}

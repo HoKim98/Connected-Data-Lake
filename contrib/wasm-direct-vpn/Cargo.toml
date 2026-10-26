@@ -1,0 +1,39 @@
+# 교시: "contrib/wasm-direct-vpn 으로 라이브러리로 별도 구현한다."
+[package]
+name = "wasm-direct-vpn"
+
+authors = { workspace = true }
+description = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+bench = false
+test = false
+
+[dependencies]
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-pipe",
+    "builtins-socket",
+    "builtins-time",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+] }

@@ -125,8 +125,7 @@ impl Linux {
     #[cfg(target_os = "linux")]
     fn execute_linux(&self, execution: Execution<'_>) -> Result<Vec<f64>> {
         use polytime_machine_linux::{
-            AttachXdp, Interface, LinuxProgram, Load, ProgramRun, ProgramType,
-            XdpMode,
+            Interface, LinuxProgram, Load, ProgramRun, ProgramType,
         };
         let Execution {
             packet,
@@ -155,12 +154,12 @@ impl Linux {
         let attachment = interface
             .as_ref()
             .map(|interface| {
-                loaded.attach_xdp(AttachXdp {
-                    interface,
-                    mode: XdpMode::Skb,
-                })
+                LinuxProgram::attach_automatic(&image, interface)
             })
             .transpose()?;
+        if let Some(attachment) = &attachment {
+            ::wasm_direct_core::tracing::info!(mode = ?attachment.link.mode(), "XDP placement selected");
+        }
         let input = packet.read()?.unwrap_or_else(|| vec![0; 64]);
         let mut timings = Vec::with_capacity(samples);
         for _ in 0..samples {

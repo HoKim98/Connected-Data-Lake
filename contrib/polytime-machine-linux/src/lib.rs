@@ -57,6 +57,6 @@ pub use self::program::{
 };
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub use self::sys::linux::{
-    AttachXdp, Interface, LinuxEnvironment, LinuxMachine, LinuxProgram, Load,
+    AttachXdp, AutomaticXdp, Interface, LinuxEnvironment, LinuxMachine, LinuxProgram, Load,
     Opening, ProgramRun, ProgramType, XdpMode,
 };

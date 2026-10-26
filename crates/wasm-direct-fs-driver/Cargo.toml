@@ -1,0 +1,84 @@
+# 교시: "Cargo.toml 등 모든 코드/설정/주석은 wasm-direct-core 의 정렬 스타일을 반드시 준수해야 한다."
+[package]
+name = "wasm-direct-fs-driver"
+
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = ["platform"]
+platform = ["dep:clap", "dep:libloading", "dep:winfsp", "wasm-direct-core/clap", "shell-icon"]
+# 교시: "아이콘이 있는 모든 것에 이러한 조치를 수행하라."
+shell-icon = []
+operation-trace = ["winfsp?/debug"]
+
+[[bin]]
+name = "wasm-direct-fs-driver"
+path = "src/main.rs"
+required-features = ["platform"]
+
+# 교시: "블록 디바이스의 경우, NVMe-over-WebSocket 기술을 통해 공급될 수 있어야 한다."
+[[bin]]
+name = "wasm-direct-nvme-driver"
+path = "src/nvme.rs"
+required-features = ["platform"]
+
+[dependencies]
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "std",
+    "env",
+    "help",
+    "usage",
+] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = [
+    "std",
+    "edma-io-uring",
+    "edma-windows",
+    "builtins-full",
+    "builtins-process",
+] }
+wasm-direct-fs = { workspace = true, features = ["std"] }
+wasm-direct-fs-websocket = { workspace = true, features = ["host"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["mmap"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winfsp = { workspace = true, optional = true }
+# 교시: "Cargo.toml 등 모든 코드/설정/주석은 wasm-direct-core 의 정렬
+# 스타일을 반드시 준수해야 한다."
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winfsp = { workspace = true, optional = true, features = ["delayload"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libloading = { workspace = true, optional = true }

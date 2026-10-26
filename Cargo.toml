@@ -24,6 +24,7 @@ members = [
     "contrib/fio-sys",
     "contrib/gstreamer-derive",
     "contrib/gstreamer-plugins",
+    "contrib/modec",
     "contrib/polyasm",
     "contrib/polyasm-format",
     "contrib/polydoom/*",
@@ -70,6 +71,7 @@ members = [
     "contrib/wasm-direct-python",
     "contrib/wasm-direct-store",
     "contrib/wasm-direct-tls",
+    "contrib/wasm-direct-vpn",
     "contrib/wasm-direct-x11",
     "crates/*",
     "examples/*/guest",
@@ -115,6 +117,7 @@ dynmodel = { path = "contrib/dynmodel" }
 dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
+modec = { path = "contrib/modec" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
 polydoom-engine = { path = "contrib/polydoom/engine" }
@@ -156,15 +159,18 @@ polyverse = { path = "contrib/polyverse" }
 polyverse-render = { path = "contrib/polyverse-render" }
 polyverse-window = { path = "contrib/polyverse-window" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
+wasm-direct-console = { path = "crates/wasm-direct-console" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
+wasm-direct-fs-websocket = { path = "crates/wasm-direct-fs-websocket" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
 wasm-direct-tls = { path = "contrib/wasm-direct-tls" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
+wasm-direct-vpn = { path = "contrib/wasm-direct-vpn" }
 wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 
 # Examples
@@ -185,7 +191,6 @@ wasm-direct-example-tensor-guest = { path = "examples/tensor/guest" }
 wasm-direct-example-web = { path = "examples/web/base" }
 wasm-direct-example-web-block-websocket-guest = { path = "examples/web/block-websocket/guest" }
 wasm-direct-example-web-converged-browser-guest = { path = "examples/web/converged-browser/guest" }
-wasm-direct-example-web-converged-case-guest = { path = "examples/web/converged-case/guest" }
 wasm-direct-example-web-converged-nvme-websocket = { path = "examples/web/converged-nvme-websocket/runner" }
 wasm-direct-example-web-converged-nvme-websocket-guest = { path = "examples/web/converged-nvme-websocket/guest" }
 wasm-direct-example-web-polyverse-guest = { path = "examples/web/polyverse/guest" }
@@ -209,6 +214,7 @@ byte-unit = { version = "=5.2", default-features = false }
 bytes = { version = "=1.12", default-features = false }
 convert-case = { package = "convert_case", version = "=0.11", default-features = false }
 darling = { version = "=0.23", default-features = false }
+flatbuffers = { version = "=25.12", default-features = false }
 futures = { version = "=0.3", default-features = false }
 futures-async-stream = { version = "=0.2", default-features = false }
 getrandom = { version = "=0.4", default-features = false }
@@ -216,10 +222,12 @@ hex = { version = "=0.4", default-features = false }
 httparse = { version = "=1.10", default-features = false }
 itertools = { version = "=0.15", default-features = false }
 jiff = { version = "=0.2", default-features = false }
+jsonschema = { version = "=0.33", default-features = false }
 lalrpop = { version = "=0.23", default-features = false }
 lalrpop-util = { version = "=0.23", default-features = false }
 libc = { version = "=0.2", default-features = false }
 libm = { version = "=0.2", default-features = false }
+minijinja = { version = "=2.24", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
@@ -244,6 +252,7 @@ syn = { version = "=2.0", default-features = false }
 tempfile = { version = "=3.27" }
 tracing = { version = "=0.1", default-features = false }
 uuid = { version = "=1.23", default-features = false }
+windows-sys = { version = "=0.61", default-features = false }
 zerocopy = { version = "=0.8", default-features = false }
 
 # for benchmarks | dynstat
@@ -273,6 +282,11 @@ backtrace = { version = "=0.3", default-features = false }
 uefi-raw = { version = "=0.14", default-features = false }
 unwinding = { version = "=0.2", default-features = false }
 
+# for the host controller and filesystem driver
+serde-yaml = { package = "serde_yaml_ng", version = "=0.10", default-features = false }
+windows-service = { version = "=0.8", default-features = false }
+winfsp = { version = "=0.13", default-features = false }
+
 # for CLI
 clap = { version = "=4.6", default-features = false }
 
@@ -290,6 +304,10 @@ oplon = { version = "=1.0", default-features = false }
 pollster = { version = "=0.4", default-features = false }
 wgpu = { version = "=29.0", default-features = false }
 winit = { version = "=0.30", default-features = false }
+
+# for contribs :: polytime-backend-pulley (the Pulley interpreter
+# `3rd/wasmtime` serves, which steps the Pulley form)
+pulley-interpreter = { version = "=45.0", default-features = false }
 
 # for contribs :: polytime-frontend-cranelift and staging-mem2reg (the
 # Cranelift the compiler's Cranelift lane vendors)
@@ -346,6 +364,12 @@ tokio = { version = "=1", default-features = false }
 arrow-array = { version = "=58.1", default-features = false }
 arrow-schema = { version = "=58.1", default-features = false }
 parquet = { version = "=58.1", default-features = false }
+
+# for examples :: web-converged-image
+png = { version = "=0.18", default-features = false }
+
+# for services :: db-sql
+cc = { version = "=1.4", default-features = false }
 
 [profile.bench]
 debug = true
@@ -435,6 +459,7 @@ parquet = { path = "./3rd/arrow-rs/parquet" }
 portable-atomic = { path = "./3rd/portable-atomic" }
 potential_utf = { path = "./3rd/icu4x/utils/potential_utf" }
 pprof = { path = "./3rd/pprof-rs" }
+pulley-interpreter = { path = "./3rd/wasmtime/pulley" }
 pymath = { path = "./3rd/pymath" }
 regex = { path = "./3rd/regex" }
 regex-automata = { path = "./3rd/regex/regex-automata" }

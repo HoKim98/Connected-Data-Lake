@@ -19,6 +19,7 @@ mod count;
 mod graph;
 mod plan;
 mod scalar;
+pub mod scan;
 mod stream;
 mod window;
 

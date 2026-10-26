@@ -30,3 +30,5 @@ prefill attention stage: A 128은 48 token 409 µs·68 token 474 µs, A 64(48 to
 ```sh
 rg -n 'pub fn emit_softmax_rows|pub fn emit_transpose_bf16|fn token' contrib/polytime-machine-npu/src/compiler/native_softmax.rs
 ```
+
+짧은 prefill(프롬프트 `SMALL_DEPTH` 이하)의 `P·V`는 여러 query 행의 matrix row로 남는다: 그 곱을 FP32 vector row로 풀면 V와 P의 FP32 `Convert`가 2-byte fragment를 모은다(Llama-3.1-8B 프롬프트 8에서 layer마다 2.4 ms). Qwen2.5-0.5B 프롬프트 8의 TTFT는 matrix row로 8.74 ms, vector row로 24.07 ms다.

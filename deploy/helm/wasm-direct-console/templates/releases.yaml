@@ -1,0 +1,210 @@
+{{/* 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다." */}}
+{{- $name := include "console.releases.name" . -}}
+{{- $config := dict "consoleOrigin" (required "console.origin must be supplied with --values" .Values.console.origin) "issuer" (required "keycloak.issuer must be supplied with --values" .Values.keycloak.issuer) "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "releaseManifest" (required "releases.manifest must be supplied with --values" .Values.releases.manifest) -}}
+{{- $_ := set $config "assets" (dict "root" .Values.public.mountPath "installation" .Values.public.installation "releases" (printf "%s%s" .Values.public.mountPath .Values.public.releases)) -}}
+{{- if .Values.console.controllerInstallation -}}
+{{- $_ := set $config "controllerInstallation" .Values.console.controllerInstallation -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "console.releases.selector" . | nindent 4 }}
+data:
+  config.json: {{ $config | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "console.releases.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # 교시: "get.mobilex.kr 가 새 버전을 k8s deployment 방식으로 롤아웃하면, 전세계의 컨트롤러들이 이를 주기적으로 확인해 스스로를 롤아웃하는 방식이다."
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "console.releases.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "console.releases.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ $config | toJson | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct]
+          args:
+            - gateway
+            - --edma-kind
+            - {{ .Values.runtime.edmaKind | quote }}
+            - --polytime-mode
+            - {{ .Values.runtime.polytimeMode | quote }}
+            {{- if .Values.runtime.linker }}
+            - --polytime-linker
+            - {{ .Values.runtime.linker | quote }}
+            {{- end }}
+            - --addr
+            - {{ printf "0.0.0.0:%v" .Values.service.targetPort | quote }}
+            - --watcher-dir
+            - /opt/wasm-direct/modules
+            - --max-local-threads
+            - {{ .Values.runtime.workers | quote }}
+            - --fs-root
+            - /var/lib/wasm-direct-console
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 60
+            periodSeconds: 5
+            timeoutSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: bytecode
+              mountPath: /opt/wasm-direct/modules
+              readOnly: true
+            # 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
+            - name: releases
+              mountPath: {{ .Values.public.mountPath | quote }}
+              readOnly: true
+            - name: configuration
+              mountPath: /etc/wasm-direct-console/config.json
+              subPath: config.json
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/wasm-direct-console
+            - name: statistics
+              mountPath: /var/lib/wasm-direct-console/stats
+            - name: statistics
+              mountPath: {{ printf "%s%s/stats" .Values.public.mountPath .Values.public.releases | quote }}
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: bytecode
+          image:
+            reference: {{ printf "%s:%s" (required "releases.bytecode.image.repository is required" (default .Values.bytecode.image.repository .Values.releases.bytecode.image.repository)) (required "releases.bytecode.image.tag is required" (default .Values.bytecode.image.tag .Values.releases.bytecode.image.tag)) | quote }}
+            pullPolicy: {{ .Values.releases.bytecode.image.pullPolicy }}
+        - name: releases
+          image:
+            reference: {{ printf "%s:%s" (required "releases.image.repository is required" .Values.releases.image.repository) (required "releases.image.tag is required" .Values.releases.image.tag) | quote }}
+            pullPolicy: {{ .Values.releases.image.pullPolicy }}
+        - name: configuration
+          configMap:
+            name: {{ $name }}
+        - name: data
+          emptyDir: {}
+        - name: statistics
+          persistentVolumeClaim:
+            claimName: {{ .Values.statistics.existingClaim | default (printf "%s-statistics" (include "console.fullname" .)) }}
+        - name: temporary
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "console.releases.selector" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "console.releases.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "console.releases.selector" . | nindent 4 }}
+  {{- if .Values.ingress.tls.clusterIssuer }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ required "releases.host must be supplied with --values" .Values.releases.host | quote }}
+      secretName: {{ default (printf "%s-tls" $name) .Values.releases.tlsSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ required "releases.host must be supplied with --values" .Values.releases.host | quote }}
+      http:
+        paths:
+          # 교시: "https://get.mobilex.kr/ 설치 스크립트 담당자 뭐하지?"
+          - path: /
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  name: http
+          {{- range list "/downloads/" "/install/" }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  name: http
+          {{- end }}
+{{- end }}

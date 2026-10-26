@@ -76,6 +76,50 @@ cfg_select! {
         #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = GlobalAlloc::new();
     }
+    all(
+        feature = "foreign-lang-items",
+        not(feature = "std"),
+        target_os = "unknown"
+    ) => {
+        extern crate alloc;
+
+        use core::alloc::Layout;
+
+        /// The global allocator the linked artifact owns.
+        #[derive_const(Default)]
+        pub struct GlobalAlloc {
+            _private: (),
+        }
+
+        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
+
+        unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
+            #[inline]
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                unsafe { alloc::alloc::alloc(layout) }
+            }
+
+            #[inline]
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                unsafe { alloc::alloc::alloc_zeroed(layout) }
+            }
+
+            #[inline]
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                unsafe { alloc::alloc::dealloc(ptr, layout) }
+            }
+
+            #[inline]
+            unsafe fn realloc(
+                &self,
+                ptr: *mut u8,
+                layout: Layout,
+                new_size: usize,
+            ) -> *mut u8 {
+                unsafe { alloc::alloc::realloc(ptr, layout, new_size) }
+            }
+        }
+    }
     not(target_os = "none") => {
         use core::{alloc::Layout, cell::UnsafeCell};
 
@@ -233,9 +277,16 @@ cfg_select! {
     }
 }
 
-#[cfg(all(
-    not(feature = "foreign-lang-items"),
-    any(feature = "std", not(target_os = "none"))
+#[cfg(any(
+    all(
+        not(feature = "foreign-lang-items"),
+        any(feature = "std", not(target_os = "none"))
+    ),
+    all(
+        feature = "foreign-lang-items",
+        not(feature = "std"),
+        target_os = "unknown"
+    )
 ))]
 mod exports {
     use core::{

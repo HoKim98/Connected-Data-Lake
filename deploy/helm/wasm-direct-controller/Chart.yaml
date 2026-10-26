@@ -1,0 +1,6 @@
+apiVersion: v2
+name: wasm-direct-controller
+description: Native eDMA controllers and node discovery on each Kubernetes node
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

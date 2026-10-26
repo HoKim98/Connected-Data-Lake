@@ -4,7 +4,7 @@
 //! QEMU serializes these callbacks under its device context. The native AER
 //! request array and Notice mask remain shared with the other event types.
 
-use crate::{NAMESPACES, ffi};
+use crate::{ffi, NAMESPACES};
 use ffi::{NvmeCtrl, NvmeNamespace};
 use std::{ffi::c_void, ptr, sync::Mutex};
 
@@ -15,15 +15,17 @@ const GROUP: u32 = 1 << 18;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct Notice {
+    kind: u8,
     info: u8,
     log: u8,
+    parameter: u32,
 }
 
 struct Controller {
     address: usize,
     association_changes: u64,
     pending: Vec<Notice>,
-    reported: Option<Notice>,
+    reported: Vec<Notice>,
 }
 
 static CONTROLLERS: Mutex<Vec<Controller>> = Mutex::new(Vec::new());
@@ -37,7 +39,7 @@ fn state(states: &mut Vec<Controller>, n: *mut NvmeCtrl) -> &mut Controller {
                 address: n as usize,
                 association_changes: 0,
                 pending: Vec::new(),
-                reported: None,
+                reported: Vec::new(),
             });
             states.len() - 1
         });
@@ -117,11 +119,38 @@ pub(crate) unsafe fn enqueue(n: *mut NvmeCtrl, info: u8, log: u8) {
         if info == 0 && (*n).features.async_config & NAMESPACE == 0 {
             return;
         }
-        let event = Notice { info, log };
+        push(
+            n,
+            Notice {
+                kind: 2,
+                info,
+                log,
+                parameter: 0,
+            },
+        );
+    }
+}
+
+pub(crate) unsafe fn sanitize(n: *mut NvmeCtrl, nsid: u32) {
+    unsafe {
+        push(
+            n,
+            Notice {
+                kind: 6,
+                info: 1,
+                log: 0x81,
+                parameter: nsid,
+            },
+        );
+    }
+}
+
+unsafe fn push(n: *mut NvmeCtrl, event: Notice) {
+    unsafe {
         {
             let mut states = CONTROLLERS.lock().unwrap();
             let state = state(&mut states, n);
-            if state.reported == Some(event)
+            if state.reported.contains(&event)
                 || state.pending.contains(&event)
                 || (*n).aer_queued as u32 >= (*n).params.aer_max_queued
             {
@@ -137,18 +166,38 @@ pub(crate) unsafe fn enqueue(n: *mut NvmeCtrl, info: u8, log: u8) {
 /// A successful RAE=0 read consumes this log's pending and reported notice.
 pub(crate) unsafe fn clear(n: *mut NvmeCtrl, log: u8) {
     unsafe {
+        clear_target(n, log, None);
+    }
+}
+
+pub(crate) unsafe fn clear_sanitize(n: *mut NvmeCtrl, nsid: u32) {
+    unsafe {
+        clear_target(n, 0x81, Some(nsid));
+    }
+}
+
+unsafe fn clear_target(n: *mut NvmeCtrl, log: u8, parameter: Option<u32>) {
+    unsafe {
         {
             let mut states = CONTROLLERS.lock().unwrap();
             if let Some(state) =
                 states.iter_mut().find(|s| s.address == n as usize)
             {
                 let old = state.pending.len();
-                state.pending.retain(|event| event.log != log);
+                let matching = |event: &Notice| {
+                    event.log == log
+                        && parameter.is_none_or(|p| p == event.parameter)
+                };
+                state.pending.retain(|event| !matching(event));
                 (*n).aer_queued -= (old - state.pending.len()) as i32;
-                if state.reported.is_some_and(|event| event.log == log) {
-                    state.reported = None;
-                    (*n).aer_mask &= !NOTICE;
-                }
+                state.reported.retain(|event| {
+                    if matching(event) {
+                        (*n).aer_mask &= !(1 << event.kind);
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
         }
         nvme_process_aers(n.cast());
@@ -163,7 +212,7 @@ pub(crate) unsafe fn reset(n: *mut NvmeCtrl) {
             let state = states.swap_remove(index);
             (*n).aer_queued -= state.pending.len() as i32;
         }
-        (*n).aer_mask &= !NOTICE;
+        (*n).aer_mask &= !(NOTICE | (1 << 6));
     }
 }
 
@@ -175,7 +224,7 @@ pub unsafe extern "C" fn nvme_process_aers(opaque: *mut c_void) {
     unsafe {
         nvme_process_aers_native(opaque);
         let n = opaque.cast::<NvmeCtrl>();
-        if (*n).outstanding_aers == 0 || (*n).aer_mask & NOTICE != 0 {
+        if (*n).outstanding_aers == 0 {
             return;
         }
         let event = {
@@ -185,19 +234,25 @@ pub unsafe extern "C" fn nvme_process_aers(opaque: *mut c_void) {
             else {
                 return;
             };
-            if state.pending.is_empty() {
+            let Some(index) = state
+                .pending
+                .iter()
+                .position(|event| (*n).aer_mask & (1 << event.kind) == 0)
+            else {
                 return;
-            }
-            let event = state.pending.remove(0);
-            state.reported = Some(event);
+            };
+            let event = state.pending.remove(index);
+            state.reported.push(event);
             event
         };
         (*n).aer_queued -= 1;
-        (*n).aer_mask |= NOTICE;
+        (*n).aer_mask |= 1 << event.kind;
         (*n).outstanding_aers -= 1;
         let req = *(*n).aer_reqs.add((*n).outstanding_aers as usize);
-        let result =
-            2 | (u64::from(event.info) << 8) | (u64::from(event.log) << 16);
+        let result = u64::from(event.kind)
+            | (u64::from(event.info) << 8)
+            | (u64::from(event.log) << 16)
+            | (u64::from(event.parameter) << 32);
         ptr::write_unaligned(
             ptr::addr_of_mut!((*req).cqe).cast::<u64>(),
             result.to_le(),

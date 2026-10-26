@@ -1,0 +1,45 @@
+# 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
+[package]
+name = "wasm-direct-file-work"
+
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "file-work-wasm"
+path = "src/build/main.rs"
+required-features = ["build"]
+
+# 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
+[features]
+default = []
+build = [
+    "dep:clap",
+    "dep:libc",
+    "dep:polyasm-format",
+    "dep:polytime-backend-aot",
+    "dep:polytime-backend-jit",
+    "dep:polytime-core",
+    "dep:polytime-machine-wasm",
+]
+
+[dependencies]
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+libc = { workspace = true, optional = true }
+lzma-rust2 = { path = "../../3rd/lzma-rust2", default-features = false, features = ["xz"] }
+polyasm-format = { workspace = true, optional = true }
+polytime-backend-aot = { workspace = true, optional = true }
+polytime-backend-jit = { workspace = true, optional = true }
+polytime-core = { workspace = true, optional = true }
+polytime-machine-wasm = { workspace = true, optional = true, features = ["std"] }
+ruzstd = { path = "../../3rd/ruzstd", default-features = false, features = ["hash"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }

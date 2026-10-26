@@ -5,7 +5,7 @@
 //! endpoint invocation and retained RAM. A controller gate serializes memory
 //! commands while program management observes the invocation's live loans.
 
-use crate::{End, Endpoint, Mapping, NAMESPACES, Run, copy, dispatch, ffi};
+use crate::{copy, dispatch, ffi, End, Endpoint, Mapping, Run, NAMESPACES};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
@@ -80,6 +80,19 @@ static INFO: ffi::AIOCBInfo = ffi::AIOCBInfo {
 pub(crate) unsafe fn owns(acb: *mut BlockAIOCB) -> bool {
     // SAFETY: The caller owns a live AIOCB in QEMU's outstanding request list.
     unsafe { ptr::eq((*acb).aiocb_info, &INFO) }
+}
+
+pub(crate) unsafe fn touches(req: *mut NvmeRequest, nsid: u32) -> bool {
+    unsafe {
+        let acb = (*req).aiocb;
+        if acb.is_null() || !owns(acb) {
+            return false;
+        }
+        let work = (*acb.cast::<InvocationIo>()).work;
+        (&(*work).owners)
+            .iter()
+            .any(|owner| (*owner.ns).params.nsid == nsid)
+    }
 }
 
 pub(crate) unsafe fn trace(
@@ -202,6 +215,10 @@ pub(crate) unsafe fn start(
             }
             let state = (*peer).sigbpf.cast::<Endpoint>();
             if state.is_null() || (*state).memory.is_null() {
+                continue;
+            }
+            if crate::sanitize::namespace_status(controller, index as u32) != 0
+            {
                 continue;
             }
             owners.push(copy::Owner::acquire(peer));

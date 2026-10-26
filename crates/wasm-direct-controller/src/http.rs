@@ -1,0 +1,229 @@
+//! One eDMA task owns listeners, accepted sockets and their handler joins.
+
+mod consts;
+
+use alloc::{boxed::Box, collections::BTreeSet};
+use core::future::pending;
+use wasm_direct_core::{
+    builtins,
+    fd::{AsRawFd, OwnedFd, RawFd},
+    future::{DynFuture, spawn_local},
+    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
+    pipe::{TypedRx, TypedTx},
+    result::Result,
+};
+use wasm_direct_http::{HttpServer, StaticHttpRouter};
+
+use self::consts::{COMMANDS, REPLIES};
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+pub(crate) struct Connections {
+    commands: TypedTx<Command>,
+    ended: TypedRx<Result<()>>,
+    finished: TypedRx<Result<()>>,
+}
+
+enum Command {
+    Seal(TypedTx<Result<()>>),
+    Close,
+}
+
+enum Event {
+    Command(Result<Command>),
+    Accepted(Result<Option<OwnedFd>>),
+    Completed(OwnedFd),
+}
+
+impl Connections {
+    pub(crate) async fn open(
+        server: HttpServer<StaticHttpRouter>,
+        once: bool,
+    ) -> Result<(Self, DynFuture<'static, Result<()>>)> {
+        let commands = builtins::pipe::pipe2(COMMANDS).await?;
+        let ended = builtins::pipe::pipe2(REPLIES).await?;
+        let finished = builtins::pipe::pipe2(REPLIES).await?;
+        // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는
+        // wasm-direct-core 의 eDMA 체계를 따르라."
+        // Accept submission and stream consumption remain in the same
+        // daemon owner task. The command SQ is polled beside its lifetime.
+        let work =
+            Box::pin(run(server, once, commands.rx, ended.tx, finished.tx));
+        Ok((
+            Self {
+                commands: commands.tx,
+                ended: ended.rx,
+                finished: finished.rx,
+            },
+            work,
+        ))
+    }
+
+    pub(crate) async fn next(&self) -> Result<()> {
+        self.ended.next().await?
+    }
+
+    pub(crate) async fn seal(&self) -> Result<()> {
+        let response = builtins::pipe::pipe2(REPLIES).await?;
+        let answer = match self.commands.send(Command::Seal(response.tx)).await
+        {
+            Ok(()) => response.rx.next().await,
+            Err(error) => Err(error),
+        };
+        let closed = response.rx.close().await;
+        answer??;
+        closed
+    }
+
+    // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
+    // 연결되어있어야 한다."
+    pub(crate) async fn close(self) -> Result<()> {
+        let sent = self.commands.send(Command::Close).await;
+        let answer = self.finished.next().await;
+        let commands = self.commands.close().await;
+        let ended = self.ended.close().await;
+        let finished = self.finished.close().await;
+        sent.and(answer?).and(commands).and(ended).and(finished)
+    }
+}
+
+async fn complete(reply: TypedTx<Result<()>>, value: Result<()>) {
+    let _ = reply.send(value).await;
+    let _ = reply.close().await;
+}
+
+async fn run(
+    server: HttpServer<StaticHttpRouter>,
+    once: bool,
+    commands: TypedRx<Command>,
+    ended: TypedTx<Result<()>>,
+    finished: TypedTx<Result<()>>,
+) -> Result<()> {
+    let mut server = Some(server);
+    let mut ended = Some(ended);
+    let mut active = BTreeSet::new();
+    let mut workers = FuturesUnordered::new();
+    let mut answer = Ok(());
+    {
+        let command = commands.next().fuse();
+        futures::pin_mut!(command);
+        loop {
+            let event = {
+                let accepted = async {
+                    match server.as_mut() {
+                        Some(server) => server.accept().await,
+                        None => pending().await,
+                    }
+                }
+                .fuse();
+                let completed = async {
+                    if workers.is_empty() {
+                        pending().await
+                    } else {
+                        workers.next().await
+                    }
+                }
+                .fuse();
+                futures::pin_mut!(accepted, completed);
+                futures::select! {
+                    value = command => Event::Command(value),
+                    value = accepted => Event::Accepted(value),
+                    value = completed => Event::Completed(value.unwrap()),
+                }
+            };
+            match event {
+                Event::Command(Ok(Command::Seal(reply))) => {
+                    let closed = match server.take() {
+                        Some(server) => server.close().await,
+                        None => Ok(()),
+                    };
+                    if let Some(ended) = ended.take() {
+                        complete(ended, Ok(())).await;
+                    }
+                    complete(reply, closed).await;
+                    command.set(commands.next().fuse());
+                }
+                Event::Command(Ok(Command::Close)) => break,
+                Event::Command(Err(error)) => {
+                    answer = Err(error);
+                    break;
+                }
+                Event::Accepted(Ok(Some(socket))) => {
+                    let server = server.as_ref().unwrap();
+                    active.insert(socket.as_raw_fd());
+                    let work = if once {
+                        let response =
+                            server.handle_raw_once(socket.as_raw_fd());
+                        spawn_local(async move {
+                            response.await;
+                            socket
+                        })
+                    } else {
+                        let response =
+                            server.handle_raw_many(socket.as_raw_fd());
+                        spawn_local(async move {
+                            response.await;
+                            socket
+                        })
+                    };
+                    workers.push(work);
+                }
+                Event::Accepted(result) => {
+                    if let Some(server) = server.take() {
+                        let closed = server.close().await;
+                        if let Some(ended) = ended.take() {
+                            complete(ended, result.map(|_| ()).and(closed))
+                                .await;
+                        }
+                    }
+                }
+                Event::Completed(socket) => {
+                    active.remove(&socket.as_raw_fd());
+                    answer = answer.and(socket.close().await);
+                }
+            }
+        }
+    }
+    if let Some(server) = server {
+        answer = answer.and(server.close().await);
+    }
+    if let Some(ended) = ended {
+        complete(ended, Ok(())).await;
+    }
+    // The worker retains the descriptor until the owner receives its join.
+    // A completed handler therefore cannot leave a reused raw descriptor here.
+    for fd in active {
+        shutdown(fd);
+    }
+    while let Some(socket) = workers.next().await {
+        answer = answer.and(socket.close().await);
+    }
+    let answer = answer.and(commands.close().await);
+    complete(finished, answer).await;
+    Ok(())
+}
+
+// 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는 wasm-direct-core 의
+// eDMA 체계를 따르라."
+pub(crate) fn shutdown(fd: RawFd) {
+    #[cfg(unix)]
+    // SAFETY: the caller retains this accepted socket through its handler.
+    unsafe {
+        libc::shutdown(fd, libc::SHUT_RDWR);
+    }
+    #[cfg(windows)]
+    // SAFETY: the caller retains this accepted socket through its handler.
+    unsafe {
+        windows_sys::Win32::Networking::WinSock::shutdown(
+            fd as usize,
+            windows_sys::Win32::Networking::WinSock::SD_BOTH,
+        );
+        // 교시: "모든 기능이 바로 수행되고"
+        // The owner retains the socket and receive storage until the
+        // submitted receive consumes its IOCP cancellation and joins.
+        windows_sys::Win32::System::IO::CancelIoEx(
+            fd as usize as _,
+            core::ptr::null(),
+        );
+    }
+}

@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+# Native package metadata. The installer supplies a completed release payload.
+pkgname=wasm-direct-controller
+pkgver=${CDL_PACKAGE_VERSION:?}
+pkgrel=0
+pkgdesc="Data Pond local resource controller"
+url=${CDL_PACKAGE_ORIGIN:?}
+arch=${CDL_PACKAGE_ARCH:?}
+license="GPL-3.0-or-later WITH Classpath-exception-2.0"
+depends=${CDL_PACKAGE_DEPENDENCIES:?}
+options="!check"
+source=""
+
+package() {
+    cp -a "$CDL_PACKAGE_PAYLOAD/." "$pkgdir/"
+}

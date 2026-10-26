@@ -1,0 +1,15 @@
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub(crate) const INLINE_BYTES: usize = 4096;
+pub(crate) const WRITE_PART: usize = 1 << 20;
+pub(crate) const ERROR_FILE: &str = "driver.error";
+
+// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
+pub(crate) const ENV_ROOT: &str = "WASM_DIRECT_FS_ROOT";
+pub(crate) const ENV_MOUNTPOINT: &str = "WASM_DIRECT_FS_MOUNTPOINT";
+pub(crate) const ENV_UNMOUNT: &str = "WASM_DIRECT_FS_UNMOUNT";
+pub(crate) const ENV_READ_ONLY: &str = "WASM_DIRECT_FS_READ_ONLY";
+pub(crate) const ENV_CONTROL: &str = "WASM_DIRECT_FS_CONTROL";
+pub(crate) const ENV_OWNER: &str = "WASM_DIRECT_FS_OWNER";
+pub(crate) const OWNER_INTERVAL: core::time::Duration =
+    core::time::Duration::from_millis(100);
+pub(crate) const ENV_REMOTE_CONFIG: &str = "WASM_DIRECT_FS_REMOTE_CONFIG";

@@ -1,0 +1,8 @@
+The dashboard is served by wasm-direct gateway from a polyasm32 guest image.
+Console: {{ .Values.console.origin }}
+Keycloak realm/client: {{ .Values.keycloak.realm }}/{{ .Values.keycloak.clientId }}
+{{- if .Values.keycloak.authProxy.enabled }}
+Login uses the configured existing SSO proxy and its registered callback.
+{{- else }}
+Register {{ .Values.console.origin }}/auth/callback and the console origin on that existing client.
+{{- end }}

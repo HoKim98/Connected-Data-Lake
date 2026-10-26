@@ -1,0 +1,14 @@
+{{- if not .Values.statistics.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "console.fullname" . }}-statistics
+  labels:
+    {{- include "console.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.statistics.storageClassName | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.statistics.size }}
+{{- end }}

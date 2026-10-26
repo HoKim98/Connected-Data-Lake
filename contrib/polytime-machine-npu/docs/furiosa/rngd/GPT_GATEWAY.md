@@ -87,4 +87,8 @@ runner goal 2(`benchmarks/rngd-compiler-*`)는 stage마다 cluster 0의 종류�
 
 Llama dpe gemm은 cluster 0의 weight 절반 8 GB를 445 GB/s(PE당 111 GB/s)로 읽는다. 공식 Llama는 token마다 16 GB를 1.1 TB/s 넘게 읽는다.
 
+## 16 key 이상의 decode Attend
+
+GPT-OSS DecoderLayer stage(64 head, 8 KV head, 깊이 64, sink)의 decode Attend는 16 key 미만에서 KV head마다 PE 하나의 꼬리 flit 형태로 장치에서 돈다. 16 key부터는 온 flit과 꼬리 flit의 형태가 되고, 그 softmax pass는 확률 행을 slice SRAM `KEPT`(0x3_0000)에 두고 `P·V`로 넘긴다. Attend 행이 다음 `Gemm`(o_proj)의 첫 panel을 자기 명령 뒤에 upper weight buffer(`RING_HIGH` = 0x3_0000)로 post하면 그 전송이 확률 Main(route 10, commit)의 행과 겹쳐 PE queue가 선다(`os error 37`, TUC timeout). Attend 행은 panel을 post하지 않는다(`rows.rs`): GPT-OSS-120B의 DecoderLayer bucket이 8-23 key 모두 장치에서 돈다(호출당 0.5-0.6 ms). 서빙의 두 번째 prefill 호출은 첫 fused MXFP4 곱의 pair table·span·row를 앞 step이 post할 때 첫 Normalize에서 섰다; 각 fused 곱이 자기 것을 옮기면(`FIRST_STEPS`·`TABLE_STEPS` 0) GPT-OSS-120B가 네 카드 VM에서 서빙된다: prompt 8, 16 token에서 ITL 20.60 ms(공식 17.35), TTFT 220.8 ms(공식 86.5), id 4행 중 3행이 공식과 같다(`benchmarks/rngd-compiler-20261026T061500`).
+
 카드 배치는 [GATEWAY_CARDS](GATEWAY_CARDS.md)에 있다.

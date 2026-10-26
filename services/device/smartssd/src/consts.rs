@@ -23,7 +23,7 @@ pub(crate) mod slm {
 }
 
 /// Constants of [`crate::subring`].
-#[cfg(all(feature = "subring", target_os = "linux"))]
+#[cfg(feature = "subring-api")]
 pub(crate) mod subring {
     pub(crate) const HEADER: usize = 64;
     pub(crate) const CANCEL: u64 = 1 << 63;

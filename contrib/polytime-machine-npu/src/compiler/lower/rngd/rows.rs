@@ -2444,11 +2444,15 @@ pub(crate) fn compile_kept(
             compiled.pair = Some(*at);
         }
         // The row ahead of a BF16 product past barriers and small rows alone
-        // posts that product's first panel behind its own commands.
+        // posts that product's first panel behind its own commands. An
+        // `Attend` row posts none: its kept probability rows sit at the
+        // upper weight buffer (`KEPT` = `RING_HIGH`) while its last Mains
+        // and its `P·V` read them.
         if compiled.posted.is_none()
             && compiled.panel.is_none()
             && compiled.far.is_none()
             && !unit.staged
+            && !matches!(step, Step::Row(form) if form.row == Opcode::Attend)
             && let Some((at, product)) = panel_product(steps, index, pes, false)
         {
             let mark = unit.pool.len();

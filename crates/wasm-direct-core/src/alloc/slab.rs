@@ -780,7 +780,12 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
             Some(v) => v,
             None => bail!(InvalidData, "shared slab local base overflows"),
         };
-        let local_alignment = Ord::max(METADATA_SIZE, chunk_size);
+        // The creator aligns its pool to simplify placement. Relocation keeps
+        // the recorded byte offsets and chunk stride; only the metadata's
+        // atomic alignment constrains the receiving virtual address. The data
+        // follows the metadata array and already has no chunk-size alignment
+        // guarantee. Typed users establish their own data alignment.
+        let local_alignment = mem::align_of::<Metadata>();
         if local_base % local_alignment != 0 {
             bail!(
                 InvalidData,

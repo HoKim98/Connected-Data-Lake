@@ -47,6 +47,7 @@ impl Object {
             },
             read_only,
             untrusted: false,
+            rcu: false,
             fixed_only: false,
             reference: self.reference,
             dynptr: Some((
@@ -471,6 +472,12 @@ pub(super) fn kfunc(
             get(state, state.regs[1], false, depths)?;
         }
         let writable = name == b"bpf_dynptr_slice_rdwr";
+        if writable
+            && matches!(object.kind, Kind::Skb | Kind::SkbMetadata)
+            && matches!(profile.program_type, 8 | 10 | 11 | 19 | 21 | 22)
+        {
+            return Err(reject(pc, "program packet write policy"));
+        }
         if writable && matches!(object.kind, Kind::Skb | Kind::SkbMetadata) {
             memory::invalidate_packet(state, profile, identity);
         }

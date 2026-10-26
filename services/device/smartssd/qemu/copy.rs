@@ -5,7 +5,7 @@
 //! commands queue behind that borrow. BQL serializes submission, cancellation,
 //! completion, and the pending-command list; block workers access raw RAM only.
 
-use crate::{Endpoint, INVALID_FIELD, dispatch, ffi};
+use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
@@ -108,6 +108,19 @@ struct Gate {
 }
 
 static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+pub(crate) unsafe fn touches(req: *mut NvmeRequest, nsid: u32) -> bool {
+    unsafe {
+        let acb = (*req).aiocb;
+        if acb.is_null() || !ptr::eq((*acb).aiocb_info, &COPY_INFO) {
+            return false;
+        }
+        (*(*(acb.cast::<CopyIo>())).state)
+            ._owners
+            .iter()
+            .any(|owner| (*owner.ns).params.nsid == nsid)
+    }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn nvme_ns_drain(ns: *mut NvmeNamespace) {
@@ -613,6 +626,10 @@ unsafe fn prepare(
             }
             if peer.is_null() {
                 return Err(if to_memory { INVALID_FIELD } else { NSID });
+            }
+            let status = crate::sanitize::namespace_status(n, id);
+            if status != 0 {
+                return Err(status);
             }
             if (*peer).status != 0 {
                 return Err((*peer).status);

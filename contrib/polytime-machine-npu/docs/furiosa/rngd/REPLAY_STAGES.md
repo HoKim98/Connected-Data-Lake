@@ -48,7 +48,7 @@ exact-bucket stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEv
 - 상수 곱 MapBinary는 matrix row의 FP32 후처리 scale이 된다.
 - masked safe-softmax 사슬은 Bool8 mask·scale을 받는 Softmax 하나가 된다.
 - 출력을 읽는 row가 없는 row는 빠진다.
-- 깊이 2인 BF16 matrix row는 모든 plan에서 FP32 `Convert` 둘, 곱 둘과 그 합의 vector row다(`small_depth_products`). B가 N을 단위 stride로 걷는 깊이 3..=`SMALL_DEPTH`(8)의 BF16 matrix row도 FP32 `Convert` 둘, 깊이마다 곱 하나, 양의 0에서 깊이 순서로 더하는 합의 vector row다. 합의 순서는 참조 `Gemm` 본문의 FP32 누적 순서와 같다. GPT-OSS-20B-v2026.3 MoE 결합(깊이 4, N 1472)에서 identity 곱 23개의 Bᵀ 경로는 192.5 µs이고, 이 vector row를 쓰는 DecoderLayer 장치 호출은 cluster 0에서 1.16-1.31 ms다.
+- 깊이 2인 BF16 matrix row는 모든 plan에서 FP32 `Convert` 둘, 곱 둘과 그 합의 vector row다(`small_depth_products`). A가 한 행이고 B가 N을 단위 stride로 걷는 깊이 3..=`SMALL_DEPTH`(8)의 BF16 matrix row도 FP32 `Convert` 둘, 깊이마다 곱 하나, 양의 0에서 깊이 순서로 더하는 합의 vector row다. 합의 순서는 참조 `Gemm` 본문의 FP32 누적 순서다. GPT-OSS-20B-v2026.3 MoE 결합(깊이 4, N 1472)에서 identity 곱 23개의 Bᵀ 경로는 192.5 µs이고, 이 vector row의 DecoderLayer 장치 호출은 cluster 0에서 1.16-1.31 ms다.
 
 attention rewrite(`planned`의 `attention`, `Planned::attention`)는 fold 뒤 attention 사슬을 `Attend` row 하나로 만든다.
 

@@ -5,6 +5,8 @@ extern crate alloc;
 extern crate std;
 
 pub mod compute;
+#[cfg(feature = "subring-api")]
+pub mod frame;
 mod consts;
 #[cfg(all(feature = "kernel", target_os = "linux"))]
 pub mod kernel;

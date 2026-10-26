@@ -1,0 +1,122 @@
+#!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+# Prohibit errors
+set -eu
+umask 022
+
+###########################################################
+#   Configure Linux Payload                               #
+###########################################################
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+CDL_BIN=
+CDL_CONFIG=
+CDL_RUNTIME=
+CDL_OUT=
+CDL_VERSION=
+CDL_ARCH=
+CDL_ORIGIN=${WASM_DIRECT_RELEASE_ORIGIN:-}
+CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+CDL_ENV_FILE=$CDL_DIRECTORY/../../.env
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || fail "Missing value: $1"
+    case "$1" in
+        --bin) CDL_BIN=$2 ;;
+        --configuration) CDL_CONFIG=$2 ;;
+        --runtime-root) CDL_RUNTIME=$2 ;;
+        --out) CDL_OUT=$2 ;;
+        --version) CDL_VERSION=$2 ;;
+        --arch) CDL_ARCH=$2 ;;
+        --env-file) CDL_ENV_FILE=$2 ;;
+        *) fail "Unknown argument: $1" ;;
+    esac
+    shift 2
+done
+
+if [ -f "$CDL_ENV_FILE" ]; then
+    CDL_ENV_FILE=$(CDPATH= cd -- "$(dirname -- "$CDL_ENV_FILE")" && pwd)/$(basename -- "$CDL_ENV_FILE")
+    . "$CDL_ENV_FILE"
+fi
+CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-}}
+case "$CDL_ORIGIN" in
+    https://*) ;;
+    *) fail 'WASM_DIRECT_RELEASE_ORIGIN must be an HTTPS origin in the environment or .env.' ;;
+esac
+
+[ -d "$CDL_BIN" ] || fail 'A native binary directory is required.'
+[ -s "$CDL_CONFIG" ] || fail 'A public configuration file is required.'
+[ -d "$CDL_RUNTIME/opt/wasm-direct/lib" ] || fail 'The complete desktop runtime is required.'
+[ -n "$CDL_OUT" ] || fail 'An output directory is required.'
+case "$CDL_ARCH" in x86_64|aarch64) ;; *) fail 'Invalid Linux architecture.' ;; esac
+case "$CDL_VERSION" in ''|.*|*[!a-zA-Z0-9.+-]*) fail 'Invalid package version.' ;; esac
+CDL_ASSETS=$CDL_DIRECTORY/../../deploy/controller/linux
+mkdir -p "$CDL_OUT"
+CDL_OUT=$(CDPATH= cd -- "$CDL_OUT" && pwd)
+CDL_PAYLOAD=$(mktemp -d "$CDL_OUT/.linux-payload.XXXXXX")
+trap 'rm -rf "$CDL_PAYLOAD"' 0
+trap 'exit 1' 1 2 3 15
+mkdir -p "$CDL_PAYLOAD/opt/wasm-direct/bin" \
+    "$CDL_PAYLOAD/opt/wasm-direct/licenses" \
+    "$CDL_PAYLOAD/etc/wasm-direct" "$CDL_PAYLOAD/usr/lib/systemd/system" \
+    "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller" "$CDL_OUT/downloads"
+CDL_MANIFEST=$CDL_OUT/linux-drivers-$CDL_ARCH.json
+printf '[]\n' > "$CDL_MANIFEST"
+
+###########################################################
+#   Assemble Installed Files                              #
+###########################################################
+
+for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver; do
+    [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
+    CDL_SHA256=$(sha256sum "$CDL_BIN/$CDL_KIND")
+    CDL_SHA256=${CDL_SHA256%% *}
+    CDL_FILE=$CDL_KIND-linux-$CDL_ARCH-$CDL_SHA256
+    install -m 755 "$CDL_BIN/$CDL_KIND" "$CDL_PAYLOAD/opt/wasm-direct/bin/$CDL_KIND"
+    install -m 644 "$CDL_BIN/$CDL_KIND" "$CDL_OUT/downloads/$CDL_FILE"
+    jq --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
+        --arg version "$CDL_VERSION" --arg sha256 "$CDL_SHA256" \
+        --arg url "${CDL_ORIGIN%/}/downloads/$CDL_FILE" \
+        '. + [{kind: $kind, platform: "linux", arch: $arch, version: $version,
+               url: $url, sha256: $sha256, format: "binary"}]' \
+        "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
+    mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
+done
+[ -x "$CDL_BIN/kubectl" ] || fail 'The verified kubectl executable is required.'
+install -m 755 "$CDL_BIN/kubectl" "$CDL_PAYLOAD/opt/wasm-direct/bin/kubectl"
+install -m 755 "$CDL_DIRECTORY/enroll.sh" "$CDL_PAYLOAD/opt/wasm-direct/bin/controller-enroll"
+cp -a "$CDL_RUNTIME/opt/wasm-direct/lib" "$CDL_PAYLOAD/opt/wasm-direct/lib"
+cp -a "$CDL_RUNTIME/opt/wasm-direct/licenses/gstreamer" "$CDL_PAYLOAD/opt/wasm-direct/licenses/gstreamer"
+install -m 644 "$CDL_DIRECTORY/../../LICENSE" \
+    "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller/copyright"
+install -m 644 "$CDL_ASSETS/wasm-direct-controller.service" \
+    "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+jq --slurpfile drivers "$CDL_MANIFEST" \
+    '{consoleOrigin, issuer, clientId, controllerUrl, releaseManifest,
+      updateIntervalSeconds, vpn,
+      dataRoot: "/var/lib/wasm-direct-controller/data",
+      controllerInstallation: {
+        name: "wasm-direct-controller", state: "/var/lib/wasm-direct-controller",
+        bin: "/opt/wasm-direct/bin",
+        subsystems: ["lifecycle", "inventory", "filesystem", "desktop", "vpn", "relay"]
+      }, drivers: $drivers[0]} | with_entries(select(.value != null))' \
+    "$CDL_CONFIG" > "$CDL_PAYLOAD/etc/wasm-direct/controller.json"
+CDL_CONFIG_SIZE=$(wc -c < "$CDL_PAYLOAD/etc/wasm-direct/controller.json")
+[ "$CDL_CONFIG_SIZE" -le 4096 ] || fail 'The installed configuration exceeds 4 KiB.'
+
+###########################################################
+#   Build Ubuntu Package                                  #
+###########################################################
+
+CDL_DEPENDENCIES=$(cat "$CDL_ASSETS/ubuntu.dependencies")
+sh "$CDL_DIRECTORY/package-unix.sh" --payload "$CDL_PAYLOAD" \
+    --env-file "$CDL_ENV_FILE" \
+    --out "$CDL_OUT" --format deb --distribution ubuntu --release 26.04 \
+    --arch "$CDL_ARCH" --version "$CDL_VERSION" \
+    --depends "$CDL_DEPENDENCIES"

@@ -1,0 +1,11 @@
+# Package verified artifacts prepared by hack/console/package.sh.
+FROM ubuntu:26.04
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 libgcc-s1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+ENV LD_LIBRARY_PATH=/opt/wasm-direct/lib
+COPY bin/ /opt/wasm-direct/bin/
+COPY lib/ /opt/wasm-direct/lib/
+RUN chmod -R a+rX /opt/wasm-direct && mkdir -p /opt/wasm-direct/modules /var/lib/wasm-direct-console /etc/wasm-direct-console && chown -R 65532:65532 /var/lib/wasm-direct-console
+USER 65532:65532
+EXPOSE 9000
+ENTRYPOINT ["/opt/wasm-direct/bin/wasm-direct"]
+CMD ["gateway", "--polytime-mode", "aot", "--polytime-linker", "/opt/wasm-direct/bin/polytime-link", "--edma-kind", "io-uring", "--addr", "0.0.0.0:9000", "--watcher-dir", "/opt/wasm-direct/modules", "--fs-root", "/var/lib/wasm-direct-console"]

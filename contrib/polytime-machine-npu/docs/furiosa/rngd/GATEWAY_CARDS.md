@@ -15,6 +15,8 @@
 | 적재 비교 | `admission::live_constants`: replica 호출의 파일 상수 identity는 live guest 주소, 비교와 서빙이 같은 장치 사본을 쓴다                     |
 | 첫 업로드 | `resident.rs`: 처음 보는 read-only 입력은 host 사본 없이 통째로 올라간다                                                                  |
 
+GPT-OSS-120B의 plan은 warm-up 순서의 첫 구간(layer 0부터의 DecoderLayer)을 group 1에, 뒤 구간을 group 0에 둔다: decode bucket의 포착 호출과 서빙의 첫 prefill 호출이 group 1에서 돈다. runner는 `--available` 카드를 BDF 순서로 VM에 넘기므로 group 0은 VM의 첫 카드(`0000:01:00.0`), group 1은 둘째 카드다.
+
 연속한 layer가 같은 카드에 있고, 카드 경계를 넘는 호출만 활성 행·KV 행을 host로 옮긴다. 각 EDF는 칩 하나에서 돌고, 카드 사이의 값은 host를 거친다.
 
 각 카드의 PE bring-up은 [PE_CLOCK_RELEASE](PE_CLOCK_RELEASE.md)의 500 MHz clock·reset 해제 순서를 따른다.

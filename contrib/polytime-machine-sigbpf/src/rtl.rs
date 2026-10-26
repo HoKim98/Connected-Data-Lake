@@ -1,11 +1,12 @@
 //! Signal admission for the emitted scalar RTL invocation.
 
-use crate::{Options, Rule, signal};
+use crate::{CircuitImage, Options, Rule};
+pub mod ebmc;
 mod relations;
 #[cfg(unix)]
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::{
-    fmt::{self, Write},
+    fmt::Write,
     format, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -18,109 +19,12 @@ use std::{
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-struct Bit(u32);
-
-impl fmt::Display for Bit {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            0 | 1 => write!(output, "1'b{}", self.0),
-            node => write!(output, "n{node}"),
-        }
-    }
-}
-
-fn circuit_image(circuit: signal::Circuit<'_>) -> Option<Vec<u8>> {
-    let mut live = Vec::new();
-    live.try_reserve_exact(circuit.node_count()).ok()?;
-    live.resize(circuit.node_count(), false);
-    for &node in circuit.outputs() {
-        live[node as usize] = true;
-    }
-    for node in (2..live.len()).rev() {
-        if live[node] {
-            let (_, low, high) = circuit.gate(node)?;
-            live[low as usize] = true;
-            live[high as usize] = true;
-        }
-    }
-    let count = live[2..].iter().filter(|&&used| used).count();
-    let capacity = count.checked_mul(128)?.checked_add(4096)?;
-    let mut design = String::new();
-    design.try_reserve_exact(capacity).ok()?;
-    design.push_str(
-        "module polytime_top(\n\
-         input wire clk, rst, start,\n\
-         input wire [31:0] record,\n\
-         input wire [2047:0] arguments,\n\
-         output reg done, trapped,\n\
-         output reg [63:0] status,\n\
-         output wire mem_read, mem_write, host_request,\n\
-         input wire [63:0] mem_rdata, host_answer,\n\
-         input wire host_ready);\n\
-         reg [319:0] captured;\n\
-         assign mem_read = 1'b0;\n\
-         assign mem_write = 1'b0;\n\
-         assign host_request = 1'b0;\n",
-    );
-    for (node, &used) in live.iter().enumerate().skip(2) {
-        if used {
-            let (variable, low, high) = circuit.gate(node)?;
-            let input = (variable % 5) * 64 + variable / 5;
-            writeln!(
-                design,
-                "wire n{node} = captured[{input}] ? {} : {};",
-                Bit(high),
-                Bit(low)
-            )
-            .ok()?;
-        }
-    }
-    design.push_str("wire [63:0] transition = {");
-    for (index, &node) in circuit.outputs().iter().rev().enumerate() {
-        if index != 0 {
-            design.push(',');
-        }
-        write!(design, "{}", Bit(node)).ok()?;
-    }
-    design.push_str(
-        "};\n\
-         always @(posedge clk) begin\n\
-         if (rst) begin\n\
-         captured <= arguments[319:0];\n\
-         done <= 1'b0;\n\
-         trapped <= (record != 32'd0);\n\
-         status <= 64'b0;\n\
-         end else if (start && !done) begin\n\
-         status <= transition;\n\
-         done <= 1'b1;\n\
-         end\n\
-         end\n\
-         endmodule\n",
-    );
-    Some(design.into_bytes())
-}
-
 pub fn synthesize(
     image: &[u8],
     rules: &[Rule],
     options: Options,
 ) -> Result<Vec<u8>, crate::Outcome> {
-    let mut design = None;
-    let outcome = signal::synthesize_with(
-        image,
-        rules,
-        options,
-        &crate::Heap,
-        &mut |circuit| {
-            design = circuit_image(circuit);
-            design.is_some()
-        },
-    );
-    if outcome.status == 0 {
-        Ok(design.unwrap())
-    } else {
-        Err(outcome)
-    }
+    CircuitImage::from_bpf(image, rules, options)?.verilog()
 }
 
 #[derive(Copy, Clone, Debug, clap::ValueEnum)]
@@ -261,6 +165,19 @@ pub fn admit(
             "RTL invocation bound must be in 3..=4096",
         ));
     }
+    let relation = signal_relation(record, rules)?;
+    let workspace = Workspace::create(scratch)?;
+    fs::write(workspace.0.join("design.v"), image)?;
+    fs::write(workspace.0.join("relation.v"), relation)?;
+    analyze(
+        workspace,
+        "read_verilog -sv design.v relation.v\n",
+        cycles,
+        mapping,
+    )
+}
+
+fn signal_relation(record: u32, rules: &[Rule]) -> io::Result<String> {
     if rules.is_empty() || rules.len() > 64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -322,8 +239,6 @@ pub fn admit(
             rule.expected
         ));
     }
-    let workspace = Workspace::create(scratch)?;
-    fs::write(workspace.0.join("design.v"), image)?;
     let relation = r#"
 module sigbpf_relation(input clk, input rst, input [319:0] arguments,
                       output correct, output settled);
@@ -347,13 +262,7 @@ endmodule
 "#
     .replace("RECORD", &format!("32'd{record}"))
     .replace("RELATIONS", &relations.join(" && "));
-    fs::write(workspace.0.join("relation.v"), relation)?;
-    analyze(
-        workspace,
-        "read_verilog -sv design.v relation.v\n",
-        cycles,
-        mapping,
-    )
+    Ok(relation)
 }
 
 /// Establishes the assertions in an original HDL module, including its

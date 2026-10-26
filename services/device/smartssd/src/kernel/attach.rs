@@ -9,7 +9,7 @@ use polytime_machine_sigbpf::{MAX_RULES, Rule};
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
     vec::Vec,
@@ -20,6 +20,87 @@ use wasm_direct_core::primitive::{
 
 /// An open descriptor belonging to the registered sigBPF miscellaneous device.
 pub struct Device(File);
+
+/// Establish full circuit output equality with a retained Linux program.
+pub fn admit_circuit(
+    device: &Device,
+    program: BorrowedFd<'_>,
+    circuit: &polytime_machine_sigbpf::CircuitImage,
+    rules: &[Rule],
+) -> io::Result<polytime_machine_sigbpf::Outcome> {
+    use polytime_machine_sigbpf::{
+        CIRCUIT_IOCTL, CIRCUIT_REQUEST_BYTES, Outcome,
+    };
+    if rules.is_empty() || rules.len() > MAX_RULES {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let gates: Vec<u8> = circuit
+        .gates()
+        .iter()
+        .flat_map(|gate| {
+            [gate.condition, gate.when_clear, gate.when_set]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+        })
+        .collect();
+    let declarations: Vec<u8> =
+        rules.iter().flat_map(|rule| rule.to_le_bytes()).collect();
+    let mut request = [0u8; CIRCUIT_REQUEST_BYTES];
+    request[..4].copy_from_slice(&program.as_raw_fd().to_ne_bytes());
+    request[4..8].copy_from_slice(
+        &u32::from_usize_or_max(circuit.gates().len()).to_ne_bytes(),
+    );
+    request[8..12]
+        .copy_from_slice(&u32::from_usize_or_max(rules.len()).to_ne_bytes());
+    request[16..24].copy_from_slice(
+        &gates.as_ptr().expose_provenance().to_u64().to_ne_bytes(),
+    );
+    request[24..32].copy_from_slice(
+        &declarations
+            .as_ptr()
+            .expose_provenance()
+            .to_u64()
+            .to_ne_bytes(),
+    );
+    for (wire, bytes) in circuit
+        .outputs()
+        .iter()
+        .zip(request[32..288].chunks_exact_mut(4))
+    {
+        bytes.copy_from_slice(&wire.to_ne_bytes());
+    }
+    // SAFETY: The synchronous operation borrows initialized request bytes and
+    // immutable backing arrays. BorrowedFd retains the program descriptor.
+    if unsafe {
+        libc::ioctl(
+            device.0.as_raw_fd(),
+            libc::c_ulong::from(CIRCUIT_IOCTL),
+            request.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let word = |at| u32::from_ne_bytes(request[at..at + 4].try_into().unwrap());
+    let mut outcome = Outcome {
+        status: word(288),
+        instruction: word(292),
+        rule: word(296),
+        nodes: word(300),
+        paths: word(304),
+        steps: word(308),
+        ..Outcome::default()
+    };
+    for (value, bytes) in outcome
+        .arguments
+        .iter_mut()
+        .chain(core::iter::once(&mut outcome.output))
+        .zip(request[312..360].chunks_exact(8))
+    {
+        *value = u64::from_ne_bytes(bytes.try_into().unwrap());
+    }
+    Ok(outcome)
+}
 
 /// Invoke the admitted transition on borrowed rows, returning its final word.
 pub fn invoke_memory(
@@ -213,6 +294,22 @@ impl Drop for Btf {
     }
 }
 
+pub(crate) fn block_event_layout(completion: bool) -> io::Result<(u32, [i16; 6])> {
+    // SAFETY: The returned object owns the running kernel's BTF allocation.
+    let btf = Btf::owned(unsafe { btf__load_vmlinux_btf() })?;
+    let name = if completion { c"btf_trace_block_rq_complete" } else { c"btf_trace_block_rq_issue" };
+    let id = checked(unsafe { btf__find_by_name_kind(btf.raw(), name.as_ptr(), 8) })? as u32;
+    let request = btf.structure(c"request")?;
+    let queue = btf.structure(c"request_queue")?;
+    let disk = btf.structure(c"gendisk")?;
+    let fields = [(request, c"q"), (queue, c"disk"), (disk, c"major"), (disk, c"first_minor"), (request, c"__sector"), (request, c"__data_len")];
+    let mut offsets = [0; 6];
+    for (index, (kind, name)) in fields.into_iter().enumerate() {
+        offsets[index] = i16::try_from(btf.field(kind, name)?.1).map_err(|_| io::ErrorKind::InvalidData)?;
+    }
+    Ok((id, offsets))
+}
+
 fn checked(value: c_int) -> io::Result<c_int> {
     if value < 0 {
         Err(io::Error::from_raw_os_error(-value))
@@ -336,7 +433,7 @@ pub fn attach(
     if member > 1 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    attach_inner(image, member, channel, &[], log)
+    attach_inner(image, member, channel, &[], log, None)
 }
 
 /// Register a total transition with device-specific signal relations.
@@ -349,7 +446,23 @@ pub fn attach_rules(
     if rules.is_empty() || rules.len() > MAX_RULES {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    attach_inner(image, 2, channel, rules, log)
+    attach_inner(image, 2, channel, rules, log, None)
+}
+
+/// Register a transition after Linux admits its matching hardware circuit.
+pub fn attach_circuit(
+    device: &Device,
+    image: &[u8],
+    circuit: &polytime_machine_sigbpf::CircuitImage,
+    member: u32,
+    channel: u32,
+    rules: &[Rule],
+    log: &mut [u8],
+) -> io::Result<OwnedFd> {
+    if member > 2 || rules.is_empty() || rules.len() > MAX_RULES {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    attach_inner(image, member, channel, rules, log, Some((device, circuit)))
 }
 
 fn attach_inner(
@@ -358,6 +471,7 @@ fn attach_inner(
     channel: u32,
     rules: &[Rule],
     log: &mut [u8],
+    circuit: Option<(&Device, &polytime_machine_sigbpf::CircuitImage)>,
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
@@ -421,6 +535,16 @@ fn attach_inner(
         }
         result => result?,
     };
+    if let Some((device, circuit)) = circuit {
+        let outcome = admit_circuit(device, program.as_fd(), circuit, rules)?;
+        if outcome.status != 0 {
+            return Err(io::Error::from_raw_os_error(match outcome.status {
+                3 => libc::E2BIG,
+                4 => libc::EINVAL,
+                _ => libc::EACCES,
+            }));
+        }
+    }
     // SAFETY: The BTF object owns the type and its member array for this scope.
     let pointer = unsafe { btf__type_by_id(btf.raw(), value_id) };
     let Some(pointer) = NonNull::new(pointer.cast_mut()) else {

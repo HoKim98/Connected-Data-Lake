@@ -541,6 +541,14 @@ impl State {
         iterator::expire_rcu(self);
         visit_values(self, |value| {
             if let Value::Memory(region) = value
+                && region.rcu
+            {
+                region.rcu = false;
+                region.bounds.nullable = false;
+                region.untrusted = true;
+                region.read_only = true;
+            }
+            if let Value::Memory(region) = value
                 && let Some(local) = &mut region.local_type
                 && local.rcu
             {
@@ -627,6 +635,7 @@ impl AsyncCallback {
             },
             read_only: true,
             untrusted: false,
+            rcu: false,
             fixed_only: false,
             reference: None,
             dynptr: None,
@@ -1678,6 +1687,7 @@ fn analyze(
                     },
                     read_only: true,
                     untrusted: false,
+                    rcu: false,
                     fixed_only: false,
                     reference: None,
                     dynptr: None,
@@ -2004,6 +2014,7 @@ fn analyze(
                         },
                         read_only: false,
                         untrusted,
+                        rcu: false,
                         fixed_only: false,
                         reference: None,
                         dynptr: None,
@@ -5867,12 +5878,21 @@ fn analyze(
                         "global call with active spin lock",
                     ));
                 }
-                let count = function
-                    .argument_count
-                    .filter(|_| function.scalar_return)
-                    .ok_or_else(|| {
-                        unsupported(pc, "global BTF function arguments")
-                    })?;
+                if !function.scalar_return {
+                    return Err(reject(
+                        pc,
+                        "global function scalar return type",
+                    ));
+                }
+                if function.invalid_arguments {
+                    return Err(reject(
+                        pc,
+                        "global function argument dimensions",
+                    ));
+                }
+                let count = function.argument_count.ok_or_else(|| {
+                    unsupported(pc, "global BTF function arguments")
+                })?;
                 let mut arguments = [Value::Unset; 5];
                 for register in 1..=count {
                     let value = state.regs[register];
@@ -5970,6 +5990,7 @@ fn analyze(
                             },
                             read_only: untrusted,
                             untrusted,
+                            rcu: false,
                             fixed_only: false,
                             reference: None,
                             dynptr: None,
@@ -7384,6 +7405,7 @@ fn context_access(
                 },
                 read_only: false,
                 untrusted: false,
+                rcu: false,
                 fixed_only: true,
                 reference: None,
                 dynptr: None,

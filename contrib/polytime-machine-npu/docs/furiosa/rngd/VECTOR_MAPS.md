@@ -36,3 +36,5 @@ Narrow fragments into HBM cost 50-300 ns each: per-row patterns and I64 outputs 
 ```sh
 rg -n 'pub fn program|fn plan_shape|fn route|fn pairs|fn transfer|fn unary_chain' contrib/polytime-machine-npu/src/compiler/lower/rngd/vector.rs
 ```
+
+A widening `Convert` of BF16 or F16 into an FP32 temporary that only `MapBinary` rows read past the small-depth products folds into them (`Planned::streamed`, `replay.rs` `fold`): each reader fetches the source in place of the temporary where the source holds one element over the reader's walk or runs at unit stride along the reader output's innermost axis over `DIRECT_RUN` (32) elements, and the fetch widens each element exactly. The GPT-OSS MoE combine and the rotary products take their factors so: four widening steps a layer leave the GPT-OSS-20B decode stage.

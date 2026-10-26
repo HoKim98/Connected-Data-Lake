@@ -1,0 +1,46 @@
+# Deployment addresses and credentials belong in a private --values file.
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+console:
+  origin: ""
+keycloak:
+  issuer: ""
+  clientId: kubernetes
+  # Existing client credentials enroll the node into this account's workspace.
+  existingSecret: ""
+  secretKey: clientSecret
+  # Alternatively provide a user's short-lived token during enrollment.
+  accessTokenSecret: ""
+  accessTokenKey: access-token
+cluster:
+  context: in-cluster
+  namespace: default
+  register: true
+  # Optional node name for the shared cluster inventory. All nodes still
+  # discover their own filesystems, hardware and network topology.
+  discoveryNode: ""
+controller:
+  port: 17832
+  rescanSeconds: 120
+  statePath: /var/lib/wasm-direct-controller
+  hostRoot: /host
+  extraArgs: []
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+nodeSelector:
+  kubernetes.io/os: linux
+# A node agent also needs to run on dedicated and control-plane nodes.
+tolerations:
+  - operator: Exists
+affinity: {}
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 10%

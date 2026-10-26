@@ -220,7 +220,7 @@ pub(super) fn call(
                 && function.offset == instruction.off
                 && function.program_type == profile.program_type
         })
-        .ok_or_else(|| unsupported(pc, "kernel function registration"))?;
+        .ok_or_else(|| reject(pc, "kernel function registration"))?;
     if function.allowed == Some(false) {
         return Err(reject(pc, "kernel function registration policy"));
     }
@@ -241,8 +241,26 @@ pub(super) fn call(
         return Err(reject(pc, "kernel function operator member policy"));
     }
     let types = kernel.types;
+    let prototype_target = if function.flags & (1 << 16) != 0 {
+        let mut name = types
+            .type_name(function.target)
+            .map_err(|error| btf::type_error(pc, error))?
+            .to_vec();
+        name.extend_from_slice(b"_impl");
+        types
+            .named_types(12)
+            .map_err(|error| btf::type_error(pc, error))?
+            .into_iter()
+            .find(|(candidate, target)| {
+                candidate == &name && target.object == function.target.object
+            })
+            .map(|(_, target)| target)
+            .ok_or_else(|| reject(pc, "implicit kernel function prototype"))?
+    } else {
+        function.target
+    };
     let prototype = types
-        .prototype(function.target)
+        .prototype(prototype_target)
         .map_err(|error| btf::type_error(pc, error))?;
     if prototype.parameters.len() > 5 {
         return Err(unsupported(pc, "kernel function argument registers"));
@@ -354,6 +372,7 @@ pub(super) fn call(
                     },
                     read_only: false,
                     untrusted: false,
+                    rcu: false,
                     fixed_only: false,
                     reference: None,
                     dynptr: None,
@@ -458,6 +477,7 @@ pub(super) fn call(
                     },
                     read_only: false,
                     untrusted: false,
+                    rcu: false,
                     fixed_only: false,
                     reference: Some(identity),
                     dynptr: None,
@@ -645,6 +665,10 @@ pub(super) fn call(
             .map_err(|error| btf::type_error(pc, error))?
             == b"bpf_rdonly_cast";
     let arena_call = arena_function(instruction, Some(kernel));
+    let stream_output = function.target.object == 0
+        && types.type_name(function.target).is_ok_and(|name| {
+            matches!(name, b"bpf_stream_vprintk" | b"bpf_stream_print_stack")
+        });
     let filesystem_write = function.target.object == 0
         && types.type_name(function.target).is_ok_and(|name| {
             matches!(name, b"bpf_set_dentry_xattr" | b"bpf_remove_dentry_xattr")
@@ -690,6 +714,7 @@ pub(super) fn call(
     let mut return_buffer_readonly = false;
     let mut modified = alloc::vec::Vec::new();
     let mut constant = false;
+    let mut program_argument = false;
     for (index, parameter) in prototype.parameters.iter().enumerate() {
         if parameter.name.ends_with(b"__ign") {
             continue;
@@ -714,13 +739,27 @@ pub(super) fn call(
             }
             continue;
         }
+        let (parameter_type, kind, size) = types
+            .kind(parameter.target)
+            .map_err(|error| btf::type_error(pc, error))?;
+        if kind == 2
+            && types
+                .type_name(KernelType {
+                    object: parameter_type.object,
+                    id: size,
+                })
+                .is_ok_and(|name| name == b"bpf_prog_aux")
+        {
+            if program_argument {
+                return Err(reject(pc, "multiple implicit program arguments"));
+            }
+            program_argument = true;
+            continue;
+        }
         let value = state.regs[index + 1];
         if value == Value::Unset {
             return Err(reject(pc, "uninitialized kernel function argument"));
         }
-        let (parameter_type, kind, size) = types
-            .kind(parameter.target)
-            .map_err(|error| btf::type_error(pc, error))?;
         if matches!(kind, 1 | 6 | 19) {
             if value.scalar().is_none() {
                 return Err(reject(pc, "kernel function scalar argument"));
@@ -790,6 +829,10 @@ pub(super) fn call(
         let (pointee, pointee_kind, _) = types
             .kind(pointee)
             .map_err(|error| btf::type_error(pc, error))?;
+        if parameter.name.ends_with(b"__iter") {
+            super::iterator::argument(state, value, pointee, depths)?;
+            continue;
+        }
         if parameter.name.ends_with(b"__str") {
             super::memory::constant_string(pc, value, maps)?;
             continue;
@@ -1052,6 +1095,15 @@ pub(super) fn call(
                 .to_usize()
         };
         ring::read_memory(state, value, size, profile, maps, depths)?;
+        if let Value::Memory(region) = value {
+            if region.untrusted {
+                return Err(reject(pc, "untrusted kernel function memory"));
+            }
+            region.access(state, 0, size, true, false)?;
+        }
+        if let Value::Buffer(buffer) = value {
+            buffer.access(state, 0, size, true, false)?;
+        }
         if let Some((map, fixed, offset)) = value.map_address() {
             let mut byte_profile = profile;
             byte_profile.flags &= !1;
@@ -1073,6 +1125,7 @@ pub(super) fn call(
         && !context_cast
         && !readonly_cast
         && !arena_call
+        && !stream_output
         && !filesystem_write
         && !untrusted_cache
         && async_kind.is_none()
@@ -1084,7 +1137,7 @@ pub(super) fn call(
                 | (1 << 7)
                 | (1 << 11)
                 | (1 << 12)
-                | if async_kind.is_some() { 1 << 16 } else { 0 }
+                | (1 << 16)
                 | if arena_call {
                     (1 << 13) | (1 << 14) | (1 << 15)
                 } else {
@@ -1187,6 +1240,7 @@ pub(super) fn call(
                 },
                 read_only: true,
                 untrusted: true,
+                rcu: false,
                 fixed_only: true,
                 reference: None,
                 dynptr: None,
@@ -1231,12 +1285,6 @@ pub(super) fn call(
                     return Ok(None);
                 }
                 if !matches!(kind, 4 | 5) {
-                    if function.flags & (1 << 11) != 0 {
-                        return Err(unsupported(
-                            pc,
-                            "kernel return buffer RCU lifetime",
-                        ));
-                    }
                     if return_buffer_size == 0 {
                         return_buffer_size = u64::from(
                             types
@@ -1259,6 +1307,7 @@ pub(super) fn call(
                         },
                         read_only: return_buffer_readonly,
                         untrusted: false,
+                        rcu: function.flags & (1 << 11) != 0,
                         fixed_only: false,
                         reference: argument_reference,
                         dynptr: None,

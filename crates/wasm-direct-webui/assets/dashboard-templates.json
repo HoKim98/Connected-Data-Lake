@@ -1,0 +1,28 @@
+[
+  {"id":"balanced","name":"워크스페이스","widgets":[
+    {"id":"cpu","kind":"cpu","title":"","x":0,"y":0,"w":3,"h":3},
+    {"id":"memory","kind":"memory","title":"","x":3,"y":0,"w":3,"h":3},
+    {"id":"storage","kind":"storage","title":"","x":6,"y":0,"w":3,"h":3},
+    {"id":"traffic","kind":"traffic","title":"","x":9,"y":0,"w":3,"h":3},
+    {"id":"resources","kind":"resources","title":"","x":0,"y":3,"w":12,"h":2},
+    {"id":"topology","kind":"topology","title":"","x":0,"y":5,"w":6,"h":7},
+    {"id":"attention","kind":"attention","title":"","x":6,"y":5,"w":3,"h":7},
+    {"id":"volumes","kind":"volumes","title":"","x":9,"y":5,"w":3,"h":7}
+  ]},
+  {"id":"storage","name":"스토리지 중심","widgets":[
+    {"id":"storage","kind":"storage","title":"","x":0,"y":0,"w":4,"h":3},
+    {"id":"traffic","kind":"traffic","title":"","x":4,"y":0,"w":4,"h":3},
+    {"id":"memory","kind":"memory","title":"","x":8,"y":0,"w":4,"h":3},
+    {"id":"volumes","kind":"volumes","title":"","x":0,"y":3,"w":5,"h":9},
+    {"id":"topology","kind":"topology","title":"","x":5,"y":3,"w":4,"h":9},
+    {"id":"attention","kind":"attention","title":"","x":9,"y":3,"w":3,"h":9}
+  ]},
+  {"id":"classroom","name":"원격 실습","widgets":[
+    {"id":"cpu","kind":"cpu","title":"","x":0,"y":0,"w":4,"h":3},
+    {"id":"memory","kind":"memory","title":"","x":4,"y":0,"w":4,"h":3},
+    {"id":"traffic","kind":"traffic","title":"","x":8,"y":0,"w":4,"h":3},
+    {"id":"desktops","kind":"desktops","title":"","x":0,"y":3,"w":5,"h":9},
+    {"id":"topology","kind":"topology","title":"","x":5,"y":3,"w":4,"h":9},
+    {"id":"security","kind":"security","title":"","x":9,"y":3,"w":3,"h":9}
+  ]}
+]

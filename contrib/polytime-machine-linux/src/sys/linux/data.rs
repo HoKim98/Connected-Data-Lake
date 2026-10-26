@@ -27,7 +27,7 @@ pub(super) struct DataMap {
 }
 
 impl DataMap {
-    pub(super) fn create(data: &LinkedData) -> Result<Self> {
+    pub(super) fn create(data: &LinkedData, interface: Option<u32>) -> Result<Self> {
         let mut attribute = [0_u8; ATTRIBUTE_BYTES];
         write_u32(Write32 {
             buffer: &mut attribute,
@@ -53,6 +53,9 @@ impl DataMap {
             offset: 12,
             value: 1,
         })?;
+        if let Some(interface) = interface {
+            write_u32(Write32 { buffer: &mut attribute, offset: 44, value: interface })?;
+        }
         let descriptor = call_bpf(BpfCall {
             command: BPF_MAP_CREATE,
             attribute: &mut attribute,

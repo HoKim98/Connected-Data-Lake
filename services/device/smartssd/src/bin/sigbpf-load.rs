@@ -2,7 +2,7 @@
 //! Command-line admission and invocation of scalar sigBPF images.
 
 use wasm_direct_core::primitive::{SignedPrimitive, SplitPrimitive};
-use wasm_direct_service_device_smartssd::kernel::attach;
+use wasm_direct_service_device_smartssd::kernel::{attach, offload};
 
 use std::{
     env, fs,
@@ -46,6 +46,9 @@ fn rejected(error: io::Error, log: &[u8]) -> ExitCode {
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args().collect();
     let mode = arguments.get(1).map(String::as_str).unwrap_or("");
+    if matches!(mode, "auto-hold" | "auto-paired") {
+        return automatic(&arguments);
+    }
     let start = if mode == "rules" { 4 } else { 3 };
     let execute = arguments.get(start).map(String::as_str) == Some("--");
     if !matches!(mode, "hold" | "paired" | "scalar" | "rules")
@@ -95,18 +98,32 @@ fn main() -> ExitCode {
     } else {
         u32::from(mode == "paired")
     };
-    let registration = if mode == "rules" {
-        let rules = fs::read(&arguments[3]).and_then(|bytes| {
-            polytime_machine_sigbpf::decode_rules(&bytes)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))
-        });
-        match rules {
-            Ok(rules) => attach::attach_rules(&image, 0, &rules, &mut log),
-            Err(error) => Err(error),
-        }
-    } else {
-        attach::attach(&image, member, 0, &mut log)
-    };
+    let registration = (|| -> io::Result<OwnedFd> {
+        use polytime_machine_sigbpf::{CircuitImage, Options, Rule};
+        let rules = if mode == "rules" {
+            polytime_machine_sigbpf::decode_rules(&fs::read(&arguments[3])?)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+        } else {
+            vec![if member == 0 {
+                Rule::hold()
+            } else {
+                Rule::paired()
+            }]
+        };
+        let circuit =
+            CircuitImage::from_bpf(&image, &rules, Options::default())
+                .map_err(|outcome| {
+                    io::Error::from_raw_os_error(match outcome.status {
+                        3 => libc::E2BIG,
+                        4 => libc::EINVAL,
+                        _ => libc::EACCES,
+                    })
+                })?;
+        let device = attach::Device::open(std::path::Path::new("/dev/sigbpf"))?;
+        attach::attach_circuit(
+            &device, &image, &circuit, member, 0, &rules, &mut log,
+        )
+    })();
     let descriptor = match registration {
         Ok(descriptor) => Registration(descriptor),
         Err(error) => return rejected(error, &log),
@@ -153,4 +170,40 @@ fn main() -> ExitCode {
     };
     drop(descriptor);
     result
+}
+
+fn automatic(arguments: &[String]) -> ExitCode {
+    use polytime_machine_sigbpf::{Options, Rule, SigBpfImage};
+    use std::path::Path;
+    if arguments.len() != 9 {
+        eprintln!("usage: sigbpf-load <auto-hold|auto-paired> image namespace[,namespace...] state input auxiliary metadata lane\nUse - for local kernel placement.");
+        return ExitCode::from(64);
+    }
+    let result = (|| -> io::Result<u64> {
+        let member = u32::from(arguments[1] == "auto-paired");
+        let image = SigBpfImage::new(fs::read(&arguments[2])?, vec![if member == 0 { Rule::hold() } else { Rule::paired() }], Options::default())
+            .map_err(|outcome| io::Error::new(io::ErrorKind::InvalidData, format!("signal image status {}", outcome.status)))?;
+        let mut inputs = [0; 5];
+        for (input, text) in inputs.iter_mut().zip(&arguments[4..]) {
+            *input = argument(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        }
+        let mut endpoints = Vec::new();
+        for path in arguments[3].split(',').filter(|path| *path != "-") {
+            match offload::Endpoint::open(Path::new(path)) {
+                Ok(endpoint) => endpoints.push(endpoint),
+                Err(error) => eprintln!("placement candidate {path}: {error}"),
+            }
+        }
+        let placed = offload::Placement::automatic(&image, member, &endpoints, Path::new("/dev/sigbpf"))?;
+        for (path, error) in &placed.attempts { eprintln!("placement candidate {}: {error}", path.display()); }
+        if let Some((path, index)) = placed.device() { println!("placement=nvme namespace={} index={index}", path.display()); }
+        else { println!("placement=kernel"); }
+        let output = placed.invoke(inputs)?;
+        placed.retire()?;
+        Ok(output)
+    })();
+    match result {
+        Ok(output) => { println!("admitted=1 output={output}"); ExitCode::SUCCESS },
+        Err(error) => { eprintln!("automatic placement: {error}"); ExitCode::FAILURE },
+    }
 }

@@ -1,0 +1,650 @@
+//! Local filesystem streams submit to the session catalog's owner task.
+use super::{Backend, Owner, Settings, consts::*};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    format,
+    rc::Rc,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::{
+    future::Future,
+    pin::{Pin, pin},
+    time::Duration,
+};
+use serde_json::{Value, json};
+use wasm_direct_console::{Document, User, auth, control, storage};
+use wasm_direct_core::{
+    builtins,
+    error::ErrorKind,
+    fd::{AsRawFd, RawFd},
+    future::{LocalJoinHandle, spawn_local},
+    futures::{
+        self, FutureExt, StreamExt,
+        future::{Either, FusedFuture, select},
+        stream::FuturesUnordered,
+    },
+    pipe::{TypedRx, TypedTx},
+    result::Result,
+};
+use wasm_direct_fs_websocket::{
+    Parameters,
+    nvme::Namespace,
+    wire::{MAX_DATA, PROTOCOL},
+};
+use wasm_direct_http::{HttpHandle, HttpResponse};
+use wasm_direct_tls::websocket::{Client, Message};
+
+type Reply<T> = TypedTx<Result<T>>;
+
+enum Command {
+    Insert(Session, Reply<()>),
+    Attach(String, RawFd, Reply<Access>),
+    Claim(String, RawFd, u16, Reply<()>),
+    End(String, RawFd, Reply<()>),
+    Empty(Reply<bool>),
+    Ready(Reply<bool>),
+    Close(Reply<()>),
+}
+
+#[derive(Clone)]
+struct Catalog {
+    commands: TypedTx<Command, RawFd>,
+}
+
+pub(super) struct Sessions {
+    catalog: Catalog,
+    _commands: TypedTx<Command>,
+    _work: LocalJoinHandle<Result<()>>,
+    operations: Rc<crate::files::Operations>,
+    runtime: wasm_direct_core::RuntimeBuilder,
+}
+
+struct Session {
+    access: Access,
+    sockets: BTreeSet<RawFd>,
+    attached: BTreeSet<u16>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct Access {
+    backend: Backend,
+    settings: Settings,
+    user: User,
+    id: String,
+    queues: u16,
+    depth: u16,
+    bytes: u32,
+    expires: i64,
+    mount_secret: Option<String>,
+    namespace: Option<Namespace>,
+}
+
+impl Catalog {
+    async fn request<T: Send + Unpin>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T> {
+        let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        let answer = match self.commands.send(command(reply.tx)).await {
+            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Err(error) => Err(error),
+        };
+        let closed = reply.rx.close().await;
+        let answer = answer?;
+        closed?;
+        Ok(answer)
+    }
+}
+
+impl Sessions {
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    pub(super) async fn new(
+        operations: Rc<crate::files::Operations>,
+        runtime: wasm_direct_core::RuntimeBuilder,
+    ) -> Result<Self> {
+        let commands = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
+        let catalog = Catalog {
+            commands: commands.tx.detach(),
+        };
+        let work = spawn_local(run(commands.rx));
+        Ok(Self {
+            catalog,
+            _commands: commands.tx,
+            _work: work,
+            operations,
+            runtime,
+        })
+    }
+
+    pub(super) async fn is_empty(&self) -> Result<bool> {
+        self.catalog.request(Command::Empty).await
+    }
+
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    pub(super) async fn ready(&self) -> Result<bool> {
+        self.catalog.request(Command::Ready).await
+    }
+
+    pub(super) async fn create(
+        &self,
+        settings: &Settings,
+        document: Document,
+        user: &User,
+        input: &Value,
+    ) -> Result<Value> {
+        self.create_session(settings, document, user, input, false)
+            .await
+    }
+
+    // 교시: "브라우저를 닫아도 컨트롤러 서버와 직접 통신하여 상태를
+    // 갱신하거나 제어할 수 있어야 한다."
+    pub(super) async fn mount(
+        &self,
+        settings: &Settings,
+        document: Document,
+        user: &User,
+        location: &str,
+        path: &str,
+        read_only: bool,
+    ) -> Result<Value> {
+        self.create_session(
+            settings,
+            document,
+            user,
+            &json!({"location":location,"path":path,"readOnly":read_only}),
+            true,
+        )
+        .await
+    }
+
+    async fn create_session(
+        &self,
+        settings: &Settings,
+        document: Document,
+        user: &User,
+        input: &Value,
+        mounted: bool,
+    ) -> Result<Value> {
+        let location = input["location"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty() && id.len() <= MAX_LOCATION && !id.contains('\0')
+            })
+            .ok_or(ErrorKind::InvalidInput)?;
+        let queues =
+            u16::try_from(input["queues"].as_u64().unwrap_or(DEFAULT_QUEUES))
+                .map_err(|_| ErrorKind::InvalidInput)?;
+        let depth =
+            u16::try_from(input["depth"].as_u64().unwrap_or(DEFAULT_DEPTH))
+                .map_err(|_| ErrorKind::InvalidInput)?;
+        let bytes =
+            u32::try_from(input["bytes"].as_u64().unwrap_or(DEFAULT_BYTES))
+                .map_err(|_| ErrorKind::InvalidInput)?;
+        if !(1..=MAX_QUEUES).contains(&queues) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Parameters {
+            id: 1,
+            depth,
+            bytes,
+        }
+        .validate()?;
+        // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수
+        // 시설과 UI/UX 외엔 아무 기능도 없어야 한다."
+        let connections: Vec<wasm_direct_fs_websocket::host::Connection> =
+            input
+                .get("connections")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()?
+                .unwrap_or_default();
+        let transport = if connections.is_empty() {
+            None
+        } else {
+            Some(
+                wasm_direct_fs_websocket::host::Session::open(
+                    self.runtime.clone(),
+                    connections,
+                )
+                .await?,
+            )
+        };
+        // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
+        // The mounted stream retains its source and pending file flushes;
+        // data IO does not clone the controller inventory on every command.
+        // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
+        // 허용하고, 예외는 없다."
+        let block = if mounted && transport.is_none() {
+            let resource = document
+                .resources
+                .values()
+                .find(|resource| {
+                    (resource.id == location || resource.uuid == location)
+                        && resource.kind
+                            == wasm_direct_console::ResourceKind::BlockDevice
+                        && resource.details["mountPoint"].as_str().is_none()
+                        && resource.details["filesystemRoot"] != true
+                })
+                .cloned();
+            match resource {
+                Some(resource) => Some(
+                    super::block::Block::open(
+                        &resource,
+                        input["readOnly"].as_bool().unwrap_or(false),
+                    )
+                    .await?,
+                ),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let namespace = block.as_ref().map(|block| block.namespace.clone());
+        let queue = if mounted && transport.is_none() && block.is_none() {
+            Some(
+                crate::files::open_queue(settings, user, &document, location)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        // Store mutations and browser operations use the same owner task.
+        let queue = match queue {
+            Some(queue) if queue.is_virtual() => {
+                queue.close().await?;
+                None
+            }
+            queue => queue,
+        };
+        // 교시: "파일시스템에서 마운트가능한 디렉토리 및 장치는 우측 탭에
+        // '열기' 뿐만 아니라 '마운트' 버튼도 추가한다."
+        let prefix = input["path"].as_str().unwrap_or_default();
+        if !prefix.is_empty() {
+            let metadata = json!({"command":"stat","path":prefix});
+            let directory = match &queue {
+                Some(queue) => queue.execute(&metadata, &[]).await?,
+                None => {
+                    self.operations
+                        .execute(
+                            settings,
+                            user,
+                            &document,
+                            Some(location),
+                            &metadata,
+                            &[],
+                        )
+                        .await?
+                }
+            };
+            if directory.metadata["directory"] != true {
+                return Err(ErrorKind::NotADirectory.into());
+            }
+        }
+        let owner = Owner {
+            settings: settings.clone(),
+            document,
+            user: user.clone(),
+            location: location.to_string(),
+            prefix: prefix.into(),
+            operations: self.operations.clone(),
+            queue,
+            block,
+            remote: transport.as_ref().map(|session| session.remote()),
+            transport,
+        };
+        owner.validate().await?;
+        let backend = Backend::open(owner).await?;
+        let mut random = [0u8; SECRET_BYTES];
+        builtins::clock::fill_random(&mut random).await?;
+        let id = wasm_direct_fs::hex(&random);
+        let now = builtins::clock::wall_clock_now().await?.as_second();
+        let expires = if mounted {
+            i64::MAX
+        } else {
+            now + SESSION_SECONDS
+        };
+        let mount_secret = if mounted {
+            builtins::clock::fill_random(&mut random).await?;
+            Some(wasm_direct_fs::hex(&random))
+        } else {
+            None
+        };
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        storage::write(
+            settings.filesystem,
+            &format!("files/sessions/{id}/local.json"),
+            &json!({"owner":user.sub,"location":location,"queues":queues,
+                "depth":depth,"bytes":bytes,"expires":expires}),
+            None,
+        )
+        .await?;
+        let session = Session {
+            access: Access {
+                backend,
+                settings: settings.clone(),
+                user: user.clone(),
+                id: id.clone(),
+                queues,
+                depth,
+                bytes,
+                expires,
+                mount_secret: mount_secret.clone(),
+                namespace: namespace.clone(),
+            },
+            sockets: BTreeSet::new(),
+            attached: BTreeSet::new(),
+            closed: false,
+        };
+        self.catalog
+            .request(|reply| Command::Insert(session, reply))
+            .await?;
+        Ok(
+            json!({"session":id,"url":format!("ws://{}/v1/files/stream/{id}",settings.listen),
+            "protocol":if namespace.is_some() { wasm_direct_fs_websocket::nvme::PROTOCOL } else { PROTOCOL },
+            "namespace":namespace,"queues":queues,"depth":depth,"bytes":bytes,
+            "maxData":MAX_DATA,"expires":expires,"secret":mount_secret}),
+        )
+    }
+
+    pub(super) async fn stream(
+        &self,
+        id: &str,
+        handle: HttpHandle,
+    ) -> Result<HttpResponse> {
+        let fd = handle.as_raw_fd();
+        let access = self
+            .catalog
+            .request(|reply| Command::Attach(id.to_string(), fd, reply))
+            .await?;
+        let result = async {
+            let websocket = handle.upgrade_ws().await?;
+            let result = access.exchange(fd, &self.catalog).await;
+            // The stream keeps the native descriptor through the owner's End.
+            let ended = self
+                .catalog
+                .request(|reply| Command::End(id.to_string(), fd, reply))
+                .await;
+            if let Err(error) = result.and(ended) {
+                crate::relay::trace(format_args!(
+                    "local filesystem queue ended: {error}"
+                ));
+            }
+            websocket.close().await
+        }
+        .await;
+        if result.is_err() {
+            let _ = self
+                .catalog
+                .request(|reply| Command::End(id.to_string(), fd, reply))
+                .await;
+        }
+        result
+    }
+
+    pub(super) async fn close(&self) -> Result<()> {
+        self.catalog.request(Command::Close).await
+    }
+}
+
+impl Access {
+    async fn exchange(&self, fd: RawFd, catalog: &Catalog) -> Result<()> {
+        let mut connection = Client::accepted(fd);
+        let (mut receiver, sender) = connection.split();
+        let first = match select(
+            pin!(receiver.recv_limit(HANDSHAKE_BYTES)),
+            pin!(builtins::time::sleep(Duration::from_secs(
+                HANDSHAKE_SECONDS,
+            ))),
+        )
+        .await
+        {
+            Either::Left((message, _)) => {
+                message?.ok_or(ErrorKind::UnexpectedEof)?
+            }
+            Either::Right((result, _)) => {
+                result?;
+                return Err(ErrorKind::TimedOut.into());
+            }
+        };
+        self.authenticate(&first).await?;
+        let value: Value = serde_json::from_slice(&first.bytes)?;
+        let queue = u16::try_from(
+            value["queue"].as_u64().ok_or(ErrorKind::InvalidInput)?,
+        )
+        .map_err(|_| ErrorKind::InvalidInput)?;
+        catalog
+            .request(|reply| Command::Claim(self.id.clone(), fd, queue, reply))
+            .await?;
+        sender
+            .send(
+                true,
+                &serde_json::to_vec(&json!({
+                    "type":"connected","queue":queue,
+                    "protocol":if self.namespace.is_some() {
+                        wasm_direct_fs_websocket::nvme::PROTOCOL
+                    } else { PROTOCOL },
+                    "depth":self.depth,"maxData":MAX_DATA,
+                }))?,
+            )
+            .await?;
+        let parameters = Parameters {
+            id: queue,
+            depth: self.depth,
+            bytes: self.bytes,
+        };
+        if let Some(namespace) = &self.namespace {
+            wasm_direct_fs_websocket::serve_nvme(
+                &mut receiver,
+                sender,
+                parameters,
+                &self.backend,
+                namespace,
+            )
+            .await
+        } else {
+            wasm_direct_fs_websocket::serve(
+                &mut receiver,
+                sender,
+                parameters,
+                &self.backend,
+            )
+            .await
+        }
+    }
+
+    async fn authenticate(&self, first: &Message) -> Result<()> {
+        if !first.text {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let value: Value = serde_json::from_slice(&first.bytes)?;
+        if value["session"] != self.id || !control::valid_id(&self.id) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        if let Some(secret) = &self.mount_secret {
+            if value["role"] != "mount" || value["secret"] != *secret {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+        } else {
+            let user = auth::authenticate(
+                &self.settings.config,
+                value["token"].as_str().ok_or(ErrorKind::PermissionDenied)?,
+            )
+            .await?;
+            if value["role"] != "viewer" || user.sub != self.user.sub {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+type Deadline = Pin<Box<dyn Future<Output = (String, bool)>>>;
+
+enum Event {
+    Command(Result<Command>),
+    Deadline(String, bool),
+}
+
+async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
+    let _ = reply.send(value).await;
+    let _ = reply.close().await;
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
+// 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+async fn run(commands: TypedRx<Command>) -> Result<()> {
+    let mut sessions = BTreeMap::<String, Session>::new();
+    let mut deadlines = FuturesUnordered::<Deadline>::new();
+    let mut closing = None;
+    let answer = {
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        let command = commands.next().fuse();
+        futures::pin_mut!(command);
+        loop {
+            let event = {
+                let deadline = async {
+                    if deadlines.is_empty() {
+                        core::future::pending().await
+                    } else {
+                        deadlines.next().await.unwrap()
+                    }
+                }
+                .fuse();
+                futures::pin_mut!(deadline);
+                futures::select! {
+                    value = command => Event::Command(value),
+                    (id, expired) = deadline => Event::Deadline(id, expired),
+                }
+            };
+            match event {
+                Event::Command(Ok(Command::Insert(session, reply))) => {
+                    let id = session.access.id.clone();
+                    let expires = session.access.expires;
+                    sessions.insert(id.clone(), session);
+                    let first = id.clone();
+                    deadlines.push(Box::pin(async move {
+                        let _ = builtins::time::sleep(Duration::from_secs(
+                            ATTACH_SECONDS as u64,
+                        ))
+                        .await;
+                        (first, false)
+                    }));
+                    if expires != i64::MAX {
+                        deadlines.push(Box::pin(async move {
+                            let _ = builtins::time::sleep(Duration::from_secs(
+                                SESSION_SECONDS as u64,
+                            ))
+                            .await;
+                            (id, true)
+                        }));
+                    }
+                    complete(reply, Ok(())).await;
+                }
+                Event::Command(Ok(Command::Attach(id, fd, reply))) => {
+                    let answer = sessions
+                        .get_mut(&id)
+                        .filter(|session| !session.closed)
+                        .map(|session| {
+                            session.sockets.insert(fd);
+                            session.access.clone()
+                        })
+                        .ok_or_else(|| ErrorKind::NotFound.into());
+                    complete(reply, answer).await;
+                }
+                Event::Command(Ok(Command::Claim(id, fd, queue, reply))) => {
+                    let answer = sessions
+                        .get_mut(&id)
+                        .filter(|session| {
+                            !session.closed
+                                && (1..=session.access.queues).contains(&queue)
+                        })
+                        .ok_or(ErrorKind::NotFound)
+                        .and_then(|session| {
+                            if session.attached.insert(queue) {
+                                Ok(())
+                            } else {
+                                Err(ErrorKind::AlreadyExists)
+                            }
+                        })
+                        .map_err(Into::into);
+                    complete(reply, answer).await;
+                }
+                Event::Command(Ok(Command::End(id, fd, reply))) => {
+                    let result = end(&mut sessions, &id, Some(fd)).await;
+                    complete(reply, result).await;
+                }
+                Event::Command(Ok(Command::Empty(reply))) => {
+                    complete(reply, Ok(sessions.is_empty())).await;
+                }
+                Event::Command(Ok(Command::Ready(reply))) => {
+                    let ready = sessions.values().all(|session| {
+                        session.access.mount_secret.is_some()
+                            && !session.closed
+                            && session.attached.len()
+                                == usize::from(session.access.queues)
+                            && session.sockets.len() == session.attached.len()
+                    });
+                    complete(reply, Ok(ready)).await;
+                }
+                Event::Command(Ok(Command::Close(reply))) => {
+                    closing = Some(reply);
+                    let ids = sessions.keys().cloned().collect::<Vec<_>>();
+                    for id in ids {
+                        let _ = end(&mut sessions, &id, None).await;
+                    }
+                }
+                Event::Command(Err(error)) => break Err(error),
+                Event::Deadline(id, expired) => {
+                    if sessions.get(&id).is_some_and(|session| {
+                        expired || session.attached.is_empty()
+                    }) {
+                        let _ = end(&mut sessions, &id, None).await;
+                    }
+                }
+            }
+            if closing.is_some() && sessions.is_empty() {
+                break Ok(());
+            }
+            if command.is_terminated() {
+                command.set(commands.next().fuse());
+            }
+        }
+    };
+    let closed = commands.close().await;
+    if let Some(reply) = closing {
+        complete(reply, answer.and(closed)).await;
+        Ok(())
+    } else {
+        answer.and(closed)
+    }
+}
+
+async fn end(
+    sessions: &mut BTreeMap<String, Session>,
+    id: &str,
+    fd: Option<RawFd>,
+) -> Result<()> {
+    let Some(session) = sessions.get_mut(id) else {
+        return Ok(());
+    };
+    if let Some(fd) = fd {
+        session.sockets.remove(&fd);
+    }
+    session.closed = true;
+    for fd in &session.sockets {
+        crate::http::shutdown(*fd);
+    }
+    if session.sockets.is_empty() {
+        let session = sessions.remove(id).unwrap();
+        session.access.backend.close().await?;
+    }
+    Ok(())
+}

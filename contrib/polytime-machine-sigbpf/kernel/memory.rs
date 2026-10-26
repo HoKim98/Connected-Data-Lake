@@ -76,6 +76,26 @@ impl Pages {
             }
         }
     }
+
+    fn row(&self, offset: usize) -> Option<LocalRow> {
+        assert!(offset <= self.length - 48 && offset & 7 == 0);
+        let at = self.first + offset;
+        let within = at % bindings::PAGE_SIZE;
+        if within > bindings::PAGE_SIZE - 48 {
+            return None;
+        }
+        // SAFETY: The pin retains this page, and all six aligned words fit
+        // inside it. The mapping remains local to the invoking task.
+        unsafe {
+            let page =
+                self.entries.as_ptr().add(at / bindings::PAGE_SIZE).read();
+            let base = bindings::kmap_local_page(page);
+            Some(LocalRow {
+                base,
+                words: base.cast::<u8>().add(within).cast(),
+            })
+        }
+    }
 }
 
 impl Drop for Pages {
@@ -121,6 +141,38 @@ impl Drop for LocalWord {
     }
 }
 
+struct LocalRow {
+    base: *mut c_void,
+    words: *mut u64,
+}
+
+impl LocalRow {
+    fn arguments(&self) -> [u64; 5] {
+        core::array::from_fn(|index| {
+            // SAFETY: The scoped mapping holds all six aligned words. Each
+            // atomic load independently observes a concurrently writable word.
+            u64::from_le(
+                unsafe { Atomic::from_ptr(self.words.add(index)) }
+                    .load(Relaxed),
+            )
+        })
+    }
+
+    fn write(&self, output: u64) {
+        // SAFETY: Word five lies within the writable pinned page. Atomic
+        // storage preserves the scalar semantics of the split-page path.
+        unsafe { Atomic::from_ptr(self.words.add(5)) }
+            .store(output.to_le(), Relaxed);
+    }
+}
+
+impl Drop for LocalRow {
+    fn drop(&mut self) {
+        // SAFETY: This task releases the local map before its next yield.
+        unsafe { bindings::kunmap_local(self.base) };
+    }
+}
+
 pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
     request.completed = 0;
     request.output = 0;
@@ -140,14 +192,26 @@ pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
             return Err(EINTR);
         }
         let offset = row as usize * request.stride as usize;
-        let mut arguments = [0; 5];
-        for (index, argument) in arguments.iter_mut().enumerate() {
-            *argument = pages.word(offset + index * 8).read();
-        }
         // The owning program handle retains registration throughout normal
         // execution. Each row independently holds RCU while calling BPF.
-        let output = super::invoke(request.channel, request.member, arguments)?;
-        pages.word(offset + 40).write(output);
+        let output = if let Some(row) = pages.row(offset) {
+            let output = super::invoke(
+                request.channel,
+                request.member,
+                row.arguments(),
+            )?;
+            row.write(output);
+            output
+        } else {
+            let mut arguments = [0; 5];
+            for (index, argument) in arguments.iter_mut().enumerate() {
+                *argument = pages.word(offset + index * 8).read();
+            }
+            let output =
+                super::invoke(request.channel, request.member, arguments)?;
+            pages.word(offset + 40).write(output);
+            output
+        };
         pages.dirty = true;
         request.output = output;
         request.completed += 1;

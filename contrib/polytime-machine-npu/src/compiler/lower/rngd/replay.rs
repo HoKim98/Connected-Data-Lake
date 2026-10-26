@@ -59,13 +59,13 @@ use crate::consts::compiler::lower::rngd::replay::{
     CLASS_FOLD_ARG_MAX, CLASS_FOLD_ARG_MIN, CLASS_FOLD_LOG_SUM_EXP,
     CLASS_FOLD_MAX, CLASS_FOLD_MIN, CLASS_FOLD_PROD, CLASS_FOLD_SUM,
     CLASS_FOLD_SUM_SQUARES, CLASS_VALUES, COMBINE_ADD, COMBINE_ASSIGN,
-    COMPACT_ELEMENTS, DEPTH_PART, DESTINATION_ELEMENTS, E2M1, EXACT_INTEGERS,
-    F8_E4M3, F8_E5M2, F16, F32, F64, FILL_CONSTANT, FOLD_MAX, FOLD_SUM, I32,
-    I64, INDEXING_ELEMENTWISE, INDEXING_TAKE, LIVE_BLOCK, LIVE_FUSED_BLOCKS,
-    NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT, POSITION_SPAN, RANKED_COUNT,
-    ROLE_READ, ROLE_WRITE, RUNNING_SUM, SELECTING_COORDINATES,
-    SELECTING_POSITIONS, SELECTION_FLIT, SELECTION_ROW_ALIGN, SMALL_DEPTH,
-    SUMMED_POINTS,
+    COMPACT_ELEMENTS, DEPTH_PART, DESTINATION_ELEMENTS, DIRECT_RUN, E2M1,
+    EXACT_INTEGERS, F8_E4M3, F8_E5M2, F16, F32, F64, FILL_CONSTANT, FOLD_MAX,
+    FOLD_SUM, I32, I64, INDEXING_ELEMENTWISE, INDEXING_TAKE, LIVE_BLOCK,
+    LIVE_FUSED_BLOCKS, NARROW_OUTPUTS, ONEHOT_DEPTH, OUTSIDE_FAULT,
+    POSITION_SPAN, RANKED_COUNT, ROLE_READ, ROLE_WRITE, RUNNING_SUM,
+    SELECTING_COORDINATES, SELECTING_POSITIONS, SELECTION_FLIT,
+    SELECTION_ROW_ALIGN, SMALL_DEPTH, SUMMED_POINTS,
 };
 use crate::consts::compiler::lower::rngd::rows::CHAIN_LOOKAHEAD;
 
@@ -225,6 +225,9 @@ pub(crate) struct Planned {
     pub(crate) stacked: usize,
     /// Matrix rows split along K.
     pub(crate) split: usize,
+    /// Folds take elementwise readers that stream their source (past the
+    /// small-depth products).
+    streamed: bool,
 }
 
 fn at(value: &Value) -> Result<At, String> {
@@ -665,7 +668,10 @@ impl Planned {
             // their programs stream.
             let factor =
                 *row == Opcode::Gemm && slots.iter().all(|&slot| slot <= 1);
-            if !factor && (gemm_only || *row != Opcode::Convert) {
+            let streamed = self.streamed
+                && *row == Opcode::MapBinary
+                && matches!(x.encoding & 0xff, BF16 | F16);
+            if !factor && !streamed && (gemm_only || *row != Opcode::Convert) {
                 return false;
             }
             let mut words = words.clone();
@@ -727,6 +733,29 @@ impl Planned {
                     };
                 }
                 reader.encoding = x.encoding;
+                if streamed {
+                    // A streaming reader walks its output's element order:
+                    // the source holds one element there, or runs at unit
+                    // stride along the output's innermost axis over
+                    // [`DIRECT_RUN`] elements or more.
+                    let Some(out) = operand(&words, 2) else {
+                        return false;
+                    };
+                    let inner = (0..out.rank)
+                        .filter(|&axis| out.extents[axis] > 1)
+                        .min_by_key(|&axis| out.strides[axis].unsigned_abs());
+                    let uniform = (0..reader.rank).all(|axis| {
+                        reader.extents[axis] == 1 || reader.strides[axis] == 0
+                    });
+                    if !uniform
+                        && !inner.is_some_and(|axis| {
+                            reader.strides[axis] == 1
+                                && reader.extents[axis] >= DIRECT_RUN
+                        })
+                    {
+                        return false;
+                    }
+                }
                 let first = (0..y.rank)
                     .map(|axis| start[axis] as i64 * x.strides[axis])
                     .sum::<i64>();
@@ -4581,6 +4610,7 @@ fn planned(
         transposed: 0,
         stacked: 0,
         split: 0,
+        streamed: false,
     };
     if let Some(class) = &class {
         planned.pad(class)?;
@@ -4630,6 +4660,7 @@ fn planned(
         // spends a DPE walk on four products. The copies around it then
         // meet elementwise rows, so the folds take them again.
         if planned.small_depth_products() > 0 {
+            planned.streamed = true;
             loop {
                 let (converts, products) = planned.pass();
                 let converts = converts + planned.destinations();
@@ -6006,10 +6037,12 @@ impl Planned {
     }
 
     /// A BF16 matrix row of depth two, or of depth up to [`SMALL_DEPTH`]
-    /// whose B walks N at unit stride, forms its FP32 products and rounds
-    /// their FP32 sum in depth order from positive zero to BF16. Keeping the
-    /// products in FP32 preserves the matrix row's accumulation across every
-    /// depth entry.
+    /// whose A holds one row and whose B walks N at unit stride, forms its
+    /// FP32 products and rounds their FP32 sum in depth order from positive
+    /// zero to BF16. Keeping the products in FP32 preserves the matrix row's
+    /// accumulation across every depth entry. Rows of several queries over a
+    /// few keys (the short prefill's `P·V`) stay matrix rows: their FP32
+    /// widenings gather two-byte fragments.
     fn small_depth_products(&mut self) -> usize {
         let mut replacements = Vec::new();
         for index in 0..self.events.len() {
@@ -6041,6 +6074,7 @@ impl Planned {
                     .any(|&code| code != BF16)
                 || !(a.extents[rank - 1] == 2
                     || ((3..=SMALL_DEPTH).contains(&a.extents[rank - 1])
+                        && a.extents[rank - 2] == 1
                         && b.strides[rank - 1] == 1
                         && b.extents[rank - 1] > 1))
                 || b.extents[rank - 2] != a.extents[rank - 1]

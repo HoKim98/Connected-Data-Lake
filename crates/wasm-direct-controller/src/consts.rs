@@ -1,0 +1,39 @@
+// 교시: "모든 상수값 crate별 consts.rs, gated subsystem은 mod별 consts.rs."
+pub const NAME: &str = "wasm-direct-controller";
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+// 파일밖에 없어야 한다. JSON 설정 파일은 4KiB 를 초과할 수 없다."
+pub const CONFIG: &str = "config.json";
+pub const CONFIG_BYTES: usize = 4 * 1024;
+pub const CONFIG_UPDATE_INTERVAL: &str = "updateIntervalSeconds";
+pub const CONFIG_LOGGING: &str = "logging";
+#[cfg(windows)]
+pub const CONFIG_MANIFEST: &str = "manifest.json";
+pub const STATE_MACOS: &str = "Library/Application Support";
+pub const STATE_UNIX: &str = ".local/state";
+pub const DATA: &str = "data";
+pub const PROC: &str = "proc";
+pub const LISTEN_PORT: u16 = 17832;
+pub const RESCAN_SECONDS: u64 = 60;
+// 교시: "컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
+pub const UPDATE_SECONDS: u64 = 30 * 60;
+pub const ENV_UPDATE_SECONDS: &str = "WASM_DIRECT_CONTROLLER_UPDATE_SECONDS";
+pub const TOOL_POLL_MILLISECONDS: u64 = 25;
+pub const ENV_CONFIG: &str = "WASM_DIRECT_CONTROLLER_CONFIG";
+pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
+pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";
+pub const ENV_SUBSYSTEMS: &str = "WASM_DIRECT_CONTROLLER_SUBSYSTEMS";
+pub const ENV_TOKEN: &str = "WASM_DIRECT_TOKEN";
+// 교시: "Program Files\wasm-direct\Data Pond"
+pub const STATE_WINDOWS: &str = r"wasm-direct\Data Pond";
+pub const ENV_HOME: &str = "HOME";
+pub const ENV_STATE_HOME: &str = "XDG_STATE_HOME";
+pub const ENV_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
+pub const ENV_PATH: &str = "PATH";
+pub const ENV_SESSION: &str = "SESSIONNAME";
+pub const ENV_DISPLAY: &str = "DISPLAY";
+pub const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
+pub const ENV_SSH_CONNECTION: &str = "SSH_CONNECTION";
+pub const ENV_PROGRAM_FILES: &str = "ProgramFiles";
+pub const ENV_PROGRAM_FILES_X86: &str = "ProgramFiles(x86)";
+pub const ENV_GSTREAMER_ROOT: &str = "GSTREAMER_1_0_ROOT_MSVC_X86_64";
+pub const ENV_GSTREAMER_ROOT_X86: &str = "GSTREAMER_1_0_ROOT_MSVC_X86";

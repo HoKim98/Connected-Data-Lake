@@ -24,6 +24,7 @@ use kernel::{
 
 #[allow(unreachable_pub)]
 mod abi;
+mod circuit;
 mod memory;
 #[path = "../src/signal.rs"]
 #[allow(unreachable_pub)]
@@ -113,16 +114,33 @@ unsafe fn admit_program(
     program: *const bindings::bpf_prog,
     rules: &[types::Rule],
 ) -> i32 {
+    // SAFETY: The caller retains this immutable program throughout admission.
+    match unsafe { program_outcome(program, rules, None) } {
+        Ok(outcome) => match outcome.status {
+            0 => 0,
+            3 => E2BIG.to_errno(),
+            4 => EINVAL.to_errno(),
+            _ => EACCES.to_errno(),
+        },
+        Err(error) => error.to_errno(),
+    }
+}
+
+unsafe fn program_outcome(
+    program: *const bindings::bpf_prog,
+    rules: &[types::Rule],
+    circuit: Option<(&[types::Gate], &[u32; 64])>,
+) -> Result<types::Outcome> {
     // SAFETY: The caller retains a live, immutable BPF program throughout.
     let (length, image) = unsafe {
         if (*program).sleepable() != 0 {
-            return EINVAL.to_errno();
+            return Err(EINVAL);
         }
         // Named BTF functions permit later freplace attachments. This scalar
         // interface admits fixed instruction images; composed instrumentation
         // must enter through the same signal analysis as its transition.
         if (*(*program).aux).func_info_cnt != 0 {
-            return -(bindings::EOPNOTSUPP as i32);
+            return Err(Error::from_errno(-(bindings::EOPNOTSUPP as i32)));
         }
         (
             (*program).len as usize,
@@ -130,7 +148,7 @@ unsafe fn admit_program(
         )
     };
     if length == 0 || length > 65536 {
-        return E2BIG.to_errno();
+        return Err(E2BIG);
     }
     // SAFETY: bpf_prog stores len bpf_insn entries in its trailing union.
     // The checked length bounds the multiplication and slice size.
@@ -143,7 +161,7 @@ unsafe fn admit_program(
     let functions = unsafe { (*(*program).aux).func_cnt as usize };
     let image = if functions != 0 {
         if linked.extend_from_slice(image, GFP_KERNEL_ACCOUNT).is_err() {
-            return ENOMEM.to_errno();
+            return Err(ENOMEM);
         }
         for (index, instruction) in linked.chunks_exact_mut(8).enumerate() {
             if instruction[0] != 0x85 || instruction[1] != 0x10 {
@@ -156,28 +174,28 @@ unsafe fn admit_program(
                 instruction[7],
             ]);
             if function < 0 || function as usize >= functions {
-                return EINVAL.to_errno();
+                return Err(EINVAL);
             }
             // SAFETY: The index is within the immutable auxiliary function
             // array, whose elements remain owned by the held main program.
             let start = unsafe {
                 let table = (*(*program).aux).func;
                 if table.is_null() {
-                    return EINVAL.to_errno();
+                    return Err(EINVAL);
                 }
                 let function = *table.add(function as usize);
                 if function.is_null() || (*function).blinded() != 0 {
-                    return EACCES.to_errno();
+                    return Err(EACCES);
                 }
                 (*(*function).aux).subprog_start as usize
             };
             if start >= length {
-                return EINVAL.to_errno();
+                return Err(EINVAL);
             }
             let displacement = start as i32 - index as i32 - 1;
             let stored = i16::from_le_bytes([instruction[2], instruction[3]]);
             if stored != displacement as i16 {
-                return EINVAL.to_errno();
+                return Err(EINVAL);
             }
             instruction[2..4].fill(0);
             instruction[4..8].copy_from_slice(&displacement.to_le_bytes());
@@ -186,22 +204,27 @@ unsafe fn admit_program(
     } else {
         image
     };
-    let outcome = signal::synthesize_with(
-        image,
-        rules,
-        types::Options::default(),
-        &KernelMemory,
-        &mut |_| true,
-    );
+    let outcome = match circuit {
+        Some((gates, outputs)) => signal::equivalent_circuit_with(
+            image,
+            gates,
+            outputs,
+            rules,
+            types::Options::default(),
+            &KernelMemory,
+        ),
+        None => signal::synthesize_with(
+            image,
+            rules,
+            types::Options::default(),
+            &KernelMemory,
+            &mut |_| true,
+        ),
+    };
     if kernel::current!().signal_pending() {
-        return EINTR.to_errno();
+        return Err(EINTR);
     }
-    match outcome.status {
-        0 => 0,
-        3 => E2BIG.to_errno(),
-        4 => EINVAL.to_errno(),
-        _ => EACCES.to_errno(),
-    }
+    Ok(outcome)
 }
 
 struct Program(*mut bindings::bpf_prog);
@@ -550,6 +573,9 @@ static FILES: Slot<bindings::file_operations> =
 static DEVICE: Slot<bindings::miscdevice> = Slot::new(unsafe { mem::zeroed() });
 
 fn ioctl(command: u32, argument: usize) -> Result<isize> {
+    if command == types::CIRCUIT_IOCTL {
+        return circuit::admit(argument);
+    }
     if command == types::MEMORY_IOCTL {
         return memory_ioctl(argument);
     }

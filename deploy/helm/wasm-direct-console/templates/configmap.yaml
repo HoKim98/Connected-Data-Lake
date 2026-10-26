@@ -1,0 +1,43 @@
+{{- $origin := required "console.origin must be supplied with --values" .Values.console.origin -}}
+    {{- if not .Values.persistence.enabled -}}
+    {{- fail "persistent user data is required" -}}
+    {{- end -}}
+    {{- if or (ne .Values.persistence.storageClassName "ceph-filesystem") (ne .Values.statistics.storageClassName "ceph-filesystem") -}}
+    {{- fail "data and statistics require ceph-filesystem storage classes" -}}
+    {{- end -}}
+    {{- if eq (include "console.claim" .) (.Values.statistics.existingClaim | default (printf "%s-statistics" (include "console.fullname" .))) -}}
+    {{- fail "data and statistics must use separate PVCs" -}}
+    {{- end -}}
+    {{- $issuer := required "keycloak.issuer must be supplied with --values" .Values.keycloak.issuer -}}
+    {{- $config := dict "consoleOrigin" $origin "issuer" $issuer "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "downloads" .Values.console.downloads "drivers" .Values.console.drivers -}}
+    {{/* 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다." */}}
+    {{- $_ := set $config "releaseManifest" (required "releases.manifest must be supplied with --values" .Values.releases.manifest) -}}
+    {{- $_ := set $config "jwks" .Values.keycloak.jwks -}}
+    {{/* 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다." */}}
+    {{- if .Values.console.controllerInstallation -}}
+    {{- $_ := set $config "controllerInstallation" .Values.console.controllerInstallation -}}
+    {{- end -}}
+    {{/* 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN 을 뚫어 사용하라고 했다." */}}
+    {{- $_ := set $config "vpn" .Values.console.vpn -}}
+    {{/* 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다." */}}
+    {{- $_ := set $config "assets" (dict "root" .Values.public.mountPath "document" .Values.public.document "symbols" .Values.public.symbols "dashboardTemplates" .Values.public.dashboardTemplates "releases" (printf "%s%s" .Values.public.mountPath .Values.public.releases)) -}}
+    {{- if .Values.console.releases -}}
+    {{- $_ := set $config "releases" .Values.console.releases -}}
+    {{- end -}}
+    {{- if .Values.keycloak.existingSecret -}}
+    {{- $_ := set $config "clientSecretFile" "/etc/wasm-direct-console/client-secret" -}}
+    {{- end -}}
+    {{- if .Values.keycloak.authProxy.enabled -}}
+    {{- $_ := set $config "authProxyLogin" (required "keycloak.authProxy.loginUrl is required" .Values.keycloak.authProxy.loginUrl) -}}
+    {{- $_ := set $config "authProxyLogout" (required "keycloak.authProxy.logoutUrl is required" .Values.keycloak.authProxy.logoutUrl) -}}
+    {{- $_ := set $config "authProxyAuthUrl" .Values.keycloak.authProxy.authUrl -}}
+    {{- end -}}
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels:
+    {{- include "console.labels" . | nindent 4 }}
+data:
+  config.json: {{ $config | toJson | quote }}

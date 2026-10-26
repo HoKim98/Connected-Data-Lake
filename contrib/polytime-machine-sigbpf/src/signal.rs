@@ -4,7 +4,7 @@
 //! The engine uses `core` and caller-owned allocation, including its path
 //! states and iterative decision-diagram traversal stack.
 
-use super::types::{Options, Outcome, Rule};
+use super::types::{Gate, Options, Outcome, Rule, CIRCUIT_INPUT_WIRES};
 use core::{
     alloc::Layout,
     ops::{Deref, DerefMut},
@@ -601,12 +601,16 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
     }
 
     fn finish(&mut self, state: &State, rules: &[Rule]) {
-        if state.registers[0].kind != SCALAR {
+        self.finish_word(&state.registers[0], state.path, rules);
+    }
+
+    fn finish_word(&mut self, output: &Word, path: u32, rules: &[Rule]) {
+        if output.kind != SCALAR {
             self.fail(2);
             return;
         }
         for (index, rule) in rules.iter().enumerate() {
-            let mut condition = state.path;
+            let mut condition = path;
             let mut different = 0;
             for c in &rule.conditions[..wide(rule.condition_count)] {
                 for i in 0..64 {
@@ -627,7 +631,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     let source = i + wide(p.shift);
                     if source < 64 && (p.mask >> i) & 1 != 0 {
                         let projected = if p.value == 5 {
-                            state.registers[0].bits[source]
+                            output.bits[source]
                         } else {
                             self.arguments[wide(p.value)].bits[source]
                         };
@@ -642,21 +646,88 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             if different != 0 {
                 self.result.rule = narrow(index);
-                self.assignment(different, &state.registers[0]);
+                self.assignment(different, output);
                 self.fail(1);
                 return;
             }
         }
-        self.covered = self.apply(OR, self.covered, state.path);
+        self.covered = self.apply(OR, self.covered, path);
         if self.output.is_some() {
             for bit in 0..64 {
                 let previous = self.output.as_ref().unwrap()[bit];
-                let taken =
-                    self.apply(AND, state.path, state.registers[0].bits[bit]);
+                let taken = self.apply(AND, path, output.bits[bit]);
                 let combined = self.apply(OR, previous, taken);
                 self.output.as_mut().unwrap()[bit] = combined;
             }
         }
+    }
+
+    fn circuit(&mut self, gates: &[Gate], outputs: &[u32; 64]) -> Option<Word> {
+        let count = CIRCUIT_INPUT_WIRES.checked_add(gates.len())?;
+        let mut wires = Buffer::<u32, M>::new(count, self.memory)?;
+        wires[1] = 1;
+        for argument in 0..5 {
+            let start = 2 + argument * 64;
+            wires[start..start + 64]
+                .copy_from_slice(&self.arguments[argument].bits);
+        }
+        for (index, gate) in gates.iter().enumerate() {
+            self.result.instruction = narrow(index);
+            self.result.steps += 1;
+            if self.result.steps > self.options.steps {
+                self.fail(3);
+                return None;
+            }
+            if !self.spend() {
+                return None;
+            }
+            let at = CIRCUIT_INPUT_WIRES + index;
+            if [gate.condition, gate.when_clear, gate.when_set]
+                .iter()
+                .any(|&wire| wide(wire) >= at)
+            {
+                self.fail(4);
+                return None;
+            }
+            let condition = wires[wide(gate.condition)];
+            let clear = wires[wide(gate.when_clear)];
+            let set = wires[wide(gate.when_set)];
+            wires[at] = if condition == 0 || clear == set {
+                clear
+            } else if condition == 1 {
+                set
+            } else if {
+                let node = self.nodes[wide(condition)];
+                node.low == 0
+                    && node.high == 1
+                    && (clear < 2
+                        || self.nodes[wide(clear)].variable > node.variable)
+                    && (set < 2
+                        || self.nodes[wide(set)].variable > node.variable)
+            } {
+                // A variable above both child functions already forms an
+                // ordered decision node. Interning it directly preserves the
+                // complete function and avoids constructing its two products.
+                self.node(self.nodes[wide(condition)].variable, clear, set)
+            } else {
+                let other = self.invert(condition);
+                let kept = self.apply(AND, other, clear);
+                let taken = self.apply(AND, condition, set);
+                self.apply(OR, kept, taken)
+            };
+            if self.result.status != 0 {
+                return None;
+            }
+        }
+        let mut output = Word::literal(0);
+        for (bit, &wire) in outputs.iter().enumerate() {
+            let Some(&value) = wires.get(wide(wire)) else {
+                self.fail(4);
+                return None;
+            };
+            output.bits[bit] = value;
+        }
+        Some(output)
     }
 
     fn atomic_op(
@@ -1387,7 +1458,14 @@ fn well_formed(image: &[u8], rules: &[Rule], options: Options) -> bool {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
         || image.len() / 8 > 65536
-        || rules.is_empty()
+    {
+        return false;
+    }
+    parameters(rules, options)
+}
+
+fn parameters(rules: &[Rule], options: Options) -> bool {
+    if rules.is_empty()
         || rules.len() > 64
         || !(512..=1048576).contains(&options.nodes)
         || !(1..=1024).contains(&options.paths)
@@ -1418,7 +1496,7 @@ pub fn admit_with<M: Memory + ?Sized>(
     options: Options,
     memory: &M,
 ) -> Outcome {
-    analyze_with(image, rules, options, memory, None)
+    analyze_with(Some(image), None, rules, options, memory, None)
 }
 
 pub fn synthesize_with<M: Memory + ?Sized>(
@@ -1428,30 +1506,68 @@ pub fn synthesize_with<M: Memory + ?Sized>(
     memory: &M,
     emit: &mut dyn FnMut(Circuit<'_>) -> bool,
 ) -> Outcome {
-    analyze_with(image, rules, options, memory, Some(emit))
+    analyze_with(Some(image), None, rules, options, memory, Some(emit))
+}
+
+/// Establishes signal relations directly over a combinational gate network.
+/// All inputs range over their complete 64-bit domains.
+pub fn admit_circuit_with<M: Memory + ?Sized>(
+    gates: &[Gate],
+    outputs: &[u32; 64],
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+) -> Outcome {
+    analyze_with(None, Some((gates, outputs)), rules, options, memory, None)
+}
+
+/// Establishes signal relations and full output equality between an eBPF
+/// image and a gate network. A mismatch returns a concrete input assignment;
+/// rule u32::MAX identifies output equality and output holds the circuit word.
+pub fn equivalent_circuit_with<M: Memory + ?Sized>(
+    image: &[u8],
+    gates: &[Gate],
+    outputs: &[u32; 64],
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+) -> Outcome {
+    analyze_with(
+        Some(image),
+        Some((gates, outputs)),
+        rules,
+        options,
+        memory,
+        None,
+    )
 }
 
 fn analyze_with<M: Memory + ?Sized>(
-    image: &[u8],
+    image: Option<&[u8]>,
+    circuit: Option<(&[Gate], &[u32; 64])>,
     rules: &[Rule],
     options: Options,
     memory: &M,
     emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
 ) -> Outcome {
     let mut result = Outcome::default();
-    if !well_formed(image, rules, options) {
+    if !parameters(rules, options)
+        || image.is_some_and(|image| !well_formed(image, rules, options))
+        || circuit.is_some_and(|(gates, _)| gates.len() > 1048576)
+    {
         result.status = 4;
         return result;
     }
     fn run<M: Memory + ?Sized>(
-        image: &[u8],
+        image: Option<&[u8]>,
+        circuit: Option<(&[Gate], &[u32; 64])>,
         rules: &[Rule],
         options: Options,
         memory: &M,
         result: &mut Outcome,
         emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
     ) -> Option<()> {
-        let count = image.len() / 8;
+        let count = image.map_or(1, |image| image.len() / 8);
         let slots = (wide(options.nodes) * 2).next_power_of_two();
         let mut engine = Engine {
             memory,
@@ -1462,7 +1578,7 @@ fn analyze_with<M: Memory + ?Sized>(
             frames: Buffer::new(VARIABLES + 1, memory)?,
             landings: Buffer::new(count, memory)?,
             arguments: Buffer::new(5, memory)?,
-            output: if emit.is_some() {
+            output: if emit.is_some() || circuit.is_some() {
                 Some(Buffer::new(64, memory)?)
             } else {
                 None
@@ -1472,17 +1588,19 @@ fn analyze_with<M: Memory + ?Sized>(
             covered: 0,
             work: 0,
         };
-        let mut i = 0;
-        while i < count {
-            engine.landings[i] = 1;
-            if image[i * 8] == 0x18 {
-                i += 1;
-                if i == count {
-                    engine.fail(2);
-                    break;
+        if let Some(image) = image {
+            let mut i = 0;
+            while i < count {
+                engine.landings[i] = 1;
+                if image[i * 8] == 0x18 {
+                    i += 1;
+                    if i == count {
+                        engine.fail(2);
+                        break;
+                    }
                 }
+                i += 1;
             }
-            i += 1;
         }
         if engine.result.status == 0 {
             for bit in 0..64 {
@@ -1493,7 +1611,34 @@ fn analyze_with<M: Memory + ?Sized>(
                 }
             }
             if engine.result.status == 0 {
-                engine.walk(image, rules);
+                if let Some(image) = image {
+                    engine.walk(image, rules);
+                }
+            }
+        }
+        if let Some((gates, outputs)) =
+            circuit.filter(|_| engine.result.status == 0)
+        {
+            if let Some(word) = engine.circuit(gates, outputs) {
+                if image.is_some() {
+                    let mut different = 0;
+                    for bit in 0..64 {
+                        let expected = engine.output.as_ref().unwrap()[bit];
+                        let changed =
+                            engine.apply(XOR, expected, word.bits[bit]);
+                        different = engine.apply(OR, different, changed);
+                    }
+                    if engine.result.status == 0 && different != 0 {
+                        engine.result.rule = u32::MAX;
+                        engine.assignment(different, &word);
+                        engine.fail(1);
+                    }
+                } else {
+                    engine.result.paths = 1;
+                    engine.finish_word(&word, 1, rules);
+                }
+            } else if engine.result.status == 0 {
+                engine.fail(3);
             }
         }
         engine.result.nodes = engine.used;
@@ -1509,7 +1654,8 @@ fn analyze_with<M: Memory + ?Sized>(
         }
         Some(())
     }
-    if run(image, rules, options, memory, &mut result, emit).is_none() {
+    if run(image, circuit, rules, options, memory, &mut result, emit).is_none()
+    {
         result.status = 3;
     }
     result

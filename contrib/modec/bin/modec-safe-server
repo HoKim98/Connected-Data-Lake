@@ -1,0 +1,24 @@
+#!/bin/sh
+# Keep Desktop/modec's MCP argv contract: session.json safe-server binding.json.
+# Install beside wasm-direct, modec.poly (works) and the complete Polytime
+# linker bundle (polytime-link and its adjacent linker executable).
+# The session names saved wasm-direct-fs Settings and the process-manager
+# paths/limits. The request binding is produced by process/execution.rs.
+# Pass opened files to the Guest; leave the MCP stream and runtime defaults
+# intact. exec makes the runtime the direct child of the commercial client.
+set -eu
+
+if [ "$#" -ne 3 ] || [ "$2" != safe-server ]; then
+    printf '%s\n' 'Usage: modec-safe-server session.json safe-server binding.json' >&2
+    exit 64
+fi
+if [ ! -f "$1" ] || [ ! -r "$1" ] || [ ! -f "$3" ] || [ ! -r "$3" ]; then
+    printf '%s\n' 'Readable session and request binding files required' >&2
+    exit 66
+fi
+
+modec_bin=${0%/*}
+exec 3<"$1" 4<"$3"
+exec "$modec_bin/wasm-direct" run \
+    --polytime-linker "$modec_bin/polytime-link" \
+    --namespace modec --name safe-server-inherited "$modec_bin/modec.poly"

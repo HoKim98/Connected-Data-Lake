@@ -1,0 +1,85 @@
+//! Desktop task queues and native capture settings.
+
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
+// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
+pub(super) const EXPORT_REQUESTS: i32 = 64;
+pub(super) const HTTP_REQUESTS: i32 = 64;
+pub(super) const SESSION_REQUESTS: i32 = 64;
+pub(super) const CONTROL_REQUESTS: i32 = 8;
+pub(super) const INPUT_REQUESTS: i32 = 64;
+pub(super) const CLIPBOARD_REQUESTS: i32 = 8;
+pub(super) const VIEWER_TIMEOUT_MS: u64 = 20_000;
+pub(super) const WATCH_TICK_MS: u64 = 100;
+pub(super) const REPLY_MESSAGES: i32 = 1;
+pub(super) const INFO_PATH: &str = "/v1/info";
+pub(super) const CAPABILITIES_PATH: &str = "/v1/desktop";
+pub(super) const SUBSYSTEM: &str = "desktop";
+#[cfg(feature = "desktop-trace")]
+pub(super) const TRACE_REQUESTS: i32 = 64;
+#[cfg(feature = "desktop-trace")]
+pub(super) const TRACE_RECORDS: usize = 32_768;
+pub(super) const HTTP_HANDSHAKE_FRAME: usize = 32 << 10;
+pub(super) const HTTP_CONTROL_FRAME: usize = 2 << 20;
+pub(super) const MEDIA_HEADER: usize = 62;
+pub(super) const MEDIA_DELTA_UNIT: u16 = 1 << 13;
+pub(super) const VIDEO_RECEIVE_BYTES: usize = 1 << 20;
+pub(super) const AUDIO_RECEIVE_BYTES: usize = 64 << 10;
+pub(super) const SESSION_SECRET_BYTES: usize = 32;
+pub(super) const INPUT_RELATIVE_LIMIT: u32 = 32767;
+pub(super) const INPUT_BUTTON_MAX: u8 = 4;
+pub(super) const INPUT_TEXT_BYTES: usize = 64 << 10;
+pub(super) const INPUT_SCROLL_LIMIT: u32 = 1000;
+pub(super) const EXPORT_LOCATION_BYTES: usize = 1024;
+pub(super) const EXPORT_PATHS: usize = 256;
+pub(super) const EXPORT_PATH_BYTES: usize = 16384;
+pub(super) const EXPORT_PATHS_BYTES: usize = 1 << 20;
+pub(super) const EXPORT_RECORD_BYTES: u64 = 2 << 20;
+pub(super) const EXPORT_COORDINATE_MAX: i32 = 65535;
+pub(super) const EXPORT_HANDOFF_SECONDS: i64 = 15;
+pub(super) const EXPORT_LIFETIME_SECONDS: i64 = 30;
+pub(super) const EXPORT_POLL_MS: u64 = 25;
+pub(super) const PROJECTION_RENEW_SECONDS: i64 = 60;
+pub(super) const PROJECTION_LIFETIME_SECONDS: i64 = 3600;
+pub(super) const PROJECTION_QUEUES: u16 = 4;
+pub(super) const PROJECTION_DEPTH: u16 = 16;
+pub(super) const PROJECTION_BYTES: u32 = 8 << 20;
+pub(super) const LISTENER_ATTEMPTS: usize = 32;
+pub(super) const LISTENER_PORT_START: u16 = 49152;
+pub(super) const LISTENER_PORT_COUNT: u16 = 16384;
+pub(super) const LISTENER_BACKLOG: i32 = 4;
+pub(super) const DISCOVERY_TIMEOUT_SECONDS: u64 = 20;
+pub(super) const SOURCE_PROBE_TIMEOUT_SECONDS: u64 = 5;
+pub(super) const ENCODER_PROBE_TIMEOUT_SECONDS: u64 = 10;
+pub(super) const CAPTURE_PROBE_TIMEOUT_SECONDS: u64 = 3;
+
+#[cfg(windows)]
+pub(super) const WORKER_BINDING_FIELDS: usize = 4;
+#[cfg(windows)]
+pub(super) const WORKER_SECRET_BYTES: usize = 32;
+#[cfg(windows)]
+pub(super) const WORKER_RECORD_BYTES: usize = 1 << 20;
+#[cfg(windows)]
+pub(super) const WORKER_RECORD_HEADER: usize = core::mem::size_of::<u32>();
+#[cfg(windows)]
+pub(super) const WORKER_START_TIMEOUT_SECONDS: u64 = 20;
+#[cfg(windows)]
+pub(super) const WORKER_TOKEN_BYTES: u32 = 65536;
+#[cfg(windows)]
+pub(super) const WORKER_ACCOUNT_UNITS: u32 = 65536;
+#[cfg(windows)]
+pub(super) const WORKER_DOMAIN_UNITS: u32 = 32768;
+
+#[cfg(windows)]
+pub(super) const REGISTRY_DIRECTORY: &str = "runtime/gstreamer";
+#[cfg(windows)]
+pub(super) const REGISTRY_FILE: &str = "registry.bin";
+#[cfg(windows)]
+pub(super) const REGISTRY_VARIABLE: &str = "GST_REGISTRY_1_0";
+pub(super) const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+
+// Capture negotiates progressive eight-bit I420/NV12 from its first caps.
+pub(super) const H264_CAPS: &str = concat!(
+    "video/x-h264,stream-format=byte-stream,alignment=au,",
+    "coded-picture-structure=frame,chroma-format=4:2:0,",
+    "bit-depth-luma=(uint)8,bit-depth-chroma=(uint)8",
+);

@@ -1,0 +1,43 @@
+# 교시: "콘솔 릴레이 서버를 wasm-direct-console-relay 로 별도로 구현하라."
+[package]
+name = "wasm-direct-console-relay"
+
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+server = [
+    "dep:clap",
+    "dep:hmac",
+    "dep:sha1",
+    "dep:sha2",
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-io-uring",
+    "wasm-direct-core/edma-windows",
+    "wasm-direct-core/builtins-full",
+]
+
+[[bin]]
+name = "wasm-direct-console-relay"
+path = "src/main.rs"
+required-features = ["server"]
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+hmac = { workspace = true, optional = true }
+httparse = { workspace = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+sha1 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+wasm-direct-console = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["std", "builtins-socket", "builtins-pipe"] }
+wasm-direct-tls = { workspace = true, features = ["std"] }

@@ -1,0 +1,328 @@
+// Queue entries follow the controller's FS-over-WebSocket operation set.
+const SUBMISSION=64, COMPLETION=16, MAX_METADATA=512*1024, MAX_DATA=1024*1024;
+const MAX_MESSAGE=SUBMISSION+MAX_METADATA+MAX_DATA;
+const encode=new TextEncoder(), decode=new TextDecoder('utf-8',{fatal:true});
+const reasons=new Map([[0x004,'파일 작업의 경로나 입력을 확인해 주세요.'],[0x10c,'파일을 열 수 없습니다.'],[0xe02,'파일 또는 폴더를 찾을 수 없습니다.'],[0xe04,'같은 이름의 항목이 이미 있습니다.'],[0xe06,'다른 파일 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.'],[0xe08,'파일 작업의 연결 시간이 만료되었습니다.']]);
+
+// 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
+// A download response accepts file queue chunks without a native picker or
+// an in-memory copy of the complete file. Its scope covers only downloads.
+export class DownloadStream {
+  static async open(name,size) {
+    const registration=await navigator.serviceWorker.register(new URL('./download.js',import.meta.url),{scope:new URL('./downloads/',import.meta.url).href});
+    const worker=registration.active || registration.installing || registration.waiting;
+    if(worker.state!=='activated')await new Promise((resolve,reject)=>{
+      const changed=()=>{
+        if(worker.state==='activated' || worker.state==='redundant'){
+          worker.removeEventListener('statechange',changed);
+          worker.state==='activated'?resolve():reject(Error('파일 저장 연결을 열지 못했습니다.'));
+        }
+      };
+      worker.addEventListener('statechange',changed);changed();
+    });
+    const url=new URL(crypto.randomUUID(),registration.scope).href;
+    const {readable,writable}=new TransformStream(),channel=new MessageChannel();
+    await new Promise(resolve=>{
+      channel.port1.onmessage=()=>{channel.port1.close();resolve();};
+      worker.postMessage({url,name,size,readable},[readable,channel.port2]);
+    });
+    // The download manager takes ownership asynchronously. Keep its initiating
+    // frame for the page's lifetime even when the first chunk is the last.
+    const frame=document.createElement('iframe');frame.hidden=true;frame.src=url;document.body.append(frame);
+    return writable.getWriter();
+  }
+}
+
+// Navigation reuses completed directory reads. Invalidation also separates
+// older in-flight reads from requests made after a filesystem mutation.
+export class DirectoryCatalog {
+  constructor(read) {this.fetch=read;this.entries=new Map();this.queries=new Map();}
+  key(location,path,order={key:'name',direction:1}) {return JSON.stringify([location.controller,location.id,path,order.key,order.direction]);}
+  peek(location,path,order) {
+    if(!location)return;
+    const key=this.key(location,path,order),entry=this.entries.get(key);
+    if(entry){this.entries.delete(key);this.entries.set(key,entry);return entry.value;}
+  }
+  read(location,path,refresh=false,order={key:'name',direction:1}) {
+    const key=this.key(location,path,order),cached=this.entries.get(key);
+    if(!refresh && cached && performance.now()-cached.at<2000)return Promise.resolve(this.peek(location,path,order));
+    if(this.queries.has(key))return this.queries.get(key);
+    const query=this.fetch(location,path,order).then(value=>{
+      if(this.queries.get(key)===query){
+        this.entries.delete(key);this.entries.set(key,{value,at:performance.now()});
+        while(this.entries.size>32)this.entries.delete(this.entries.keys().next().value);
+      }
+      return value;
+    }).finally(()=>{if(this.queries.get(key)===query)this.queries.delete(key);});
+    this.queries.set(key,query);return query;
+  }
+  warm(location,path,order) {
+    if(!location || this.queries.size>=2)return;
+    this.read(location,path,false,order).catch(()=>{});
+  }
+  invalidate(location) {
+    for(const map of [this.entries,this.queries])for(const key of map.keys()){
+      const [controller,id]=JSON.parse(key);
+      if(controller===location.controller && id===location.id)map.delete(key);
+    }
+  }
+  clear(){this.entries.clear();this.queries.clear();}
+}
+
+// A directory entry owns its preview revision. A new listing or an explicit
+// mutation cannot reuse bytes from the previous entry at the same path.
+export class PreviewCatalog {
+  constructor(read,limit=64*1024*1024) {this.fetch=read;this.limit=limit;this.bytes=0;this.entries=new Map();this.queries=new Map();}
+  key(location,path) {return JSON.stringify([location.controller,location.id,path]);}
+  peek(location,path,entry) {
+    const key=this.key(location,path),cached=this.entries.get(key);
+    if(cached?.entry!==entry)return;
+    this.entries.delete(key);this.entries.set(key,cached);return cached.value;
+  }
+  remove(key) {const cached=this.entries.get(key);if(cached){this.bytes-=cached.value.size;this.entries.delete(key);}}
+  read(location,path,entry) {
+    const cached=this.peek(location,path,entry);if(cached)return Promise.resolve(cached);
+    const key=this.key(location,path),pending=this.queries.get(key);
+    if(pending?.entry===entry)return pending.promise;
+    this.remove(key);
+    const query={entry};this.queries.set(key,query);
+    const current=()=>this.queries.get(key)===query;
+    query.promise=Promise.resolve().then(()=>this.fetch(location,path,entry,current)).then(value=>{
+      if(!current())return;
+      if(value && value.size<=this.limit){
+        this.remove(key);this.entries.set(key,{entry,value});this.bytes+=value.size;
+        while(this.bytes>this.limit || this.entries.size>32)this.remove(this.entries.keys().next().value);
+      }
+      return value;
+    }).finally(()=>{if(current())this.queries.delete(key);});
+    return query.promise;
+  }
+  warm(location,path,entry) {
+    // An intent read fits one data completion. Explicit previews retain the
+    // full preview limit, without speculative multi-chunk transfers.
+    if(this.queries.size>=2 || entry.size>MAX_DATA)return;
+    this.read(location,path,entry).catch(()=>{});
+  }
+  invalidate(location) {
+    for(const key of new Set([...this.entries.keys(),...this.queries.keys()])){
+      const [controller,id]=JSON.parse(key);
+      if(controller===location.controller && id===location.id){this.remove(key);this.queries.delete(key);}
+    }
+  }
+  clear(){this.entries.clear();this.queries.clear();this.bytes=0;}
+}
+
+// Retain table semantics and every row while limiting layout to the viewport.
+export class ResourceTable {
+  constructor({render,key,height,enabled}) {
+    Object.assign(this,{render,key,height,enabled});
+    this.schedule=()=>{if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});};
+    this.keyboard=event=>this.move(event);
+  }
+  capture() {
+    const button=document.activeElement,row=button?.closest('[data-inventory-index]');
+    return row && this.element?.contains(row)?{key:this.key(this.items[Number(row.dataset.inventoryIndex)]),action:button.dataset.action,id:button.dataset.id}:undefined;
+  }
+  detach() {
+    if(this.frame)cancelAnimationFrame(this.frame);this.frame=0;
+    this.observer?.disconnect();window.removeEventListener('scroll',this.schedule);
+    this.element?.removeEventListener('keydown',this.keyboard);this.element=undefined;this.range=undefined;
+  }
+  attach(element,items,columns,focus) {
+    if(!element)return;
+    Object.assign(this,{element,items,columns});this.offsets=[0];
+    for(const item of items)this.offsets.push(this.offsets.at(-1)+this.height(item));
+    for(const column of element.parentElement.querySelectorAll('[data-inventory-width]'))column.style.width=`${column.dataset.inventoryWidth}%`;
+    element.innerHTML=this.spacer(this.offsets.at(-1));this.size();this.paint();
+    window.addEventListener('scroll',this.schedule,{passive:true});
+    this.observer=new ResizeObserver(this.schedule);this.observer.observe(element.parentElement);
+    element.addEventListener('keydown',this.keyboard);
+    if(focus){const index=items.findIndex(item=>this.key(item)===focus.key);if(index>=0)this.focus(index,focus);}
+  }
+  spacer(height) {return height>0?`<tr aria-hidden="true" class="inventory-spacer"><td colspan="${this.columns}" data-inventory-height="${height}"></td></tr>`:'';}
+  size() {
+    // The console permits stylesheets and CSSOM, without inline style text.
+    for(const element of this.element.querySelectorAll('[data-inventory-height]'))element.style.height=`${element.dataset.inventoryHeight}px`;
+  }
+  index(position) {
+    let low=0,high=this.items.length;
+    while(low<high){const middle=(low+high)>>>1;if(this.offsets[middle+1]<=position)low=middle+1;else high=middle;}
+    return Math.min(this.items.length-1,low);
+  }
+  paint(force=false) {
+    if(!this.element?.isConnected || !this.items.length)return;
+    const top=this.element.getBoundingClientRect().top+scrollY;
+    this.top=top;
+    const start=Math.max(0,this.index(Math.max(0,scrollY-top))-2),end=Math.min(this.items.length,this.index(Math.max(0,scrollY+innerHeight-top))+3);
+    const focus=this.capture(),active=focus?this.items.findIndex(item=>this.key(item)===focus.key):-1;
+    const range=`${start}:${end}:${active}`;if(!force && range===this.range)return;this.range=range;
+    const indices=Array.from({length:end-start},(_,i)=>start+i);
+    if(active>=0 && (active<start || active>=end)){indices.push(active);indices.sort((a,b)=>a-b);}
+    let previous=0,html='';
+    for(const index of indices){html+=this.spacer(this.offsets[index]-previous)+`<tr data-inventory-index="${index}" aria-rowindex="${index+2}" data-inventory-height="${this.height(this.items[index])}">${this.render(this.items[index])}</tr>`;previous=this.offsets[index+1];}
+    this.element.innerHTML=html+this.spacer(this.offsets.at(-1)-previous);this.size();
+    if(focus)this.button(active,focus)?.focus({preventScroll:true});
+  }
+  button(index,focus,last=false) {
+    const buttons=[...this.element.querySelectorAll(`[data-inventory-index="${index}"] button:not(:disabled),[data-inventory-index="${index}"] a[href]`)];
+    return buttons.find(button=>focus && button.dataset.action===focus.action && button.dataset.id===focus.id) || (last?buttons.at(-1):buttons[0]);
+  }
+  focus(index,selection,last=false) {
+    const top=this.top+this.offsets[index],bottom=this.top+this.offsets[index+1];
+    if(top<scrollY+84)window.scrollTo({top:Math.max(0,top-84),behavior:'instant'});
+    else if(bottom>scrollY+innerHeight)window.scrollTo({top:bottom-innerHeight+16,behavior:'instant'});
+    this.paint(true);this.button(index,selection,last)?.focus({preventScroll:true});
+  }
+  move(event) {
+    const row=event.target.closest('[data-inventory-index]');if(!row)return;
+    const current=Number(row.dataset.inventoryIndex),back=event.shiftKey;
+    if(event.key==='Tab' && event.target!==this.button(current,undefined,!back))return;
+    const offsets={ArrowUp:-1,ArrowDown:1,Tab:back?-1:1};
+    let next=event.key==='Home'?0:event.key==='End'?this.items.length-1:current+offsets[event.key];
+    if(!Number.isInteger(next))return;
+    const direction=event.key==='Home'?1:event.key==='End'?-1:next<current?-1:1;
+    while(next>=0 && next<this.items.length && !this.enabled(this.items[next]))next+=direction;
+    if(next<0 || next>=this.items.length)return;
+    event.preventDefault();this.focus(next,undefined,event.key==='Tab'&&back);
+  }
+}
+
+// File rows keep their DOM identity while the viewport moves. A focused row
+// and a file being dragged remain attached outside the visible range.
+export class FileTable extends ResourceTable {
+  constructor(options) {super(options);this.decorate=options.decorate;this.retained=options.retained;this.nodes=new Map();}
+  detach() {super.detach();this.nodes.clear();}
+  button(index) {return this.nodes.get(index);}
+  paint(force=false) {
+    if(!this.element?.isConnected || !this.items.length)return;
+    this.top=this.element.getBoundingClientRect().top+scrollY;
+    const start=Math.max(0,this.index(Math.max(0,scrollY-this.top))-2),end=Math.min(this.items.length,this.index(Math.max(0,scrollY+innerHeight-this.top))+3);
+    const focus=this.capture(),active=focus?this.items.findIndex(item=>this.key(item)===focus.key):-1;
+    const retained=this.retained?.(),held=retained===undefined?-1:this.items.findIndex(item=>this.key(item)===retained);
+    const range=`${start}:${end}:${active}:${held}`;if(!force && range===this.range)return;this.range=range;
+    const indices=new Set(Array.from({length:end-start},(_,index)=>start+index));
+    if(active>=0)indices.add(active);if(held>=0)indices.add(held);
+    for(const [index,node] of this.nodes)if(!indices.has(index)){node.remove();this.nodes.delete(index);}
+    let cursor=this.element.firstChild,previous=0;
+    const place=node=>{if(node===cursor)cursor=cursor.nextSibling;else this.element.insertBefore(node,cursor);};
+    const spacer=height=>{
+      if(!height)return;
+      const row=cursor?.classList.contains('inventory-spacer')?cursor:document.createElement('tr');
+      if(!row.firstChild){row.className='inventory-spacer';row.setAttribute('aria-hidden','true');row.append(document.createElement('td'));row.firstChild.colSpan=this.columns;}
+      row.firstChild.style.height=`${height}px`;place(row);
+    };
+    for(const index of [...indices].sort((a,b)=>a-b)) {
+      spacer(this.offsets[index]-previous);
+      let row=this.nodes.get(index);
+      if(!row){row=document.createElement('tr');row.dataset.inventoryIndex=index;row.setAttribute('aria-rowindex',index+2);row.style.height=`${this.height(this.items[index])}px`;row.innerHTML=this.render(this.items[index]);this.nodes.set(index,row);}
+      this.decorate(row,this.items[index]);place(row);previous=this.offsets[index+1];
+    }
+    spacer(this.offsets.at(-1)-previous);
+    while(cursor){const next=cursor.nextSibling;cursor.remove();cursor=next;}
+    if(focus)this.button(active)?.focus({preventScroll:true});
+  }
+}
+
+class Queue {
+  constructor(session,id,token,onFailure) {
+    this.id=id;this.depth=session.depth;this.limit=Math.min(session.depth,Math.floor(session.bytes/MAX_MESSAGE));this.pending=new Map();this.next=1;this.completed=0;this.closed=false;this.onFailure=onFailure;
+    const ws=this.socket=new WebSocket(session.url);ws.binaryType='arraybuffer';
+    this.ready=new Promise((resolve,reject)=>{
+      this.rejectReady=reject;
+      this.timer=setTimeout(()=>this.fail(Error('기기의 파일 연결을 기다리는 시간이 초과되었습니다.')),45000);
+      ws.onopen=()=>ws.send(JSON.stringify({role:'viewer',session:session.session,queue:id,token:token()}));
+      ws.onmessage=event=>{
+        try {
+          if(typeof event.data==='string') {
+            const value=JSON.parse(event.data);
+            if(this.connected || value.type!=='connected' || value.queue!==id || value.protocol!=='fs-over-websocket')throw Error('파일 연결을 확인할 수 없습니다.');
+            this.connected=true;clearTimeout(this.timer);resolve();return;
+          }
+          if(!this.connected)throw Error('파일 연결이 준비되지 않았습니다.');
+          const bytes=new Uint8Array(event.data);
+          if(bytes.length<COMPLETION || bytes.length>MAX_MESSAGE)throw Error('파일 응답의 크기를 확인할 수 없습니다.');
+          const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),length=view.getUint32(0,true),head=view.getUint16(8,true),queue=view.getUint16(10,true),cid=view.getUint16(12,true),status=view.getUint16(14,true);
+          const phase=1-(Math.floor(this.completed/this.depth)%2),entry=this.pending.get(cid);
+          if(view.getUint32(4,true)!==0 || queue!==id || head>=this.depth || (status&1)!==phase || !entry || length>MAX_METADATA || COMPLETION+length>bytes.length || bytes.length-COMPLETION-length>MAX_DATA)throw Error('파일 응답의 순서를 확인할 수 없습니다.');
+          const metadata=JSON.parse(decode.decode(bytes.subarray(COMPLETION,COMPLETION+length)));
+          this.completed++;this.pending.delete(cid);clearTimeout(entry.timer);
+          if(status&~1)entry.reject(Object.assign(Error(reasons.get(status&~1)||'기기에서 파일 작업을 완료하지 못했습니다.'),{status:status&~1}));
+          else entry.resolve({...metadata,data:bytes.subarray(COMPLETION+length)});
+        }catch(error){this.fail(error);}
+      };
+      ws.onerror=()=>this.fail(Error('기기의 파일 연결을 확인해 주세요.'));
+      ws.onclose=()=>this.fail(Error('기기와의 파일 연결이 종료되었습니다.'));
+    });
+  }
+  async submit(metadata,data=new Uint8Array()) {
+    await this.ready;
+    while(!this.closed && (this.pending.size>=this.limit || this.socket.bufferedAmount>MAX_MESSAGE*2))await new Promise(resolve=>setTimeout(resolve,5));
+    if(this.closed)throw Error('파일 연결이 종료되었습니다. 파일시스템을 다시 열어 주세요.');
+    if(!(data instanceof Uint8Array))data=new Uint8Array(data);
+    const header=encode.encode(JSON.stringify(metadata));
+    if(header.length>MAX_METADATA || data.length>MAX_DATA)throw Error('파일 전송 조각이 허용된 크기를 초과했습니다.');
+    while(this.pending.has(this.next))this.next=(this.next+1)&0xffff;
+    const cid=this.next;this.next=(cid+1)&0xffff;
+    const frame=new Uint8Array(SUBMISSION+header.length+data.length),view=new DataView(frame.buffer);
+    frame[0]=0xc1;view.setUint16(2,cid,true);view.setUint32(4,1,true);view.setUint32(40,header.length,true);view.setUint32(44,data.length,true);frame.set(header,SUBMISSION);frame.set(data,SUBMISSION+header.length);
+    return new Promise((resolve,reject)=>{
+      // 교시: "단일/다중 블록/파일시스템 스토리지 벤치마킹이 NVMe-over-WebSocket 및 FS-over-WebSocket 프로토콜로 지원되어야 한다."
+      const timer=setTimeout(()=>this.fail(Error('파일 작업의 응답을 기다리는 시간이 초과되었습니다.')),['compress','benchmark'].includes(metadata.operation)?1800000:120000);
+      this.pending.set(cid,{resolve,reject,timer});
+      try{this.socket.send(frame);}catch(error){this.fail(error);}
+    });
+  }
+  fail(error) {
+    if(this.closed)return;
+    this.closed=true;clearTimeout(this.timer);this.rejectReady(error);
+    for(const entry of this.pending.values()){clearTimeout(entry.timer);entry.reject(error);}this.pending.clear();
+    if(this.socket.readyState<2)this.socket.close();
+    this.onFailure(error);
+  }
+}
+
+export class FilesystemSession {
+  constructor({request,token,controller,location}) {Object.assign(this,{request,token,controller,location});this.queues=[];this.next=0;this.closed=false;this.active=0;this.transfers=new Set();}
+  // 교시: "모든 기능이 바로 수행되고"
+  // A queue remains owned between transfer chunks and until every submitted
+  // command completes. Leaving a page can release only an unowned session.
+  get idle() {return !this.active && !this.transfers.size;}
+  queue() {
+    const queue=new Queue(this.session,this.queues.length+1,this.token,error=>this.close(error));
+    queue.inflight=0;this.queues.push(queue);
+    return queue;
+  }
+  async open() {
+    // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+    const session=await this.request('/v1/files/sessions','POST',{controller:this.controller,location:this.location,queues:4,depth:16,bytes:8*1024*1024});
+    if(session.protocol!=='fs-over-websocket' || !Number.isInteger(session.queues) || session.queues<1 || session.queues>64 || !Number.isInteger(session.depth) || session.depth<1 || session.depth>1024 || !Number.isInteger(session.bytes) || session.bytes<MAX_MESSAGE || session.bytes>64*1024*1024 || session.maxData!==MAX_DATA)throw Error('파일 연결 설정을 확인할 수 없습니다.');
+    if(this.closed)throw Error('파일 연결이 취소되었습니다.');
+    this.session=session;
+    this.queue();
+    try{
+      // Each queue can serve entries as soon as its own peer has joined.
+      // Keep all negotiated handshakes active without holding navigation
+      // behind another queue's connection.
+      await Promise.race(this.queues.map(queue=>queue.ready));
+    }catch(error){this.close(error);throw error;}
+  }
+  async call(operation,values={},data) {
+    this.active++;
+    try {
+      if(!this.opening)this.opening=this.open().catch(error=>{this.close(error);throw error;});
+      await this.opening;
+      if(this.closed)throw Error('파일 연결이 종료되었습니다. 파일시스템을 다시 열어 주세요.');
+      const connected=this.queues.filter(queue=>queue.connected && !queue.closed);
+      let queue=connected[this.next++%connected.length];
+      for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
+      if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
+      queue.inflight++;
+      try {
+        const result=await queue.submit({operation,location:this.location,...values},data);
+        if(result.transfer)this.transfers.add(result.transfer);
+        return result;
+      } finally {queue.inflight--;}
+    } finally {if(operation==='finish' || operation==='cancel')this.transfers.delete(values.transfer);this.active--;}
+  }
+  close(error=Error('파일 연결을 종료했습니다.')) {if(this.closed)return;this.closed=true;for(const queue of this.queues)queue.fail(error);}
+}

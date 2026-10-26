@@ -1,0 +1,635 @@
+//! Native queue tasks own their sockets and exchange owned pipe messages.
+mod consts;
+
+#[cfg(unix)]
+use crate::Client;
+use crate::{
+    Completion, Parameters,
+    consts::{
+        HANDOFF_ACK, HANDOFF_FIELD, HANDOFF_READY, HANDOFF_REQUEST, QUEUE_CLOSE,
+    },
+    wire,
+};
+use alloc::{string::String, vec::Vec};
+use consts::*;
+use core::{future::Future, pin::pin, time::Duration};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use wasm_direct_core::{
+    RuntimeBuilder, builtins,
+    error::{Error, ErrorKind, bail},
+    fd::RawFd,
+    futures::{
+        FutureExt,
+        future::{Either, select},
+    },
+    pipe::{TypedRx, TypedTx},
+    result::Result,
+    runtime::spawn_local,
+    thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
+};
+use wasm_direct_tls::websocket::{Client as Socket, Message, Receiver};
+
+#[cfg(unix)]
+pub mod local;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Connection {
+    pub url: String,
+    pub authentication: Value,
+    pub parameters: Parameters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<crate::nvme::Namespace>,
+}
+
+impl Connection {
+    pub fn validate(&self) -> Result<()> {
+        self.parameters.validate()?;
+        if let Some(namespace) = &self.namespace {
+            namespace.validate()?;
+        }
+        if self.url.len() > MAX_URL
+            || !self.authentication.is_object()
+            || serde_json::to_vec(&self.authentication)?.len()
+                > MAX_AUTHENTICATION
+        {
+            bail!(InvalidInput, "invalid native filesystem connection");
+        }
+        Ok(())
+    }
+
+    fn protocol(&self) -> &'static str {
+        if self.namespace.is_some() {
+            crate::nvme::PROTOCOL
+        } else {
+            wire::PROTOCOL
+        }
+    }
+}
+
+struct Start {
+    index: usize,
+    connection: Connection,
+    ready: TypedTx<(usize, Result<TypedTx<Option<Request>>>), RawFd>,
+}
+
+struct Request {
+    metadata: Value,
+    entry: Option<wire::Submission>,
+    data: Vec<u8>,
+    completion: TypedTx<Result<Completion>>,
+}
+
+struct Route {
+    requests: TypedRx<Option<Request>>,
+    senders: Vec<TypedTx<Option<Request>>>,
+    finished: TypedTx<Result<()>>,
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
+// 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// Handles carry only pipe descriptors. Socket state and queue selection
+// belong to their respective tasks.
+pub struct Remote {
+    sender: TypedTx<Option<Request>, RawFd>,
+}
+
+impl Clone for Remote {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.detach(),
+        }
+    }
+}
+
+impl Remote {
+    pub async fn execute(
+        &self,
+        metadata: &Value,
+        data: &[u8],
+    ) -> Result<Completion> {
+        if !metadata.is_object()
+            || data.len() > wire::MAX_DATA
+            || serde_json::to_vec(metadata)?.len() > wire::MAX_METADATA
+        {
+            bail!(InvalidInput, "invalid native filesystem command");
+        }
+        self.submit(metadata, None, data).await
+    }
+
+    pub async fn nvme(
+        &self,
+        entry: wire::Submission,
+        data: &[u8],
+    ) -> Result<Completion> {
+        self.submit(&Value::Null, Some(entry), data).await
+    }
+
+    async fn submit(
+        &self,
+        metadata: &Value,
+        entry: Option<wire::Submission>,
+        data: &[u8],
+    ) -> Result<Completion> {
+        let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        let submitted = self
+            .sender
+            .send(Some(Request {
+                metadata: metadata.clone(),
+                entry,
+                data: data.to_vec(),
+                completion: reply.tx,
+            }))
+            .await;
+        let result = match submitted {
+            Ok(()) => reply.rx.next().await?,
+            Err(error) => Err(error),
+        };
+        reply.rx.close().await?;
+        result
+    }
+}
+
+/// Owns the queue workers and submitting task for one native mount.
+/// Close after the dispatcher has joined every callback.
+pub struct Session {
+    workers: ThreadPool<Start>,
+    router: ThreadPool<Route>,
+    requests: TypedTx<Option<Request>>,
+    finished: TypedRx<Result<()>>,
+}
+
+impl Session {
+    pub async fn open(
+        runtime: RuntimeBuilder,
+        connections: Vec<Connection>,
+    ) -> Result<Self> {
+        if connections.is_empty() || connections.len() > MAX_QUEUES {
+            bail!(InvalidInput, "invalid native filesystem queue count");
+        }
+        for connection in &connections {
+            connection.validate()?;
+        }
+        let count = connections.len();
+        let ready = builtins::pipe::pipe2(count as i32).await?;
+        let workers = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: count,
+            rt: runtime.clone(),
+        }
+        .build(worker)
+        .await?;
+        for (index, connection) in connections.into_iter().enumerate() {
+            workers
+                .send(Start {
+                    index,
+                    connection,
+                    ready: ready.tx.detach(),
+                })
+                .await?;
+        }
+        let mut opened = Vec::new();
+        let mut error = None;
+        for _ in 0..count {
+            let (index, result) = ready.rx.next().await?;
+            match result {
+                Ok(sender) => opened.push((index, sender)),
+                Err(failure) => error = Some(failure),
+            }
+        }
+        ready.rx.close().await?;
+        ready.tx.close().await?;
+        if let Some(error) = error {
+            for (_, sender) in opened {
+                let _ = sender.send(None).await;
+                let _ = sender.close().await;
+            }
+            drop(workers);
+            return Err(error);
+        }
+        opened.sort_by_key(|(index, _)| *index);
+        let senders = opened
+            .into_iter()
+            .map(|(_, sender)| sender)
+            .collect::<Vec<_>>();
+        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
+        let finished = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        let router = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: ROUTER_THREADS,
+            rt: runtime,
+        }
+        .build(route_worker)
+        .await?;
+        router
+            .send(Route {
+                requests: requests.rx,
+                senders,
+                finished: finished.tx,
+            })
+            .await?;
+        Ok(Self {
+            workers,
+            router,
+            requests: requests.tx,
+            finished: finished.rx,
+        })
+    }
+
+    pub fn remote(&self) -> Remote {
+        Remote {
+            sender: self.requests.detach(),
+        }
+    }
+
+    pub async fn close(self) -> Result<()> {
+        let Self {
+            workers,
+            router,
+            requests,
+            finished,
+        } = self;
+        let stopped = requests.send(None).await;
+        let result = finished.next().await?;
+        drop(router);
+        drop(workers);
+        let closed = requests.close().await;
+        finished.close().await?;
+        stopped?;
+        result?;
+        closed
+    }
+}
+
+// 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+// 서브시스템이기도 하다."
+// Native dispatcher startup and shutdown may synchronously wait for file
+// callbacks. The routing task keeps its own core runtime during those calls.
+async fn route_worker(args: ThreadArgs<Route>) -> Result<()> {
+    let Route {
+        requests,
+        senders,
+        finished,
+    } = args.signal.next().await?;
+    let joined = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+    spawn_local(async move {
+        let result = route(requests, senders).await;
+        let _ = finished.send(result).await;
+        let _ = finished.close().await;
+        let _ = joined.tx.send(true).await;
+        let _ = joined.tx.close().await;
+    });
+    joined.rx.next().await?;
+    joined.rx.close().await?;
+    args.signal.close().await
+}
+
+async fn route(
+    requests: TypedRx<Option<Request>>,
+    senders: Vec<TypedTx<Option<Request>>>,
+) -> Result<()> {
+    let mut index = 0;
+    let result = async {
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        while let Some(request) = requests.next().await? {
+            senders[index].send(Some(request)).await?;
+            index = (index + 1) % senders.len();
+        }
+        Ok::<(), Error>(())
+    }
+    .await;
+    for sender in senders {
+        let _ = sender.send(None).await;
+        let _ = sender.close().await;
+    }
+    requests.close().await?;
+    result
+}
+
+async fn bounded<T>(
+    seconds: u64,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match select(
+        pin!(work),
+        pin!(builtins::time::sleep(Duration::from_secs(seconds))),
+    )
+    .await
+    {
+        Either::Left((result, _)) => result,
+        Either::Right((result, _)) => {
+            result?;
+            Err(ErrorKind::TimedOut.into())
+        }
+    }
+}
+
+async fn connect(connection: &Connection) -> Result<Socket> {
+    let mut socket = Socket::connect(&connection.url).await?;
+    let result = async {
+        let (mut receiver, sender) = socket.split();
+        // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+        let mut authentication = connection.authentication.clone();
+        authentication[HANDOFF_FIELD] = Value::Bool(true);
+        sender
+            .send(true, &serde_json::to_vec(&authentication)?)
+            .await?;
+        let message = receiver
+            .recv_limit(MAX_AUTHENTICATION)
+            .await?
+            .ok_or(ErrorKind::UnexpectedEof)?;
+        let reply: Value = serde_json::from_slice(&message.bytes)?;
+        if !message.text
+            || reply["type"] != "connected"
+            || reply["queue"].as_u64()
+                != Some(u64::from(connection.parameters.id))
+            || reply["protocol"] != connection.protocol()
+        {
+            bail!(PermissionDenied, "filesystem queue was not authenticated");
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        socket.close().await?;
+        return Err(error);
+    }
+    Ok(socket)
+}
+
+struct Queue {
+    connection: Connection,
+    next: u16,
+    head: u16,
+    phase: bool,
+}
+
+impl Queue {
+    fn submission(&mut self, request: &Request) -> Result<(u16, Vec<u8>)> {
+        let cid = self.next;
+        let bytes = match (&self.connection.namespace, request.entry) {
+            (Some(namespace), Some(entry)) => {
+                let length = namespace.transfer(&entry)?;
+                let write = entry.opcode == crate::nvme::WRITE;
+                if request.data.len() != if write { length } else { 0 } {
+                    bail!(
+                        InvalidInput,
+                        "NVMe payload differs from its block count"
+                    );
+                }
+                wire::Command::encode_nvme(cid, entry, &request.data)
+            }
+            (None, None) => {
+                wire::Command::encode(cid, &request.metadata, &request.data)?
+            }
+            _ => bail!(InvalidInput, "command does not name its native queue"),
+        };
+        self.next = cid.wrapping_add(1);
+        Ok((cid, bytes))
+    }
+
+    fn completion(
+        &mut self,
+        message: Message,
+        cid: u16,
+        request: &Request,
+    ) -> Result<Completion> {
+        if message.text {
+            bail!(InvalidData, "filesystem queues require binary completions");
+        }
+        let completion = if self.connection.namespace.is_some() {
+            Completion::decode_nvme(message.bytes)?
+        } else {
+            Completion::decode(message.bytes)?
+        };
+        let entry = completion.entry;
+        if entry.sqid != self.connection.parameters.id
+            || entry.sqhead >= self.connection.parameters.depth
+            || entry.status & 1 != u16::from(self.phase)
+            || entry.cid != cid
+        {
+            bail!(
+                InvalidData,
+                "filesystem completion differs from its command"
+            );
+        }
+        self.head = (self.head + 1) % self.connection.parameters.depth;
+        self.phase ^= self.head == 0;
+        completion.result()?;
+        if let (Some(namespace), Some(entry)) =
+            (&self.connection.namespace, request.entry)
+        {
+            let length = if entry.opcode == crate::nvme::READ {
+                namespace.transfer(&entry)?
+            } else {
+                0
+            };
+            if completion.data().len() != length {
+                bail!(
+                    InvalidData,
+                    "NVMe completion differs from its block count"
+                );
+            }
+        }
+        Ok(completion)
+    }
+}
+
+enum Event<'a, 'b> {
+    Request(Result<Option<Request>>),
+    Received(&'a mut Receiver<'b>, Result<Option<Message>>),
+}
+
+async fn receive<'a, 'b>(
+    receiver: &'a mut Receiver<'b>,
+) -> (&'a mut Receiver<'b>, Result<Option<Message>>) {
+    let result = receiver.recv_limit(wire::MAX_MESSAGE).await;
+    (receiver, result)
+}
+
+async fn complete(request: Request, result: Result<Completion>) {
+    let _ = request.completion.send(result).await;
+    let _ = request.completion.close().await;
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// Only an acknowledged handoff reconnects a queue. No submitted write is
+// replayed: every CQ arrives before the driver acknowledges the pause.
+async fn run_queue(
+    mut socket: Socket,
+    connection: Connection,
+    requests: &TypedRx<Option<Request>>,
+) -> Result<()> {
+    let request = requests.next().fuse();
+    wasm_direct_core::futures::pin_mut!(request);
+    let answer = loop {
+        let mut queue = Queue {
+            connection: connection.clone(),
+            next: 0,
+            head: 0,
+            phase: true,
+        };
+        let mut active: Option<(u16, Request)> = None;
+        let mut pausing = false;
+        let mut closing = false;
+        let result = {
+            let (mut receiver, sender) = socket.split();
+            let receiving = receive(&mut receiver).fuse();
+            wasm_direct_core::futures::pin_mut!(receiving);
+            loop {
+                let event = {
+                    let submitting = async {
+                        if active.is_none() && !pausing && !closing {
+                            request.as_mut().await
+                        } else {
+                            core::future::pending().await
+                        }
+                    }
+                    .fuse();
+                    wasm_direct_core::futures::pin_mut!(submitting);
+                    wasm_direct_core::futures::select! {
+                        value = submitting => Event::Request(value),
+                        (receiver, value) = receiving => Event::Received(receiver, value),
+                    }
+                };
+                match event {
+                    Event::Request(Ok(Some(value))) => {
+                        request.set(requests.next().fuse());
+                        let (cid, bytes) = match queue.submission(&value) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                complete(value, Err(error)).await;
+                                continue;
+                            }
+                        };
+                        active = Some((cid, value));
+                        if let Err(error) = sender.send(false, &bytes).await {
+                            break Err(error);
+                        }
+                    }
+                    Event::Request(Ok(None)) => {
+                        closing = true;
+                        if let Err(error) = sender.send(true, QUEUE_CLOSE).await
+                        {
+                            break Err(error);
+                        }
+                    }
+                    Event::Request(Err(error)) => {
+                        closing = true;
+                        break Err(error);
+                    }
+                    Event::Received(_, Ok(None)) if closing => break Ok(false),
+                    Event::Received(_, Ok(None)) => {
+                        break Err(ErrorKind::UnexpectedEof.into());
+                    }
+                    Event::Received(_, Err(error)) => break Err(error),
+                    Event::Received(receiver, Ok(Some(message))) => {
+                        if message.text && message.bytes == HANDOFF_REQUEST {
+                            pausing = true;
+                            if active.is_none() {
+                                if let Err(error) =
+                                    sender.send(true, HANDOFF_ACK).await
+                                {
+                                    break Err(error);
+                                }
+                            }
+                        } else if pausing
+                            && active.is_none()
+                            && message.text
+                            && message.bytes == HANDOFF_READY
+                        {
+                            break Ok(true);
+                        } else {
+                            let Some((cid, value)) = active.take() else {
+                                break Err(ErrorKind::InvalidData.into());
+                            };
+                            let result = queue.completion(message, cid, &value);
+                            complete(value, result).await;
+                            if pausing {
+                                if let Err(error) =
+                                    sender.send(true, HANDOFF_ACK).await
+                                {
+                                    break Err(error);
+                                }
+                            }
+                        }
+                        receiving.set(receive(receiver).fuse());
+                    }
+                }
+            }
+        };
+        if let Some((_, active)) = active {
+            complete(active, Err(ErrorKind::ConnectionAborted.into())).await;
+        }
+        match result {
+            Ok(true) => {
+                socket.close().await?;
+                socket = loop {
+                    match bounded(CONNECT_SECONDS, connect(&connection)).await {
+                        Ok(socket) => break socket,
+                        Err(_) => {
+                            builtins::time::sleep(Duration::from_millis(
+                                RECONNECT_MILLIS,
+                            ))
+                            .await?
+                        }
+                    }
+                };
+            }
+            Ok(false) => break Ok(()),
+            Err(error) => {
+                // Release queued OS callbacks before the dispatcher exits.
+                if !closing {
+                    while let Ok(Some(value)) = request.as_mut().await {
+                        complete(
+                            value,
+                            Err(ErrorKind::ConnectionAborted.into()),
+                        )
+                        .await;
+                        request.set(requests.next().fuse());
+                    }
+                }
+                break Err(error);
+            }
+        }
+    };
+    answer.and(socket.close().await)
+}
+
+async fn worker(args: ThreadArgs<Start>) -> Result<()> {
+    let Start {
+        index,
+        connection,
+        ready,
+    } = args.signal.next().await?;
+    let socket = match bounded(CONNECT_SECONDS, connect(&connection)).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            ready.send((index, Err(error))).await?;
+            return args.signal.close().await;
+        }
+    };
+    let pair = match builtins::pipe::pipe2(REQUEST_DEPTH).await {
+        Ok(pair) => pair,
+        Err(error) => {
+            let _ = socket.close().await;
+            ready.send((index, Err(error))).await?;
+            return args.signal.close().await;
+        }
+    };
+    ready.send((index, Ok(pair.tx))).await?;
+    let finished = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+    spawn_local(async move {
+        let result = run_queue(socket, connection, &pair.rx).await;
+        let requests_closed = pair.rx.close().await;
+        let _ = finished.tx.send(result.and(requests_closed)).await;
+        let _ = finished.tx.close().await;
+    });
+    let result = finished.rx.next().await?;
+    finished.rx.close().await?;
+    args.signal.close().await?;
+    result
+}

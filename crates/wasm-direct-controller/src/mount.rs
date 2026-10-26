@@ -1,0 +1,492 @@
+//! OS mount procedures run as core process operations, retaining long-lived
+//! helpers.
+mod consts;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::snapshot;
+
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+use crate::{
+    Settings, driver,
+    platform::{machine_id, native_path},
+    tool::Job,
+};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use serde::{Deserialize, Serialize};
+use wasm_direct_console::{Resource, ResourceKind, model::Mount};
+use wasm_direct_core::{
+    builtins,
+    error::{ErrorKind, bail},
+    futures::TryStreamExt,
+    path::PathBuf,
+    result::Result,
+};
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Request {
+    pub resource: String,
+    // 교시: "파일시스템에서 마운트가능한 디렉토리 및 장치는 우측 탭에
+    // '열기' 뿐만 아니라 '마운트' 버튼도 추가한다."
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub read_only: bool,
+    // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+    #[serde(default)]
+    pub source: Option<Resource>,
+    #[serde(default)]
+    pub connections: Vec<wasm_direct_fs_websocket::host::Connection>,
+}
+
+// 교시: "Windows 에서는 D: 와 같이 드라이브로, Linux 에서는 gvfs 를
+// 우선 사용하되 없으면 /run (root) 혹은 /run/user/<uid> (user) 등에서
+// 적절한 하위 디렉토리 구성을 하여 마운트하라."
+pub async fn locations() -> Result<Vec<String>> {
+    #[cfg(windows)]
+    return windows::locations();
+    #[cfg(target_os = "linux")]
+    return Ok(vec![linux::directory().await?]);
+    #[cfg(target_os = "macos")]
+    return Ok(vec!["/Volumes".to_string()]);
+}
+
+pub async fn destination(resource: &Resource) -> Result<String> {
+    let locations = locations().await?;
+    let base = locations.first().ok_or(ErrorKind::AlreadyExists)?;
+    #[cfg(windows)]
+    return Ok(base.clone());
+    #[cfg(not(windows))]
+    {
+        // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야
+        // 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
+        // 구분하라."
+        Ok(format!("{base}/{}", resource.uuid))
+    }
+}
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub struct Live {
+    pub record: Mount,
+    pub process: Option<u64>,
+    pub stdout: String,
+    pub stderr: String,
+    pub control: String,
+}
+
+pub fn validate_target(target: &str) -> Result<()> {
+    // 교시: "std crate 는 그 어떤 경우에도 절대 사용할 수 없다."
+    if target.contains('\0')
+        || target
+            .split(|ch| ch == '/' || cfg!(windows) && ch == '\\')
+            .any(|part| part == "..")
+    {
+        bail!(InvalidInput, "invalid mount target");
+    }
+    let absolute = if cfg!(windows) {
+        let bytes = target.as_bytes();
+        (bytes.len() >= consts::DRIVE_LENGTH
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == consts::DRIVE_LENGTH
+                || matches!(bytes[2], b'/' | b'\\')))
+            || target.starts_with("\\\\")
+            || target.starts_with("//")
+    } else {
+        target.starts_with('/')
+    };
+    if !absolute {
+        bail!(
+            InvalidInput,
+            "mount target requires an absolute path or drive letter"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+async fn prepare_target(target: &wasm_direct_core::path::Path) -> Result<()> {
+    builtins::fs::mkdir(target, consts::DIRECTORY_PERMISSIONS, true).await?;
+    let mut listing = builtins::fs_stream::listdir(target).await?;
+    while let Some(entry) = listing.try_next().await? {
+        let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
+        if !matches!(name.to_bytes(), b"." | b"..") {
+            bail!(AlreadyExists, "mount directory must be empty");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub async fn start(
+    settings: &Settings,
+    resource: &Resource,
+    request: &Request,
+    connection_file: &str,
+) -> Result<Live> {
+    start_with(settings, resource, request, Some(connection_file)).await
+}
+
+/// An internal read-only projection uses the ordinary mount lifecycle.
+#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub(crate) async fn project(
+    settings: &Settings,
+    resource: &Resource,
+    request: &Request,
+    connection_file: Option<&str>,
+) -> Result<Live> {
+    if !request.read_only || resource.kind != ResourceKind::WasmDirectFs {
+        bail!(PermissionDenied, "a desktop projection must be read only");
+    }
+    start_with(settings, resource, request, connection_file).await
+}
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+async fn start_with(
+    settings: &Settings,
+    resource: &Resource,
+    request: &Request,
+    connection_file: Option<&str>,
+) -> Result<Live> {
+    if !resource.kind.mountable() {
+        bail!(InvalidInput, "mount requires a filesystem resource");
+    }
+    validate_target(&request.target)?;
+    if mounted(settings, &request.target).await? {
+        bail!(AlreadyExists, "target already has an OS mount");
+    }
+    let target = PathBuf::try_from(request.target.as_str())?;
+    if !(cfg!(windows) && request.target.len() == consts::DRIVE_LENGTH) {
+        prepare_target(&target).await?;
+    }
+    let id = wasm_direct_console::identity::hardware(
+        "mount",
+        &[
+            &machine_id().await,
+            &resource.uuid,
+            &request.path,
+            &request.target,
+        ],
+    );
+    let stdout = settings
+        .state
+        .join("proc")
+        .join(format!("mount-{id}.out"))
+        .to_string_lossy()
+        .into_owned();
+    let stderr = settings
+        .state
+        .join("proc")
+        .join(format!("mount-{id}.err"))
+        .to_string_lossy()
+        .into_owned();
+    builtins::fs::mkdir(
+        &native_path(&settings.state.join("proc"))?,
+        consts::DIRECTORY_PERMISSIONS,
+        true,
+    )
+    .await?;
+    let control = settings
+        .state
+        .join("proc")
+        .join(format!("mount-{id}.stop"))
+        .to_string_lossy()
+        .into_owned();
+    let control_path = PathBuf::try_from(control.as_str())?;
+    match builtins::fs::unlink(&control_path).await {
+        Ok(()) => (),
+        Err(error) if *error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
+    // 허용하고, 예외는 없다." Native mount callbacks submit every file
+    // operation to the existing FS-over-WebSocket queues, including a
+    // filesystem on this same host.
+    let connection_file = connection_file.ok_or(ErrorKind::InvalidInput)?;
+    let block = request
+        .connections
+        .first()
+        .is_some_and(|connection| connection.namespace.is_some());
+    if cfg!(windows)
+        && !block
+        && settings
+            .config
+            .drivers
+            .iter()
+            .any(|d| driver::matches(d, "winfsp"))
+    {
+        driver::ensure(settings, "winfsp").await?;
+    }
+    if cfg!(target_os = "macos")
+        && settings
+            .config
+            .drivers
+            .iter()
+            .any(|d| driver::matches(d, "macfuse"))
+    {
+        driver::ensure(settings, "macfuse").await?;
+    }
+    if cfg!(windows) && block {
+        driver::ensure(settings, "winspd").await?;
+    }
+    let program = driver::program(
+        settings,
+        if block {
+            "wasm-direct-nvme-driver"
+        } else {
+            "wasm-direct-fs-driver"
+        },
+    )
+    .await?;
+    let cache = settings.state.join("runtime/mounts").join(&id);
+    builtins::fs::mkdir(&native_path(&cache)?, consts::CACHE_PERMISSIONS, true)
+        .await?;
+    let mut args = vec![
+        format!("--root={}", cache.to_string_lossy()),
+        format!("--mountpoint={}", request.target),
+        format!("--control={control}"),
+        format!("--remote-config={connection_file}"),
+    ];
+    if request.read_only {
+        args.push("--read-only".to_string());
+    }
+    // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+    // 제거되도록 하라."
+    #[cfg(windows)]
+    args.push(format!("--owner={}", unsafe {
+        windows_sys::Win32::System::Threading::GetCurrentProcessId()
+    }));
+    let argv: Vec<_> = args.iter().map(String::as_str).collect();
+    // WinFsp creates its own directory junction. Its mountpoint must be
+    // absent; rmdir accepts only the empty directory checked above and
+    // refuses any files arriving between the check and this operation.
+    let junction =
+        cfg!(windows) && !block && request.target.len() != consts::DRIVE_LENGTH;
+    if junction {
+        builtins::fs::rmdir(&target).await?;
+    }
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // 교시: "마운트를 했더니 터미널 창이 켜지는 형편없는 일이 없도록 하라."
+    // Native mount drivers have a Windows GUI subsystem. Their core process
+    // handle does not bind the volume to a parent-monitored tool helper.
+    let process = builtins::process::spawn(
+        &program,
+        &argv,
+        &settings.state.to_string_lossy(),
+        &stdout,
+        &stderr,
+    )
+    .await;
+    let process = match process {
+        Ok(process) => process,
+        Err(error) => {
+            if junction {
+                let _ = builtins::fs::mkdir(
+                    &target,
+                    consts::DIRECTORY_PERMISSIONS,
+                    true,
+                )
+                .await;
+            }
+            return Err(error);
+        }
+    };
+    let answer = async {
+        for _ in 0..consts::POLLS {
+            if mounted(settings, &request.target).await? {
+                // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run
+                // (root) 혹은 /run/user/<uid> (user) 등에서 적절한 하위
+                // 디렉토리 구성을 하여 마운트하라."
+                #[cfg(target_os = "linux")]
+                if !block {
+                    linux::desktop(settings, resource, &request.target).await?;
+                }
+                return Ok(());
+            }
+            let exit = builtins::process::status(process).await?;
+            if exit != consts::RUNNING {
+                // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
+                // 부재/구현중 상태가 아니라면 사용할 수 없다."
+                bail!(
+                    BrokenPipe,
+                    "filesystem driver exited before mounting: {exit}"
+                );
+            }
+            builtins::time::sleep(consts::INTERVAL).await?;
+        }
+        bail!(TimedOut, "filesystem did not appear in the OS mount table")
+    }
+    .await;
+    if let Err(error) = answer {
+        let _ = builtins::process::terminate(process).await;
+        let _ = builtins::process::release(process).await;
+        if junction {
+            let _ = builtins::fs::mkdir(
+                &target,
+                consts::DIRECTORY_PERMISSIONS,
+                true,
+            )
+            .await;
+        }
+        return Err(error);
+    }
+    Ok(Live {
+        record: Mount {
+            id,
+            resource: resource.id.clone(),
+            path: request.path.clone(),
+            target: request.target.clone(),
+            machine: machine_id().await,
+            read_only: request.read_only,
+            block,
+            state: consts::MOUNTED.to_string(),
+            error: None,
+        },
+        process: Some(process),
+        stdout,
+        stderr,
+        control,
+    })
+}
+
+pub async fn mounted(settings: &Settings, target: &str) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        // 교시: "Windows 에서는 D: 와 같이 드라이브로"
+        if target.len() == consts::DRIVE_LENGTH && target.ends_with(':') {
+            return windows::snapshot(target);
+        }
+        let executable = crate::platform::executable().await?;
+        let result = settings
+            .tools()
+            .run(
+                Job::new(&executable, &["mount-snapshot", "--target", target]),
+                consts::INSPECT_TIMEOUT,
+            )
+            .await;
+        if !result.ok() {
+            bail!(InvalidData, "mount inspection failed: {}", result.reason());
+        }
+        return Ok(serde_json::from_str(&result.stdout)?);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = settings;
+        let path = alloc::ffi::CString::new(target)?;
+        let mut info = core::mem::MaybeUninit::<libc::statfs>::uninit();
+        // statfs reports the canonical mounted-on path, without localized
+        // diskutil output or parsing escaped mount(8) text.
+        if unsafe { libc::statfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
+            return Ok(false);
+        }
+        let info = unsafe { info.assume_init() };
+        let mounted =
+            unsafe { core::ffi::CStr::from_ptr(info.f_mntonname.as_ptr()) };
+        let path = crate::platform::path::within(
+            &PathBuf::try_from(target)?,
+            "",
+            false,
+        )
+        .await;
+        return Ok(path
+            .ok()
+            .is_some_and(|path| path.target.as_bytes() == mounted.to_bytes()));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        linux::mounted(target).await
+    }
+}
+
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub async fn stop(
+    settings: &Settings,
+    live: &mut Live,
+    kind: &ResourceKind,
+) -> Result<()> {
+    let target = &live.record.target;
+    // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
+    // 허용하고, 예외는 없다."
+    let _ = kind;
+    let job = if cfg!(windows) || live.record.block {
+        wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+        None
+    } else if cfg!(target_os = "macos") {
+        Some(Job::new("diskutil", &["unmount", target]))
+    } else {
+        Some(Job::new("fusermount3", &["-u", "--", target]))
+    };
+    if let Some(job) = job {
+        let exit = settings.tools().run(job, consts::UNMOUNT_TIMEOUT).await;
+        if !exit.ok() {
+            bail!(Other, "unmount helper: {}", exit.reason());
+        }
+    }
+    for _ in 0..consts::POLLS {
+        if !mounted(settings, target).await? {
+            // 교시: "마운트 해제 등 관리는 모두 이 대시보드에서 할 수
+            // 있어야 한다." A removed volume can precede its worker's exit.
+            // Retain the process handle until the worker has finished.
+            if let Some(process) = live.process {
+                if builtins::process::status(process).await? == consts::RUNNING
+                {
+                    builtins::time::sleep(consts::INTERVAL).await?;
+                    continue;
+                }
+                builtins::process::release(process).await?;
+                live.process = None;
+            }
+            if cfg!(windows) && target.len() != consts::DRIVE_LENGTH {
+                builtins::fs::mkdir(
+                    &PathBuf::try_from(target.as_str())?,
+                    consts::DIRECTORY_PERMISSIONS,
+                    true,
+                )
+                .await?;
+            }
+            live.record.state = consts::UNMOUNTED.to_string();
+            live.record.error = None;
+            return Ok(());
+        }
+        builtins::time::sleep(consts::INTERVAL).await?;
+    }
+    bail!(TimedOut, "mount removal has not finished")
+}
+
+// 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+// 언마운트가능한 상태로 하라."
+#[cfg(windows)]
+pub async fn stop_volume(settings: &Settings, target: &str) -> Result<()> {
+    validate_target(target)?;
+    let program = driver::program(settings, "wasm-direct-fs-driver").await?;
+    let result = settings
+        .tools()
+        .run(
+            Job::new(&program, &["--unmount", target]),
+            consts::UNMOUNT_TIMEOUT,
+        )
+        .await;
+    if !result.ok() {
+        bail!(InvalidData, "volume removal: {}", result.reason());
+    }
+    for _ in 0..consts::POLLS {
+        if !mounted(settings, target).await? {
+            return Ok(());
+        }
+        builtins::time::sleep(consts::INTERVAL).await?;
+    }
+    bail!(TimedOut, "volume removal has not finished")
+}

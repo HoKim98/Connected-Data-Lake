@@ -1,0 +1,2249 @@
+//! Loopback HTTP hook service and periodic discovery on one local core runtime.
+mod catalog;
+mod consts;
+mod enrollments;
+#[cfg(all(windows, feature = "lifecycle"))]
+mod handoff;
+#[cfg(feature = "filesystem")]
+mod mounts;
+mod requests;
+mod wake;
+mod workspace;
+#[cfg(feature = "inventory")]
+use crate::discovery;
+#[cfg(feature = "filesystem")]
+use crate::mount;
+use crate::{
+    Settings, driver,
+    ledger::{Ledger, shared_path},
+    platform::native_path,
+    relay,
+};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    rc::Rc,
+    string::{String, ToString},
+    vec::Vec,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use core::time::Duration;
+use serde_json::{Value, json};
+use wasm_direct_console::{
+    Document, auth,
+    control::{CommandState, Operation, Outcome, Report, Snapshot},
+    model::Resource,
+    storage,
+};
+use wasm_direct_core::{
+    builtins,
+    error::{ErrorKind, bail},
+    future::{LocalJoinHandle, spawn_local},
+    futures::{self, FutureExt},
+    result::Result,
+};
+use wasm_direct_http::{
+    HttpHandle, HttpResponse, HttpRoutePattern, HttpServer, StaticHttpRouter,
+};
+
+macro_rules! phase {
+    ($stage:literal) => {{
+        #[cfg(feature = "lifecycle-trace")]
+        {
+            use wasm_direct_core::primitive::U64Primitive;
+            let bytes = concat!("controller close: ", $stage, "\n").as_bytes();
+            let _ =
+                builtins::pipe::write(bytes, 2, bytes.len().to_u64(), false)
+                    .await;
+        }
+    }};
+}
+
+// 교시: "로컬 컨트롤러의 무중단 롤아웃이 가능해야 한다."
+macro_rules! admits {
+    ($plan:ident, $action:ident, $condition:expr) => {{
+        #[cfg(all(windows, feature = "lifecycle"))]
+        {
+            $plan.action == crate::engine::command::Action::$action
+        }
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        {
+            $condition
+        }
+    }};
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Login {
+    background: bool,
+}
+
+struct State {
+    settings: Settings,
+    peer: Option<crate::peer::Listener>,
+    peers: crate::peer::Connections,
+    #[cfg(feature = "vpn")]
+    vpn: Option<crate::vpn::Sessions>,
+    ledger: crate::ledger::Owner,
+    #[cfg(feature = "relay")]
+    tunnels: Option<relay::tunnel::Tunnels>,
+    #[cfg(feature = "filesystem")]
+    files: Option<crate::filesystem::Sessions>,
+    #[cfg(feature = "desktop")]
+    desktops: Option<crate::desktop::Sessions>,
+    #[cfg(feature = "desktop")]
+    desktop_http: Option<crate::desktop::http::Sessions>,
+    #[cfg(feature = "modec")]
+    channels: Option<crate::modec::Sessions>,
+    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(feature = "desktop")]
+    exports: Option<crate::desktop::export::Exports>,
+    #[cfg(feature = "filesystem")]
+    mounts: Option<mounts::Mounts>,
+    identity: relay::Identity,
+    reporting: relay::Progress,
+    #[cfg(feature = "inventory")]
+    telemetry: Option<crate::telemetry::Sampler>,
+    #[cfg(feature = "inventory")]
+    scanner: Option<discovery::Scanner>,
+    catalog: catalog::Catalog,
+    workspace: workspace::Workspace,
+    #[cfg(windows)]
+    #[cfg(feature = "lifecycle")]
+    updates: Option<crate::update::Updates>,
+    enrollments: enrollments::Enrollments,
+    requests: requests::Requests,
+    wake: wake::Wake,
+}
+
+impl State {
+    #[cfg(feature = "inventory")]
+    async fn sample(&self) -> Result<wasm_direct_console::telemetry::Sample> {
+        // 교시: "wasm-direct-core task spawn + pipe2 로"
+        #[cfg(feature = "desktop")]
+        let desktop_sessions = match &self.desktops {
+            Some(sessions) => sessions.count().await?,
+            None => 0,
+        };
+        #[cfg(not(feature = "desktop"))]
+        let desktop_sessions = 0;
+        self.telemetry
+            .as_ref()
+            .ok_or(ErrorKind::NotFound)?
+            .sample(&self.settings, desktop_sessions)
+            .await
+    }
+
+    #[cfg(feature = "filesystem")]
+    fn files(&self) -> Result<&crate::filesystem::Sessions> {
+        self.files
+            .as_ref()
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    #[cfg(feature = "desktop")]
+    fn desktops(&self) -> Result<&crate::desktop::Sessions> {
+        self.desktops
+            .as_ref()
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    #[cfg(feature = "desktop")]
+    fn desktop_http(&self) -> Result<&crate::desktop::http::Sessions> {
+        self.desktop_http
+            .as_ref()
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    #[cfg(feature = "modec")]
+    fn channels(&self) -> Result<&crate::modec::Sessions> {
+        self.channels
+            .as_ref()
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    async fn publish_drivers(
+        &self,
+        drivers: &[wasm_direct_console::config::Driver],
+    ) -> Result<()> {
+        self.catalog.publish(drivers.to_vec()).await
+    }
+
+    async fn request(
+        self: &Rc<Self>,
+        path: String,
+        method: String,
+        token: String,
+        body: Vec<u8>,
+    ) -> Result<Value> {
+        // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
+        // 즉각 가능하게 한다."
+        #[cfg(all(windows, feature = "lifecycle"))]
+        if method == "POST" && path == handoff::PATH {
+            let user = self.authenticate(&token).await?;
+            let request: handoff::Request = serde_json::from_slice(&body)?;
+            let key = request.key(&user.sub)?;
+            let reply = if self.settings.shutdown.stopped().await? {
+                handoff::Reply::Resume
+            } else {
+                match self.requests.browser(key, token, request).await {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        if self.settings.shutdown.stopped().await? {
+                            handoff::Reply::Resume
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+            };
+            return serde_json::to_value(reply).map_err(Into::into);
+        }
+        if self.settings.shutdown.stopped().await? {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        self.requests
+            .execute(requests::Operation::Local {
+                path,
+                method,
+                token,
+                body,
+            })
+            .await
+    }
+
+    async fn remote_request(
+        &self,
+        user: &wasm_direct_console::User,
+        path: &str,
+        method: &str,
+        body: &[u8],
+    ) -> Result<Value> {
+        if self.settings.shutdown.stopped().await? {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        self.requests
+            .execute(requests::Operation::Remote {
+                user: user.clone(),
+                path: path.into(),
+                method: method.into(),
+                body: body.into(),
+            })
+            .await
+    }
+
+    async fn authenticate(
+        &self,
+        token: &str,
+    ) -> Result<wasm_direct_console::User> {
+        auth::authenticate(&self.settings.config, token).await
+    }
+
+    async fn dispatch(
+        self: &Rc<Self>,
+        path: &str,
+        method: &str,
+        token: &str,
+        body: &[u8],
+    ) -> Result<Value> {
+        let user = self.authenticate(token).await?;
+        // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+        #[cfg(feature = "relay")]
+        if method == "GET"
+            && path == wasm_direct_console_relay::consts::IDENTITY_PATH
+        {
+            let subject = user.sub.clone();
+            let registered = self
+                .ledger
+                .read(move |ledger| {
+                    Ok(ledger.relay_bindings.contains_key(&subject))
+                })
+                .await?;
+            if !registered {
+                return Err(ErrorKind::NotFound.into());
+            }
+            return Ok(serde_json::to_value(self.identity.info().await)?);
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(feature = "desktop")]
+        if method == "POST" && path == "/v1/files/drag" {
+            let document = self.ledger.document(&user).await?;
+            return self
+                .exports
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .copy(
+                    &user,
+                    &document,
+                    &self.identity.id,
+                    token,
+                    serde_json::from_slice(body)?,
+                )
+                .await;
+        }
+        if method == "GET" && path == "/v1/login" {
+            return self.enrollments.read(user.sub.clone()).await;
+        }
+        if method == "POST" && path == "/v1/login" {
+            let request: Login = serde_json::from_slice(body)?;
+            let owner = user.clone();
+            let discover = self
+                .ledger
+                .change(move |ledger| {
+                    let activated = ledger.activate(&owner);
+                    let discover = ledger.document(&owner).resources.is_empty();
+                    Ok((discover, activated))
+                })
+                .await?;
+            #[cfg(feature = "inventory")]
+            if discover && self.settings.subsystems.inventory() {
+                self.discover(&user).await?;
+            }
+            self.wake.notify().await?;
+            #[cfg(feature = "relay")]
+            if let Some(tunnels) = &self.tunnels {
+                tunnels.bind(user.clone(), token.into()).await?;
+            }
+            self.enrollments
+                .begin(user.clone(), token.to_string())
+                .await?;
+            if !request.background {
+                return self.enrollments.read(user.sub.clone()).await;
+            }
+            let owner = user.clone();
+            let (document, linked) = self
+                .ledger
+                .read(move |ledger| {
+                    Ok((
+                        ledger.document(&owner).clone(),
+                        ledger.cloud_links.contains_key(&owner.sub),
+                    ))
+                })
+                .await?;
+            return Ok(json!({"user":user,"document":document,
+                "controllerId":self.identity.id,
+                "remoteRegistered":linked,
+                "completion":"/v1/login"}));
+        }
+        if method == "POST" && path == "/v1/logout" {
+            let owner = user.sub.clone();
+            self.ledger
+                .change(move |ledger| {
+                    let changed = ledger
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.sub == owner);
+                    if changed {
+                        ledger.active = None;
+                    }
+                    Ok(((), changed))
+                })
+                .await?;
+            return Ok(json!({"ok":true}));
+        }
+        self.execute(&user, path, method, Some(token), body).await
+    }
+
+    async fn configured(
+        &self,
+        _token: Option<&str>,
+        refresh: bool,
+    ) -> Result<Settings> {
+        // 교시: "모든 기능이 바로 수행되고"
+        let mut settings = self.settings.clone();
+        settings.config.drivers = self.catalog.read().await?.drivers;
+        // 교시: "필요 시 드라이버를 자동으로 다운로드 및 업데이트한다."
+        if refresh || settings.config.drivers.is_empty() {
+            settings = driver::refresh(&settings).await?;
+            self.publish_drivers(&settings.config.drivers).await?;
+        }
+        settings.config.validate()?;
+        Ok(settings)
+    }
+
+    #[cfg(feature = "inventory")]
+    async fn discover(
+        &self,
+        user: &wasm_direct_console::User,
+    ) -> Result<Value> {
+        let known = self.ledger.document(user).await?.clusters;
+        let observation = self
+            .scanner
+            .as_ref()
+            .ok_or(ErrorKind::NotFound)?
+            .observe(known)
+            .await?;
+        #[cfg(feature = "vpn")]
+        let vpn = match &self.vpn {
+            Some(vpn) => Some(vpn.observation().await?),
+            None => None,
+        };
+        let owner = user.clone();
+        self.ledger
+            .update(move |ledger| {
+                let document = ledger.document(&owner);
+                observation.apply(document);
+                #[cfg(feature = "vpn")]
+                if let Some(vpn) = vpn {
+                    crate::vpn::Sessions::apply(document, &vpn);
+                }
+                Ok(serde_json::to_value(document)?)
+            })
+            .await
+    }
+
+    // 교시: "인지가능한 모든 리소스를 등록해야 하므로" "VPN 활성화 시
+    // 네트워크 토폴로지에도 점선으로 표기해야 한다."
+    #[cfg(feature = "vpn")]
+    async fn record_vpn(&self, user: &wasm_direct_console::User) -> Result<()> {
+        if let Some(vpn) = &self.vpn {
+            let observation = vpn.observation().await?;
+            let owner = user.clone();
+            self.ledger
+                .change(move |ledger| {
+                    let changed = crate::vpn::Sessions::apply(
+                        ledger.document(&owner),
+                        &observation,
+                    );
+                    Ok(((), changed))
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
+    // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+    async fn peer_address(
+        &self,
+        user: &wasm_direct_console::User,
+        token: Option<&str>,
+        controller: &str,
+    ) -> Result<String> {
+        let document = self.ledger.document(user).await?;
+        let settings = self.configured(token, false).await?;
+        let result = self
+            .peers
+            .address(
+                &settings,
+                &user.sub,
+                token.ok_or(ErrorKind::PermissionDenied)?,
+                controller,
+                self.peer
+                    .as_ref()
+                    .ok_or(ErrorKind::NotFound)?
+                    .endpoint(&self.identity.id, &document),
+                #[cfg(feature = "vpn")]
+                self.vpn.as_ref(),
+            )
+            .await;
+        #[cfg(feature = "vpn")]
+        self.record_vpn(user).await?;
+        result
+    }
+
+    #[cfg(feature = "filesystem")]
+    async fn peer_filesystem(
+        &self,
+        user: &wasm_direct_console::User,
+        token: Option<&str>,
+        controller: &str,
+        location: &str,
+        path: &str,
+        read_only: bool,
+    ) -> Result<Value> {
+        let address = self.peer_address(user, token, controller).await?;
+        let mut session = crate::peer::request(
+            &self.settings,
+            token.ok_or(ErrorKind::PermissionDenied)?,
+            &format!("{address}/v1/files/export"),
+            "POST",
+            &serde_json::to_vec(
+                &json!({"location":location,"path":path,"readOnly":read_only}),
+            )?,
+        )
+        .await?;
+        let id = session["session"].as_str().ok_or(ErrorKind::InvalidData)?;
+        session["url"] = json!(format!(
+            "{}/v1/files/stream/{id}",
+            address.replacen("http://", "ws://", 1)
+        ));
+        Ok(session)
+    }
+
+    async fn execute(
+        &self,
+        user: &wasm_direct_console::User,
+        path: &str,
+        method: &str,
+        token: Option<&str>,
+        body: &[u8],
+    ) -> Result<Value> {
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let plan = {
+            let request = crate::engine::command::Request {
+                path: path.into(),
+                method: method.into(),
+                body: body.into(),
+            };
+            match &self.updates {
+                Some(updates) => updates.plan(request).await?,
+                None => crate::engine::command::prepare(request)?,
+            }
+        };
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let (path, method, body) = (
+            plan.path.as_str(),
+            plan.method.as_str(),
+            plan.body.as_slice(),
+        );
+        // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
+        // frontend 일 뿐이다."
+        if admits!(
+            plan,
+            Workspace,
+            path == "/v1/dashboards"
+                || path == "/v1/notifications"
+                || path.starts_with("/v1/notifications/")
+        ) {
+            return self.workspace.execute(user, path, method, body).await;
+        }
+        if admits!(plan, Profile, path == "/v1/profile" && method == "PUT") {
+            let profile: wasm_direct_console::model::Profile =
+                serde_json::from_slice(body)?;
+            let owner = user.clone();
+            return self
+                .ledger
+                .update(move |ledger| {
+                    ledger.document(&owner).profile = profile.clone();
+                    Ok(json!({"profile":profile}))
+                })
+                .await;
+        }
+        // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를
+        // 통해야 한다."
+        if admits!(plan, Catalog, path.starts_with("/v1/catalog/controllers")) {
+            return crate::peer::request(
+                &self.settings,
+                token.ok_or(ErrorKind::PermissionDenied)?,
+                &format!(
+                    "{}/api/{}",
+                    self.settings.config.console_origin,
+                    &path[12..]
+                ),
+                method,
+                body,
+            )
+            .await;
+        }
+        if admits!(
+            plan,
+            WorkspaceRead,
+            path == "/v1/workspace" && method == "GET"
+        ) {
+            // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+            // stateless frontend 일 뿐이다."
+            return self
+                .workspace
+                .read(self, user, token.ok_or(ErrorKind::PermissionDenied)?)
+                .await;
+        }
+        #[cfg(feature = "modec")]
+        if admits!(plan, Modec, method == "POST" && path == "/v1/modec") {
+            let command = serde_json::from_slice(body)?;
+            // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수
+            // 없다."
+            let settings = self
+                .configured(
+                    token,
+                    matches!(
+                        &command,
+                        crate::modec::Control::Talk { .. }
+                            | crate::modec::Control::Start { .. }
+                            | crate::modec::Control::Resume { .. }
+                    ),
+                )
+                .await?;
+            if matches!(
+                &command,
+                crate::modec::Control::Start { .. }
+                    | crate::modec::Control::Resume { .. }
+            ) {
+                // Keep the explicit service owner in the restart inventory,
+                // including a start made before the first resource scan.
+                let owner = user.clone();
+                self.ledger
+                    .change(move |ledger| {
+                        let changed =
+                            !ledger.documents.contains_key(&owner.sub);
+                        ledger.document(&owner);
+                        Ok(((), changed))
+                    })
+                    .await?;
+            }
+            return self
+                .channels()?
+                .dispatch(
+                    self.settings.filesystem,
+                    &user.sub,
+                    command,
+                    &settings,
+                )
+                .await;
+        }
+        if admits!(plan, Status, method == "GET" && path == "/v1/status") {
+            let owner = user.sub.clone();
+            let (linked, active) = self
+                .ledger
+                .read(move |ledger| {
+                    Ok((
+                        ledger.cloud_links.contains_key(&owner),
+                        ledger
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.sub == owner),
+                    ))
+                })
+                .await?;
+            return Ok(json!({"cloudLinked":linked,"localActive":active,
+                "reporting":self.reporting.snapshot().await?}));
+        }
+        #[cfg(feature = "desktop")]
+        if admits!(plan, Desktop, method == "GET" && path == "/v1/desktop") {
+            self.desktops()?;
+            return crate::desktop::capabilities(&self.settings).await;
+        }
+        #[cfg(feature = "inventory")]
+        if admits!(plan, Telemetry, method == "GET" && path == "/v1/telemetry")
+        {
+            return Ok(serde_json::to_value(self.sample().await?)?);
+        }
+        // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격
+        // 데스크톱도 없다."
+        #[cfg(feature = "desktop")]
+        if admits!(
+            plan,
+            DesktopCreate,
+            path == "/v1/desktop/sessions" && method == "POST"
+        ) {
+            let value: Value = serde_json::from_slice(body)?;
+            let controller = value["controller"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidInput)?;
+            if controller == self.identity.id {
+                let (start, result) = self
+                    .desktop_http()?
+                    .create(&self.settings, user, &value)
+                    .await?;
+                if let Err(error) =
+                    self.desktops()?.start(&self.settings, user, start).await
+                {
+                    if let Some(id) = result["session"].as_str() {
+                        let _ = self.desktop_http()?.remove(user, id).await;
+                    }
+                    return Err(error);
+                }
+                return Ok(result);
+            }
+            let address = self.peer_address(user, token, controller).await?;
+            let remote = crate::peer::request(
+                &self.settings,
+                token.ok_or(ErrorKind::PermissionDenied)?,
+                &format!("{address}/v1/desktop/sessions"),
+                "POST",
+                body,
+            )
+            .await?;
+            return self
+                .desktop_http()?
+                .proxy(&self.settings, user, &remote, &address)
+                .await;
+        }
+        #[cfg(feature = "desktop")]
+        if admits!(plan, DesktopRemove, method == "DELETE")
+            && let Some(id) = path.strip_prefix("/v1/desktop/sessions/")
+        {
+            let value: Value = serde_json::from_slice(body)?;
+            let controller = value["controller"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidInput)?;
+            self.desktop_http()?.remove(user, id).await?;
+            if controller == self.identity.id {
+                return self.desktops()?.stop(user, id).await;
+            }
+            let address = self.peer_address(user, token, controller).await?;
+            return crate::peer::request(
+                &self.settings,
+                token.ok_or(ErrorKind::PermissionDenied)?,
+                &format!("{address}{path}"),
+                "DELETE",
+                body,
+            )
+            .await;
+        }
+        #[cfg(feature = "desktop")]
+        if admits!(
+            plan,
+            DesktopStart,
+            method == "POST" && path == "/v1/desktop/start"
+        ) {
+            return self
+                .desktops()?
+                .start(&self.settings, user, serde_json::from_slice(body)?)
+                .await;
+        }
+        #[cfg(feature = "desktop")]
+        if admits!(
+            plan,
+            DesktopStop,
+            method == "POST" && path == "/v1/desktop/stop"
+        ) {
+            let value: Value = serde_json::from_slice(body)?;
+            return self
+                .desktops()?
+                .stop(
+                    user,
+                    value["session"].as_str().ok_or(ErrorKind::InvalidInput)?,
+                )
+                .await;
+        }
+        // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+        // stateless frontend 일 뿐이다."
+        if admits!(plan, Peer, method == "GET" && path == "/v1/peer") {
+            let document = self.ledger.document(user).await?;
+            return Ok(serde_json::to_value(
+                self.peer
+                    .as_ref()
+                    .ok_or(ErrorKind::NotFound)?
+                    .endpoint(&self.identity.id, &document),
+            )?);
+        }
+        #[cfg(feature = "vpn")]
+        if admits!(plan, Vpn, method == "POST" && path == "/v1/vpn") {
+            let vpn = self.vpn.as_ref().ok_or(ErrorKind::NotFound)?;
+            let mut value: Value = serde_json::from_slice(body)?;
+            let settings = self.configured(token, false).await?;
+            if value["operation"] == "connect" {
+                let result = vpn
+                    .connect(
+                        &settings,
+                        serde_json::from_value(value["peer"].take())?,
+                    )
+                    .await;
+                self.record_vpn(user).await?;
+                return result;
+            }
+            // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수
+            // 있어야 하고" Secret agreement stays between native peers;
+            // the browser submits only preferences and receives metadata.
+            if value["operation"] == "configure" {
+                let result = vpn
+                    .configure(
+                        &settings,
+                        token.ok_or(ErrorKind::InvalidInput)?,
+                        serde_json::from_value(value["options"].take())?,
+                    )
+                    .await;
+                self.record_vpn(user).await?;
+                return result;
+            }
+            if value["operation"] == "agree" {
+                token.ok_or(ErrorKind::InvalidInput)?;
+                let result = vpn
+                    .agree(
+                        &settings,
+                        serde_json::from_value(value["agreement"].take())?,
+                    )
+                    .await;
+                self.record_vpn(user).await?;
+                return result;
+            }
+            // 교시: "내가 명시한 기능들만 최소한의 깔끔하고 우아하고
+            // 정렬된 디자인으로 구현한다." Only preparation creates an
+            // interface; an unrelated operation cannot report that result.
+            if value["operation"] != "prepare" {
+                bail!(InvalidInput, "invalid VPN operation");
+            }
+            let document = self.ledger.document(user).await?;
+            let config = value
+                .get("config")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()?
+                .unwrap_or_else(|| settings.config.vpn.clone());
+            let result = vpn
+                .prepare(
+                    &settings,
+                    self.peer
+                        .as_ref()
+                        .ok_or(ErrorKind::NotFound)?
+                        .endpoint(&self.identity.id, &document),
+                    config,
+                )
+                .await;
+            self.record_vpn(user).await?;
+            return result;
+        }
+        if admits!(plan, Remote, method == "POST" && path == "/v1/remote") {
+            let value: Value = serde_json::from_slice(body)?;
+            let controller = value["controller"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidInput)?;
+            let operation: Operation =
+                serde_json::from_value(value["operation"].clone())?;
+            let (method, path) = operation.route();
+            let address = self.peer_address(user, token, controller).await?;
+            // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+            #[cfg(feature = "desktop")]
+            if operation == Operation::Desktop {
+                return crate::desktop::remote_capabilities(
+                    &self.settings,
+                    token.ok_or(ErrorKind::PermissionDenied)?,
+                    &address,
+                )
+                .await;
+            }
+            return crate::peer::request(
+                &self.settings,
+                token.ok_or(ErrorKind::PermissionDenied)?,
+                &format!("{address}{path}"),
+                method,
+                &serde_json::to_vec(&value["body"])?,
+            )
+            .await;
+        }
+        #[cfg(feature = "filesystem")]
+        if admits!(
+            plan,
+            FilesExport,
+            method == "POST" && path == "/v1/files/export"
+        ) {
+            let value: Value = serde_json::from_slice(body)?;
+            let location =
+                value["location"].as_str().ok_or(ErrorKind::InvalidInput)?;
+            return self
+                .files()?
+                .mount(
+                    &self.settings,
+                    self.ledger.document(user).await?,
+                    user,
+                    location,
+                    value["path"].as_str().unwrap_or_default(),
+                    value["readOnly"].as_bool().unwrap_or(false),
+                )
+                .await;
+        }
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        #[cfg(feature = "filesystem")]
+        if admits!(
+            plan,
+            FilesCreate,
+            method == "POST" && path == "/v1/files/sessions"
+        ) {
+            let mut value: Value = serde_json::from_slice(body)?;
+            let controller = value["controller"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidInput)?;
+            if controller != self.identity.id {
+                let location = value["location"]
+                    .as_str()
+                    .ok_or(ErrorKind::InvalidInput)?;
+                let session = self
+                    .peer_filesystem(
+                        user, token, controller, location, "", false,
+                    )
+                    .await?;
+                value["connections"] =
+                    serde_json::to_value(filesystem_connections(&session)?)?;
+            }
+            return self
+                .files()?
+                .create_local(
+                    &self.settings,
+                    self.ledger.document(user).await?,
+                    user,
+                    &value,
+                )
+                .await;
+        }
+        if admits!(plan, Shutdown, method == "POST" && path == "/v1/shutdown") {
+            return Ok(json!({"shutdown":true}));
+        }
+        #[cfg(feature = "filesystem")]
+        if admits!(plan, Files, method == "POST" && path == "/v1/files") {
+            let request: Value = serde_json::from_slice(body)?;
+            if request.get("operation").is_some() {
+                let document = self.ledger.document(user).await?;
+                return self
+                    .files()?
+                    .execute(&self.settings, user, &document, &request)
+                    .await;
+            }
+            let root = request["root"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(ErrorKind::InvalidInput)?;
+            let name =
+                request["path"].as_str().ok_or(ErrorKind::InvalidInput)?;
+            let path =
+                shared_path(&self.settings.share_roots, root, name).await?;
+            let metadata = builtins::fs::statx(&path).await?;
+            if !metadata.is_file() || metadata.size > 8 << 20 {
+                bail!(
+                    InvalidInput,
+                    "file exceeds 8 MiB or is not a regular file"
+                );
+            }
+            let stored_name = format!(
+                "shared/{}/{}",
+                wasm_direct_console::model::tenant(&user.sub),
+                wasm_direct_console::model::tenant(&path)
+            );
+            self.settings
+                .filesystem
+                .import(&path, &stored_name, &[], false)
+                .await?;
+            self.settings.filesystem.flush().await?;
+            let bytes = self.settings.filesystem.read(&stored_name).await?;
+            return Ok(json!({"name":name,"contents":STANDARD.encode(bytes)}));
+        }
+        #[cfg(feature = "filesystem")]
+        if admits!(plan, Shares, method == "GET" && path == "/v1/shares") {
+            return Ok(
+                json!({"shares":self.settings.share_roots.iter().enumerate().map(|(id, root)|
+                json!({"id":id,"name":root.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>()}),
+            );
+        }
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        #[cfg(feature = "filesystem")]
+        if admits!(plan, Mount, method == "POST" && path == "/v1/mount") {
+            return self
+                .mounts
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .mount(user, token, serde_json::from_slice(body)?)
+                .await;
+        }
+        #[cfg(feature = "filesystem")]
+        if admits!(plan, Unmount, method == "POST" && path == "/v1/umount") {
+            let request: Value = serde_json::from_slice(body)?;
+            let id = request["id"].as_str().ok_or(ErrorKind::InvalidInput)?;
+            return self
+                .mounts
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .unmount(user, id)
+                .await;
+        }
+        // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기,
+        // 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
+        if admits!(
+            plan,
+            Resources,
+            method == "GET" && matches!(path, "/v1/resources" | "/v1/local")
+        ) {
+            return Ok(serde_json::to_value(
+                self.ledger.document(user).await?,
+            )?);
+        }
+        Err(ErrorKind::NotFound.into())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Journal {
+    outcome: Option<Outcome>,
+}
+
+async fn bridge_pause(state: &State, ticks: usize) -> Result<()> {
+    for _ in 0..ticks {
+        if state.settings.shutdown.stopped().await? {
+            break;
+        }
+        wasm_direct_core::future::yield_now().await;
+        crate::time::sleep(Duration::from_millis(100)).await?;
+    }
+    Ok(())
+}
+
+async fn command_interval(
+    state: &State,
+    finished: &crate::shutdown::Signal,
+) -> Result<()> {
+    for _ in 0..consts::COMMAND_TICKS {
+        if finished.stopped().await?
+            || state.settings.shutdown.stopped().await?
+        {
+            break;
+        }
+        builtins::time::sleep(consts::TICK).await?;
+    }
+    Ok(())
+}
+
+async fn publish_report(
+    state: &State,
+    user: &wasm_direct_console::User,
+    snapshot: Option<Snapshot>,
+    outcomes: Vec<Outcome>,
+) -> Result<wasm_direct_console::control::Reply> {
+    state.reporting.stage("identity").await?;
+    #[cfg(feature = "inventory")]
+    let telemetry = match &state.telemetry {
+        Some(_) => state.sample().await?,
+        None => wasm_direct_console::telemetry::Sample::default(),
+    };
+    #[cfg(not(feature = "inventory"))]
+    let telemetry = wasm_direct_console::telemetry::Sample::default();
+    let reply = relay::report(
+        &state.settings,
+        &state.identity,
+        user,
+        &Report {
+            info: state.identity.info().await,
+            snapshot,
+            outcomes,
+        },
+        &state.reporting,
+        &telemetry,
+    )
+    .await?;
+    let mut config = state.settings.config.clone();
+    config.drivers = reply.drivers.clone();
+    config.validate()?;
+    state.publish_drivers(&reply.drivers).await?;
+    Ok(reply)
+}
+
+async fn execute_command(
+    state: &State,
+    user: &wasm_direct_console::User,
+    command: &wasm_direct_console::control::Command,
+) -> Result<Outcome> {
+    let path = format!(
+        "controller/commands/{}/{}.json",
+        wasm_direct_console::model::tenant(&user.sub),
+        command.id
+    );
+    let (old, key) =
+        storage::read::<Journal>(state.settings.filesystem, &path).await?;
+    if let Some(old) = old {
+        return Ok(old.outcome.unwrap_or_else(||Outcome{id:command.id.clone(),state:CommandState::Uncertain,
+            result:Value::Null,error:Some("controller restarted during this operation; inspect its reported state before retrying".into())}));
+    }
+    storage::write(
+        state.settings.filesystem,
+        &path,
+        &Journal { outcome: None },
+        key.as_deref(),
+    )
+    .await?;
+    let body = serde_json::to_vec(&command.request.body)?;
+    let (method, route) = command.request.operation.route();
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당
+    // 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로
+    // 작업 큐를 구성해 처리해야 한다."
+    let completion = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let (complete, complete_work) = crate::shutdown::Signal::open().await?;
+    let execution = async {
+        let result = state.remote_request(user, route, method, &body).await;
+        let signalled = complete.request().await.map(|_| ());
+        let sent = completion.tx.send(true).await;
+        let closed = completion.tx.close().await;
+        (result, signalled.and(sent).and(closed))
+    };
+    let keepalive = async {
+        let result = {
+            let mut finished = core::pin::pin!(completion.rx.next());
+            loop {
+                let pause = core::pin::pin!(command_interval(state, &complete));
+                match futures::future::select(finished.as_mut(), pause).await {
+                    futures::future::Either::Left((result, pause)) => {
+                        let settled = pause.await;
+                        break result.map(|_| ()).and(settled);
+                    }
+                    futures::future::Either::Right((result, _)) => {
+                        if let Err(error) = result {
+                            let _ = finished.as_mut().await;
+                            break Err(error);
+                        }
+                    }
+                }
+                match state.settings.shutdown.stopped().await {
+                    Ok(false) => {}
+                    result => {
+                        let settled = finished.as_mut().await.map(|_| ());
+                        break result.map(|_| ()).and(settled);
+                    }
+                }
+                let _ = publish_report(state, user, None, Vec::new()).await;
+            }
+        };
+        let closed = completion.rx.close().await;
+        result.and(closed)
+    };
+    // Both the reply read and the heartbeat exchange settle before their
+    // queue owner and stop subscription are released.
+    let ((result, completed), heartbeat) =
+        futures::future::join(execution, keepalive).await;
+    let closed = complete.close().await;
+    let joined = complete_work.await;
+    completed.and(heartbeat).and(closed).and(joined)?;
+    let outcome = match result {
+        Ok(value) => Outcome {
+            id: command.id.clone(),
+            state: CommandState::Succeeded,
+            result: value,
+            error: None,
+        },
+        Err(error) => Outcome {
+            id: command.id.clone(),
+            state: if *error.kind() == ErrorKind::Interrupted {
+                CommandState::Uncertain
+            } else {
+                CommandState::Failed
+            },
+            result: Value::Null,
+            error: Some(error.to_string()),
+        },
+    };
+    let (_, key) =
+        storage::read::<Journal>(state.settings.filesystem, &path).await?;
+    storage::write(
+        state.settings.filesystem,
+        &path,
+        &Journal {
+            outcome: Some(outcome.clone()),
+        },
+        key.as_deref(),
+    )
+    .await?;
+    Ok(outcome)
+}
+
+struct Watching {
+    stop: crate::shutdown::Signal,
+    signal: LocalJoinHandle<Result<()>>,
+    work: LocalJoinHandle<()>,
+}
+
+impl Watching {
+    async fn open(
+        state: Rc<State>,
+        user: wasm_direct_console::User,
+    ) -> Result<Self> {
+        let (stop, signal) = crate::shutdown::Signal::open().await?;
+        let work = watch_commands(state, user, stop.clone());
+        Ok(Self { stop, signal, work })
+    }
+
+    async fn close(self) -> Result<()> {
+        let stopped = self.stop.request().await;
+        self.work.await;
+        let closed = self.stop.close().await;
+        let joined = self.signal.await;
+        stopped?;
+        closed.and(joined)
+    }
+}
+
+fn watch_commands(
+    state: Rc<State>,
+    user: wasm_direct_console::User,
+    cancelled: crate::shutdown::Signal,
+) -> LocalJoinHandle<()> {
+    spawn_local(async move {
+        let mut sequence = 0;
+        let mut connection = relay::Connection::default();
+        while !cancelled.stopped().await.unwrap_or(true)
+            && !state.settings.shutdown.stopped().await.unwrap_or(true)
+        {
+            match relay::events(
+                &state.settings,
+                &state.identity,
+                &user,
+                sequence,
+                &cancelled,
+                &mut connection,
+            )
+            .await
+            {
+                Ok(next) => {
+                    if next != sequence {
+                        sequence = next;
+                        let _ = state.wake.notify().await;
+                    }
+                }
+                Err(error) => {
+                    if *error.kind() == ErrorKind::PermissionDenied {
+                        break;
+                    }
+                    if bridge_pause(&state, 10).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = connection.close().await;
+    })
+}
+
+async fn bridge(state: Rc<State>) -> Result<()> {
+    let mut revisions = BTreeMap::<String, u64>::new();
+    let mut pending = BTreeMap::<String, (Outcome, bool)>::new();
+    let mut watchers = BTreeMap::<(String, u64), Watching>::new();
+    let result = async {
+        loop {
+            let mut completed = false;
+            if state.settings.shutdown.stopped().await? {
+                return Ok(());
+            }
+            state.reporting.stage("ledger").await?;
+            let users = state
+                .ledger
+                .read(|ledger| {
+                    Ok(ledger
+                        .cloud_links
+                        .values()
+                        .map(|user| {
+                            (user.clone(), ledger.cloud_generation(&user.sub))
+                        })
+                        .collect::<Vec<_>>())
+                })
+                .await?;
+            let departed = watchers
+                .keys()
+                .filter(|(subject, generation)| {
+                    !users.iter().any(|(user, current)| {
+                        &user.sub == subject && current == generation
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            for key in departed {
+                if let Some(watcher) = watchers.remove(&key) {
+                    watcher.close().await?;
+                }
+            }
+            for (user, generation) in &users {
+                let key = (user.sub.clone(), *generation);
+                if !watchers.contains_key(&key) {
+                    watchers.insert(
+                        key,
+                        Watching::open(state.clone(), user.clone()).await?,
+                    );
+                }
+            }
+            for (user, generation) in users {
+                let now = builtins::clock::wall_clock_now().await?.as_second();
+                let snapshot = {
+                    let document = state.ledger.document(&user).await?;
+                    if revisions.get(&user.sub).copied()
+                        != Some(document.revision)
+                    {
+                        Some(Snapshot::from_document(&document, now))
+                    } else {
+                        None
+                    }
+                };
+                let sent_revision =
+                    snapshot.as_ref().map(|snapshot| snapshot.revision);
+                let outcomes = pending
+                    .get(&user.sub)
+                    .map(|(outcome, _)| vec![outcome.clone()])
+                    .unwrap_or_default();
+                relay::trace(format_args!(
+                    "report revision {:?}, completions {}",
+                    sent_revision,
+                    outcomes.len()
+                ));
+                let reply =
+                    match publish_report(&state, &user, snapshot, outcomes)
+                        .await
+                    {
+                        Ok(reply) => {
+                            state
+                                .enrollments
+                                .report(user.sub.clone(), generation, Ok(()))
+                                .await?;
+                            reply
+                        }
+                        Err(error) => {
+                            // An unavailable peer leaves the filesystem journal
+                            // and last acknowledged
+                            // report intact for the next pass.
+                            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만
+                            // 허용한다."
+                            #[cfg(feature = "lifecycle-trace")]
+                            {
+                                let bytes =
+                                    format!("controller report: {error}\n");
+                                let _ = builtins::pipe::write(
+                                    bytes.as_bytes(),
+                                    2,
+                                    bytes.len() as u64,
+                                    false,
+                                )
+                                .await;
+                            }
+                            wasm_direct_core::tracing::debug!(
+                                "controller report: {error}"
+                            );
+                            if *error.kind() == ErrorKind::PermissionDenied {
+                                let owner = user.sub.clone();
+                                state
+                                    .ledger
+                                    .change(move |ledger| {
+                                        let changed = ledger
+                                            .disconnect(&owner, generation);
+                                        Ok(((), changed))
+                                    })
+                                    .await?;
+                            }
+                            state
+                                .enrollments
+                                .report(
+                                    user.sub.clone(),
+                                    generation,
+                                    Err(error),
+                                )
+                                .await?;
+                            continue;
+                        }
+                    };
+                if let Some(revision) = sent_revision {
+                    revisions.insert(user.sub.clone(), revision);
+                }
+                if let Some((outcome, shutdown)) = pending.get(&user.sub) {
+                    if reply.acknowledged.contains(&outcome.id) {
+                        let shutdown = *shutdown;
+                        pending.remove(&user.sub);
+                        if shutdown {
+                            state.settings.shutdown.request().await?;
+                            return Ok(());
+                        }
+                    }
+                }
+                if pending.contains_key(&user.sub) {
+                    continue;
+                }
+                if let Some(command) = reply.command {
+                    relay::trace(format_args!(
+                        "command {:?}",
+                        command.request.operation
+                    ));
+                    state.reporting.stage("command").await?;
+                    let outcome =
+                        execute_command(&state, &user, &command).await?;
+                    let shutdown = command.request.operation
+                        == Operation::Shutdown
+                        && outcome.state == CommandState::Succeeded;
+                    pending.insert(user.sub.clone(), (outcome, shutdown));
+                    completed = true;
+                    // Mutations publish the resulting OS state. Read results
+                    // reference the snapshot the gateway already acknowledged.
+                    if !matches!(
+                        command.request.operation,
+                        Operation::Resources
+                            | Operation::Shares
+                            | Operation::Files
+                    ) {
+                        revisions.remove(&user.sub);
+                    }
+                }
+            }
+            // A completed command is published on the next pass. The idle
+            // report interval does not delay its result or the next command.
+            if completed {
+                wasm_direct_core::future::yield_now().await;
+            } else {
+                state.wake.next().await?;
+            }
+        }
+    }
+    .await;
+    let mut closed = Ok(());
+    for watcher in watchers.into_values() {
+        closed = closed.and(watcher.close().await);
+    }
+    result.and(closed)
+}
+
+// 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
+// 예외는 없다."
+#[cfg(feature = "filesystem")]
+fn filesystem_connections(session: &Value) -> Result<Vec<Value>> {
+    let queues = session["queues"].as_u64().ok_or(ErrorKind::InvalidData)?;
+    Ok((1..=queues).map(|id| json!({
+        "url":session["url"],
+        "authentication":{"role":"mount","session":session["session"],"secret":session["secret"],"queue":id},
+        "parameters":{"id":id,"depth":session["depth"],"bytes":session["bytes"]},
+        "namespace":session["namespace"],
+    })).collect())
+}
+
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
+// 고성능 VPN 을 뚫어 사용하라고 했다. VPN 홀펀칭 외 목적의 중계란 없다."
+async fn handle_peer(
+    state: Rc<State>,
+    handle: HttpHandle,
+) -> Result<HttpResponse> {
+    let path = handle.path().to_string();
+    if handle.method() == &wasm_direct_http::HttpMethod::GET {
+        if let Some(peer) = &state.peer
+            && path.strip_prefix("/peer/") == Some(peer.instance.as_str())
+        {
+            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+            crate::relay::trace("peer identity request received");
+            let body = serde_json::to_vec(
+                &json!({"controller":state.identity.id,"instance":peer.instance}),
+            )?;
+            return handle.response(200).await?.body(&body).await;
+        }
+    }
+    handle_request(state, handle, true).await
+}
+
+async fn handle(state: Rc<State>, handle: HttpHandle) -> Result<HttpResponse> {
+    handle_request(state, handle, false).await
+}
+
+// 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
+// frontend 일 뿐이다."
+async fn handle_request(
+    state: Rc<State>,
+    mut handle: HttpHandle,
+    peer: bool,
+) -> Result<HttpResponse> {
+    let path = handle.path().to_string();
+    let method = handle.method().to_string();
+    let host = state.settings.listen.to_string();
+    let origin = handle.get_header_first("Origin").map(str::to_string);
+    let allowed = origin
+        .as_deref()
+        .is_none_or(|origin| origin == state.settings.config.console_origin);
+    if (!peer && handle.host() != host) || !allowed {
+        return handle
+            .response(403)
+            .await?
+            .body(b"{\"error\":\"origin or host rejected\"}")
+            .await;
+    }
+    // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그
+    // 파일은 하나 뿐이다." Native workers send to the resident owner.
+    if !peer
+        && origin.is_none()
+        && method == "POST"
+        && path == crate::platform::DIAGNOSTIC_PATH
+    {
+        let record: crate::platform::DiagnosticRecord =
+            serde_json::from_slice(&handle.body().await?)?;
+        let diagnostics = state
+            .settings
+            .diagnostics
+            .as_ref()
+            .ok_or(ErrorKind::NotConnected)?;
+        diagnostics.write(record.level, &record.message).await?;
+        return handle.response(204).await?.body(&[]).await;
+    }
+    // 교시: "설치 마법사는 최초 설치, 수동 업데이트 (이미 설치되어있는데
+    // 새 설치 마법사를 켠 경우), 삭제 (프로그램 및 기능 연동) 를 지원해야
+    // 한다."
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if !peer && origin.is_none() && method == "POST" && path == "/v1/lifecycle"
+    {
+        let body = handle.body().await?;
+        let request: Value = serde_json::from_slice(&body)?;
+        let shutdown = request["operation"] == "shutdown";
+        let answer = if shutdown {
+            Ok(json!({"shutdown":true}))
+        } else if request["operation"] == "update" {
+            match &state.updates {
+                Some(updates) => {
+                    // 교시: "설치 중에는 인터넷에 접근하는 일이 없어야 한다."
+                    let drivers =
+                        serde_json::from_value(request["drivers"].clone())?;
+                    let release =
+                        updates.refresh(&state.settings, drivers).await?;
+                    state.publish_drivers(&release.drivers).await?;
+                    Ok(serde_json::to_value(release)?)
+                }
+                None => Err(ErrorKind::NotFound.into()),
+            }
+        } else {
+            Err(ErrorKind::InvalidInput.into())
+        };
+        let (status, value) =
+            response(answer, &method, &path, &state.settings).await;
+        let bytes = serde_json::to_vec(&value)?;
+        let mut response = handle.response(status).await?;
+        response.append_header("Content-Type", "application/json");
+        let result = response.body(bytes).await;
+        if status == 200 && shutdown {
+            state.settings.shutdown.request().await?;
+        }
+        return result;
+    }
+    #[cfg(feature = "desktop")]
+    if method == "GET"
+        && let Some(id) = path.strip_prefix("/v1/desktop/stream/")
+    {
+        return state
+            .desktop_http()?
+            .stream(&state.settings, id, handle)
+            .await;
+    }
+    #[cfg(feature = "filesystem")]
+    if method == "GET"
+        && let Some(id) = path.strip_prefix("/v1/files/stream/")
+    {
+        return state.files()?.local_stream(id, handle).await;
+    }
+    let (status, value) = if method == "OPTIONS" {
+        (204, Value::Null)
+    } else if !peer
+        && origin.is_none()
+        && method == "POST"
+        && path == "/v1/shutdown"
+    {
+        // 교시: "컨트롤러도 마찬가지로 내 화면에 터미널 따위를 띄우는 일이 없게
+        // 하라." The native installer addresses this installation's
+        // loopback HTTP listener. Its shutdown joins the same request
+        // and connection owners.
+        (
+            200,
+            state.requests.execute(requests::Operation::Stop).await?,
+        )
+    } else if method == "GET"
+        && matches!(path.as_str(), "/healthz" | "/v1/info")
+    {
+        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+        let native_file_drag = match &state.exports {
+            Some(exports) => exports.available().await?,
+            None => false,
+        };
+        #[cfg(not(all(
+            feature = "desktop",
+            any(target_os = "linux", windows)
+        )))]
+        let native_file_drag = false;
+        // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let request_handoff = handoff::info();
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        let request_handoff = Value::Null;
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let release = match &state.updates {
+            Some(updates) => serde_json::to_value(updates.read().await?)?,
+            None => Value::Null,
+        };
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        let release = Value::Null;
+        (
+            200,
+            json!({"controller":true,"version":env!("CARGO_PKG_VERSION"),
+            "platform":crate::platform::OS,"arch":crate::platform::ARCH,
+            "controllerId":state.identity.id,
+            "nativeFileDrag":native_file_drag,
+            "requestHandoff":request_handoff,
+            "release":release,
+            "subsystems":state.settings.subsystems,
+            "capabilities":state.settings.subsystems.capabilities()}),
+        )
+    } else {
+        let result = async {
+            let token = auth::bearer(handle.get_header_first("Authorization"))?
+                .to_string();
+            if handle
+                .get_header_first("Content-Length")
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_some_and(|n| n > 4 << 20)
+            {
+                bail!(InvalidInput, "request exceeds 4 MiB");
+            }
+            let body = handle.body().await?;
+            if body.len() > 4 << 20 {
+                bail!(InvalidInput, "request exceeds 4 MiB");
+            }
+            state
+                .request(path.clone(), method.clone(), token, body)
+                .await
+        }
+        .await;
+        response(result, &method, &path, &state.settings).await
+    };
+    let bytes = if status == 204 {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&value)?
+    };
+    let mut response = handle.response(status).await?;
+    response.append_header("Content-Type", "application/json");
+    response.append_header("Cache-Control", "no-store");
+    response.append_header("X-Content-Type-Options", "nosniff");
+    response.append_header(
+        "Access-Control-Allow-Origin",
+        &state.settings.config.console_origin,
+    );
+    response.append_header("Vary", "Origin");
+    response.append_header(
+        "Access-Control-Allow-Methods",
+        "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    );
+    response.append_header(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type",
+    );
+    response.append_header("Access-Control-Allow-Private-Network", "true");
+    let result = response.body(bytes).await;
+    if status == 200 && path == "/v1/shutdown" {
+        state.settings.shutdown.request().await?;
+    }
+    result
+}
+
+// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+async fn response(
+    result: Result<Value>,
+    method: &str,
+    path: &str,
+    settings: &Settings,
+) -> (u16, Value) {
+    match result {
+        Ok(value) => (200, value),
+        Err(error) => {
+            let message = format!("{method} {path}: {error:?}\n");
+            if let Some(diagnostics) = &settings.diagnostics {
+                let _ = diagnostics
+                    .write(crate::platform::DiagnosticLevel::Error, &message)
+                    .await;
+            }
+            let _ = builtins::pipe::write(
+                message.as_bytes(),
+                2,
+                message.len() as u64,
+                false,
+            )
+            .await;
+            let status = match error.kind() {
+                ErrorKind::PermissionDenied => 401,
+                ErrorKind::NotFound => 404,
+                ErrorKind::AlreadyExists => 409,
+                ErrorKind::Unsupported => 501,
+                ErrorKind::InvalidInput | ErrorKind::InvalidData => 400,
+                ErrorKind::TimedOut => 504,
+                _ => 500,
+            };
+            (status, json!({"error":error.to_string()}))
+        }
+    }
+}
+
+async fn supervise(state: Rc<State>) -> Result<()> {
+    let mut elapsed = 0;
+    #[cfg(all(windows, feature = "lifecycle"))]
+    let mut next_update = 0;
+    loop {
+        if state.settings.shutdown.stopped().await? {
+            return Ok::<(), wasm_direct_core::error::Error>(());
+        }
+
+        wasm_direct_core::future::yield_now().await;
+
+        match builtins::time::sleep(Duration::from_millis(100)).await {
+            Ok(()) => (),
+            Err(error)
+                if *error.kind() == ErrorKind::Interrupted
+                    && state.settings.shutdown.stopped().await? =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+        elapsed += 1;
+        // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
+        // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
+        #[cfg(all(windows, feature = "lifecycle"))]
+        if let Some(updates) = &state.updates {
+            let now = crate::tool::now_ms().await;
+            if now >= next_update {
+                updates.poll(&state.settings).await?;
+                next_update = now.saturating_add(
+                    state.settings.update_secs.saturating_mul(1000),
+                );
+            }
+            if elapsed % 10 == 0 {
+                let release = updates.read().await?;
+                state.publish_drivers(&release.drivers).await?;
+            }
+        }
+
+        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+        if (cfg!(windows) || elapsed % 10 == 0)
+            && let Some(exports) = &state.exports
+        {
+            exports.available().await?;
+        }
+        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+        if elapsed % 50 == 0
+            && let Some(exports) = &state.exports
+        {
+            exports.clean().await?;
+        }
+        #[cfg(feature = "filesystem")]
+        if elapsed % 50 == 0
+            && let Some(mounts) = &state.mounts
+        {
+            mounts.observe().await?;
+        }
+        #[cfg(feature = "inventory")]
+        if state.settings.subsystems.inventory()
+            && state.settings.rescan_secs != 0
+            && elapsed >= state.settings.rescan_secs.saturating_mul(10)
+        {
+            elapsed = 0;
+            let user = state
+                .ledger
+                .read(|ledger| Ok(ledger.active.clone()))
+                .await?;
+            if let Some(user) = user {
+                let _ = state.discover(&user).await;
+            }
+        }
+    }
+}
+
+pub async fn serve(
+    settings: Settings,
+    runtime: wasm_direct_core::RuntimeBuilder,
+) -> Result<()> {
+    // 교시: "wasm-direct-core task spawn + pipe2 로"
+    spawn_local(serve_owned(settings, runtime)).await
+}
+
+async fn serve_owned(
+    mut settings: Settings,
+    runtime: wasm_direct_core::RuntimeBuilder,
+) -> Result<()> {
+    builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &settings.state,
+            std::fs::Permissions::from_mode(0o700),
+        )?;
+    }
+    let mut ledger = Ledger::load(settings.filesystem).await?;
+    // 교시: "부팅 시 마운트 등 컨트롤러 생애주기를 벗어나는 일관성은
+    // 내가 추후 원칙과 작업방법을 교시할 것이다."
+    #[cfg(feature = "filesystem")]
+    for document in ledger.documents.values_mut() {
+        document.mounts.clear();
+    }
+    ledger.save(settings.filesystem).await?;
+    let (ledger, ledger_work) =
+        crate::ledger::Owner::open(ledger, settings.filesystem).await?;
+    let identity = relay::Identity::load(&settings).await?;
+    let (peer, mut peer_server) = if settings.subsystems.filesystem()
+        || settings.subsystems.desktop()
+        || settings.subsystems.vpn()
+    {
+        let (peer, server) = crate::peer::Listener::bind().await?;
+        (Some(peer), Some(server))
+    } else {
+        (None, None)
+    };
+    let (wake, wake_work) = wake::Wake::open(settings.shutdown.clone()).await?;
+    let (catalog, catalog_work) =
+        catalog::Catalog::open(settings.config.drivers.clone()).await?;
+    #[cfg(any(feature = "filesystem", feature = "desktop"))]
+    let roots_work =
+        if settings.subsystems.filesystem() || settings.subsystems.desktop() {
+            let (roots, work) = crate::files::Roots::open().await?;
+            settings.file_roots = Some(roots);
+            Some(work)
+        } else {
+            None
+        };
+    #[cfg(feature = "desktop")]
+    let clipboard_work = if settings.subsystems.desktop() {
+        let (clipboard, work) = crate::clipboard::Owner::open().await?;
+        settings.clipboard = Some(clipboard);
+        Some(work)
+    } else {
+        None
+    };
+    let (requests, request_commands) = requests::Requests::open().await?;
+    let (enrollments, enrollment_commands) =
+        enrollments::Enrollments::open().await?;
+    let (workspace, workspace_commands) = workspace::Workspace::open().await?;
+    #[cfg(feature = "desktop")]
+    let (desktop_http, desktop_http_work) = if settings.subsystems.desktop() {
+        let (sessions, work) = crate::desktop::http::Sessions::open().await?;
+        (Some(sessions), Some(work))
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "desktop")]
+    let (desktops, desktop_work) = if settings.subsystems.desktop() {
+        let (sessions, work) = crate::desktop::Sessions::open().await?;
+        (Some(sessions), Some(work))
+    } else {
+        (None, None)
+    };
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+    let (exports, exports_work) = if settings.subsystems.desktop() {
+        let (exports, work) =
+            crate::desktop::export::Exports::open(settings.clone()).await?;
+        (Some(exports), Some(work))
+    } else {
+        (None, None)
+    };
+    #[cfg(all(windows, feature = "lifecycle"))]
+    let (updates, updates_work) = if settings.subsystems.lifecycle() {
+        let (updates, work) = crate::update::Updates::open(&settings).await?;
+        (Some(updates), Some(work))
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "inventory")]
+    let (scanner, scanner_work) = if settings.subsystems.inventory() {
+        let (scanner, work) =
+            discovery::Scanner::open(settings.clone()).await?;
+        (Some(scanner), Some(work))
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "filesystem")]
+    let (mounts, mount_commands) = if settings.subsystems.filesystem() {
+        let (mounts, commands) = mounts::Mounts::open().await?;
+        (Some(mounts), Some(commands))
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "inventory")]
+    let (telemetry, telemetry_work) = if settings.subsystems.inventory() {
+        let (sampler, work) =
+            crate::telemetry::Sampler::open(settings.clone()).await?;
+        (Some(sampler), Some(work))
+    } else {
+        (None, None)
+    };
+    let (reporting, reporting_work) =
+        relay::Progress::open(settings.clone()).await?;
+    #[cfg(feature = "relay")]
+    let (tunnels, tunnels_work) = if settings.subsystems.relay() {
+        let (tunnels, work) = relay::tunnel::Tunnels::open(
+            settings.clone(),
+            identity.clone(),
+            ledger.clone(),
+        )
+        .await?;
+        let users = ledger
+            .read(|ledger| {
+                Ok(ledger
+                    .relay_bindings
+                    .keys()
+                    .map(|subject| wasm_direct_console::User {
+                        sub: subject.clone(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await?;
+        for user in users {
+            tunnels.bind(user, String::new()).await?;
+        }
+        (Some(tunnels), Some(work))
+    } else {
+        (None, None)
+    };
+    let state = Rc::new(State {
+        peer,
+        peers: crate::peer::Connections::default(),
+        #[cfg(feature = "vpn")]
+        vpn: if settings.subsystems.vpn() {
+            Some(crate::vpn::Sessions::new().await?)
+        } else {
+            None
+        },
+        identity,
+        reporting,
+        #[cfg(feature = "inventory")]
+        telemetry,
+        #[cfg(feature = "inventory")]
+        scanner,
+        catalog,
+        workspace,
+        #[cfg(all(windows, feature = "lifecycle"))]
+        updates,
+        enrollments,
+        requests,
+        wake,
+        ledger,
+        #[cfg(feature = "relay")]
+        tunnels,
+        #[cfg(feature = "filesystem")]
+        files: if settings.subsystems.filesystem() {
+            Some(crate::filesystem::Sessions::new(runtime).await?)
+        } else {
+            None
+        },
+        #[cfg(feature = "desktop")]
+        desktops,
+        #[cfg(feature = "desktop")]
+        desktop_http,
+        #[cfg(feature = "modec")]
+        channels: settings
+            .subsystems
+            .modec()
+            .then(crate::modec::Sessions::default),
+        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+        exports,
+        #[cfg(feature = "filesystem")]
+        mounts,
+        settings,
+    });
+    #[cfg(feature = "filesystem")]
+    let mount_work = mount_commands.map(|commands| {
+        spawn_local(mounts::run(state.clone(), BTreeMap::new(), commands))
+    });
+    let request_work =
+        spawn_local(requests::run(state.clone(), request_commands));
+    let enrollment_work =
+        spawn_local(enrollments::run(state.clone(), enrollment_commands));
+    let workspace_work =
+        spawn_local(workspace::run(state.clone(), workspace_commands));
+    #[cfg(feature = "inventory")]
+    let sampling = if state.settings.subsystems.inventory() {
+        let sampled = state.clone();
+        let work = spawn_local(async move {
+            // Start the two counter readings with the daemon. Registration uses
+            // the same sampler while local requests run on their own eDMA
+            // works.
+            if let Err(error) = sampled.sample().await {
+                relay::trace(format_args!("initial counters: {error}"));
+            }
+        });
+        Some(work)
+    } else {
+        None
+    };
+    #[cfg(feature = "modec")]
+    let restoring = if state.settings.subsystems.modec() {
+        let restored = state.clone();
+        let work = wasm_direct_core::future::spawn_local(async move {
+            // 교시: "응답체계, 채널 등 모든 것은 추가, 수정 등 사용자가 직접
+            // 관리하는 일이 전혀 없어야 한다고 했다."
+            while !restored.settings.shutdown.stopped().await.unwrap_or(true) {
+                let result = async {
+                    let owners = restored
+                        .ledger
+                        .read(|ledger| {
+                            Ok(ledger
+                                .documents
+                                .keys()
+                                .cloned()
+                                .collect::<Vec<_>>())
+                        })
+                        .await?;
+                    let settings = restored.configured(None, false).await?;
+                    restored
+                        .channels
+                        .as_ref()
+                        .unwrap()
+                        .restore(&settings, &owners)
+                        .await
+                }
+                .await;
+                if let Err(error) = result {
+                    crate::relay::trace(format_args!(
+                        "channel restore: {error}"
+                    ));
+                }
+                if builtins::time::sleep(Duration::from_secs(1)).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Some(work)
+    } else {
+        None
+    };
+    let mut server: HttpServer<StaticHttpRouter> =
+        HttpServer::bind(state.settings.listen, 128).await?;
+    let handlers = state.clone();
+    server.register(
+        0,
+        HttpRoutePattern::from_static(r"^/(v1/[^?]*|healthz)$"),
+        move || {
+            let handlers = handlers.clone();
+            Some(move |request| handle(handlers.clone(), request))
+        },
+    );
+    // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수 시설과
+    // UI/UX 외엔 아무 기능도 없어야 한다."
+    if let Some(server) = peer_server.as_mut() {
+        let handlers = state.clone();
+        server.register(
+            0,
+            HttpRoutePattern::from_static(r"^/(peer/[^/]+|v1/[^?]*)$"),
+            move || {
+                let handlers = handlers.clone();
+                Some(move |request| handle_peer(handlers.clone(), request))
+            },
+        );
+    }
+    let reports = spawn_local(bridge(state.clone()));
+    let supervision = spawn_local(supervise(state.clone()));
+    let collection: futures::future::Either<LocalJoinHandle<Result<()>>, _> = {
+        #[cfg(feature = "desktop")]
+        if state.settings.subsystems.desktop() {
+            let collecting = state.clone();
+            futures::future::Either::Left(spawn_local(async move {
+                crate::clipboard::maintain(&collecting.settings).await
+            }))
+        } else {
+            futures::future::Either::Right(core::future::pending())
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            futures::future::Either::Right(core::future::pending())
+        }
+    };
+    let reports = reports.fuse();
+    let supervision = supervision.fuse();
+    let collection = collection.fuse();
+    futures::pin_mut!(reports, supervision, collection);
+    let (local_connections, local_work) =
+        crate::http::Connections::open(server, false).await?;
+    let (peer_connections, peer_work) = match peer_server {
+        Some(server) => {
+            let (connections, work) =
+                crate::http::Connections::open(server, true).await?;
+            (Some(connections), Some(work))
+        }
+        None => (None, None),
+    };
+    let closing = async {
+        let (answer, closed, peer_closed, stopped) = {
+            let service = local_connections.next().fuse();
+            let peers = async {
+                match &peer_connections {
+                    Some(peers) => peers.next().await,
+                    None => core::future::pending().await,
+                }
+            }
+            .fuse();
+            futures::pin_mut!(service, peers);
+            let answer = futures::select! {
+                answer = service => { phase!("local HTTP ended"); answer },
+                answer = peers => { phase!("peer HTTP ended"); answer },
+                answer = reports => { phase!("reports ended"); answer },
+                answer = supervision => { phase!("supervision ended"); answer },
+                answer = collection => { phase!("collection ended"); answer },
+            };
+            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+            #[cfg(feature = "lifecycle-trace")]
+            {
+                let message = format!("controller close result: {answer:?}\n");
+                let _ = builtins::pipe::write(
+                    message.as_bytes(),
+                    2,
+                    message.len() as u64,
+                    false,
+                )
+                .await;
+            }
+            let stopped = state.settings.shutdown.request().await?;
+            phase!("server");
+            let closed = local_connections.seal().await;
+            let peer_closed = match &peer_connections {
+                Some(peers) => peers.seal().await,
+                None => Ok(()),
+            };
+            if !futures::future::FusedFuture::is_terminated(&service) {
+                let _ = service.await;
+            }
+            if peer_connections.is_some()
+                && !futures::future::FusedFuture::is_terminated(&peers)
+            {
+                let _ = peers.await;
+            }
+            (answer, closed, peer_closed, stopped)
+        };
+        let mut owners_closed = Ok(());
+        phase!("registrations");
+        #[cfg(feature = "relay")]
+        if let (Some(tunnels), Some(work)) = (state.tunnels, tunnels_work) {
+            owners_closed = owners_closed.and(tunnels.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        // Release first-report answers while their HTTP request owners live.
+        owners_closed = owners_closed.and(state.enrollments.cancel().await);
+        phase!("requests");
+        let requests_closed = state.requests.close().await;
+        let requests_joined = request_work.await;
+        // Each loop owns its submitted eDMA slots. Signal shutdown and settle
+        // both works before releasing the ledger, mounts or runtime.
+        phase!("reports");
+        if !futures::future::FusedFuture::is_terminated(&reports) {
+            let _ = reports.await;
+        }
+        phase!("enrollments");
+        owners_closed = owners_closed.and(state.enrollments.close().await);
+        owners_closed = owners_closed.and(enrollment_work.await);
+        phase!("reporting");
+        owners_closed = owners_closed.and(state.reporting.close().await);
+        owners_closed = owners_closed.and(reporting_work.await);
+        phase!("wake");
+        owners_closed = owners_closed.and(state.wake.close().await);
+        owners_closed = owners_closed.and(wake_work.await);
+        phase!("supervision");
+        if !futures::future::FusedFuture::is_terminated(&supervision) {
+            let _ = supervision.await;
+        }
+        phase!("collection");
+        if state.settings.subsystems.desktop()
+            && !futures::future::FusedFuture::is_terminated(&collection)
+        {
+            let _ = collection.await;
+        }
+        phase!("channels");
+        #[cfg(feature = "modec")]
+        if let Some(channels) = &state.channels {
+            channels.close().await;
+        }
+        #[cfg(all(windows, feature = "lifecycle"))]
+        if let (Some(updates), Some(work)) = (&state.updates, updates_work) {
+            phase!("updates");
+            owners_closed = owners_closed.and(updates.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        #[cfg(feature = "modec")]
+        if let Some(restoring) = restoring {
+            phase!("restoring");
+            restoring.await;
+        }
+        #[cfg(feature = "inventory")]
+        if let Some(sampling) = sampling {
+            phase!("sampling");
+            sampling.await;
+        }
+        #[cfg(feature = "inventory")]
+        if let (Some(sampler), Some(work)) = (&state.telemetry, telemetry_work)
+        {
+            owners_closed = owners_closed.and(sampler.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        #[cfg(feature = "desktop")]
+        if let (Some(http), Some(desktops)) =
+            (&state.desktop_http, &state.desktops)
+        {
+            phase!("desktop sessions");
+            owners_closed = owners_closed.and(http.close().await);
+            owners_closed = owners_closed.and(desktops.close().await);
+            if let Some(work) = desktop_work {
+                owners_closed = owners_closed.and(work.await);
+            }
+        }
+        phase!("mounts");
+        #[cfg(feature = "filesystem")]
+        if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
+            owners_closed = owners_closed.and(mounts.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        phase!("file sessions");
+        #[cfg(feature = "filesystem")]
+        if let Some(files) = &state.files {
+            files.close().await;
+        }
+        // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
+        // 고성능 VPN 을 뚫어 사용하라고 했다."
+        // Remote filesystem queues finish before their tunnel is closed.
+        #[cfg(feature = "vpn")]
+        if let Some(vpn) = &state.vpn {
+            vpn.close().await;
+        }
+        phase!("HTTP connections");
+        let local_closed = local_connections.close().await;
+        let peers_closed = match peer_connections {
+            Some(peers) => peers.close().await,
+            None => Ok(()),
+        };
+        #[cfg(feature = "desktop")]
+        if let (Some(http), Some(work)) =
+            (&state.desktop_http, desktop_http_work)
+        {
+            owners_closed = owners_closed.and(http.stop().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+        if let (Some(exports), Some(work)) = (&state.exports, exports_work) {
+            phase!("exports");
+            owners_closed = owners_closed.and(exports.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        #[cfg(feature = "desktop")]
+        if let (Some(clipboard), Some(work)) =
+            (&state.settings.clipboard, clipboard_work)
+        {
+            owners_closed = owners_closed.and(clipboard.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        #[cfg(any(feature = "filesystem", feature = "desktop"))]
+        if let (Some(roots), Some(work)) =
+            (&state.settings.file_roots, roots_work)
+        {
+            owners_closed = owners_closed.and(roots.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        owners_closed = owners_closed.and(state.catalog.close().await);
+        owners_closed = owners_closed.and(catalog_work.await);
+        owners_closed = owners_closed.and(state.workspace.close().await);
+        owners_closed = owners_closed.and(workspace_work.await);
+        #[cfg(feature = "inventory")]
+        if let (Some(scanner), Some(work)) = (&state.scanner, scanner_work) {
+            owners_closed = owners_closed.and(scanner.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
+        phase!("ledger");
+        owners_closed = owners_closed.and(state.ledger.close().await);
+        owners_closed = owners_closed.and(ledger_work.await);
+        phase!("complete");
+        if stopped {
+            closed
+                .and(peer_closed)
+                .and(local_closed)
+                .and(peers_closed)
+                .and(requests_closed)
+                .and(requests_joined)
+                .and(owners_closed)
+        } else {
+            answer
+                .and(closed)
+                .and(peer_closed)
+                .and(local_closed)
+                .and(peers_closed)
+                .and(requests_closed)
+                .and(requests_joined)
+                .and(owners_closed)
+        }
+    };
+    let peers = async {
+        match peer_work {
+            Some(work) => work.await,
+            None => Ok(()),
+        }
+    };
+    let (answer, local, peer) =
+        futures::future::join3(closing, local_work, peers).await;
+    answer.and(local).and(peer)
+}

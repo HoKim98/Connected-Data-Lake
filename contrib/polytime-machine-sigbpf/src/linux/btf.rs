@@ -25,6 +25,7 @@ pub(super) struct Function {
     pub exception_callback: bool,
     pub scalar_return: bool,
     pub argument_count: Option<usize>,
+    pub invalid_arguments: bool,
     pub context_arguments: u8,
     pub arena_arguments: u8,
     pub dynptr_arguments: u8,
@@ -443,6 +444,7 @@ impl ProgramBtf<'_> {
             }
             let count = ((word(types, prototype + 4)?).low_half()).to_usize();
             let mut argument_count = (count <= 5).then_some(count);
+            let mut invalid_arguments = count > 5;
             let mut context_arguments = 0;
             let mut arena_arguments = 0;
             let mut dynptr_arguments = 0;
@@ -696,6 +698,9 @@ impl ProgramBtf<'_> {
                                 continue;
                             }
                         }
+                        invalid_arguments |= target.is_some_and(|at| {
+                            table.kind(at).is_ok_and(|kind| kind == 7)
+                        });
                         argument_count = None;
                     }
                 }
@@ -738,6 +743,7 @@ impl ProgramBtf<'_> {
                 exception_callback,
                 scalar_return,
                 argument_count,
+                invalid_arguments,
                 context_arguments,
                 arena_arguments,
                 dynptr_arguments,
@@ -1516,6 +1522,7 @@ pub(super) fn map_pointer(
             },
             read_only: false,
             untrusted: false,
+            rcu: false,
             fixed_only: false,
             reference: None,
             dynptr: None,

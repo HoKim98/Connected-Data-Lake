@@ -1153,11 +1153,17 @@ pub(crate) mod compiler {
                 /// `stationary::MAX_K`).
                 pub(crate) const DEPTH_PART: u64 = 1024;
 
-                /// Deepest BF16 matrix row whose B walks N at unit stride
-                /// that takes its FP32 products on the vector units
-                /// (`Planned::small_depth_products`): the matrix body reads
-                /// such a B as Bᵀ, one identity product per 64 columns.
+                /// Deepest BF16 matrix row of one A row whose B walks N at
+                /// unit stride that takes its FP32 products on the vector
+                /// units (`Planned::small_depth_products`): the matrix body
+                /// reads such a B as Bᵀ, one identity product per 64 columns.
                 pub(crate) const SMALL_DEPTH: u64 = 8;
+
+                /// Fewest elements a BF16 source walks at unit stride along
+                /// an elementwise reader's innermost output axis for the
+                /// reader to fetch it in place of its exact FP32 widening
+                /// (64 bytes, a quarter flit row).
+                pub(crate) const DIRECT_RUN: u64 = 32;
 
                 /// Most outputs per row of a matrix row whose K splits: wider
                 /// rows take the matrix body's K-group form
@@ -1319,13 +1325,17 @@ pub(crate) mod compiler {
 
                 /// Steps past the row that posts a layer's first fused MXFP4
                 /// product's spans and rows the stage order looks through for
-                /// that product (`rows::first_product`).
-                pub(crate) const FIRST_STEPS: usize = 12;
+                /// that product (`rows::first_product`): none, so each fused
+                /// product moves its own spans and rows (a post ahead of it
+                /// stopped the second served call of the GPT-OSS-120B
+                /// DecoderLayer prefill stage at its first Normalize).
+                pub(crate) const FIRST_STEPS: usize = 0;
 
                 /// Steps past a BF16 `Gemm` the stage order looks through for
                 /// the fused MXFP4 product whose pair table it posts
-                /// (`rows::table_product`).
-                pub(crate) const TABLE_STEPS: usize = 16;
+                /// (`rows::table_product`): none, so each fused product
+                /// moves its own pair table.
+                pub(crate) const TABLE_STEPS: usize = 0;
 
                 /// Steps past the row that posts a BF16 product's first panel
                 /// the stage order looks through for that product

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels:
+    {{- include "console.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "console.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+    {{- if .Values.streamProxy.enabled }}
+    - name: streams
+      port: {{ .Values.streamProxy.port }}
+      targetPort: streams
+    {{- end }}

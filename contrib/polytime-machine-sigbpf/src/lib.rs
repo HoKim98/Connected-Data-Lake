@@ -14,10 +14,18 @@ use alloc::{
 };
 use core::ptr::NonNull;
 
+pub mod circuit;
 mod consts;
 pub mod linux;
 pub mod signal;
+mod specialize;
 mod types;
+pub use specialize::{ClosedState, ClosedStateImage};
+pub use circuit::CircuitImage;
+pub use types::{
+    CIRCUIT_INPUT_WIRES, CIRCUIT_IOCTL, CIRCUIT_REQUEST_BYTES, Gate,
+    MAX_CIRCUIT_GATES,
+};
 pub use types::{Condition, MAX_RULES, Options, Outcome, Projection, Rule};
 pub use types::{MEMORY_IOCTL, MEMORY_ROW_BYTES, MemoryRequest, memory_span};
 
@@ -127,9 +135,12 @@ impl SigBpfImage {
         self.outcome
     }
 
-    #[cfg(feature = "std")]
     pub fn verilog(&self, options: Options) -> Result<Vec<u8>, Outcome> {
-        rtl::synthesize(&self.bytes, &self.rules, options)
+        self.circuit(options)?.verilog()
+    }
+
+    pub fn circuit(&self, options: Options) -> Result<CircuitImage, Outcome> {
+        CircuitImage::from_bpf(&self.bytes, &self.rules, options)
     }
 
     /// Links a Polytime body and adapts its five scalar arguments to the

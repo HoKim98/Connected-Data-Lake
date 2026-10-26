@@ -105,6 +105,7 @@ pub(super) fn result_region(
         },
         read_only: false,
         untrusted: false,
+        rcu: false,
         fixed_only: false,
         reference: owning.then_some(identity),
         dynptr: None,

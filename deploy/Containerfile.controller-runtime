@@ -1,0 +1,45 @@
+# Build the bundled desktop runtime for the native controller package.
+# Export this stage and pass its root to hack/controller/package-linux.sh.
+FROM ubuntu:26.04 AS desktop-codecs
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl xz-utils build-essential cargo rustc pkg-config \
+    meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    libgstreamer-plugins-bad1.0-0 \
+    && apt-get download libgstreamer-plugins-bad1.0-dev \
+    && dpkg-deb -x libgstreamer-plugins-bad1.0-dev_*.deb / \
+    && rm -f libgstreamer-plugins-bad1.0-dev_*.deb \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSL https://crates.io/api/v1/crates/gst-plugin-webrtc/0.15.4/download -o webrtc.tar.gz \
+    && echo '109f4436f64ad986eac95b5a17995ea110d19bfad65b5b9cddca80af012b5e79  webrtc.tar.gz' | sha256sum -c - \
+    && tar -xzf webrtc.tar.gz \
+    && curl -fsSL https://crates.io/api/v1/crates/gst-plugin-rtp/0.15.4/download -o rtp.tar.gz \
+    && echo '7a3b08f5de8474a907c9ecd4dd9fae331ba099c2246ef1661e14aab0cf3cca23  rtp.tar.gz' | sha256sum -c - \
+    && tar -xzf rtp.tar.gz \
+    && curl -fsSL https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.8.tar.xz -o base.tar.xz \
+    && echo 'ade70e3381fcbb024f1f20aa9ede9b5654aeed39d5bd70b1a98f53015e501117  base.tar.xz' | sha256sum -c - \
+    && tar -xJf base.tar.xz
+ENV CARGO_TARGET_DIR=/build/target
+RUN cargo build --manifest-path gst-plugin-webrtc-0.15.4/Cargo.toml --release --locked \
+    --lib --no-default-features --features web_server,rustls-ring \
+    && cargo build --manifest-path gst-plugin-rtp-0.15.4/Cargo.toml --release --locked \
+    --lib --no-default-features
+# GStreamer 1.28.2 loses the H.264 level-asymmetry flag while parsing SDP.
+# Keep the upstream fix with the WebRTC plugins on both native architectures.
+RUN meson setup base-build gst-plugins-base-1.28.8 --buildtype release \
+    -Dauto_features=disabled -Dintrospection=disabled -Dtests=disabled \
+    -Dexamples=disabled -Dtools=disabled -Ddoc=disabled \
+    && ninja -C base-build \
+    && meson install -C base-build --no-rebuild --destdir /build/installed --tags runtime \
+    && mkdir -p /build/runtime/gstreamer-1.0 /build/licenses \
+    && cp target/release/libgstrswebrtc.so target/release/libgstrsrtp.so /build/runtime/gstreamer-1.0/ \
+    && find /build/installed -name libgstsdp-1.0.so.0.2808.0 -exec cp '{}' /build/runtime/libgstsdp-1.0.so.0 \; \
+    && strip --strip-unneeded /build/runtime/gstreamer-1.0/*.so /build/runtime/libgstsdp-1.0.so.0 \
+    && cp gst-plugin-webrtc-0.15.4/LICENSE-MPL-2.0 /build/licenses/gst-plugin-webrtc-MPL-2.0 \
+    && cp gst-plugin-rtp-0.15.4/LICENSE-MPL-2.0 /build/licenses/gst-plugin-rtp-MPL-2.0 \
+    && cp gst-plugins-base-1.28.8/COPYING /build/licenses/gstreamer-SDP-LGPL-2.1
+
+FROM scratch
+COPY --from=desktop-codecs /build/runtime/ /opt/wasm-direct/lib/
+COPY --from=desktop-codecs /build/licenses/ /opt/wasm-direct/licenses/gstreamer/
+

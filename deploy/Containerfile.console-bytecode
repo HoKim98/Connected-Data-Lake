@@ -1,0 +1,3 @@
+# The image is mounted by kubelet; it is not run as a container.
+FROM scratch
+COPY modules/wasm_direct_webui.poly /wasm_direct_webui.poly

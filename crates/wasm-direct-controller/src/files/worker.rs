@@ -1,0 +1,231 @@
+//! File operations use a core worker while the resident serves mount queues.
+mod consts;
+
+use crate::Settings;
+use alloc::{string::String, vec::Vec};
+use consts::*;
+use serde_json::Value;
+use wasm_direct_console::{Document, User};
+use wasm_direct_core::{
+    RuntimeBuilder, builtins,
+    pipe::{TypedRx, TypedTx},
+    result::Result,
+    runtime::spawn_local,
+    thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
+};
+use wasm_direct_fs_websocket::Reply;
+
+enum Command {
+    Execute {
+        settings: Settings,
+        user: User,
+        document: Document,
+        location: Option<String>,
+        request: Value,
+        bytes: Vec<u8>,
+        runtime: RuntimeBuilder,
+        complete: TypedTx<Result<Reply>>,
+    },
+    Stop {
+        complete: TypedTx<bool>,
+    },
+    Barrier {
+        complete: TypedTx<bool>,
+    },
+}
+
+struct Start {
+    requests: TypedRx<Command>,
+}
+
+// 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는 wasm-direct-core 의
+// eDMA 체계를 따르라."
+// 교시: "브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지 검증해야"
+// Native volume queries can enter the mounted driver. The WebSocket peer
+// must retain its own runtime so that it can complete those same queries.
+pub(crate) struct Operations {
+    _pool: ThreadPool<Start>,
+    requests: TypedTx<Command>,
+    runtime: RuntimeBuilder,
+}
+
+impl Operations {
+    pub(crate) async fn new(runtime: RuntimeBuilder) -> Result<Self> {
+        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
+        let pool = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: WORKER_THREADS,
+            rt: runtime.clone(),
+        }
+        .build(worker)
+        .await?;
+        pool.send(Start {
+            requests: requests.rx,
+        })
+        .await?;
+        Ok(Self {
+            _pool: pool,
+            requests: requests.tx,
+            runtime,
+        })
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        settings: &Settings,
+        user: &User,
+        document: &Document,
+        location: Option<&str>,
+        request: &Value,
+        bytes: &[u8],
+    ) -> Result<Reply> {
+        let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        let submitted = self
+            .requests
+            .send(Command::Execute {
+                settings: settings.clone(),
+                user: user.clone(),
+                document: document.clone(),
+                location: location.map(String::from),
+                request: request.clone(),
+                bytes: bytes.to_vec(),
+                runtime: self.runtime.clone(),
+                complete: reply.tx,
+            })
+            .await;
+        let result = match submitted {
+            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Err(error) => Err(error),
+        };
+        let closed = reply.rx.close().await;
+        let result = result?;
+        closed?;
+        Ok(result)
+    }
+
+    // 교시: "마운트 해제 등 관리는 모두 이 대시보드에서 할 수 있어야 한다."
+    pub(crate) async fn drain(&self) -> Result<()> {
+        let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        self.requests
+            .send(Command::Barrier { complete: reply.tx })
+            .await?;
+        let result = reply.rx.next().await;
+        let closed = reply.rx.close().await;
+        result?;
+        closed
+    }
+
+    // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
+    // 연결되어있어야 한다."
+    pub(crate) async fn is_idle(&self) -> Result<bool> {
+        self.drain().await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn close(&self) -> Result<()> {
+        let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        self.requests
+            .send(Command::Stop { complete: reply.tx })
+            .await?;
+        let result = reply.rx.next().await;
+        let closed = reply.rx.close().await;
+        result?;
+        closed
+    }
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
+// 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+async fn worker(args: ThreadArgs<Start>) -> Result<()> {
+    let Start { requests } = args.signal.next().await?;
+    let joined = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+    spawn_local(async move {
+        let result = process(requests).await;
+        let _ = joined.tx.send(result).await;
+        let _ = joined.tx.close().await;
+    });
+    let complete = joined.rx.next().await?;
+    joined.rx.close().await?;
+    args.signal.close().await?;
+    let complete = complete?;
+    let sent = complete.send(true).await;
+    let closed = complete.close().await;
+    sent.and(closed)
+}
+
+async fn process(requests: TypedRx<Command>) -> Result<TypedTx<bool>> {
+    loop {
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        match requests.next().await? {
+            Command::Execute {
+                settings,
+                user,
+                document,
+                location,
+                request,
+                bytes,
+                runtime,
+                complete,
+            } => {
+                // 교시: "단일/다중 블록/파일시스템 스토리지 벤치마킹이
+                // NVMe-over-WebSocket 및 FS-over-WebSocket 프로토콜로
+                // 지원되어야 한다." Path setup also enters the mounted
+                // driver, so it belongs on this worker with the measured IO.
+                let result = if request["operation"] == "benchmark" {
+                    super::benchmark::execute(
+                        &settings,
+                        &document,
+                        location.as_deref(),
+                        &request,
+                        &runtime,
+                    )
+                    .await
+                    .map(|metadata| Reply {
+                        metadata,
+                        data: Vec::new(),
+                    })
+                } else if let Some(location) = location {
+                    super::execute_binary(
+                        &settings, &user, &document, &location, &request,
+                        &bytes,
+                    )
+                    .await
+                } else {
+                    super::execute(&settings, &user, &document, &request)
+                        .await
+                        .map(|metadata| Reply {
+                            metadata,
+                            data: Vec::new(),
+                        })
+                };
+                // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+                #[cfg(feature = "lifecycle-trace")]
+                if let Err(error) = &result {
+                    let operation = request["operation"].as_str().unwrap_or("");
+                    let message = alloc::format!(
+                        "filesystem operation: {operation}: {error:?}\n"
+                    );
+                    let _ = builtins::pipe::write(
+                        message.as_bytes(),
+                        STDERR,
+                        message.len() as u64,
+                        false,
+                    )
+                    .await;
+                }
+                let _ = complete.send(result).await;
+                complete.close().await?;
+            }
+            Command::Stop { complete } => {
+                requests.close().await?;
+                return Ok(complete);
+            }
+            Command::Barrier { complete } => {
+                let _ = complete.send(true).await;
+                let _ = complete.close().await;
+            }
+        }
+    }
+}

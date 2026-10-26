@@ -1,0 +1,276 @@
+import {names, symbols, platformName, stateName} from "./presentation.js";
+
+const namespace = "http://www.w3.org/2000/svg";
+const categories = {machine:"노드",node:"노드",cluster:"클러스터",net_interface:"네트워크",network:"네트워크",class_device:"주변 장치",ib_port:"고속 네트워크",iommu_group:"장치 그룹",memory:"메모리",module:"드라이버",numa:"프로세서",pci_function:"확장 장치",pci_port:"확장 포트",root_complex:"확장 버스",router:"라우터"};
+const title = node => node.name || node.hostname || names[node.kind] || categories[node.kind] || "연결 리소스";
+// 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다."
+const symbol = node => node.kind === "workspace" ? "data-pond" : node.kind === "machine" ? "server" : node.kind === "group" ? node.symbol : symbols[node.kind] || "network";
+// 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
+const owner = node => node.host || node.controller;
+
+// Repeated observations are folded by device and kind. The quotient graph retains
+// every inter-group connection; opening a group restores its original nodes.
+export function fold(data,expanded) {
+  const groups=new Map(),aliases=new Map(),vertices=[];
+  const hosts=data.vertices.filter(node=>node.id.startsWith("view:host:"));
+  const owners=new Map(hosts.map(node=>[node.controller,node]));
+  const contained=new Map(hosts.map(node=>[node.id,[]]));
+  if(hosts.length>8)for(const node of data.vertices) {
+    const host=owners.get(owner(node));
+    if(host && node!==host && !expanded.has(host.id)) {
+      contained.get(host.id).push(node);aliases.set(node.id,host.id);
+    }
+  }
+  for(const node of data.vertices) {
+    if(aliases.has(node.id))continue;
+    if(node.kind==="workspace" || node.id.startsWith("view:host:") || ["cluster","kubernetes"].includes(node.kind)){vertices.push(contained.get(node.id)?.length?{...node,children:contained.get(node.id)}:node);continue;}
+    const key=`view:group:${owner(node) || "shared"}:${node.kind}`;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(node);
+  }
+  for(const [id,members] of groups) {
+    if(members.length<4 || expanded.has(id)){vertices.push(...members);continue;}
+    const kind=members[0].kind;
+    vertices.push({id,kind:"group",name:names[kind] || categories[kind] || "연결 장치",controller:members[0].controller,host:owner(members[0]),members,symbol:symbols[kind] || (kind==="memory"?"memory-stick":kind==="numa"?"cpu":"network"),color:members.some(node=>node.color==="red")?"red":members.some(node=>node.color==="amber")?"amber":"green"});
+    for(const member of members)aliases.set(member.id,id);
+  }
+  const edges=new Map();
+  for(const edge of data.edges) {
+    const from=aliases.get(edge.from)||edge.from,to=aliases.get(edge.to)||edge.to;
+    if(from===to)continue;
+    const key=JSON.stringify([from,to,edge.kind,edge.line,edge.label]);
+    if(!edges.has(key))edges.set(key,{...edge,from,to});
+  }
+  return {vertices,edges:[...edges.values()]};
+}
+
+// 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
+// Ownership determines placement; VPN edges retain their observed route.
+export function arrange(data, compact = false, aspect = 2) {
+  const root = data.vertices.find(node => node.kind === "workspace");
+  const hosts = data.vertices.filter(node => node.id.startsWith("view:host:"));
+  const groups = new Map(hosts.map(node => [node.id,{node,children:[]}])) ;
+  const owners = new Map(hosts.map(node => [node.controller,node.id]));
+  for (const node of data.vertices) {
+    if (node === root || groups.has(node.id)) continue;
+    const host = owners.get(owner(node)) || "view:shared";
+    if (!groups.has(host)) groups.set(host,{node:null,children:[]});
+    groups.get(host).children.push(node);
+  }
+  const ordered = [...groups.values()];
+  const collapsed=compact || ordered.every(group=>!group.children.length);
+  const groupWidth = compact ? 164 : collapsed ? 272 : 488, gap = compact ? 20 : collapsed ? 24 : 40;
+  const columns = Math.max(1,Math.min(ordered.length,ordered.length<=3?ordered.length:(compact?Math.ceil:Math.round)(Math.sqrt(ordered.length*aspect*(compact?64:collapsed?150:400)/(groupWidth+gap)))));
+  const width = Math.max(360,columns * (groupWidth + gap) - gap + 64);
+  const positions = new Map(), regions = [];
+  if (root) positions.set(root.id,{x:width/2,y:44,width:compact?190:240,height:compact?44:56});
+  let top = compact ? 108 : 154;
+  for (let offset=0;offset<ordered.length;offset+=columns) {
+    const row = ordered.slice(offset,offset+columns);
+    const height = compact ? 48 : collapsed ? 96 : Math.max(144,...row.map(group => 130 + Math.ceil(group.children.length/2)*70));
+    const left = (width - row.length*(groupWidth+gap)+gap)/2;
+    row.forEach((group,index) => {
+      const x=left+index*(groupWidth+gap),center=x+groupWidth/2;
+      if (group.node) positions.set(group.node.id,{x:center,y:top,width:compact?164:260,height:compact?44:68,rail:offset?12:undefined,count:group.node.inventoryCount ?? group.node.children?.length ?? group.children.reduce((sum,node)=>sum+(node.members?.length || 1),0)});
+      group.children.sort((a,b)=>(names[a.kind] || a.kind).localeCompare(names[b.kind] || b.kind) || title(a).localeCompare(title(b)));
+      if (!compact) group.children.forEach((node,n) => positions.set(node.id,{x:center+(n===group.children.length-1 && n%2===0?0:n%2?124:-124),y:top+100+Math.floor(n/2)*70,width:216,height:52}));
+      regions.push({x:x-12,y:top-48,width:groupWidth+24,height,node:group.node,children:group.children});
+    });
+    top += height + (compact?12:54);
+  }
+  if(root)positions.get(root.id).root=true;
+  return {positions,regions,width,height:Math.max(compact?240:320,top-40),root};
+}
+
+function route(from,to) {
+  if(from.root && to.count!==undefined) {
+    const start=from.y+from.height/2,end=to.y-to.height/2;
+    return to.rail===undefined?`M${from.x},${start} V${(start+end)/2} H${to.x} V${end}`:`M${from.x},${start} V${start+16} H${to.rail} V${end-18} H${to.x} V${end}`;
+  }
+  if (from.count !== undefined && to.y > from.y && Math.abs(Math.abs(to.x-from.x)-124)<1) {
+    const sign=to.x>from.x?1:-1,end=to.x-sign*to.width/2;
+    return `M${from.x},${from.y+from.height/2} L${from.x},${to.y-12} Q${from.x},${to.y} ${from.x+sign*12},${to.y} L${end},${to.y}`;
+  }
+  if (Math.abs(from.y-to.y)<30) {
+    const sign=to.x>from.x?1:-1,x1=from.x+sign*from.width/2,x2=to.x-sign*to.width/2;
+    return `M${x1},${from.y} C${(x1+x2)/2},${from.y} ${(x1+x2)/2},${to.y} ${x2},${to.y}`;
+  }
+  const sign=to.y>from.y?1:-1,y1=from.y+sign*from.height/2,y2=to.y-sign*to.height/2;
+  const mid=y1+(y2-y1)*.48;
+  return `M${from.x},${y1} C${from.x},${mid} ${to.x},${mid} ${to.x},${y2}`;
+}
+
+export class Topology {
+  constructor(svg,data,{compact=false,open,state={}}) {
+    Object.assign(this,{svg,source:data,compact,open,state});
+    this.state.expanded ??= new Set();
+    this.data=compact?data:fold(data,this.state.expanded);
+    this.abort=new AbortController();
+    const bounds=svg.getBoundingClientRect();
+    this.aspect=bounds.width/Math.max(1,bounds.height);
+    this.layout=arrange(this.data,compact,this.aspect);
+    this.nodes=new Map();this.edges=[];
+    this.render();this.bind();
+    this.resize=new ResizeObserver(()=>this.resizeView());this.resize.observe(svg);
+    this.resizeView();
+  }
+  element(name,attributes,parent=this.svg) {
+    const element=document.createElementNS(namespace,name);
+    for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
+    parent.append(element);return element;
+  }
+  render() {
+    const {positions,regions}=this.layout;
+    this.labels=[];
+    this.layer=this.element("g",{class:"graph-layer"});
+    if (!this.compact) for (const region of regions) {
+      this.element("rect",{class:"graph-region",x:region.x,y:region.y,width:region.width,height:region.height,rx:24},this.layer);
+    }
+    for (const edge of this.data.edges) {
+      const from=positions.get(edge.from),to=positions.get(edge.to);
+      if (!from || !to) continue;
+      const path=this.element("path",{d:route(from,to),class:`graph-link${edge.kind==="vpn"?" vpn":edge.line==="solid"?"":" management"}`,"data-from":edge.from,"data-to":edge.to},this.layer);
+      this.element("title",{},path).textContent=edge.label;
+      this.edges.push({edge,path});
+    }
+    for (const vertex of this.data.vertices) {
+      const p=positions.get(vertex.id);if(!p)continue;
+      const major=vertex.kind==="machine" || vertex.kind==="workspace",color=vertex.color || "amber";
+      const node=this.element("g",{class:`graph-node ${major?"major ":""}${color}`,transform:`translate(${p.x} ${p.y})`,tabindex:0,role:"button","aria-label":`${title(vertex)} · ${stateName(color)}`,"data-node":vertex.id},this.layer);
+      this.element("rect",{class:"graph-node-body",x:-p.width/2,y:-p.height/2,width:p.width,height:p.height,rx:major?12:9},node);
+      if(!this.compact)this.element("rect",{class:"graph-node-symbol",x:-p.width/2+12,y:-16,width:32,height:32,rx:8},node);
+      const glyph=this.element("svg",{x:-p.width/2+(this.compact?8:19),y:this.compact?-6:-9,width:this.compact?12:18,height:this.compact?12:18,class:"icon","aria-hidden":true},node);
+      this.element("use",{href:`#cdl-icon-${symbol(vertex)}`},glyph);
+      this.element("circle",{class:"graph-status",cx:p.width/2-(this.compact?8:15),cy:0,r:this.compact?3:4},node);
+      const label=this.element("text",{class:"graph-title",x:0,y:major?-3:-2,"text-anchor":"middle"},node);
+      const available=p.width-(this.compact?48:108),content=title(vertex);
+      label.textContent=content;
+      this.labels.push({label,available,content});
+      const caption=vertex.members?`${vertex.members.length}개`:vertex.kind==="workspace"?`${this.data.vertices.filter(node=>node.id.startsWith("view:host:")).length}개 노드`:vertex.kind==="machine"?`${platformName(vertex.platform)} · ${p.count ?? 0}개`:names[vertex.kind] || categories[vertex.kind] || "연결 리소스";
+      this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
+      this.element("title",{},node).textContent=`${content} · ${caption} · ${stateName(color)}`;
+      const select=()=>{this.highlight(vertex.id);this.open(vertex);};
+      node.addEventListener("click",select);
+      node.addEventListener("keydown",event=>{
+        if(["Enter"," "].includes(event.key)){event.preventDefault();select();}
+        if(event.key==="Escape")this.highlight();
+      });
+      this.nodes.set(vertex.id,node);
+    }
+    this.fitLabels();
+    if(document.fonts.status!=="loaded")document.fonts.ready.then(()=>{if(this.svg.isConnected&&!this.abort.signal.aborted)this.fitLabels();});
+    const search=this.svg.closest(".topology-panel")?.querySelector("[data-graph-search]");
+    if(search)search.value=this.state.query || "";
+    this.search(this.state.query || "",false);
+    this.highlight(this.nodes.has(this.state.selected)?this.state.selected:undefined);
+  }
+  fitLabels() {
+    // Write all labels before measuring the rendered font. Each search step
+    // then needs one layout pass instead of a pass for every node and letter.
+    for(const {label,content}of this.labels)label.textContent=content;
+    const trimmed=this.labels.filter(({label,available})=>label.getComputedTextLength()>available).map(item=>({...item,low:0,high:item.content.length}));
+    let pending=trimmed;
+    while(pending.length) {
+      for(const item of pending){item.mid=Math.ceil((item.low+item.high)/2);item.label.textContent=item.content.slice(0,item.mid)+"…";}
+      const widths=pending.map(item=>item.label.getComputedTextLength());
+      pending.forEach((item,index)=>{if(widths[index]<=item.available)item.low=item.mid;else item.high=item.mid-1;});
+      pending=pending.filter(item=>item.low<item.high);
+    }
+    for(const item of trimmed)item.label.textContent=item.content.slice(0,item.low)+"…";
+  }
+  resizeView() {
+    const rect=this.svg.getBoundingClientRect();if(!rect.width || !rect.height)return;
+    this.width=rect.width;this.height=rect.height;
+    this.aspect=this.width/this.height;
+    this.svg.setAttribute("viewBox",`0 0 ${this.width} ${this.height}`);
+    if(!this.state.touched)this.fit();else this.transform();
+  }
+  transform() {
+    const {x=0,y=0,scale=1}=this.state;
+    this.layer.setAttribute("transform",`translate(${x} ${y}) scale(${scale})`);
+    const label=this.svg.closest(".topology-panel")?.querySelector("[data-graph-scale]");
+    if(label)label.textContent=`${Math.round(scale*100)}%`;
+  }
+  fit(ids) {
+    const layout=arrange(this.data,this.compact,this.aspect);
+    if(layout.width!==this.layout.width || layout.height!==this.layout.height) {
+      this.layout=layout;
+      this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();
+    }
+    const points=ids?.map(id=>this.layout.positions.get(id)).filter(Boolean) || [...this.layout.positions.values()];
+    if(!points.length)return;
+    const left=Math.min(...points.map(p=>p.x-p.width/2))-28,top=Math.min(...points.map(p=>p.y-p.height/2))-24;
+    const right=Math.max(...points.map(p=>p.x+p.width/2))+28,bottom=Math.max(...points.map(p=>p.y+p.height/2))+24;
+    const scale=Math.min(this.compact?1:1.2,this.width/(right-left),this.height/(bottom-top));
+    Object.assign(this.state,{scale,x:this.width/2-(left+right)/2*scale,y:this.height/2-(top+bottom)/2*scale,touched:!!ids});this.transform();
+  }
+  zoom(factor,point={x:this.width/2,y:this.height/2}) {
+    const old=this.state.scale || 1,scale=Math.max(.08,Math.min(3,old*factor));
+    Object.assign(this.state,{scale,x:point.x-(point.x-this.state.x)*scale/old,y:point.y-(point.y-this.state.y)*scale/old,touched:true});this.transform();
+  }
+  highlight(id) {
+    this.state.selected=id;
+    const connected=new Set(id?[id]:[]);
+    for(const {edge} of this.edges)if(edge.from===id || edge.to===id){connected.add(edge.from);connected.add(edge.to);}
+    for(const [key,node] of this.nodes){node.classList.toggle("selected",key===id);node.classList.toggle("dimmed",!!id&&!connected.has(key));}
+    for(const {edge,path} of this.edges){const active=edge.from===id||edge.to===id;path.classList.toggle("highlighted",!!id&&active);path.classList.toggle("dimmed",!!id&&!active);}
+  }
+  search(query,focus=true) {
+    this.state.query=query;
+    const words=query.trim().toLocaleLowerCase();
+    const matches=words?this.data.vertices.filter(node=>[node,...(node.members || node.children || [])].some(member=>`${title(member)} ${names[member.kind] || categories[member.kind] || ""}`.toLocaleLowerCase().includes(words))).map(node=>node.id):[];
+    if(focus)this.highlight();
+    for(const [id,node] of this.nodes)node.classList.toggle("search-match",matches.includes(id));
+    const feedback=this.svg.closest(".topology-panel")?.querySelector("[data-graph-results]");
+    if(feedback)feedback.textContent=words?`${matches.length}개 일치`:"";
+    if(focus){if(matches.length)this.fit(matches);else if(!words)this.fit();}
+  }
+  expand(id) {
+    const vertex=this.data.vertices.find(node=>node.id===id),host=vertex && owner(vertex);
+    this.state.expanded.add(id);this.state.touched=false;
+    this.data=fold(this.source,this.state.expanded);this.layout=arrange(this.data,this.compact,this.aspect);
+    this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();this.resizeView();
+    const ids=vertex?.members?vertex.members.map(node=>node.id):this.data.vertices.filter(node=>node.id===id || host&&owner(node)===host).map(node=>node.id);
+    if(ids.length) {
+      this.fit(ids);
+      // Open a large device at a readable scale; the graph remains pannable.
+      // Fitting hundreds of hardware observations at once erases every label.
+      if(this.state.scale<.8) {
+        const first=ids.map(id=>this.layout.positions.get(id)).filter(Boolean).sort((a,b)=>a.y-b.y || a.x-b.x)[0];
+        Object.assign(this.state,{scale:.8,x:this.width/2-first.x*.8,y:80-first.y*.8,touched:true});this.transform();
+      }
+    }
+  }
+  collapse() {
+    this.state.expanded.clear();this.state.touched=false;
+    this.data=fold(this.source,this.state.expanded);this.layout=arrange(this.data,this.compact,this.aspect);
+    this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();this.resizeView();this.highlight();
+  }
+  bind() {
+    const options={signal:this.abort.signal};
+    if(this.compact)return;
+    this.svg.addEventListener("wheel",event=>{event.preventDefault();const r=this.svg.getBoundingClientRect();this.zoom(Math.exp(-event.deltaY*.0015),{x:event.clientX-r.left,y:event.clientY-r.top});},{...options,passive:false});
+    this.svg.addEventListener("pointerdown",event=>{
+      if(event.button!==0 || event.target.closest(".graph-node"))return;
+      this.drag={x:event.clientX,y:event.clientY};this.svg.setPointerCapture(event.pointerId);this.svg.classList.add("dragging");
+    },options);
+    this.svg.addEventListener("pointermove",event=>{if(!this.drag)return;this.state.x+=event.clientX-this.drag.x;this.state.y+=event.clientY-this.drag.y;this.state.touched=true;this.drag={x:event.clientX,y:event.clientY};this.transform();},options);
+    for(const name of ["pointerup","pointercancel","lostpointercapture"])this.svg.addEventListener(name,()=>{this.drag=null;this.svg.classList.remove("dragging");},options);
+    this.svg.addEventListener("keydown",event=>{
+      if(event.target!==this.svg)return;
+      if(event.key==="+"||event.key==="="){event.preventDefault();this.zoom(1.25);}
+      if(event.key==="-"){event.preventDefault();this.zoom(.8);}
+      if(event.key==="0"){event.preventDefault();this.fit();}
+      const step={ArrowLeft:[40,0],ArrowRight:[-40,0],ArrowUp:[0,40],ArrowDown:[0,-40]}[event.key];
+      if(step){event.preventDefault();this.state.x+=step[0];this.state.y+=step[1];this.state.touched=true;this.transform();}
+    },options);
+    const panel=this.svg.closest(".topology-panel");
+    panel?.querySelector("[data-graph-search]")?.addEventListener("input",event=>this.search(event.target.value),options);
+    panel?.querySelectorAll("[data-graph]").forEach(button=>button.addEventListener("click",()=>{
+      if(button.dataset.graph==="fit"){this.fit();this.highlight();}
+      else if(button.dataset.graph==="collapse")this.collapse();
+      else this.zoom(button.dataset.graph==="in"?1.25:.8);
+    },options));
+  }
+  dispose() {this.abort.abort();this.resize.disconnect();}
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=wasm-direct local resource controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/wasm-direct-controller --config %h/.local/state/wasm-direct-controller/config.yaml --no-tray
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+UMask=0077
+
+[Install]
+WantedBy=default.target

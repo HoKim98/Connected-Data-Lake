@@ -114,6 +114,7 @@ pub(super) fn enter(
                     },
                     read_only: true,
                     untrusted: false,
+                    rcu: false,
                     fixed_only: false,
                     reference: None,
                     dynptr: None,

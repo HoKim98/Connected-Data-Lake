@@ -31,6 +31,22 @@ pub struct Rule {
 
 pub const MAX_RULES: usize = 64;
 
+/// A combinational selector. Wires 0 and 1 are constants, 2..322 are the
+/// five input words in argument order, and subsequent wires are gate outputs.
+/// Each gate consumes only constants, inputs, or preceding gate outputs.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct Gate {
+    pub condition: u32,
+    pub when_clear: u32,
+    pub when_set: u32,
+}
+
+pub const CIRCUIT_INPUT_WIRES: usize = 2 + 5 * 64;
+pub const MAX_CIRCUIT_GATES: usize = 1048576;
+pub const CIRCUIT_REQUEST_BYTES: usize = 360;
+pub const CIRCUIT_IOCTL: u32 = 0xc1685303;
+
 impl Rule {
     pub const ENCODED_BYTES: usize = 176;
 

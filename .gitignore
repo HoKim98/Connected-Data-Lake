@@ -14,6 +14,7 @@
 /**/*.pem
 /**/*.so
 /**/.env
+!/.env.example
 !/envs/**/.env
 /**/.token
 /**/dist/

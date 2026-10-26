@@ -4,7 +4,7 @@
 //! QEMU retains ownership of requests, scatter lists, and QOM objects. Each
 //! synchronous endpoint call borrows its payload through a scoped DMA owner.
 
-use crate::{INVALID_FIELD, NAMESPACES, ffi};
+use crate::{ffi, INVALID_FIELD, NAMESPACES};
 use ffi::{
     DeviceState, NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest, NvmeResetType,
     NvmeSg,
@@ -564,13 +564,13 @@ pub unsafe extern "C" fn nvme_admin_cmd(
         let cmd = ptr::addr_of!((*req).cmd);
         let op = (*cmd).opcode;
         let cns = word(cmd, 40) as u8;
-        if op == 0x84 {
+        if matches!(op, 0x84 | 0x8c) {
             return crate::sanitize::command(n, req);
         }
         if op == 2 && cns == 1 {
             return crate::errors::log(n, req);
         }
-        if op == 2 && cns == 0x81 {
+        if op == 2 && matches!(cns, 0x7f | 0x81) {
             return crate::sanitize::log(n, req);
         }
         if op == 0x80
@@ -737,8 +737,10 @@ pub unsafe extern "C" fn nvme_cmd_effects(
                 .copy_from_slice(&1_u32.to_le_bytes());
         }
         if sanitize {
-            response[0x84 * 4..0x84 * 4 + 4]
-                .copy_from_slice(&3_u32.to_le_bytes());
+            for opcode in [0x84, 0x8c] {
+                response[opcode * 4..opcode * 4 + 4]
+                    .copy_from_slice(&3_u32.to_le_bytes());
+            }
         }
         let css = command_set(n);
         let table = if css == 0 || (css == 6 && csi == 0) {
@@ -899,7 +901,9 @@ pub unsafe extern "C" fn nvme_ctrl_reset(
     unsafe {
         (*n).sigbpf_change_count = 0;
         crate::events::reset(n);
+        let paused = crate::sanitize::pause(n);
         nvme_ctrl_reset_native(n, reset);
+        drop(paused);
         crate::errors::reset(n);
     }
 }

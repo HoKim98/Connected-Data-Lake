@@ -20,7 +20,8 @@ default = []
 std = ["wasm-direct-core/foreign-lang-items"]
 kernel = ["dep:libc", "dep:polytime-machine-sigbpf", "std"]
 qemu = ["kernel"]
-subring = ["dep:io-uring", "dep:libc", "std", "wasm-direct-core/epipe"]
+subring-api = ["wasm-direct-core/epipe"]
+subring = ["subring-api", "dep:io-uring", "dep:libc", "std"]
 
 [dependencies]
 io-uring = { workspace = true, optional = true }

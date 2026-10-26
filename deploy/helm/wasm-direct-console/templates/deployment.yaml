@@ -1,0 +1,195 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels:
+    {{- include "console.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # 교시: "콘솔은 stateless frontend 일 뿐이다."
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "console.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "console.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.streamProxy.enabled }}
+        checksum/streams: {{ include (print $.Template.BasePath "/streams-configmap.yaml") . | sha256sum }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        {{- if .Values.streamProxy.enabled }}
+        - name: streams
+          image: {{ .Values.streamProxy.image | quote }}
+          command: [nginx]
+          args: [-c, /etc/nginx/streams.conf, -g, "daemon off;"]
+          ports:
+            - name: streams
+              containerPort: {{ .Values.streamProxy.port }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: streams
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.streamProxy.resources | nindent 12 }}
+          volumeMounts:
+            - name: streams-config
+              mountPath: /etc/nginx/streams.conf
+              subPath: streams.conf
+              readOnly: true
+            - name: streams-temporary
+              mountPath: /tmp
+        {{- end }}
+        - name: gateway
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct]
+          args:
+            - gateway
+            - --edma-kind
+            - {{ .Values.runtime.edmaKind | quote }}
+            - --polytime-mode
+            - {{ .Values.runtime.polytimeMode | quote }}
+            {{- if .Values.runtime.linker }}
+            - --polytime-linker
+            - {{ .Values.runtime.linker | quote }}
+            {{- end }}
+            - --addr
+            - {{ printf "0.0.0.0:%v" .Values.service.targetPort | quote }}
+            - --watcher-dir
+            - /opt/wasm-direct/modules
+            - --max-local-threads
+            - {{ .Values.runtime.workers | quote }}
+            - --fs-root
+            - /var/lib/wasm-direct-console
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 60
+            periodSeconds: 5
+            timeoutSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: bytecode
+              mountPath: /opt/wasm-direct/modules
+              readOnly: true
+            # 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로 마운트해 서빙해야 한다."
+            - name: public
+              mountPath: {{ .Values.public.mountPath | quote }}
+              readOnly: true
+            - name: configuration
+              mountPath: /etc/wasm-direct-console/config.json
+              subPath: config.json
+              readOnly: true
+            {{- if .Values.keycloak.existingSecret }}
+            - name: identity
+              mountPath: /etc/wasm-direct-console/client-secret
+              subPath: client-secret
+              readOnly: true
+            {{- end }}
+            - name: data
+              mountPath: /var/lib/wasm-direct-console
+            - name: statistics
+              mountPath: /var/lib/wasm-direct-console/stats
+            - name: statistics
+              mountPath: {{ printf "%s%s/stats" .Values.public.mountPath .Values.public.releases | quote }}
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        {{- if .Values.streamProxy.enabled }}
+        - name: streams-config
+          configMap:
+            name: {{ include "console.fullname" . }}-streams
+        - name: streams-temporary
+          emptyDir: {}
+        {{- end }}
+        - name: bytecode
+          image:
+            reference: {{ printf "%s:%s" (required "bytecode.image.repository is required" .Values.bytecode.image.repository) (required "bytecode.image.tag is required" .Values.bytecode.image.tag) | quote }}
+            pullPolicy: {{ .Values.bytecode.image.pullPolicy }}
+        - name: public
+          image:
+            reference: {{ printf "%s:%s" (required "public.image.repository is required" .Values.public.image.repository) (required "public.image.tag is required" .Values.public.image.tag) | quote }}
+            pullPolicy: {{ .Values.public.image.pullPolicy }}
+        - name: configuration
+          configMap:
+            name: {{ include "console.fullname" . }}
+        {{- if .Values.keycloak.existingSecret }}
+        - name: identity
+          secret:
+            secretName: {{ .Values.keycloak.existingSecret }}
+            items:
+              - key: {{ .Values.keycloak.secretKey }}
+                path: client-secret
+        {{- end }}
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "console.claim" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: temporary
+          emptyDir: {}
+        - name: statistics
+          persistentVolumeClaim:
+            claimName: {{ .Values.statistics.existingClaim | default (printf "%s-statistics" (include "console.fullname" .)) }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

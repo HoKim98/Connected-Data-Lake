@@ -1,0 +1,10 @@
+교시: "앱 이름은 \"Data Pond\"로 한다."
+
+Logo44.png, Logo50.png, Logo150.png use the existing Data Pond symbol from
+crates/wasm-direct-webui/assets/data-pond.png. The original proportions are
+retained inside transparent square package assets. Rendered through native
+Chrome headless on console.mobilex.kr on 2026-10-26.
+
+AppxManifest.xml is a build template. Partner Center identity and version
+values enter through hack/controller/package-windows.sh arguments; they are not generated
+from the display name or embedded into the console.

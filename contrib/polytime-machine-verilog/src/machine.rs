@@ -5164,7 +5164,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text("            ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position))?;
         sink.text(": begin\n")?;
-        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    private_valid[call_depth*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[call_depth*PRIVATE_SLOTS + index] <= 1'b0;\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
         Ok(())
@@ -5185,7 +5185,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[(call_depth + 1)*PRIVATE_SLOTS + index] <= 1'b0;\n                        current_record <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
@@ -5223,7 +5223,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[(call_depth + 1)*PRIVATE_SLOTS + index] <= 1'b0;\n                        current_record <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
@@ -5272,7 +5272,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[(call_depth + 1)*PRIVATE_SLOTS + index] <= 1'b0;\n                        current_record <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
@@ -5332,7 +5332,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[(call_depth + 1)*PRIVATE_SLOTS + index] <= 1'b0;\n                        current_record <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
@@ -5403,7 +5403,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(self.position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        for (index = 0; index < PRIVATE_SLOTS; index = index + 1) private_valid[(call_depth + 1)*PRIVATE_SLOTS + index] <= 1'b0;\n                        current_record <= ")?;
         sink.sized_decimal(self.address_bits, u64::from(operands.record))?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;

@@ -1,0 +1,20 @@
+# 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다."
+[Unit]
+Description=Data Pond controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --subsystem lifecycle,inventory,filesystem,desktop,vpn,relay --config /etc/wasm-direct/controller.json --state /var/lib/wasm-direct-controller --no-tray daemon
+RuntimeDirectory=wasm-direct-controller
+StateDirectory=wasm-direct-controller
+Environment=GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
+Environment=LD_LIBRARY_PATH=/opt/wasm-direct/lib
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

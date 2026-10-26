@@ -1,0 +1,33 @@
+[package]
+name = "wasm-direct-console"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+[lints]
+workspace = true
+[features]
+default = []
+std = ["polylogy-graph/std", "serde/std", "serde-json/std", "wasm-direct-core/std", "wasm-direct-tls/std"]
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+polylogy-graph.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc", "arbitrary_precision"] }
+sha2.workspace = true
+spin = { workspace = true, features = ["rwlock"] }
+wasm-direct-fs.workspace = true
+wasm-direct-fs-websocket.workspace = true
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-time", "serde-json"] }
+wasm-direct-http.workspace = true
+wasm-direct-tls.workspace = true
+
+[target.'cfg(not(target_abi = "polyasm"))'.dependencies]
+ring = { workspace = true, features = ["alloc"] }
+[target.'cfg(target_abi = "polyasm")'.dependencies]
+rsa = { workspace = true, features = ["sha2"] }
+
+[dev-dependencies]
+rsa = { workspace = true, features = ["sha2"] }
+rand-chacha.workspace = true

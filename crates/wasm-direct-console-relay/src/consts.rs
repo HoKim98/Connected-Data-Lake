@@ -1,0 +1,33 @@
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub const COMMANDS: i32 = 256;
+pub const REPLIES: i32 = 1;
+pub const CHUNKS: i32 = 32;
+pub const CHUNK_BYTES: usize = 64 << 10;
+pub const HEADER_BYTES: usize = 64 << 10;
+pub const HEADER_COUNT: usize = 128;
+pub const REGISTER_BYTES: usize = 64 << 10;
+pub const PACKET_HEADER: usize = 9;
+pub const OPEN: u8 = 1;
+pub const DATA: u8 = 2;
+pub const CLOSE: u8 = 3;
+pub const HEARTBEAT: u8 = 4;
+pub const HEARTBEAT_SECONDS: u64 = 20;
+pub const RETRY_SECONDS: u64 = 1;
+pub const SESSION_PATH: &str = "/relay/session";
+pub const LIST_PATH: &str = "/relay";
+pub const IDENTITY_PATH: &str = "/v1/relay";
+pub const LIST_BYTES: usize = 1 << 20;
+pub const IDENTIFY_SECONDS: u64 = 5;
+
+#[cfg(feature = "server")]
+pub const LISTEN: &str = "0.0.0.0:8080";
+#[cfg(feature = "server")]
+pub const BACKLOG: i32 = 128;
+#[cfg(feature = "server")]
+pub const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+#[cfg(feature = "server")]
+pub const ENV_LISTEN: &str = "WASM_DIRECT_RELAY_LISTEN";
+#[cfg(feature = "server")]
+pub const ENV_CONFIG: &str = "WASM_DIRECT_RELAY_CONFIG";
+#[cfg(feature = "server")]
+pub const ENV_KEY: &str = "WASM_DIRECT_RELAY_KEY";

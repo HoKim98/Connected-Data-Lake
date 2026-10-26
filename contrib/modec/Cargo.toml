@@ -1,0 +1,72 @@
+[package]
+name = "modec"
+autobins = false
+autotests = false
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+bench = false
+test = false
+
+[features]
+default = []
+archive-host = ["commands", "wasm-direct-core/builtins-fs"]
+commands = ["wasm-direct-core/builtins-pipe"]
+works = ["commands", "wasm-direct-core/macros"]
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true, features = ["alloc"] }
+httparse = { workspace = true }
+jiff = { workspace = true, features = ["alloc"] }
+jsonschema = { workspace = true }
+minijinja = { workspace = true, features = [
+    "adjacent_loop_items", "builtins", "debug", "deserialization", "json",
+    "macros", "multi_template", "serde",
+] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc", "preserve_order"] }
+serde-yaml = { workspace = true }
+sha2 = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-process",
+    "serde-json",
+] }
+wasm-direct-fs = { workspace = true }
+wasm-direct-http = { workspace = true }
+wasm-direct-tls = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_abi = "polyasm")'.dependencies]
+libm = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+flatbuffers = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["runtime"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects", "Win32_System_LibraryLoader",
+    "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_IO",
+    "Win32_System_Environment", "Win32_Security_Isolation",
+    "Win32_System_SystemInformation",
+    "Win32_Devices_Communication",
+    "Win32_Networking_WinSock",
+] }

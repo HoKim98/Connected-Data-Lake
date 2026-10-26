@@ -1,0 +1,15 @@
+use core::time::Duration;
+
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
+// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
+pub(super) const DIRECTORY_PERMISSIONS: u32 = 0o755;
+pub(super) const CACHE_PERMISSIONS: u32 = 0o700;
+pub(super) const DRIVE_LENGTH: usize = 2;
+pub(super) const RUNNING: i32 = -1;
+pub(super) const POLLS: usize = 100;
+pub(super) const INTERVAL: Duration = Duration::from_millis(100);
+pub(super) const INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const MOUNTED: &str = "mounted";
+pub(super) const UNMOUNTED: &str = "unmounted";
+pub(super) const STOP: &[u8] = b"stop\n";

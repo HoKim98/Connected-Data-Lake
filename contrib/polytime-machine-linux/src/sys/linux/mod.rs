@@ -169,7 +169,31 @@ impl LinuxProgram {
         err(Display),
     )]
     pub fn load(request: Load<'_>) -> Result<Self> {
-        Self::load_inner(request, None)
+        Self::load_inner(request, None, None)
+    }
+
+    pub fn load_offloaded(request: Load<'_>, interface: &Interface) -> Result<Self> {
+        if request.program_type != ProgramType::Xdp {
+            bail!(InvalidInput, "device offload uses an XDP program")
+        }
+        Self::load_inner(request, None, Some(interface.index()))
+    }
+
+    pub fn attach_automatic(program: &Program, interface: &Interface) -> Result<AutomaticXdp> {
+        let mut attempts = Vec::new();
+        let mut failure = None;
+        for mode in [XdpMode::Hardware, XdpMode::Driver, XdpMode::Skb] {
+            let request = Load { program, program_type: ProgramType::Xdp };
+            let loaded = if mode == XdpMode::Hardware { Self::load_offloaded(request, interface) } else { Self::load(request) };
+            match loaded.and_then(|program| program.attach_xdp(AttachXdp { interface, mode }).map(|link| (program, link))) {
+                Ok((program, link)) => return Ok(AutomaticXdp { link, program, attempts }),
+                Err(error) => {
+                    attempts.push((mode, ::alloc::format!("{error}")));
+                    failure = Some(error);
+                }
+            }
+        }
+        Err(failure.expect("three XDP placements were attempted"))
     }
 
     /// Loads a typed callback through the subsystem's kernel admission hook.
@@ -183,12 +207,14 @@ impl LinuxProgram {
                 program_type: ProgramType::StructOps,
             },
             Some(target),
+            None,
         )
     }
 
     fn load_inner(
         request: Load<'_>,
         target: Option<StructOpsTarget<'_>>,
+        interface: Option<u32>,
     ) -> Result<Self> {
         let Load {
             program,
@@ -196,7 +222,7 @@ impl LinuxProgram {
         } = request;
         let data = program
             .linked_data()
-            .map(data::DataMap::create)
+            .map(|data| data::DataMap::create(data, interface))
             .transpose()?;
         let mut instructions = program.instructions().to_vec();
         if let (Some(linked), Some(map)) =
@@ -265,6 +291,9 @@ impl LinuxProgram {
             address: log.as_mut_ptr().addr(),
         })?;
 
+        if let Some(interface) = interface {
+            write_u32(Write32 { buffer: &mut attribute, offset: 64, value: interface })?;
+        }
         if let Some(target) = target {
             write_u32(Write32 {
                 buffer: &mut attribute,
@@ -296,9 +325,7 @@ impl LinuxProgram {
                 checker = %checker_log(&log),
                 "the Linux kernel checker stopped an eBPF program"
             );
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::PermissionDenied,
-            )
+            map_system_error(error)
         })?;
         let descriptor = i32::try_from(descriptor).map_err(|_| {
             ::wasm_direct_core::error::Error::from_kind(
@@ -502,6 +529,12 @@ impl LinuxProgram {
     }
 }
 
+pub struct AutomaticXdp {
+    pub link: XdpLink,
+    pub program: LinuxProgram,
+    pub attempts: Vec<(XdpMode, String)>,
+}
+
 /// One live XDP attachment; dropping it atomically detaches the program.
 #[derive(Debug)]
 pub struct XdpLink {
@@ -556,10 +589,8 @@ fn call_bpf(request: BpfCall<'_>) -> io::Result<usize> {
     }
 }
 
-fn map_system_error(_error: io::Error) -> ::wasm_direct_core::error::Error {
-    ::wasm_direct_core::error::Error::from_kind(
-        ::wasm_direct_core::error::ErrorKind::PermissionDenied,
-    )
+fn map_system_error(error: io::Error) -> ::wasm_direct_core::error::Error {
+    error.into()
 }
 
 /// The kernel checker log up to its terminating NUL, as text.

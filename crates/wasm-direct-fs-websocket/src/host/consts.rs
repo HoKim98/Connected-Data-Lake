@@ -1,0 +1,11 @@
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
+// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
+pub(super) const REPLY_DEPTH: i32 = 1;
+pub(super) const REQUEST_DEPTH: i32 = 64;
+pub(super) const ROUTER_THREADS: usize = 1;
+pub(super) const MAX_QUEUES: usize = 64;
+pub(super) const MAX_URL: usize = 4096;
+pub(super) const MAX_AUTHENTICATION: usize = 32768;
+pub(super) const CONNECT_SECONDS: u64 = 10;
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+pub(super) const RECONNECT_MILLIS: u64 = 100;

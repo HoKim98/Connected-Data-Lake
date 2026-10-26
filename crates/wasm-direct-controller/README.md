@@ -1,0 +1,545 @@
+# wasm-direct-controller
+
+## Data Pond — Microsoft Store 등록 양식
+
+교시: "Windows 설치 마법사의 경우, MSIX 로 빌드하라. Windows Store 에 등록하고, 그 링크로 다운로드 링크를 대체할 계획이다. 아래 정보를 crates/wasm-direct-controller/README.md 에 포함하라. 앱 이름은 \"Data Pond\"로 한다. 적절히 모든 양식을 작성하라. 사실과 다른 경우 내가 교시한다."
+
+2026-10-26 기준 제출용 작성안이다. 가격·시장·설명 등 선택 가능한 항목은 아래 값으로 작성한다. 실제 계정이나 인증 기관이 발급하는 값은 발급처를 명시한다. 현재 Microsoft Store에 등록·인증·게시된 앱이라는 의미는 아니다. 실행 완료 범위는 저장소 루트의 [STATUS.md](../../STATUS.md)를 따른다.
+
+### 1. 가격 책정 및 가용성
+
+| 양식 항목 | 입력값 |
+| --- | --- |
+| 기본 가격 | 무료 / Free |
+| 국가 및 지역 | Partner Center에서 제공 가능한 모든 시장 |
+| 대상 고객 | 공개 / Public audience |
+| 검색 및 획득 | Store에서 검색·탐색·직접 링크로 찾고 설치할 수 있음 |
+| 판매 시작 | 인증 통과 후 게시 완료 시점 |
+| 판매 종료 | 설정하지 않음 |
+| 무료 평가판 | 없음 — 앱 자체가 무료 |
+| 할인 및 예약 가격 | 없음 |
+| 예약 주문 | 사용하지 않음 |
+| 앱 내 구매·구독·광고 | 없음 |
+| 조직의 대량 취득 | 제공되는 경우 허용 |
+
+계정이 필요한 서비스임을 제품 설명 첫 문단에 표시한다. 무료 앱을 유료 상품이나 체험판으로 표현하지 않는다. [가격·가용성 양식](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/price-and-availability)
+
+### 2. 속성
+
+| 양식 항목 | 입력값 |
+| --- | --- |
+| 제품 이름 | Data Pond |
+| 기본 범주 | Utilities & tools / 유틸리티 및 도구 |
+| 보조 범주 | Productivity / 생산성 |
+| 게임 여부 | 아니요 |
+| 게시자 표시 이름 | `.env`의 `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
+| 개발자·지원 이메일 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
+| 제품 웹사이트 | `.env`의 `WASM_DIRECT_CONSOLE_ORIGIN` |
+| 설치 파일 배포 사이트 | `.env`의 `WASM_DIRECT_RELEASE_ORIGIN` |
+| 개인정보 접근·수집·전송 | 예 |
+| 개인정보 종류 | 계정 식별자·이메일·장치 UUID·장치 및 리소스 정보·사용자가 접근하는 파일·화면·오디오·클립보드·네트워크 연결 정보 |
+| 개인정보 처리방침 URL | `${WASM_DIRECT_CONSOLE_ORIGIN}/assets/privacy.html` |
+| 인터넷 연결 | 계정 로그인, 원격 접근, 릴리스 확인에 필요. 설치 파일 자체는 오프라인 설치용 |
+| 지원 장치 | Windows 데스크톱 PC |
+| 최소 OS·아키텍처 | Windows 11, x64 (`10.0.22000.0`) |
+| 권장 OS | 최신 지원 Windows 11 x64 |
+| 입력 장치 | 키보드·마우스 |
+| 최소 메모리·디스크·GPU | 별도의 검증되지 않은 수치를 입력하지 않음. 패키지 크기는 실제 빌드 산출물로 산정 |
+| 접근성·펜·터치 등 추가 선언 | 실행으로 확인한 항목만 선언. 현재 별도 선언 없음 |
+| 외부 구매·재화·현금 도박 | 없음 |
+
+개인정보를 다루는 Win32 앱에는 공개 처리방침이 필요하다. 지원·설문·알림 연락처에는 지정한 이메일을 사용한다. 법인명·주소·전화번호·사업자 정보는 실제 Partner Center 게시자 프로필에서 가져오며 저장소 작성자명으로 임의 대체하지 않는다. [속성 양식](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/enter-app-properties)
+
+### 3. 연령별 등급
+
+IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따라 질문이 달라지므로 화면의 질문 의미에 맞춰 입력한다. 최종 국가별 등급·인증서·IARC ID는 설문 제출 후 발급값을 사용한다. 특정 연령 등급을 이미 획득했다고 표시하지 않는다. [IARC 절차](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/age-ratings)
+
+| 질문 주제 | 답변 및 설명 |
+| --- | --- |
+| 앱 유형 | 유틸리티 / 생산성 도구, 게임 아님 |
+| 개발자가 제공하는 폭력·공포·선정성·비속어 | 없음 |
+| 개발자가 제공하는 약물·주류·담배·도박 콘텐츠 | 없음 |
+| 현금 도박·모의 도박·무작위 유료 아이템 | 없음 |
+| 구매 | 없음 |
+| 사용자 간 채팅·공개 게시판·소셜 피드 | 없음. 현재 제출 범위에 채널·응답체계 기능을 포함하지 않음 |
+| 사용자가 제공하는 임의 콘텐츠 접근 | 있음. 로그인한 사용자의 장치에 있는 파일·화면을 표시할 수 있음 |
+| 제한 없는 인터넷 콘텐츠 접근 | 원격 데스크톱에서 브라우저 등 임의 프로그램을 조작할 수 있으므로, 그 간접 접근을 포함하는 질문에는 예 |
+| 위치 공유 | GPS 등 지리적 위치를 사용자에게 공유하는 기능 없음. IP 주소 등 연결 메타데이터는 처리방침에 명시 |
+| 개인정보 처리 | 있음. 로그인 계정과 장치 식별자를 사용 |
+| 설문 연락 이메일 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
+
+### 4. 패키지
+
+| 항목 | 값 |
+| --- | --- |
+| 형식 | MSIX |
+| 제품 표시 이름 | Data Pond |
+| 대상 장치군 | `Windows.Desktop` |
+| 프로세서 | `x64` |
+| 최소 버전 | `10.0.22000.0` |
+| 패키지 언어 | `ko-KR` — 영문 Store 설명은 별도 제공. 설치 화면은 Windows가 제공 |
+| 앱 ID | `DataPond` |
+| 실행 파일 | `wasm-direct-controller.exe` |
+| 앱·로그인 실행 | `package-session` — 사용자 세션의 트레이와 서비스 IPC |
+| 실행 모델 | 네이티브 Win32, `uap10:RuntimeBehavior="packagedClassicApp"`, `uap10:TrustLevel="mediumIL"` |
+| 상주 서비스 | `wasm-direct-controller`, `localSystem`, `auto` — HTTP·리소스·로그의 단일 소유자 |
+| 제한된 기능 | `runFullTrust`, `packagedServices`, `localSystemServices` — 아래 인증 참고사항에 사용 사유 기재 |
+| 설정·로그 위치 | `appdata:MachineFolder`로 Windows가 관리하는 패키지 공용 저장소 |
+| 패키지 파일명 | `wasm-direct-installer-windows-11-x86_64.msix` |
+| MSIX 제출 파일 경로 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` — 자체 서명 없는 Store 제출 패키지 |
+| `Identity.Name` | 비공개 `.env`의 `WASM_DIRECT_MSIX_IDENTITY` |
+| `Identity.Publisher` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER` |
+| `PublisherDisplayName` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
+| 패키지 버전 | 빌드 입력의 증가하는 4자리 숫자 버전. 마지막 자리는 `0`; 콘솔 코드에 고정하지 않음 |
+| Store Product ID·PFN | Partner Center 발급값. 이름·UUID로 추측하지 않음 |
+| Store URL | 실제 Product ID 발급 후 `https://apps.microsoft.com/detail/<ProductId>` |
+
+위 세 패키지 식별값은 Partner Center 발급값을 사용한다. 실제 값은 저장소와 컨테이너 빌드 문맥에서 제외되는 `.env` 또는 CI의 비공개 환경변수에만 설정한다. 공개 문서와 빌드 스크립트에는 기본값을 두지 않는다. 생성된 MSIX에는 Windows가 요구하는 식별 메타데이터가 포함된다. 자체 서명 없이 Partner Center에 제출하고, Store 인증 후 배포되는 패키지는 Microsoft Store가 서명한다. Store Product ID와 게시 링크는 발급값을 사용하며, 사용자 설치 버튼은 제품 게시 후 실제 Store 링크로 교체한다. [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements), [패키지 서명 개요](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)
+
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`을 직접 포함한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. 별도 EXE 설치 마법사를 실행하거나 자체 프로그램 및 기능 항목을 등록하지 않는다. Windows의 MSIX 배포가 파일·서비스·로그인 실행의 설치와 제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. 기본 위치인 WindowsApps나 버전이 포함된 하위 경로를 코드에 고정하지 않는다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+
+서비스는 `desktop6:Service`, 트레이는 `desktop:StartupTask`로 등록한다. 로그인 실행은 첫 앱 실행 후 활성화된다. LocalSystem 서비스의 Store 제출에는 `packagedServices`와 `localSystemServices` 제한 기능 승인이 모두 필요하다. 현재 선언이 승인이나 설치 실행 완료를 의미하지는 않는다. [서비스 스키마](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop6-service), [로그인 실행](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop-startuptask), [제한 기능](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
+
+현재 컨트롤러의 WinFsp·WinSpd·VPN 커널 드라이버 의존성은 남아 있다. MSIX는 Windows 드라이버 설치를 지원하지 않는다. `winfsp.msi`·`winspd.msi`·`wireguard.dll`을 패키지에 포함해도 커널 드라이버가 설치되지는 않는다. 따라서 새 PC의 마운트·VPN과 Store 인증은 아직 완료로 표시하지 않는다. 별도 설치 창이나 외부 설치 도구를 실행해 이 제약을 우회하지 않는다. [MSIX 데스크톱 앱 제약](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
+
+공용 설정과 로그는 `appdata:ApplicationData` 안의 `appdata:MachineFolder` 선언을 사용한다. 이 선언의 실제 namespace는 `http://schemas.microsoft.com/appx/manifest/appdata/windows10`이며 Windows SDK `10.0.26100.0`의 `AppDataManifestSchema.xsd`에 있다. 서비스는 패키지 family와 Windows의 `PackageRepositoryRoot`를 조회해 Windows가 만든 공용 저장소를 사용한다. 임의 데이터 폴더를 만들거나 사용자 프로필을 탐색하지 않는다. 기본 설정은 설치 루트에서 읽고 `config.json`과 작은 plain 진단 로그를 사용한다. 현재 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 파일이 남아 있어, 단일 JSON과 로그만 생성한다는 요구는 아직 충족하지 않는다. [Microsoft의 공용 저장소 설계](https://github.com/microsoft/WindowsAppSDK/blob/main/specs/applicationdata/ApplicationData.md), [공식 PowerShell의 native 경로 조회 방식](https://github.com/PowerShell/PowerShell/issues/27697)
+
+현재 개발 요구사항은 `get.mobilex.kr`의 릴리스를 기본 30분마다 조회하고 모든 연결을 유지하며 갱신하는 것이다. Store 정책 10.2.5는 Store 패키지로 제출되는 제품의 설치·업데이트 경로를 규정한다. 따라서 외부 자동 업데이트가 있는 현재 배포물을 Store 배포와 동일하다고 취급하거나 해당 동작을 심사에서 숨기지 않는다. 드라이버 의존성도 정책 10.2.4에 따라 인증 메모에 기재한다. [Microsoft Store 정책](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
+
+### 5. Microsoft Store 목록
+
+#### 한국어 — ko-KR
+
+**제품 이름:** Data Pond
+
+**간단한 설명:** 브라우저에서 내 PC의 파일, 장치, 원격 데스크톱을 한곳에서 관리하세요.
+
+**설명:**
+
+Data Pond는 `console.mobilex.kr`의 계정과 연결해 사용하는 Windows 컨트롤러입니다. 서비스 로그인과 원격 기능에는 인터넷이 필요합니다. 가상 드라이브와 VPN 기능에는 Windows 커널 드라이버가 필요하며, 현재 MSIX 패키지가 그 드라이버를 설치하지는 않습니다.
+
+설치한 PC의 파일과 장치를 브라우저에서 확인하고 제어할 수 있습니다. 파일시스템 화면에서 폴더를 열고 파일을 다루며, 지원하는 디렉토리와 장치를 Windows 드라이브로 마운트할 수 있습니다. 원격 데스크톱으로 연결한 PC의 화면과 입력을 제어하고 장치 및 네트워크 상태를 확인하세요.
+
+사용자 화면은 웹 콘솔에 모여 있습니다. Windows가 앱의 설치와 제거를 관리하며, 상주 컨트롤러는 터미널 창을 표시하지 않습니다. 시작 메뉴의 Data Pond와 로그인 시 실행되는 트레이는 같은 로컬 서비스에 연결됩니다.
+
+**주요 기능:**
+
+- 파일·폴더 탐색과 읽기·쓰기
+- 디렉토리 및 장치의 Windows 드라이브 마운트
+- 원격 데스크톱 화면·입력 제어
+- 장치·리소스·네트워크 상태 조회
+- Monokai 블랙·화이트 웹 콘솔
+
+**이 버전의 새로운 기능:** Windows 컨트롤러와 웹 콘솔을 연결하는 첫 Microsoft Store 배포입니다. 파일시스템, 장치 조회, 원격 데스크톱을 제공합니다.
+
+위 새 기능 문구는 첫 Store 제출에 사용한다. 출시 전에 실행 완료되지 않은 기능은 그 제출의 설명에서 제외한다. 연결을 유지하는 전체 네이티브 자동 업데이트는 아직 완료로 홍보하지 않는다.
+
+**검색어 — 7개:** 파일 관리, 원격 데스크톱, 가상 드라이브, 장치 관리, 네트워크, 데이터, Data Pond
+
+**저작권 및 라이선스:** © 2026 Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. 포함된 구성 요소에는 각 원저작자의 라이선스가 적용됩니다.
+
+**추가 사용 조건:** 사용자가 소유하거나 관리 권한을 부여받은 장치와 데이터에 사용합니다. 설치 후 로그인한 계정에서 해당 장치를 제어할 수 있습니다. 오픈소스 라이선스에 따른 권리와 의무가 적용됩니다.
+
+#### English — en-US Store listing
+
+**Product name:** Data Pond
+
+**Short description:** Manage your PC's files, devices, and remote desktop from one web console.
+
+**Description:**
+
+Data Pond is a Windows controller for an account at `console.mobilex.kr`. Sign-in and remote features require an internet connection. Virtual drives and VPN features require Windows kernel drivers; the current MSIX package does not install those drivers.
+
+Browse files and folders, read and write data, and mount supported directories and devices as Windows drives. Open a remote desktop to control the connected PC's screen and input, and inspect its devices and network status.
+
+Use the web console for everyday control. Windows manages installation and removal, and the background controller does not open terminal windows. The Start menu application and the tray started at sign-in connect to the same local service.
+
+**Features:** File management; virtual drive mounting; remote desktop control; device and network status; Monokai light and dark themes.
+
+**What's new:** First Microsoft Store release of the Windows controller, with filesystem access, device discovery, and remote desktop control through the web console.
+
+**Search terms — 7:** file manager, remote desktop, virtual drive, device management, network, data, Data Pond
+
+**Copyright:** © 2026 Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. Bundled components retain their respective licenses.
+
+**Additional terms:** Use only with devices and data you own or are authorized to administer. The signed-in account can control an enrolled device. The applicable open-source licenses govern use and redistribution.
+
+#### 이미지와 미디어
+
+| 제출 자료 | 구성 |
+| --- | --- |
+| 앱 심볼 | 저장소의 원본 Data Pond 파란색 세 물결 심볼 |
+| 첫 스크린샷 | 실제 콘솔 개요 — "연결한 PC의 장치와 리소스를 한눈에 확인하세요." |
+| 두 번째 스크린샷 | 실제 파일시스템 — "파일과 폴더를 열고 Windows 드라이브로 연결하세요." |
+| 세 번째 스크린샷 | 실제 원격 데스크톱 — "브라우저에서 연결된 PC의 화면과 입력을 제어하세요." |
+| 네 번째 스크린샷 | 실제 Windows 설치 화면 — Windows가 제공하는 MSIX 설치 절차 |
+| 캡처 형식 | PNG, 데스크톱 최소 1366×768. 실제 Chrome headless 실행 화면 사용 |
+| 개인정보 | 게시 전 계정·사용자 파일·장치 정보가 노출되지 않는 실제 화면을 선정 |
+| 예고편·추가 홍보 이미지 | 제출하지 않음 |
+
+스크린샷과 설명은 실제 제출 패키지 동작과 일치해야 한다. Store 목록에는 최소 설명과 스크린샷이 필요하다. [목록 작성](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info), [이미지 규격](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images)
+
+### 6. 제출 옵션
+
+| 양식 항목 | 입력값 |
+| --- | --- |
+| 게시 옵션 | 인증 통과 후 게시 |
+| 별도 게시 예약·보류 | 설정하지 않음 |
+| 알림 수신자 | Partner Center 계정 소유자와 `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
+| 변경 유형 | 첫 제출: 새 앱 |
+| 인증 참고사항 작성일 | 2026-10-26 |
+| 심사용 로그인 정보 | 실제 전용 심사 계정의 사용자명·암호를 Partner Center의 비공개 인증 메모에만 입력. 개인 계정을 제공하거나 저장소에 암호를 기록하지 않음 |
+
+**Notes for certification — 입력 문안:**
+
+> Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr/. The package contains the native controller directly. Windows owns package installation and removal; it does not launch a separate installation wizard. Please use the dedicated review account supplied privately with this submission.
+>
+> Install the supplied package, launch Data Pond, then sign in at the console on the same PC. Open Filesystem to browse a directory and read and write a file. Open Remote Desktop to view and control the enrolled PC. Windows package removal must stop the service and remove the application. Mount and VPN review requires resolution of the kernel driver dependency described below.
+>
+> The `runFullTrust` capability is used for native Win32 filesystem, device, networking, desktop capture, and input operations. The package requests `packagedServices` and `localSystemServices` for a session-0 LocalSystem service that owns resource connections and diagnostics. The separate user-session entry point only provides the tray and service IPC. These declarations require approval and do not authorize kernel driver installation.
+>
+> The implementation depends on WinFsp/WinSpd and a WireGuard-compatible kernel tunnel driver. MSIX does not install these drivers. Bundled MSI or DLL files are not evidence of installed drivers, so clean-machine mount and VPN operation remains unresolved for this submission. The service and machine-data deployment lifecycle still requires execution with the final package. The non-Store controller also checks get.mobilex.kr for executable updates; Store delivery must comply with Store update requirements before submission.
+>
+> There are no advertisements, paid add-ons, subscriptions, or public social feeds in this submission. Features deferred in the repository status document are not part of the certified product description.
+
+제출 전에 해결한 항목은 실제 구현에 맞춰 위 인증 메모를 갱신한다. 심사 계정·서비스·제한된 기능 사용 사유는 심사자가 실제 사용할 수 있는 내용을 기재한다. [제출 옵션과 인증 메모](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/manage-submission-options)
+
+### 7. 계정·법적 정보와 게시 준비
+
+| 항목 | 작성값 또는 발급 경로 |
+| --- | --- |
+| 앱 이름 예약 | Partner Center에서 `Data Pond` 예약 |
+| 개발자 계정 유형 | 업무·사업용 배포 작성안은 Company. 법적 실체·대표자·주소는 실제 계정 검증 자료를 사용 |
+| 게시자 법적 이름·주소·전화·사업자/납세 정보 | Partner Center의 검증된 게시자 프로필 원문. 미제공 개인정보를 추측해서 채우지 않음 |
+| 수익·결제 계정 | 무료·앱 내 구매 없음. Partner Center가 요구하는 계정 정보만 등록 |
+| 이메일 검증 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL`의 실제 수신·Partner Center 알림 주소 검증 |
+| EU 등 시장별 게시자 표시 | 검증된 게시자/사업자 정보 사용 |
+| 제품 ID | 이름 예약 후 발급된 Product ID, Package Identity Name, Publisher, PFN을 빌드 입력에 전달 |
+| 라이선스 | 저장소 LICENSE와 포함 구성 요소의 라이선스·저작권 고지 제공 |
+| 암호화·수출 관련 질문 | TLS·인증·VPN 암호화를 사용한다고 답변. 알고리즘과 실제 배포 대상에 근거해 해당 양식 작성 |
+| MSIX 서명 | 자체 서명 없이 제출. 인증 후 Microsoft Store가 서명 |
+| 비밀 정보 | 개인 키·암호·심사용 비밀번호는 패키지, README, public 이미지에 포함하지 않음 |
+| 기존 다운로드 교체 | 실제 Store 제품이 게시되고 설치 흐름을 실행한 뒤 콘솔 버튼을 발급된 Store URL로 교체 |
+
+교시: "privacy.html 는 어디로 갔지?"
+
+[개인정보 처리방침](https://console.mobilex.kr/assets/privacy.html)은 로그인 없이 공개되며 콘솔 좌측 메뉴의 사용자 설정 아래에서 열 수 있다. 원문은 [privacy.html](../wasm-direct-webui/assets/privacy.html)이다. 별도 SCRATCH public 이미지의 image volume에서 서빙하며, 계정·장치·파일·원격 접속·업데이트 정보, 보관과 전송, 열람·삭제 요청 방법을 설명한다. 본 README에 별도 사본을 두지 않고 게시 원문을 갱신한다. 실제 게시자 법적 정보와 지역별 고지는 Store 제출 대상에 맞춰 반영한다.
+
+## Native controller
+
+Native **Host** daemon with Windows, Linux and macOS platform adapters. The controller runs its HTTP,
+TLS, file and tool operations on `wasm-direct-core::RuntimeBuilder`; it does
+not load itself as a Guest. Desktop sessions use the Windows notification
+area, GTK tray or macOS menu bar. Headless sessions support systemd,
+Windows SCM.
+
+Desktop sessions, filesystem queues, discovery and outbound reports register
+with the existing core runtime through `spawn_local`. Each receives its own
+eDMA completion wakeups; shutdown waits for their cleanup. Outbound reports share an absolute request deadline
+across fragmented responses and watch the service shutdown signal.
+The exchange retains its pending deadline timer when a receive discards a halt
+waiter. It drains that timer before releasing its eDMA completion slot.
+
+Filesystem queues observe service shutdown, sibling queue closure and lease
+expiry during connection, authentication and transfer. They cancel pending core
+requests and close their sockets without waiting for the peer to close first.
+
+The dashboard and controller validate Keycloak RS256 access tokens against
+the configured issuer, client and JWKS. One logical
+`polylogy.yaml` in the local `wasm-direct-fs` store atomically publishes all
+local users' documents by subject. Existing YAML state is imported on first
+start; native driver packages and command journals also use that store. The document
+contains the normalized Polylogy graph, sorted resources, explicitly
+namespaced Kubernetes registrations and actual mount records.
+
+Signing in registers this controller with the gateway. An outbound authenticated
+report channel publishes versioned snapshots and receives ordered commands, so
+another signed-in desktop can manage it without a direct connection to its
+loopback hook. Its random credential remains in the local filesystem store;
+only its hash reaches the gateway. Completed operations are journaled before
+acknowledgment, and an operation interrupted by a restart is reported as
+uncertain instead of being repeated. Disconnecting retains remote history.
+Revoking a controller removes its authority while preserving its reports.
+An authentication rejection applies to the local binding that sent the report.
+A successful re-registration remains connected when an older report fails.
+
+Each daemon owns one telemetry sampler. Concurrent reports reuse its latest
+reading; CPU and network rates use a monotonic sampling interval. Interface
+capacity comes from Linux sysfs through eDMA, Windows IP Helper, or the macOS
+interface MIB. Receive and transmit capacities are reported separately, so
+asymmetric links retain their actual utilization in the dashboard.
+Volume counters run in a one-shot native probe launched through the existing
+eDMA process API. This keeps a mounted FUSE filesystem free to answer the OS
+volume query on the resident runtime. Discovery releases the catalog lock
+while probing and checks its revision before publishing the new inventory.
+
+Windows discovery, mount helpers and desktop probes use the same windowless
+modec Host process adapter. Tool batches retain their configured concurrency,
+deadlines and polling interval; completion includes child and output cleanup.
+
+The tray uses the application's own connected-node icon. Its menu opens the
+dashboard, displays About information and exits the daemon.
+
+```sh
+cargo build -p wasm-direct-controller -p wasm-direct-fs-driver
+wasm-direct-controller --config /absolute/path/config.yaml
+wasm-direct-controller --config /absolute/path/config.yaml --no-tray
+wasm-direct-controller --config /absolute/path/config.yaml login
+```
+
+Configuration uses the shared camelCase schema in
+[`wasm-direct-console`](../wasm-direct-console/src/config.rs). Supply
+`consoleOrigin`, HTTPS `issuer` and `clientId` externally. The client
+defaults to `kubernetes`; Kubernetes registrations default to namespace
+`default`. Native driver releases require kind, platform, architecture,
+version, HTTPS URL, SHA-256 and format (`binary` or `msi`).
+
+The hook binds `127.0.0.1:17832` by default. It verifies the exact Host and
+dashboard Origin; protected operations require a bearer token. Public
+`GET /healthz` and `/v1/info` expose availability and capabilities only.
+
+| Operation | Hook |
+| --- | --- |
+| Bind/unbind signed-in user | `POST /v1/login`, `/v1/logout` |
+| View/import/register/remove resources | `GET/PUT/POST/DELETE /v1/resources` |
+| Rescan local and registered resources | `POST /v1/discover` |
+| List kubeconfig contexts | `GET /v1/contexts` |
+| Register context and namespace | `POST /v1/clusters` |
+| Mount/unmount | `POST /v1/mount`, `/v1/umount` |
+| Refresh verified driver releases | `POST /v1/drivers/update` |
+| List explicitly shared roots | `GET /v1/shares` |
+| Request a relative local file | `POST /v1/files` |
+| Inspect monitors, audio sources and encoders | `GET /v1/desktop` |
+| Start/stop an authenticated desktop session | `POST /v1/desktop/sessions`, `DELETE /v1/desktop/sessions/{id}` |
+| Start authenticated filesystem queues | `POST /v1/files/start` |
+| Inspect the account connection and report progress | `GET /v1/status` |
+
+Expose a folder with `--share-root /absolute/path`. Browser file operations use
+the selected filesystem's scoped root. Large transfers use binary
+FS-over-WebSocket queues with 1 MiB parts; their journals and contents live in
+wasm-direct-fs. Directory listings apply the selected name, size, modified-time
+or file-type order to the entire directory before returning a page; folders
+remain first. Tree copies, archive operations and deletion backups retain empty
+directories alongside file contents through the existing eDMA file operations.
+Ceph credentials remain
+in local configuration/key files; the cloud resource record stores their
+paths, rather than their contents. Linux CephFS uses the OS mount helper;
+Windows uses `ceph-dokan`. The separate fs driver uses Linux FUSE 7 and
+Windows WinFsp. Driver downloads are verified before installation or
+execution; Windows asks the OS for elevation when a verified MSI requires
+it.
+
+Dragging a browser entry into a native file manager hands off file URIs
+through GTK on X11 or file paths through OLE on Windows. Local files retain
+their native paths; virtual and remote files use a private read-only
+FUSE or WinFsp projection over the existing
+filesystem queues. Directories preserve their hierarchy and empty children.
+The authenticated loopback hook accepts a recent desktop drag gesture;
+Escape or a subsequent click cancels the handoff. It leaves the clipboard
+unchanged and removes projections when their session expires or the daemon
+shuts down. X11 requires GTK 3 and XInput 2; virtual and remote entries also
+require the filesystem driver.
+Before creating a projection, the controller reads the authenticated driver
+catalog and verifies the pinned release through the existing mount loader.
+The projection therefore receives driver updates published after daemon startup.
+If the catalog cannot be refreshed, the existing mount loader verifies the
+release in the local configuration.
+
+[`deploy/controller`](../../deploy/controller) contains installation,
+systemd and desktop integration. The Guest generates installation scripts
+from operator-supplied release metadata. Existing block devices can also be mounted: Linux uses the native mount
+helper and Windows attaches an existing volume to a drive or directory with
+`mountvol`. Windows read-only policy for a shared volume cannot be changed by
+an individual mount. Existing disks are not formatted by the controller.
+
+Release preparation can import a directory into a filesystem root without
+starting the daemon or loading an account configuration:
+
+```sh
+wasm-direct-controller store-import \
+  --root /private/releases --source /private/downloads --name downloads
+```
+
+The native modec Host accepts the configured response commands on Windows and
+Linux. Supply the original response configuration and an explicit journal
+binding. The journal argument names a JSON file containing the existing
+`wasm-direct-fs` root and account subject:
+
+```json
+{"root":"/absolute/path/modec-store","subject":"account-subject"}
+```
+
+```sh
+wasm-direct-modec-host config.yaml route journal.json
+wasm-direct-modec-host config.yaml events journal.json
+wasm-direct-modec-host config.yaml retry journal.json request-id "Recovery reason"
+wasm-direct-modec-host config.yaml route-verify journal.json report-name
+wasm-direct-modec-host config.yaml route-update journal.json report-name
+```
+
+`route` reads one request JSON object per input line and writes its durable
+outcome before reading the next request. `events` writes one recorded event
+per line. `retry` schedules an undelivered failed request with the supplied
+reason; the channel worker or a subsequent `route` call performs the recovery.
+`route-verify` checks the configured judgment and response patterns and stores
+the named report in the same owner-bound filesystem. It prints the report even
+when a candidate fails, then exits unsuccessfully. It does not change patterns
+or deliver messages.
+`route-update` runs the existing explicit learning cycle, guards `src` in the
+working directory against changes, and validates proposals before saving them
+to the bound filesystem. Its input configuration must match that account's
+saved response configuration. The YAML input is preserved; export the saved
+configuration before a later configured update. Reports and failed candidate
+details remain available through `modec route-report` under the same account.
+The binding selects the same journal used by the saved-session Host and Guest
+commands.
+
+`discord` uses that same journal binding and a credential already stored under
+the account's `users/<subject-digest>/modec/credentials/` directory:
+
+```sh
+wasm-direct-modec-host config.yaml discord journal.json credential-path --intents 33281
+wasm-direct-modec-host config.yaml discord journal.json credential-path --intents 33281 --probe
+```
+
+Supply the gateway intents granted to the bot; the Host does not infer them.
+The configured command rereads its YAML file when processing a request, as the
+original service does. It does not publish or synchronize that file into the
+dashboard's saved settings. Requests, replies and delivery receipts remain in
+the account's wasm-direct-fs journal. `--probe` opens a fresh authenticated
+gateway session and succeeds after a heartbeat acknowledgment. It neither
+processes incoming messages nor advances the running service's resume cursor.
+For a process supervisor, `--control-stdin` explicitly enables one JSON control
+object per line: `{"operation":"status"}` or `{"operation":"stop"}`. In that
+mode EOF also joins the service and its child processes before returning.
+Without that option, closing stdin does not stop the service.
+
+The resident phone/SMS service accepts native Windows COM devices as well as
+Linux serial devices. Its AT port is the service's `device`; its PCM port is
+the response settings' `audio_input.port`. Windows names are `COM5` or
+`\\.\COM5`; the Host opens each port exclusively and verifies the original
+8N1, raw, no-flow-control settings. Saving audio settings does not start a
+channel. The configured service and PCM deadlines remain unchanged.
+
+Windows serial transfers use overlapped I/O. The existing native-capture
+notification pattern carries completion into the owning eDMA socket work;
+native callbacks do not call a runtime Waker. Cancellation retains each
+buffer until the OS completes it, and service close joins outstanding I/O
+before releasing the port. `modec::tests::windows_serial` exercises this
+adapter with real Windows named pipes, including duplex binary transfers,
+partial reads, cancellation and close/drop lifetime. It does not verify a
+physical modem, its serial driver, or delivery to a telephone recipient.
+
+The desktop viewer synchronizes text clipboard contents automatically and
+uploads dropped files and folders to the remote user's desktop through the
+same filesystem queues. Downloads stay in the file browser.
+Pasted browser files use a private location scoped to the authenticated account;
+after every upload completes, the controller publishes the file list to the
+native clipboard and the viewer sends the paste shortcut. Windows uses CF_HDROP,
+macOS uses file URL pasteboard items, and Linux uses the desktop's copy format.
+The private location is excluded from the filesystem catalog. Interrupted
+uploads are removed before the clipboard changes. Files copied on the host are
+offered as expiring account-scoped references, without exposing native paths.
+Their snapshots, including empty directories, are stored in wasm-direct-fs and
+read through the same queues. A local controller receives them automatically;
+without one they can be pasted into the dashboard's filesystem browser.
+New staged native files have a 24-hour grace period, refreshed during transfer;
+maintenance retains files still referenced by the native clipboard. Unreadable
+clipboards leave staging untouched. Expired offers and export snapshots are
+removed by a separate core work. Capture preserves
+the chosen monitor layout and aspect ratio for native pointer coordinates.
+GStreamer captures and composes the selected monitors in their desktop
+coordinates. Windows capture, composition and NVIDIA encoding stay in D3D11
+memory. A bounded queue drops stale raw frames before encoding. Encoder buffers
+carry their timestamps and keyframe flags through the existing core eDMA relay.
+Install GStreamer's runtime with the base, good, bad and ugly plugin sets;
+no libav plugins are used. On Windows, the per-user and system-wide MSVC runtime
+locations are discovered automatically. macOS uses AVFoundation capture and
+VideoToolbox encoding; Linux uses X11 capture and available hardware encoders.
+Windows probes GStreamer process loopback before offering system audio
+independent of the speaker volume and mute setting. The speaker endpoint is
+left unchanged; endpoint loopback remains selectable for matching its output.
+Linux system audio uses PulseAudio monitor sources. On macOS 14.2 and later,
+system audio uses a private CoreAudio process tap and aggregate input device.
+Its GStreamer reader lives in the same process, since a private device cannot
+be opened by a separate `gst-launch` process. The reader stops before the
+aggregate device and tap are released. Capture preserves speaker routing and
+mute state. The app bundle supplies `NSAudioCaptureUsageDescription` for the
+system recording permission prompt.
+
+The Mac installer is `/install/controller-macos.sh`. It checks the release
+SHA-256 values before replacing the app and installs a per-user LaunchAgent.
+An unsuccessful service restart restores the previous app and configuration.
+The menu-bar application retains the console URL on its menu item; its Cocoa
+callbacks do not retain a second controller configuration.
+
+The desktop toolbar can lock the mouse for relative game input. The browser
+requests unadjusted movement when available; Windows uses `SendInput`, Linux
+uses XTEST, and macOS posts Quartz mouse deltas. Esc, focus loss, input disable
+and disconnect release held keys/buttons and exit pointer lock. The ordinary
+desktop pointer keeps its absolute, letterbox-aware mapping.
+
+The optional `desktop-trace` build feature records receive, parse, send and
+input durations with the native monotonic counter. Its in-memory ring retains
+at most 32,768 timing entries; it contains no screen pixels or clipboard text.
+After capture and every relay branch have stopped, the controller publishes
+`desktop/{session}/timings.json` through `wasm-direct-fs`. The normal build
+does not collect these records or add clock calls to the frame path. This
+diagnostic does not change the eDMA engine, socket options or encoder settings.
+
+Native session, input, clipboard and timing state each belong to a core task.
+Callers submit typed requests through `pipe2` and retain reply ownership until
+the task completes. Session shutdown stops capture producers, settles every
+submitted receive, and then joins the input, clipboard and timing work. Windows
+OLE exports use the Shell's default drop source and its COM object lifetime.
+
+The browser opens the desktop through the local controller's HTTP API and
+uses its WebSocket stream for GStreamer video, audio and input messages.
+Remote sessions use the controller's direct connection or VPN path. The
+desktop HTTP task owns each stream's frame handoff and socket lifetime;
+closing a session settles both forwarding directions before releasing its
+HTTP connection.
+
+Windows probes DXGI, Windows Graphics Capture and then GDI for the selected
+display. A GDI frame is uploaded to D3D11 for the existing GPU conversion and
+encoding path. The desktop worker checks access to its input desktop before
+starting capture. Its existing session watch stops the `gst-launch` capture
+process when access to the input desktop is lost.
+
+When a resident Windows user controller belongs to an earlier logon session,
+desktop enumeration and streaming move to the same account's active session.
+The worker runs capture, KVM, audio and clipboard together, using the existing
+desktop implementation. Resource discovery, authentication and reporting stay
+in the resident controller. A connected logon screen is not treated as an
+active user session; an ambiguous set of active sessions is rejected.
+
+The isolated launcher uses Task Scheduler's
+[RunEx](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+with an explicit session ID, the same Windows SID and `InteractiveToken` at
+`HighestAvailable`. Its task has no triggers and can only start this executable's
+desktop worker. WTS account lookup and task registration run in child processes
+through the existing core process operations. The resident event loop retains
+its existing engine and status intervals.
+
+A single-use loopback binding authenticates the worker's actual process SID
+and session before configuration is sent. A start request acknowledges this
+launch only after that authentication and bootstrap transfer; a launch failure
+returns through the existing command outcome. The worker shares the parent's
+`wasm-direct-fs` root. Closing the parent connection stops and settles the
+existing capture and input work. Windows executables use the GUI subsystem so
+launching a worker or tray controller does not create a terminal window;
+redirected command output remains available to the core process adapter.
+The worker keeps its loopback accept stream in the eDMA work that submitted
+it, driving capture and HTTP service together until both have closed.
+GStreamer probes on Windows use the packaged modec Host's existing hidden
+process adapter, with the same probe deadlines and process-status interval.
+
+Closing a stream releases held input before settling its connections. The
+authenticated relay's explicit stop remains observable during cleanup: a
+direct input channel that closes first does not turn that requested stop into
+a connection-aborted record. A lost connection without a stop retains its
+error, as do capture and protocol errors.
+
+This path uses an already signed-in Windows account. Launching a user worker
+from a LocalSystem service needs a separate, protected service-to-user binding;
+the user task does not supply that binding or unlock a Windows session.

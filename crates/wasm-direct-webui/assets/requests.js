@@ -1,0 +1,55 @@
+function result(status, value) {
+  if (status < 200 || status >= 300) {
+    const error = new Error(value.error || `요청이 완료되지 않았습니다 (${status}).`);
+    error.status = status;
+    throw error;
+  }
+  return value;
+}
+
+function resume(interval, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, interval);
+    signal.addEventListener("abort", abort, {once: true});
+  });
+}
+
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+// A resident replacement resumes the same operation identifier. The controller
+// returns its saved completion instead of executing an acknowledged write again.
+export async function residentRequest(origin, handoff, path, method, body, authorize, signal) {
+  const id = crypto.randomUUID();
+  const request = JSON.stringify({id, path, method, body});
+  let attempts = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const authorization = await authorize();
+    let response, reply;
+    try {
+      ++attempts;
+      response = await fetch(origin + handoff.path, {
+        method: "POST",
+        headers: {Authorization: `Bearer ${authorization}`, "Content-Type": "application/json"},
+        body: request,
+        signal,
+      });
+      reply = await response.json();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof TypeError)) throw error;
+      await resume(handoff.interval, signal);
+      continue;
+    }
+    if (!response.ok) return result(response.status, reply);
+    if (reply.state === "complete") {
+      if (attempts > 1) console.info("Controller request resumed", {id, path, method, attempts});
+      return result(reply.status, reply.value);
+    }
+    await resume(handoff.interval, signal);
+  }
+}

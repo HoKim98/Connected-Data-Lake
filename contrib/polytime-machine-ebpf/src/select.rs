@@ -1231,6 +1231,36 @@ impl<'a, S: Sink> Assembler<'a, S> {
         let into = self.holds(into)?;
         let left = self.holds(left)?;
         let right = self.holds(right)?;
+        if matches!(opcode, Opcode::Xrotl32 | Opcode::Xrotl64 | Opcode::Xrotr32 | Opcode::Xrotr64) {
+            let Some(scratch) = self.scratch(FIRST_SCRATCH) else {
+                bail!(Unsupported, "a rotate requires one private register")
+            };
+            let bits = if matches!(opcode, Opcode::Xrotl32 | Opcode::Xrotr32) { 32 } else { 64 };
+            let class = if bits == 32 { ALU32 } else { ALU64 };
+            let (first, second) = if matches!(opcode, Opcode::Xrotl32 | Opcode::Xrotl64) {
+                (OP_LSH, OP_RSH)
+            } else {
+                (OP_RSH, OP_LSH)
+            };
+            let base = self.reserve_temporaries(8)?;
+            let offset = -i16::try_from(base + 8).map_err(|_| {
+                ::wasm_direct_core::error::error!(InvalidInput, "rotate count stack offset")
+            })?;
+            self.put(Insn::new(STX | MODE_MEM | SIZE_DW, FRAME_POINTER, right, offset, 0))?;
+            self.put(Insn::new(class | OP_MOV | SOURCE_REGISTER, into, left, 0, 0))?;
+            let mut amount = 1;
+            while amount < bits {
+                self.put(Insn::new(LDX | MODE_MEM | SIZE_DW, scratch, FRAME_POINTER, offset, 0))?;
+                self.put(Insn::new(ALU64 | OP_AND | SOURCE_IMMEDIATE, scratch, 0, 0, amount))?;
+                self.put(Insn::new(JMP | OP_JEQ | SOURCE_IMMEDIATE, scratch, 0, 4, 0))?;
+                self.put(Insn::new(class | OP_MOV | SOURCE_REGISTER, scratch, into, 0, 0))?;
+                self.put(Insn::new(class | first | SOURCE_IMMEDIATE, into, 0, 0, amount))?;
+                self.put(Insn::new(class | second | SOURCE_IMMEDIATE, scratch, 0, 0, bits - amount))?;
+                self.put(Insn::new(class | OP_OR | SOURCE_REGISTER, into, scratch, 0, 0))?;
+                amount *= 2;
+            }
+            return Ok(());
+        }
         if let Some((class, transfer)) = comparison(opcode) {
             if !self.options.synthesise_compares {
                 bail!(

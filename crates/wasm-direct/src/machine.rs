@@ -542,13 +542,16 @@ impl Selection {
 
     /// Admits one source through the eBPF and FPGA signal representations.
     fn emit_sigbpf(&self, program: &Program) -> Result<Vec<u8>> {
-        self.sigbpf.artifact(program, || {
-            self.verilog(program, |machine| {
+        let reference = if self.sigbpf.emits_verilog() {
+            Some(self.verilog(program, |machine| {
                 program.emit(machine)?;
                 machine.emit_top()?;
                 Ok(machine.emitted().to_vec())
-            })
-        })
+            })?)
+        } else {
+            None
+        };
+        self.sigbpf.artifact(program, reference.as_deref())
     }
 
     /// Emits the artifact `target` executes for one program.

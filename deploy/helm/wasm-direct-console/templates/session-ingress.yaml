@@ -1,0 +1,31 @@
+{{- if and .Values.ingress.enabled .Values.keycloak.authProxy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "console.fullname" . }}-session
+  labels:
+    {{- include "console.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/auth-url: {{ required "keycloak.authProxy.authUrl is required" .Values.keycloak.authProxy.authUrl | quote }}
+    nginx.ingress.kubernetes.io/auth-response-headers: Authorization,X-Auth-Request-Access-Token
+    nginx.ingress.kubernetes.io/auth-always-set-cookie: "true"
+spec:
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ required "ingress.host must be supplied with --values" .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tls.secretName | default (printf "%s-tls" (include "console.fullname" .)) }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /api/auth/session
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "console.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

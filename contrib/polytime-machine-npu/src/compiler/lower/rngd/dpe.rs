@@ -2516,28 +2516,22 @@ pub(crate) fn attend(
         return Err(String::from("Attend positions or lengths extents"));
     }
     let group = heads / kv;
-    // Stacked tail flits of one KV head a fused PE (as many KV heads as
-    // fused PEs, sinks, the keys inside the tail flit): each PE runs the
-    // joined rows of its own KV head over its own slices on its own engine,
-    // as the supplied attention task posts each PE's share in its own slot.
+    // One KV head a fused PE (as many KV heads as fused PEs, one query of
+    // one image, sinks shared where present): each PE runs the rows of its
+    // own KV head over its own slices on its own engine, as the supplied
+    // attention task posts each PE's share in its own slot.
+    let shares = [
+        (0, 2, group),
+        (1, 2, 1),
+        (2, 2, 1),
+        (3, 2, group),
+        (5, 0, group),
+    ];
+    let shared = if sinks.is_some() { 5 } else { 4 };
     if pes > 1
         && kv == pes as u64
-        && sinks.is_some()
         && batch * queries == 1
-        && keys < TAIL_KEYS
-        && let Ok(plan) = fanned(
-            form,
-            pes,
-            &[
-                (0, 2, group),
-                (1, 2, 1),
-                (2, 2, 1),
-                (3, 2, group),
-                (5, 0, group),
-            ],
-            zero,
-            scratch,
-        )
+        && let Ok(plan) = fanned(form, pes, &shares[..shared], zero, scratch)
     {
         return Ok(plan);
     }

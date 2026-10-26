@@ -28,6 +28,10 @@ use std::{
 use wasm_direct_core::primitive::{Primitive, SplitPrimitive};
 
 pub mod attach;
+pub mod events;
+pub mod offload;
+#[cfg(feature = "subring")]
+pub mod trace;
 
 pub struct KernelProgram {
     descriptor: OwnedFd,

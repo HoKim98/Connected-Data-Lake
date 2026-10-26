@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "controller.name" . }}
+  labels:
+    {{- include "controller.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    consoleOrigin: {{ required "console.origin is required" .Values.console.origin | quote }}
+    issuer: {{ required "keycloak.issuer is required" .Values.keycloak.issuer | quote }}
+    clientId: {{ .Values.keycloak.clientId | quote }}
+    controllerUrl: {{ printf "http://127.0.0.1:%v" .Values.controller.port | quote }}
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: local
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: node-controller
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: {{ .Values.cluster.context | quote }}
+        context:
+          cluster: local
+          user: node-controller
+          namespace: {{ .Values.cluster.namespace | quote }}
+    current-context: {{ .Values.cluster.context | quote }}

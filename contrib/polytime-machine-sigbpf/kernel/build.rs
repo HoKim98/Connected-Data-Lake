@@ -34,7 +34,14 @@ fn main() -> io::Result<()> {
     let output = fs::canonicalize(&arguments[4])?;
     fs::create_dir(output.join("kernel"))?;
     fs::create_dir(output.join("src"))?;
-    for name in ["sigbpf.rs", "memory.rs", "abi.rs", "btf.rs", "Makefile"] {
+    for name in [
+        "sigbpf.rs",
+        "circuit.rs",
+        "memory.rs",
+        "abi.rs",
+        "btf.rs",
+        "Makefile",
+    ] {
         fs::copy(
             component.join("kernel").join(name),
             output.join("kernel").join(name),

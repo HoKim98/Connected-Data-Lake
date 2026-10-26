@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=wasm-direct Controller
+Comment=Connect local resources to the dashboard
+Exec=wasm-direct-controller
+Icon=drive-harddisk
+Terminal=false
+Categories=System;
+X-GNOME-Autostart-enabled=true

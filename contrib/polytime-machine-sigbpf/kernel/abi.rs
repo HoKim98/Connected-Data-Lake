@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Fixed BPF operation layout shared with the module BTF builder.
 
-use crate::types::{MAX_RULES, Rule};
+use crate::types::{Rule, MAX_RULES};
 
 pub type Step = unsafe extern "C" fn(u64, u64, u64, u64, u64) -> u64;
 

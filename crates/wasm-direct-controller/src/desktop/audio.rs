@@ -1,0 +1,73 @@
+//! Session-owned audio capture, with native cleanup before socket teardown.
+use crate::Settings;
+use wasm_direct_core::result::Result;
+#[cfg(not(target_os = "macos"))]
+use wasm_direct_core::{builtins, error::bail};
+
+pub(super) struct Capture {
+    #[cfg(target_os = "macos")]
+    native: super::macos_audio::Capture,
+    #[cfg(not(target_os = "macos"))]
+    process: u64,
+}
+
+impl Capture {
+    pub(super) async fn new(
+        settings: &Settings,
+        launch: &str,
+        source: &str,
+        port: u16,
+        name: &str,
+        stop: &super::control::Signal,
+    ) -> Result<Option<Self>> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (settings, source, name);
+            let stopped = super::stopping(settings, stop).await?;
+            Ok(super::macos_audio::Capture::new(launch, port, || stopped)
+                .await?
+                .map(|native| Self { native }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let args = super::gstreamer::audio_args(source, port);
+            Ok(super::process(settings, launch, &args, name, stop)
+                .await?
+                .map(|process| Self { process }))
+        }
+    }
+
+    pub(super) async fn check(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.native.check()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if builtins::process::status(self.process).await? != -1 {
+                bail!(
+                    Other,
+                    "audio capture stopped; inspect the capture permission and audio device logs"
+                );
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) async fn stop(&self) {
+        #[cfg(target_os = "macos")]
+        self.native.stop();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = builtins::process::terminate(self.process).await;
+        }
+    }
+
+    pub(super) async fn close(self) {
+        self.stop().await;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = builtins::process::release(self.process).await;
+        }
+    }
+}

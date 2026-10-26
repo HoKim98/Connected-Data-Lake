@@ -32,6 +32,51 @@ pub(super) fn expire_rcu(state: &mut State) {
     }
 }
 
+pub(super) fn argument(
+    state: &State,
+    value: Value,
+    target: KernelType,
+    depths: &mut [usize],
+) -> Result<(), Box<Decision>> {
+    let pc = state.pc;
+    let (frame, fixed, offset) = value
+        .stack_address()
+        .ok_or_else(|| reject(pc, "iterator stack argument"))?;
+    let offset = offset
+        .displaced(fixed)
+        .exact()
+        .ok_or_else(|| reject(pc, "iterator variable offset"))?
+        .cast_signed();
+    if !(-512..0).contains(&offset) || offset % 8 != 0 {
+        return Err(reject(pc, "iterator stack extent"));
+    }
+    let start = (512 + offset).to_usize();
+    let stack = state
+        .frames
+        .get(frame)
+        .ok_or_else(|| reject(pc, "iterator expired frame"))?;
+    let cursor = stack
+        .iterators
+        .get(&start)
+        .ok_or_else(|| reject(pc, "iterator initialization"))?;
+    if cursor.target != target
+        || start + cursor.size > 512
+        || stack.stack[start..start + cursor.size]
+            .iter()
+            .any(|&byte| byte != SLOT)
+    {
+        return Err(reject(pc, "iterator object identity"));
+    }
+    if !state.references.contains(&cursor.reference) {
+        return Err(reject(pc, "iterator ownership"));
+    }
+    if cursor.expired {
+        return Err(reject(pc, "iterator RCU region expired"));
+    }
+    depths[stack.function] = depths[stack.function].max((-offset).to_usize());
+    Ok(())
+}
+
 pub(super) fn next(
     instruction: Instruction,
     profile: Profile,
@@ -307,6 +352,7 @@ pub(super) fn call(
                 },
                 read_only: true,
                 untrusted: false,
+                rcu: cursor.rcu,
                 fixed_only: false,
                 reference: Some(cursor.reference),
                 dynptr: None,
