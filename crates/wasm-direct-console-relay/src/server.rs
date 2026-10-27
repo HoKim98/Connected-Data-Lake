@@ -251,11 +251,8 @@ async fn session(
             }
         }
     };
-    if binding.machine != *machine
-        || binding.subject != registration.subject
-    {
-        diagnostic("registration identity", &ErrorKind::PermissionDenied)
-            .await;
+    if binding.machine != *machine || binding.subject != registration.subject {
+        diagnostic("registration identity", &ErrorKind::PermissionDenied).await;
         return Err(ErrorKind::PermissionDenied.into());
     }
     let owner = Session::open().await?;

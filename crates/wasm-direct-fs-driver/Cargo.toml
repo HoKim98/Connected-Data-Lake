@@ -11,6 +11,11 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+# 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
+[build-dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }
+winfsp = { workspace = true, optional = true, features = ["delayload"] }
+
 [features]
 default = ["platform"]
 platform = ["dep:clap", "dep:libloading", "dep:winfsp", "wasm-direct-core/clap", "shell-icon"]
@@ -76,9 +81,6 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(windows)'.build-dependencies]
-winfsp = { workspace = true, optional = true, features = ["delayload"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libloading = { workspace = true, optional = true }

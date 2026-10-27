@@ -34,8 +34,9 @@ path = 3rd/dlmalloc-rs
 url = git@github.com:ulagbulag/polyasm-dlmalloc-rs.git
 
 [submodule "3rd/fio"]
+branch = feat/polyasm
 path = 3rd/fio
-url = git@github.com:axboe/fio.git
+url = git@github.com:ulagbulag/polyasm-fio.git
 
 [submodule "3rd/futures-rs"]
 branch = feat/polyasm
@@ -178,8 +179,9 @@ path = 3rd/string-combiner
 url = git@github.com:ulagbulag/polyasm-string-combiner.git
 
 [submodule "3rd/ubpf"]
+branch = feat/polyasm
 path = 3rd/ubpf
-url = https://github.com/iovisor/ubpf.git
+url = git@github.com:ulagbulag/polyasm-ubpf.git
 
 [submodule "3rd/unwinding"]
 branch = feat/polyasm
@@ -192,8 +194,9 @@ path = 3rd/wamr-rust-sdk
 url = git@github.com:ulagbulag/polyasm-wamr-rust-sdk.git
 
 [submodule "3rd/wasi-sdk"]
+branch = feat/polyasm
 path = 3rd/wasi-sdk
-url = https://github.com/WebAssembly/wasi-sdk.git
+url = git@github.com:ulagbulag/polyasm-wasi-sdk.git
 
 [submodule "3rd/wasmtime"]
 branch = feat/polyasm

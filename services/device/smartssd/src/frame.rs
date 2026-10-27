@@ -88,6 +88,23 @@ impl Frame {
         Ok(self.payload_mut().split_at_mut(split))
     }
 
+    pub(crate) fn dma_length(&self, extent: u64) -> Result<usize, RingError> {
+        let (data, metadata) = self.parts()?;
+        if extent == 0 {
+            return Ok(data.len());
+        }
+        let length = usize::try_from(extent).map_err(|_| RingError::Geometry)?;
+        if length < data.len()
+            || (!metadata.is_empty() && length != data.len())
+            || HEADER.checked_add(length).is_none_or(|end| {
+                end > self.buffer.reserved_bytes()
+            })
+        {
+            return Err(RingError::Geometry);
+        }
+        Ok(length)
+    }
+
     fn metadata_offset(&self) -> Result<usize, RingError> {
         let words = self.command();
         let offset = u64::from(words[4]) | (u64::from(words[5]) << 32);
@@ -147,8 +164,36 @@ impl Client {
     }
 
     pub fn submit(&self, frame: Frame, request: u64) -> Result<(), Frame> {
+        self.submit_extent(frame, request, 0)
+    }
+
+    /// Map a native NVMe DMA extent within the frame's existing reservation.
+    /// The payload view keeps its logical length. Additional DMA bytes remain
+    /// private to the reservation and are initialized before native submission.
+    pub fn submit_with_dma_extent(
+        &self,
+        frame: Frame,
+        request: u64,
+        dma_bytes: usize,
+    ) -> Result<(), Frame> {
+        if dma_bytes == 0 && !frame.payload().is_empty() {
+            return Err(frame);
+        }
+        let Ok(extent) = u64::try_from(dma_bytes) else {
+            return Err(frame);
+        };
+        self.submit_extent(frame, request, extent)
+    }
+
+    fn submit_extent(
+        &self,
+        frame: Frame,
+        request: u64,
+        extent: u64,
+    ) -> Result<(), Frame> {
         if frame.arena != self.arena.id()
             || !frame.buffer.belongs_to(&self.arena)
+            || (extent != 0 && frame.dma_length(extent).is_err())
         {
             return Err(frame);
         }
@@ -158,7 +203,7 @@ impl Client {
             request,
             device: u64::from(command[1]),
             command: u64::from(command[0] & 0xff),
-            arguments: [index, length, 0, self.arena.id()],
+            arguments: [index, length, extent, self.arena.id()],
         };
         if self.ring.submit(entry).is_ok() {
             return Ok(());
@@ -191,9 +236,36 @@ impl Client {
     /// command, so callers retain ownership while awaiting SQ capacity.
     pub fn forward(
         &self,
+        reply: Reply,
+        command: &[u32; 16],
+        request: u64,
+    ) -> Result<(), Reply> {
+        self.forward_extent(reply, command, request, 0)
+    }
+
+    /// Forward the same logical payload with a destination NVMe DMA extent.
+    pub fn forward_with_dma_extent(
+        &self,
+        reply: Reply,
+        command: &[u32; 16],
+        request: u64,
+        dma_bytes: usize,
+    ) -> Result<(), Reply> {
+        if dma_bytes == 0 && !reply.frame.payload().is_empty() {
+            return Err(reply);
+        }
+        let Ok(extent) = u64::try_from(dma_bytes) else {
+            return Err(reply);
+        };
+        self.forward_extent(reply, command, request, extent)
+    }
+
+    fn forward_extent(
+        &self,
         mut reply: Reply,
         command: &[u32; 16],
         request: u64,
+        extent: u64,
     ) -> Result<(), Reply> {
         if reply.status != 0 {
             return Err(reply);
@@ -206,7 +278,7 @@ impl Client {
             result,
             frame,
         } = reply;
-        match self.submit(frame, request) {
+        match self.submit_extent(frame, request, extent) {
             Ok(()) => Ok(()),
             Err(mut frame) => {
                 frame.retarget(&original);

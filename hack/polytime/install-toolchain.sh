@@ -107,9 +107,15 @@ for LANE in $LANES; do
     for TARGET in $POLYASM_TARGETS; do
         LANE_ENV+=("CARGO_TARGET_$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-Zcodegen-backend=$LANE")
     done
+    # The compiler captures the lane as the backend its PolyASM targets compile
+    # with when a build names none.
+    LANE_ENV+=("CFG_POLYASM_CODEGEN_BACKEND=$LANE")
     # The tools build for the host alone, in the same invocation as the
     # libraries, so the sysroot it recreates keeps every target.
+    # The lane name in the version description keeps the build caches of the
+    # two lanes apart.
     if ! env "${LANE_ENV[@]}" python3 "$RUST_ROOT/x.py" build --stage 1 --target "$BUILD_TARGETS" library $TOOLS -j "$JOBS" --set "$LANE_BACKENDS" \
+        --set "build.description=$LANE_TOOLCHAIN" \
         --set "target.wasm32-wasip1.wasi-root=$WASI_ROOT" --set "target.wasm32-wasip2.wasi-root=$WASI_ROOT" "${STAGE0_SET[@]}"; then
         STOPPED="$STOPPED $LANE"
         continue

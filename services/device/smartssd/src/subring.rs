@@ -465,7 +465,7 @@ impl Driver {
         Ok(retired)
     }
 
-    fn command(&self, frame: &Frame, entry: Entry) -> Result<Submission, i32> {
+    fn command(&self, frame: &mut Frame, entry: Entry) -> Result<Submission, i32> {
         let words = frame.command();
         if words[0] & 0xffff_ff00 != 0
             || words[6..10].iter().any(|word| *word != 0)
@@ -475,6 +475,11 @@ impl Driver {
             return Err(-22);
         }
         let target = self.devices.get(&words[1]).ok_or(-19)?;
+        if entry.arguments[2] != 0
+            && !matches!(target, Target::Nvme(_) | Target::NvmeAdmin { .. })
+        {
+            return Err(-22);
+        }
         let length =
             u32::try_from(frame.buffer.len() - HEADER).map_err(|_| -22)?;
         let subrange = || {
@@ -598,9 +603,21 @@ impl Driver {
                 ));
             }
         };
+        let dma_length = frame.dma_length(entry.arguments[2]).map_err(|_| -22)?;
         let (data, metadata) = frame.parts().map_err(|_| -22)?;
         if operation == 0x4e82 && !metadata.is_empty() {
             return Err(-22);
+        }
+        if dma_length > data.len() {
+            // SAFETY: The exclusive frame owns the complete reservation. Its
+            // logical data ends before this private, metadata-free DMA tail.
+            // dma_length bounds the tail within that retained reservation.
+            unsafe {
+                frame.buffer.pointer().add(HEADER + data.len()).write_bytes(
+                    0,
+                    dma_length - data.len(),
+                );
+            }
         }
         let mut bytes = [0u8; 80];
         bytes[0] = words[0].low_half().low_half();
@@ -621,7 +638,7 @@ impl Driver {
         }
         bytes[24..32].copy_from_slice(&address.to_ne_bytes());
         bytes[36..40].copy_from_slice(
-            &u32::try_from(data.len()).map_err(|_| -22)?.to_ne_bytes(),
+            &u32::try_from(dma_length).map_err(|_| -22)?.to_ne_bytes(),
         );
         for i in 10..16 {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_ne_bytes());
@@ -633,12 +650,12 @@ impl Driver {
             )
             .cmd(bytes)
             .buf_index(
-                (self.pinned_bytes != 0 && !data.is_empty()).then_some(0),
+                (self.pinned_bytes != 0 && dma_length != 0).then_some(0),
             )
             .build()
             .user_data(self.sequence),
             Completion::Nvme,
-            self.pinned_bytes != 0 && !data.is_empty(),
+            self.pinned_bytes != 0 && dma_length != 0,
         ))
     }
 
@@ -817,14 +834,14 @@ impl Driver {
             let Some(entry) = self.ring.take_submission() else {
                 break;
             };
-            let frame = unsafe { receive(&self.arena, entry) }
+            let mut frame = unsafe { receive(&self.arena, entry) }
                 .map_err(|_| io::ErrorKind::InvalidData)?;
             self.sequence = self
                 .sequence
                 .checked_add(1)
                 .filter(|id| id & CANCEL == 0)
                 .ok_or(io::ErrorKind::Other)?;
-            match self.command(&frame, entry) {
+            match self.command(&mut frame, entry) {
                 Ok(command) => {
                     self.observe(Event::Submission, entry.request, &frame);
                     let (completion, fixed) = match command {
