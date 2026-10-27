@@ -320,11 +320,11 @@ impl SourcePlan {
     /// The root a stage's `entry` (`{"record": n}`) names.
     pub(crate) fn entry(
         &self,
-        entry: &serde_json::Value,
+        entry: &polytime_core::json::Value,
     ) -> Result<u32, String> {
         let record = entry
             .get("record")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(polytime_core::json::Value::as_u64)
             .and_then(|record| u32::try_from(record).ok())
             .ok_or_else(|| format!("stage entry {entry} requires a record"))?;
         if !self.roots.iter().any(|root| root.root_record == record) {

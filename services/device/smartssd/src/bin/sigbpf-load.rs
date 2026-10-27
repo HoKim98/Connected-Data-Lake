@@ -99,9 +99,10 @@ fn main() -> ExitCode {
         u32::from(mode == "paired")
     };
     let registration = (|| -> io::Result<OwnedFd> {
-        use polytime_machine_sigbpf::{CircuitImage, Options, Rule};
+        use polytime::sigbpf::prelude::*;
+use polytime::sigbpf::{CircuitImage, Options, Rule};
         let rules = if mode == "rules" {
-            polytime_machine_sigbpf::decode_rules(&fs::read(&arguments[3])?)
+            polytime::sigbpf::decode_rules(&fs::read(&arguments[3])?)
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
         } else {
             vec![if member == 0 {
@@ -173,7 +174,8 @@ fn main() -> ExitCode {
 }
 
 fn automatic(arguments: &[String]) -> ExitCode {
-    use polytime_machine_sigbpf::{Options, Rule, SigBpfImage};
+    use polytime::sigbpf::prelude::*;
+use polytime::sigbpf::{Options, Rule, SigBpfImage};
     use std::path::Path;
     if arguments.len() != 9 {
         eprintln!("usage: sigbpf-load <auto-hold|auto-paired> image namespace[,namespace...] state input auxiliary metadata lane\nUse - for local kernel placement.");

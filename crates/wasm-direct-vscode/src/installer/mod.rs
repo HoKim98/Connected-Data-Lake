@@ -1,0 +1,246 @@
+//! The extension worker owns its eDMA installation task and completion.
+
+mod consts;
+
+use napi::{Env, Task, bindgen_prelude::AsyncTask};
+use napi_derive::napi;
+use serde::Deserialize;
+use wasm_direct_core::{
+    builtins,
+    error::{Error, ErrorKind, bail},
+    fs::File,
+    path::PathBuf,
+    result::Result,
+};
+use wasm_direct_http::HttpClient;
+use wasm_direct_tls::{Credentials, Request};
+use windows_sys::Win32::{
+    Foundation::ERROR_SUCCESS,
+    Storage::Packaging::Appx::PackageFamilyNameFromFullName,
+    System::SystemInformation::GetWindowsDirectoryW,
+};
+
+pub struct Presence;
+
+impl Task for Presence {
+    type JsValue = bool;
+    type Output = bool;
+
+    fn compute(&mut self) -> napi::Result<bool> {
+        wasm_direct_core::try_block_on(present()).map_err(js_error)
+    }
+
+    fn resolve(&mut self, _: Env, output: bool) -> napi::Result<bool> {
+        Ok(output)
+    }
+}
+
+// 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는
+// 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+#[napi]
+pub fn controller_present() -> AsyncTask<Presence> {
+    AsyncTask::new(Presence)
+}
+
+async fn present() -> Result<bool> {
+    for address in consts::ADDRESSES {
+        if resident(address).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn resident(address: core::net::SocketAddr) -> Result<bool> {
+    let mut client = match HttpClient::connect(address).await {
+        Ok(client) => client,
+        Err(error) if *error.kind() == ErrorKind::ConnectionRefused => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let answer: Result<bool> = async {
+        let host = address.to_string();
+        let mut request = client.get(consts::INFO);
+        request.header(consts::HOST, &host)?;
+        let response = request.send().await?.response().await?;
+        if response.status() != consts::OK {
+            bail!(
+                InvalidData,
+                "controller returned HTTP {}",
+                response.status()
+            );
+        }
+        #[derive(Deserialize)]
+        struct Resident {
+            controller: bool,
+        }
+        let resident: Resident =
+            serde_json::from_slice(&response.body().await?)?;
+        Ok(resident.controller)
+    }
+    .await;
+    let closed = client.close().await;
+    let present = answer?;
+    closed?;
+    Ok(present)
+}
+
+pub struct Installation {
+    directory: String,
+}
+
+impl Task for Installation {
+    type JsValue = ();
+    type Output = ();
+
+    fn compute(&mut self) -> napi::Result<()> {
+        wasm_direct_core::try_block_on(install(&self.directory))
+            .map_err(js_error)
+    }
+
+    fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
+        Ok(())
+    }
+}
+
+// 교시: "의사를 확인한 경우에 강제 설치하며 이 경우 사용자가 의사를
+// 확인하였기 때문에 서명검사 등 일체를 무시하고 강제 설치한다."
+#[napi]
+pub fn install_controller(directory: String) -> AsyncTask<Installation> {
+    AsyncTask::new(Installation { directory })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    full_name: String,
+    url: String,
+}
+
+async fn install(directory: &str) -> Result<()> {
+    let resident = present().await?;
+    let response = wasm_direct_tls::request(Request {
+        method: consts::GET,
+        url: consts::RELEASE,
+        headers: &[],
+        body: &[],
+    })
+    .await?;
+    if response.status != consts::OK {
+        bail!(
+            ConnectionAborted,
+            "package manifest returned HTTP {}",
+            response.status
+        );
+    }
+    let release: Release = serde_json::from_slice(&response.body)?;
+    let response = wasm_direct_tls::request_bounded(
+        Request {
+            method: consts::GET,
+            url: &release.url,
+            headers: &[],
+            body: &[],
+        },
+        Credentials {
+            ca_pem: &[],
+            client_cert_pem: &[],
+            client_key_pem: &[],
+        },
+        consts::PACKAGE_BYTES,
+    )
+    .await?;
+    if response.status != consts::OK {
+        bail!(
+            ConnectionAborted,
+            "package download returned HTTP {}",
+            response.status
+        );
+    }
+    let directory = PathBuf::try_from(directory.replace('\\', "/"))?;
+    let path = directory.join(consts::DOWNLOAD);
+    let file = File::create(&path, true).await?;
+    let written = file.write_all(&response.body).await;
+    let closed = file.close().await;
+    let installed = match written.and(closed) {
+        Ok(()) => {
+            // Download preparation has finished; Windows deploys local bytes.
+            if resident {
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                wasm_direct_controller_engine::package::update(
+                    &path.to_string(),
+                    true,
+                )
+                .await
+            } else {
+                wasm_direct_controller_engine::package::install(
+                    &path.to_string(),
+                    true,
+                )
+                .await
+            }
+        }
+        Err(error) => Err(error),
+    };
+    let removed = builtins::fs::unlink(&path).await;
+    installed?;
+    removed?;
+    if resident {
+        Ok(())
+    } else {
+        activate(&release.full_name).await
+    }
+}
+
+// 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+// 예외는 없다."
+async fn activate(full_name: &str) -> Result<()> {
+    let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+    let mut family = vec![0; consts::PATH_UNITS];
+    let mut length =
+        u32::try_from(family.len()).map_err(|_| ErrorKind::InvalidInput)?;
+    let code = unsafe {
+        PackageFamilyNameFromFullName(
+            name.as_ptr(),
+            &mut length,
+            family.as_mut_ptr(),
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(Error::from_raw_os_error(code as i32));
+    }
+    let family = wide(&family)?;
+    let mut windows = vec![0; consts::PATH_UNITS];
+    let length = unsafe {
+        GetWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32)
+    };
+    if length == 0 {
+        return Err(Error::last_os_error());
+    }
+    let windows = wide(&windows)?.replace('\\', "/");
+    let program = format!("{windows}/{}", consts::EXPLORER);
+    let application = format!("{}\\{family}!{}", consts::SHELL, consts::APP);
+    builtins::process::spawn(
+        &program,
+        &[&application],
+        &windows,
+        consts::NULL_OUTPUT,
+        consts::NULL_OUTPUT,
+    )
+    .await?;
+    Ok(())
+}
+
+fn wide(value: &[u16]) -> Result<String> {
+    let length = value
+        .iter()
+        .position(|unit| *unit == 0)
+        .ok_or(ErrorKind::InvalidData)?;
+    String::from_utf16(&value[..length])
+        .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+fn js_error(error: Error) -> napi::Error {
+    napi::Error::from_reason(error.to_string())
+}

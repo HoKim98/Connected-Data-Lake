@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::attach;
 use alloc::{format, string::String, vec, vec::Vec};
-use polytime_machine_sigbpf::{Options, SigBpfImage};
+use polytime::sigbpf::prelude::*;
+use polytime::sigbpf::{Options, SigBpfImage};
 use std::{
     fs, io,
     os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},

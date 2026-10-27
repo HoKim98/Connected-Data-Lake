@@ -89,7 +89,7 @@ pub(crate) struct Stack {
 #[derive(Clone, Debug)]
 pub(crate) struct StageBuild {
     pub(crate) role: String,
-    pub(crate) bucket: serde_json::Value,
+    pub(crate) bucket: polytime_core::json::Value,
     pub(crate) name: String,
     pub(crate) chip_count: u32,
     pub(crate) clusters_per_chip: u32,
@@ -110,7 +110,7 @@ pub(crate) struct StageBuild {
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledStage {
     pub(crate) role: String,
-    pub(crate) bucket: serde_json::Value,
+    pub(crate) bucket: polytime_core::json::Value,
     pub(crate) name: String,
     pub(crate) stage: DeviceStage,
 }

@@ -1,5 +1,13 @@
 # wasm-direct-controller
 
+## 상시 요구사항
+
+모든 컨트롤러 기능은 브라우저의 클릭·입력과 함께 실행하여 **0.1초 이내에 실제 사용 가능한 상태**를 갖춰야 한다. 기능 처리와 등장 애니메이션은 동시에 독립적으로 진행하며, 패널 등장 도중에도 기능을 사용할 수 있어야 한다. 클릭·입력부터 기능 준비까지 직접 측정한다. 애니메이션 종료 시점과 재생 시간을 이용한 차감 계산은 사용하지 않는다. 구현·실행가능·최적화의 모든 단계에 적용하며, 작업 완료와 관계없이 유지하는 제품 요구사항이다. 실행은 Chrome headless의 `console.mobilex.kr`에서 `ho.kim` 계정으로 확인한다.
+
+교시 원문: “컨트롤러의 모든 기능은 브라우저에서 클릭이나 반응 시 0.1초 안에 응답해야 한다는 영구적 조건”
+
+교시 원문: “모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?” 모든 클릭 행위에 같은 기능 준비 완료 기준을 적용한다.
+
 ## Data Pond — Microsoft Store 등록 양식
 
 Data Pond의 Partner Center 제출 양식이다. 가격·시장·설명은 아래 입력안을 사용하고, 계정·인증 식별값은 발급처의 실제 값을 사용한다. Store 인증과 게시에는 아래 패키지 제약 해소 및 Microsoft의 승인이 필요하다. 기능별 실행 범위는 [STATUS.md](STATUS.md)에 기록한다.
@@ -95,11 +103,13 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 
 위 세 패키지 식별값은 Partner Center 발급값을 사용한다. 실제 값은 저장소와 컨테이너 빌드 문맥에서 제외되는 `.env` 또는 CI의 비공개 환경변수에만 설정한다. 공개 문서와 빌드 스크립트에는 기본값을 두지 않는다. 생성된 MSIX에는 Windows가 요구하는 식별 메타데이터가 포함된다. 자체 서명 없이 Partner Center에 제출하고, Store 인증 후 배포되는 패키지는 Microsoft Store가 서명한다. Store Product ID와 게시 링크는 발급값을 사용하며, 사용자 설치 버튼은 제품 게시 후 실제 Store 링크로 교체한다. [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements), [패키지 서명 개요](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하며, 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하고 같은 출력 디렉터리에 해당 MSIX의 `installers.tsv` 행을 생성한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
 [런타임 구성](../../hack/controller/runtime-windows.sh)은 `--source`의 GStreamer 배포본에서 컨트롤러의 `WINDOWS_PLUGINS` 목록, 실행 파일, PE import의 의존 DLL과 라이선스를 `--output`에 모은다. `--readobj`에는 LLVM의 `llvm-readobj`를 지정하고, 구성한 출력 디렉터리를 MSIX 패키징의 `--runtime`으로 전달한다.
+
+실행 파일과 의존 DLL은 지정한 원본에서 복사하고, 순환 import는 해당 빌드의 메모리 파일 목록으로 처리한다. 라이선스는 `share/licenses`에 배치한다. WinFsp·WinSpd의 컨트롤러 설치 경로는 MSI의 `F.Main,F.User` 기능을 선택한다.
 
 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
 
@@ -125,9 +135,21 @@ MSIX 배포는 실행 중인 패키지의 등록 교체를 보류하고 상주 �
 | --- | --- | --- |
 | 로그인한 사용자의 패키지 프로세스 | 사용자별 `LocalCacheFolder` | `ApplicationDataManager.CreateForPackageFamily`와 `IApplicationData2.LocalCacheFolder` |
 
-사용자 세션의 컨트롤러는 `LocalCacheFolder`에 `config.json`과 `logs`를 보관한다. 같은 프로세스의 진단 작업이 로그를 소유한다. [Microsoft의 사용자 저장소 API](https://learn.microsoft.com/en-us/uwp/api/windows.management.core.applicationdatamanager.createforpackagefamily)
+사용자 세션의 컨트롤러는 패키지 제품군과 실행 사용자를 기준으로 `LocalCacheFolder`를 조회하고, 그 아래에 `config.json`과 `logs`를 보관한다. Windows가 반환한 경로를 그대로 사용하며 같은 프로세스의 진단 작업이 로그를 소유한다. `LocalCacheFolder`는 해당 PC의 앱 데이터를 저장하는 Microsoft 관리 폴더이며 백업·복원 대상에서 제외된다. [Microsoft의 사용자 저장소 API](https://learn.microsoft.com/en-us/uwp/api/windows.management.core.applicationdatamanager.createforpackagefamily), [LocalCacheFolder](https://learn.microsoft.com/en-us/uwp/api/windows.storage.applicationdata.localcachefolder)
 
-Windows 설정의 **초기화**와 데이터 사용량은 사용자별 앱 데이터 저장소를 기준으로 연결한다. 이 동작의 실행 상태는 `STATUS.md`의 **Microsoft 앱 데이터·사용량·초기화** 항목에 표시한다. 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 저장 파일 정리는 **단일 JSON·생애주기 로그·메모리 상태** 항목에서 관리한다. [Windows 설정과 같은 초기화 동작](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync)
+설정의 기본값은 MSIX 내부의 `configuration.json`에 있다. 빈 사용자 저장소는 해당 기본값으로 `LocalCacheFolder/config.json`을 생성하고, 진단 작업은 같은 저장소의 `logs`에 자신의 로그를 보관한다. Windows의 앱 데이터 초기화와 컨트롤러의 설정 생성은 이 저장소를 함께 사용한다.
+
+`config.json`의 상한은 4,096바이트다. `logging` 객체가 로그 보관 수·크기·중요도를 함께 지정한다.
+
+| 설정 | 기본값 | 동작 |
+| --- | --- | --- |
+| `logging.maxFiles` | `5` | 컨트롤러 로그 보관 수 |
+| `logging.maxBytes` | `65535` | 각 로그의 바이트 상한, 허용 범위는 1–1,048,575 |
+| `logging.filter` | `"warn"` | `"warn"`은 경고·오류, `"error"`는 오류 기록 |
+
+단일 진단 작업이 eDMA 요청 큐를 받아 생애주기별 plain 로그 하나를 소유한다. 파생 작업도 같은 진단 작업에 기록을 제출한다. 로그 보관 수를 넘으면 가장 오래된 로그를 제거하고, 바이트 상한 안에서 중요한 진단 기록을 보관한다. JSON의 로그 설정은 컨트롤러 시작에 적용한다.
+
+Windows 설정의 **앱 → 설치된 앱 → Data Pond → 고급 옵션**에서 **데이터**와 **총 사용량**을 표시하고, **초기화**로 사용자별 앱 데이터를 삭제한다. `config.json`과 `logs`는 이 사용자 저장소에 포함된다. 이 동작의 실행 상태는 `STATUS.md`의 **Microsoft 앱 데이터·사용량·초기화** 항목에 표시한다. 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 저장 파일 정리는 **단일 JSON·생애주기 로그·메모리 상태** 항목에서 관리한다. [Windows 설정과 같은 초기화 동작](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync)
 
 현재 개발 요구사항은 `get.mobilex.kr`의 릴리스를 기본 30분마다 조회하고 모든 연결을 유지하며 갱신하는 것이다. Store 정책 10.2.5는 Store 패키지로 제출되는 제품의 설치·업데이트 경로를 규정한다. 따라서 외부 자동 업데이트가 있는 현재 배포물을 Store 배포와 동일하다고 취급하거나 해당 동작을 심사에서 숨기지 않는다. 드라이버 의존성도 정책 10.2.4에 따라 인증 메모에 기재한다. [Microsoft Store 정책](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
 
@@ -300,8 +322,12 @@ Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설
 [공증 도구](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 [공표 스크립트](../../hack/controller/publish.sh)는 네이티브 패키지를
-`downloads/`에 배치하고 단일 설치 스크립트를 `public/install/controller.sh`에
-생성한다. 별도 배포 이미지가 이 파일들을 서비스한다. 카탈로그의 7개 열은
+`--releases`의 컨트롤러·드라이버·릴리스 메타데이터와 함께 `downloads/`에
+배치하고 단일 설치 스크립트를 `public/install/controller.sh`에 생성한다.
+`--importer`로 지정한 빌드 호스트의 네이티브 컨트롤러가 모든 배포 파일과
+`installers.tsv`를 `public/releases`에 넣는다. 패키지 메타데이터와 설치
+카탈로그는 같은 MSIX를 참조한다. 별도 SCRATCH 이미지가 `public/`
+전체를 image volume으로 공급한다. 카탈로그의 7개 열은
 `platform`, `distribution`, `release`, `arch`, `format`, `sha256`, `file`이다.
 Windows의 `msix` 행은 Microsoft 서명본의 설치 경로이며 `msix-submission`
 행은 unsigned Store 제출본의 다운로드 경로다. 설치 카탈로그에 넣을 MSIX에는

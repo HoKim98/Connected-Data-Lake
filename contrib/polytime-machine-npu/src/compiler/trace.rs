@@ -48,7 +48,7 @@ use crate::lift::{
 use polyasm_format::ir::Architecture;
 use polyasm_format::{executable::Opcode, syscall::PointerWidth};
 use polytime_core::ir::Image;
-use serde_json::{Value, json};
+use polytime_core::json::{Value, json};
 
 use crate::compiler::native_matmul::{MatmulArguments, MatrixOutput};
 #[cfg(all(feature = "linux", target_os = "linux"))]
@@ -9520,7 +9520,7 @@ pub(crate) fn file_tensors(
         return None;
     }
     let header = store.read_origin(&file.at(8), length).ok()?;
-    let header: Value = serde_json::from_slice(&header).ok()?;
+    let header: Value = polytime_core::json::parse(&header).ok()?;
     let base = 8 + length;
     let mut tensors = header
         .as_object()?
@@ -11545,7 +11545,7 @@ fn class_bound(
 }
 
 /// Value words of one call by index, for a stage's bucket record.
-fn value_words(words: &[u64], values: &Mask) -> serde_json::Map<String, Value> {
+fn value_words(words: &[u64], values: &Mask) -> polytime_core::json::Map<String, Value> {
     values
         .iter()
         .filter_map(|index| {

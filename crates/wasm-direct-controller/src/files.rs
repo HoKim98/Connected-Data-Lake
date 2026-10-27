@@ -1627,23 +1627,14 @@ async fn execute_inner(
             Err(error) => return Err(error),
         }
     } else if operation == "delete" {
-        let backup = format!("{user_root}/trash/{}", token().await?);
+        // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과
+        // 작은 로그 파일밖에 없어야 한다."
+        // Delete the selected entry without retaining another data copy.
         if location.virtual_filesystem {
-            let source = virtual_store(settings, location).await?;
-            source
-                .rename(
-                    path,
-                    &format!(
-                        ".trash/{}/{}",
-                        token().await?,
-                        path.rsplit('/').next().unwrap_or(path)
-                    ),
-                )
-                .await?;
+            virtual_store(settings, location).await?.delete(path).await?;
         } else {
             // 교시: "파일시스템과 파일 목록의 접근 실패를 해결하라."
-            // Keep the Windows entry path for deletion without opening a
-            // junction's target or importing its contents into the trash.
+            // Delete the Windows entry while retaining a junction's target.
             #[cfg(windows)]
             let source = native_path(&location.root)?.join(name(path)?);
             #[cfg(not(windows))]
@@ -1653,8 +1644,6 @@ async fn execute_inner(
             #[cfg(not(windows))]
             let removed = false;
             if !removed {
-                import_tree(fs, &source, &backup).await?;
-                fs.flush().await?;
                 let metadata = builtins::fs::statx(&source).await?;
                 if matches!(metadata.ty(), FileType::Directory) {
                     remove_tree(source).await?;
@@ -1664,10 +1653,7 @@ async fn execute_inner(
             }
         }
         let attributes = attribute_path(&user_root, location, path);
-        match fs
-            .rename(&attributes, &format!("{backup}/attributes"))
-            .await
-        {
+        match fs.delete(&attributes).await {
             Ok(()) => {}
             Err(error) if *error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),

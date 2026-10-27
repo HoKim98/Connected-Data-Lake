@@ -1,4 +1,6 @@
 mod consts;
+#[cfg(all(windows, feature = "lifecycle"))]
+pub mod activation;
 mod diagnostics;
 pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};
 pub use diagnostics::{DiagnosticLevel, DiagnosticOptions, Diagnostics};
@@ -315,7 +317,23 @@ pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     let directory = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let handle =
         process::spawn(&program, &arguments, directory, "", "").await?;
-    match process::status(handle).await? {
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+    // 예외는 없다."
+    // Keep the app activation alive until Windows has dispatched the URL.
+    #[cfg(windows)]
+    let status = loop {
+        let status = process::status(handle).await?;
+        if status != consts::PROCESS_RUNNING {
+            break status;
+        }
+        wasm_direct_core::builtins::time::sleep(
+            core::time::Duration::from_millis(consts::OPEN_POLL_MILLISECONDS),
+        )
+        .await?;
+    };
+    #[cfg(not(windows))]
+    let status = process::status(handle).await?;
+    match status {
         -1 => Ok(()),
         0 => process::release(handle).await,
         code => {

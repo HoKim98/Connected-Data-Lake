@@ -1,0 +1,47 @@
+[package]
+name = "wasm-direct-vscode"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = "README.md"
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# 교시: "VS Code 에 당장 에이전트를 붙여라."
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["console", "installer"]
+console = []
+installer = [
+    "dep:serde",
+    "dep:serde-json",
+    "dep:wasm-direct-controller-engine",
+    "dep:wasm-direct-core",
+    "dep:wasm-direct-http",
+    "dep:wasm-direct-tls",
+    "dep:windows-sys",
+]
+
+[dependencies]
+napi = { version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
+napi-derive = { version = "3.5", default-features = false }
+serde = { workspace = true, optional = true, features = ["derive", "std"] }
+serde-json = { workspace = true, optional = true, features = ["std"] }
+wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", optional = true, features = ["lifecycle"] }
+wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "edma-windows", "std"] }
+wasm-direct-http = { workspace = true, optional = true, features = ["runtime", "std"] }
+wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation"] }

@@ -69,6 +69,9 @@ pub(crate) struct Settings {
     pub(crate) host_visibility_trace: bool,
     /// Per-stage phase timing of every resident call.
     pub(crate) resident_timing: bool,
+    /// Each program's steps of every device stage carry profile pairs
+    /// beside the stage's own (layout `profile` "kinds").
+    pub(crate) profile_kinds: bool,
     /// Wide inputs of every resident call go to the log.
     pub(crate) resident_trace: bool,
     /// Every residency decision goes to the log.
@@ -94,6 +97,7 @@ impl Default for Settings {
             profile_share: PROFILE_SHARE,
             host_visibility_trace: false,
             resident_timing: false,
+            profile_kinds: false,
             resident_trace: false,
             residency_decisions: false,
             seal_log: true,
@@ -138,6 +142,7 @@ impl Default for RngdMachine {
             profile_share: settings.profile_share,
             host_visibility_trace: settings.host_visibility_trace,
             resident_timing: settings.resident_timing,
+            profile_kinds: settings.profile_kinds,
             resident_trace: settings.resident_trace,
             residency_decisions: settings.residency_decisions,
             seal_log: settings.seal_log,
@@ -237,6 +242,7 @@ impl RngdMachine {
                     profile_share: self.profile_share,
                     host_visibility_trace: self.host_visibility_trace,
                     resident_timing: self.resident_timing,
+                    profile_kinds: self.profile_kinds,
                     resident_trace: self.resident_trace,
                     residency_decisions: self.residency_decisions,
                     seal_log: self.seal_log,

@@ -158,6 +158,17 @@ pub struct PolytimeSettings {
     )]
     pub resident_timing: bool,
 
+    /// Time each program's steps of every device stage beside the stage
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-profile-kinds",
+            env = "POLYTIME_PROFILE_KINDS",
+            value_parser = ::clap::builder::FalseyValueParser::new(),
+        )
+    )]
+    pub profile_kinds: bool,
+
     /// Report the wide inputs of each served call with constants
     #[cfg_attr(
         feature = "clap",
@@ -282,6 +293,7 @@ impl Default for PolytimeSettings {
             aot_directory: None,
             host_visibility_trace: false,
             resident_timing: false,
+            profile_kinds: false,
             resident_trace: false,
             residency_decisions: false,
             seal_log: true,

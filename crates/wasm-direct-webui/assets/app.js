@@ -157,7 +157,8 @@ let notificationState = {entries:[], unread:0, readThrough:0, previousPage:null,
 const notificationOutbox = new Map();
 let savingNotifications, drawerReturnFocus, activityText = "", activityDismissed = false, activityTimer;
 const desktopCapabilities = new Map();
-const desktopCapabilityQueries = new Map(), desktopCapabilityTimes = new Map();
+const desktopCapabilityQueries = new Map();
+const desktopCapabilityRevisions = new Map();
 let desktopSession, desktopTarget = "", desktopStats = {}, desktopOptions;
 const desktopClosures=new Set();
 function stopDesktop() {
@@ -368,6 +369,9 @@ async function loadWorkspace() {
       if(state.revision>entry.revision || reported?.state===entry.mount.state && reported?.resource===entry.mount.resource && entry.controller!==localId) pendingMounts.delete(key);
       else {state.mounts ??={};state.mounts[entry.mount.id]=entry.mount;}
     }
+    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+    // Discover screen settings with the workspace, before its first click.
+    if(subsystem("desktop"))for(const item of devices().filter(item=>online(item.info.id)))desktopCapability(item.info.id).catch(()=>{});
     return result;
   }).finally(()=>loadingWorkspace=undefined);
   return loadingWorkspace;
@@ -623,7 +627,7 @@ async function callback() {
 async function logout() {releaseFilePreview();modec.clearFiles();
   ++routeRequest;stopDesktop();desktopTarget="";
   projections.clear();workspaceInventory.clear();
-  directoryCatalog.clear();previewCatalog.clear();fileLocations.clear();fileDetailQueries.clear();desktopCapabilities.clear();desktopCapabilityQueries.clear();desktopCapabilityTimes.clear();
+  directoryCatalog.clear();previewCatalog.clear();fileLocations.clear();fileDetailQueries.clear();desktopCapabilities.clear();desktopCapabilityQueries.clear();desktopCapabilityRevisions.clear();
   for (const session of fileSessions.values()) session.close();
   fileSessions.clear();
   if (controller) await request("/v1/logout", "POST", {}, true).catch(() => {});
@@ -732,7 +736,8 @@ function introduction() {
   const downloads=installable.map(item=>`<a class="button ${platform==="linux"?"":"primary"}" href="${escape(item.url)}">${icon("download")}<span>${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`} · ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format.toUpperCase())}</small></a>`).join("");
   const submissionURL=platform==="windows"?config.downloads?.["windows-submission"]:undefined;
   const submissionLinks=submissions.map(item=>`<a class="button" href="${escape(item.url)}">${icon("download")}Microsoft Store 제출용 MSIX · ${escape(item.arch)}</a>`).join("") || (submissionURL?`<a class="button" href="${escape(submissionURL)}">${icon("download")}Microsoft Store 제출용 MSIX</a>`:"");
-  const availability=!downloads && !native?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"설치 파일 목록을 불러오고 있습니다.":installationCatalog==="failed"?"설치 파일 서버에 연결하는 중입니다.":platform==="windows"?"Microsoft Store 서명 패키지를 준비하고 있습니다.":"이 운영체제의 설치 패키지를 준비하고 있습니다."}</p>`:"";
+  // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
+  const availability=!downloads && !native && !submissionLinks?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"설치 파일 목록을 불러오고 있습니다.":installationCatalog==="failed"?"설치 파일 서버에 연결하는 중입니다.":platform==="windows"?"Microsoft Store 서명 패키지를 준비하고 있습니다.":"이 운영체제의 설치 패키지를 준비하고 있습니다."}</p>`:"";
   const submission=submissionLinks?`<div class="installation-submission"><p>Microsoft Store 게시자용 제출 패키지</p>${submissionLinks}</div>`:"";
   const guidance=platform==="linux"?"배포판에 맞는 패키지를 선택하거나 설치 명령을 실행하세요.":platform==="windows"?"Windows의 공식 설치 화면에서 Data Pond를 설치하세요.":"패키지를 열고 macOS 설치 프로그램의 안내를 따라주세요.";
   const features=[
@@ -984,7 +989,7 @@ async function inspectFile(path) {
   loadFileMetadata(fileSelection);
   // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지 검증해야 하며"
   const text=/\.(txt|md|csv|log)$/i.test(entry.name)&&entry.size<=1024*1024;
-  // Prepare an immutable transfer once; preview and outward drag share bytes.
+  // Preview and outward drag share the bytes read from the native file.
   if(!entry.directory && (kind.mime || text || !config.fileExport) && Number(entry.size)<=64*1024*1024) {
     try {
       const blob=previewCatalog.peek(location,path,entry) || await previewCatalog.read(location,path,entry);
@@ -1008,8 +1013,7 @@ async function readFilePreview(location,path,entry,current) {
     }
     if(current())return new Blob(chunks,{type:fileKind(entry).mime || "application/octet-stream"});
   } finally {
-    // The immutable bytes are complete. Release their server handle without
-    // delaying display by another queue round trip.
+    // Release the browser's read cursor after the preview bytes arrive.
     fileCommand("cancel",{transfer:transfer.transfer},undefined,location).catch(()=>{});
   }
 }
@@ -1479,9 +1483,11 @@ const encoderName = encoder => {
 // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
 const desktopEnabled = id => subsystem("desktop") && desktopCapabilities.get(id)?.enabled!==false;
 function desktopCapability(id) {
-  if(desktopCapabilities.has(id) && performance.now()-(desktopCapabilityTimes.get(id) || 0)<10000)return Promise.resolve(desktopCapabilities.get(id));
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  const revision=snapshot(id)?.revision;
+  if(desktopCapabilities.has(id) && desktopCapabilityRevisions.get(id)===revision)return Promise.resolve(desktopCapabilities.get(id));
   if(desktopCapabilityQueries.has(id))return desktopCapabilityQueries.get(id);
-  const query=request("/v1/desktop","GET",undefined,true,id).then(value=>{if(desktopCapabilityQueries.get(id)===query){const changed=(desktopCapabilities.get(id)?.enabled===false)!==(value.enabled===false);desktopCapabilities.set(id,value);desktopCapabilityTimes.set(id,performance.now());if(changed)render();}return value;}).finally(()=>{if(desktopCapabilityQueries.get(id)===query)desktopCapabilityQueries.delete(id);});
+  const query=request("/v1/desktop","GET",undefined,true,id).then(value=>{if(desktopCapabilityQueries.get(id)===query){const changed=(desktopCapabilities.get(id)?.enabled===false)!==(value.enabled===false);desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);if(changed)render();}return value;}).finally(()=>{if(desktopCapabilityQueries.get(id)===query)desktopCapabilityQueries.delete(id);});
   desktopCapabilityQueries.set(id,query);return query;
 }
 for(const type of ['pointerover','focusin'])main.addEventListener(type,event=>{
@@ -1496,7 +1502,7 @@ function desktopSettings(id) {
   // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다."
   const available=!capabilities || codecs.length>0 && monitors.length>0;
   if(!capabilities)codecs.push(previous.codec);
-  openDrawer("화면 연결",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>보여줄 모니터</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>모든 모니터</strong><small>전체 작업 공간을 한 화면에</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitor.name)}${monitor.primary?' <em>주 화면</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>영상 품질</h3><div class="form-grid"><label>해상도<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>프레임 속도<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>코덱<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>전송 품질<select name="bitrateKbps">${[[4000,"절약 · 4 Mbps"],[12000,"균형 · 12 Mbps"],[25000,"선명 · 25 Mbps"],[50000,"최고 · 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">인코딩<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>소리와 조작</h3><label>오디오 소스<select name="audioSource"><option value="">시스템 기본값</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"시스템 소리 · 스피커 음량과 독립","system-loopback":"스피커 출력","system-default":"시스템 기본값"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}오디오 재생</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}키보드·마우스 제어</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"설정 적용 후 다시 연결":"화면 연결"}</button></div></form>`);
+  openDrawer("화면 연결",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>보여줄 모니터</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>모든 모니터</strong><small>전체 작업 공간을 한 화면에</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitor.name)}${monitor.primary?' <em>주 화면</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>영상 품질</h3><div class="form-grid"><label>해상도<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>프레임 속도<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>코덱<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>전송 품질<select name="bitrateKbps">${[[4000,"절약 · 4 Mbps"],[12000,"균형 · 12 Mbps"],[25000,"선명 · 25 Mbps"],[50000,"최고 · 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">인코딩<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>소리와 조작</h3><label>오디오 소스<select name="audioSource"><option value="">시스템 기본값</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"시스템 소리 · 스피커 음량과 독립","system-loopback":"스피커 출력","system-default":"시스템 기본값"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}오디오 재생</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}키보드·마우스 제어</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"설정 적용":"화면 연결"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false;
   const encoders=()=>{
@@ -2031,7 +2037,8 @@ async function action(name,id) {
   // 교시: "내가 명시하지 않은 모든 기능, 분기와 예외 처리는 항상 제거해야 한다."
   if(name==="file-mkdir")return fileDialog("새 폴더","폴더 이름을 입력하세요.",'<label>이름<input name="name" required maxlength="255"></label>',async(data,command,directory)=>{await command("mkdir",{path:[directory,data.get("name")].filter(Boolean).join("/")});});
   if(name==="file-rename")return fileDialog("이름 변경","파일 또는 폴더의 이름을 변경합니다.",`<label>이름<input name="name" required value="${escape(id.split("/").at(-1))}"></label>`,async(data,command)=>{await command("rename",{path:id,destination:[...id.split("/").slice(0,-1),data.get("name")].join("/")});return "이름을 변경했습니다.";});
-  if(name==="file-delete")return fileDialog("파일 삭제",`${escape(id.split("/").at(-1))}을 삭제합니다. 삭제 전 파일은 워크스페이스에 보관됩니다.`,"",async(data,command)=>{await command("delete",{path:id});return "파일을 삭제했습니다.";});
+  // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+  if(name==="file-delete")return fileDialog("파일 삭제",`${escape(id.split("/").at(-1))}을 삭제합니다.`,"",async(data,command)=>{await command("delete",{path:id});return "파일을 삭제했습니다.";});
   if(name==="file-inspect")return inspectFile(id);
   if(name==="file-sort"){if(!fileLocation){fileRootSort={key:id,direction:fileRootSort.key===id?-fileRootSort.direction:1};render();return;}const order=fileSort={key:id,direction:fileSort.key===id?-fileSort.direction:1};openDirectory(fileDirectory.path,false,false,false,true).catch(error=>{if(fileSort===order)notice(error.message,true);});return;}
   if(name==="file-move")return movePicker(id);

@@ -80,7 +80,7 @@ use crate::{
             CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
             FS_WORKS_TARGET, GATEWAY_BASE_GIB, GATEWAY_FEATURES, LAGS,
             LEASE_TTL_MS, LOCK, NORMAL_95, OWNER, POLL_SECONDS, POLYLOGY, PORT,
-            TICK_NS, VM_BASE_GIB,
+            TICK_NS, VM_BASE_GIB, VM_HOST_RESERVE_GIB,
         },
         kbuild::MODULE,
     },
@@ -289,14 +289,15 @@ pub struct Experiment {
     /// of the VM, the host, the cards and each arm's serve caches.
     #[arg(long, default_value_t = 1)]
     pub warmup_blocks: usize,
-    /// VM memory in GiB, at most four fifths of the node's available memory
-    /// when the VM boots; by default the bytes the run holds resident (the
-    /// model directory, and the guest image of goals 2 and 3) over a base
-    /// for the serve itself.
+    /// VM memory in GiB, at most the node's available memory less the host
+    /// reserve when the VM boots; by default the bytes the run holds resident
+    /// (the model directory, and the guest image of goals 2 and 3) over a
+    /// base for the serve itself.
     #[arg(long)]
     pub vm_memory: Option<u64>,
-    /// Seconds the node role waits, ahead of its lease, for four fifths of
-    /// the node's available memory to hold the VM memory the run asks for.
+    /// Seconds the node role waits, ahead of its lease, for the node's
+    /// available memory less the host reserve to hold the VM memory the run
+    /// asks for.
     #[arg(long, default_value_t = 0)]
     pub vm_memory_seconds: u64,
     /// VM processors; by default the leased cards' share of the CPUs of
@@ -304,6 +305,11 @@ pub struct Experiment {
     /// VMs of the node's cards run side by side on disjoint counts.
     #[arg(long)]
     pub vm_cpus: Option<usize>,
+    /// Host NUMA node of the VM's processors and memory; by default the
+    /// node the leased cards share. A node apart from the cards' holds the
+    /// memory of a VM beside one whose memory fills the cards' node.
+    #[arg(long)]
+    pub vm_numa: Option<u32>,
     /// Seconds an arm's server is given to load and warm.
     #[arg(long, default_value_t = 2400)]
     pub load_seconds: u64,
@@ -435,6 +441,9 @@ impl Experiment {
         put("vm-memory-seconds", self.vm_memory_seconds.to_string());
         if let Some(cpus) = self.vm_cpus {
             put("vm-cpus", cpus.to_string());
+        }
+        if let Some(node) = self.vm_numa {
+            put("vm-numa", node.to_string());
         }
         put("load-seconds", self.load_seconds.to_string());
         put("request-seconds", self.request_seconds.to_string());
@@ -2010,11 +2019,14 @@ fn available_vm_memory() -> u64 {
                 .and_then(|line| line.split_whitespace().nth(1))
                 .and_then(|kib| kib.parse::<u64>().ok())
         })
-        .map_or(u64::MAX, |kib| kib / (1 << 20) * 4 / 5)
+        .map_or(u64::MAX, |kib| {
+            (kib / (1 << 20)).saturating_sub(VM_HOST_RESERVE_GIB)
+        })
 }
 
-/// Waits up to `--vm-memory-seconds` for four fifths of the node's available
-/// memory to hold the VM memory the run asks for, so the VM boots with it.
+/// Waits up to `--vm-memory-seconds` for the node's available memory less the
+/// host reserve to hold the VM memory the run asks for, so the VM boots with
+/// it.
 fn memory_room(arguments: &Experiment, run_directory: &Path) {
     let asked = vm_memory(arguments, run_directory);
     let deadline =
@@ -2110,8 +2122,8 @@ fn boot(
             ))
         })?;
     let control = run_directory.join("control");
-    // The node runs other VMs as well: the VM takes at most four fifths of
-    // the memory available as it boots.
+    // The node runs other VMs as well: the VM takes at most the memory
+    // available as it boots less the host reserve.
     let available = available_vm_memory();
     let asked = vm_memory(arguments, run_directory);
     let memory = asked.min(available);
@@ -2156,6 +2168,7 @@ fn boot(
     let spec = json!({
         "vcpus": vcpus,
         "memoryMib": memory.saturating_mul(1024),
+        "numa": arguments.vm_numa,
         "kernel": kernel.display().to_string(),
         "initrd": archive.display().to_string(),
         "append": append,

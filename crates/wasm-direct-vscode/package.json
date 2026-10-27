@@ -1,0 +1,29 @@
+{
+  "name": "data-pond",
+  "displayName": "Data Pond",
+  "description": "Open the Data Pond console, files, and remote desktops in VS Code.",
+  "version": "0.1.2",
+  "publisher": "ulagbulag",
+  "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
+  "repository": {"type": "git", "url": "https://github.com/SmartX-Team/Connected-Data-Lake"},
+  "engines": {"vscode": "^1.138.0"},
+  "categories": ["Visualization"],
+  "icon": "assets/data-pond.png",
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished", "onUri"],
+  "capabilities": {"virtualWorkspaces": true, "untrustedWorkspaces": {"supported": true}},
+  "contributes": {
+    "commands": [
+      {"command": "dataPond.openConsole", "title": "Open Console", "category": "Data Pond", "icon": {"light": "assets/data-pond.png", "dark": "assets/data-pond.png"}},
+      {"command": "dataPond.showPanel", "title": "Show Panel", "category": "Data Pond"},
+      {"command": "dataPond.installController", "title": "Install or Reinstall Controller", "category": "Data Pond"}
+    ],
+    "viewsContainers": {"activitybar": [{"id": "dataPond", "title": "Data Pond", "icon": "assets/data-pond.png"}]},
+    "views": {"dataPond": [{"id": "dataPond.console", "name": "Data Pond"}]},
+    "menus": {
+      "view/title": [{"command": "dataPond.openConsole", "when": "view == dataPond.console", "group": "navigation"}],
+      "editor/title": [{"command": "dataPond.openConsole", "group": "navigation@1"}]
+    }
+  }
+}

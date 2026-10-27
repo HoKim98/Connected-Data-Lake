@@ -145,7 +145,7 @@ impl Drop for WriteWatch {
         };
         let one = 1u64;
         unsafe {
-            libc::write(
+            polytime_core::linux_abi::write(
                 notifier.stop.as_raw_fd(),
                 (&raw const one).cast(),
                 std::mem::size_of::<u64>(),
@@ -160,9 +160,9 @@ impl Drop for WriteWatch {
 impl WriteWatch {
     pub(crate) fn open() -> io::Result<Self> {
         let descriptor = unsafe {
-            libc::syscall(
-                libc::SYS_userfaultfd,
-                libc::O_CLOEXEC | libc::O_NONBLOCK | UFFD_USER_MODE_ONLY,
+            polytime_core::linux_abi::syscall(
+                polytime_core::linux_abi::SYS_userfaultfd,
+                polytime_core::linux_abi::O_CLOEXEC | polytime_core::linux_abi::O_NONBLOCK | UFFD_USER_MODE_ONLY,
             )
         };
         if descriptor < 0 {
@@ -174,7 +174,7 @@ impl WriteWatch {
             features: UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED,
             ioctls: 0,
         };
-        if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
+        if unsafe { polytime_core::linux_abi::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
             return Err(io::Error::last_os_error());
         }
         let pagemap = File::open("/proc/self/pagemap")?;
@@ -204,9 +204,9 @@ impl WriteWatch {
     /// privilege of a full userfaultfd.
     pub(crate) fn open_notified() -> io::Result<Self> {
         let descriptor = unsafe {
-            libc::syscall(
-                libc::SYS_userfaultfd,
-                libc::O_CLOEXEC | libc::O_NONBLOCK,
+            polytime_core::linux_abi::syscall(
+                polytime_core::linux_abi::SYS_userfaultfd,
+                polytime_core::linux_abi::O_CLOEXEC | polytime_core::linux_abi::O_NONBLOCK,
             )
         };
         if descriptor < 0 {
@@ -221,11 +221,11 @@ impl WriteWatch {
                 | UFFD_FEATURE_EVENT_UNMAP,
             ioctls: 0,
         };
-        if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
+        if unsafe { polytime_core::linux_abi::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
             return Err(io::Error::last_os_error());
         }
         let stop =
-            unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+            unsafe { polytime_core::linux_abi::eventfd(0, polytime_core::linux_abi::EFD_CLOEXEC | polytime_core::linux_abi::EFD_NONBLOCK) };
         if stop < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -422,7 +422,7 @@ impl WriteWatch {
             mode: 0,
         };
         if unsafe {
-            libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_WRITEPROTECT, &mut open)
+            polytime_core::linux_abi::ioctl(self.uffd.as_raw_fd(), UFFDIO_WRITEPROTECT, &mut open)
         } != 0
         {
             return;
@@ -510,7 +510,7 @@ impl WriteWatch {
                     mode: UFFDIO_WRITEPROTECT_MODE_WP,
                 };
                 unsafe {
-                    libc::ioctl(
+                    polytime_core::linux_abi::ioctl(
                         self.uffd.as_raw_fd(),
                         UFFDIO_WRITEPROTECT,
                         &mut protect,
@@ -578,7 +578,7 @@ impl WriteWatch {
             ioctls: 0,
         };
         if unsafe {
-            libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
+            polytime_core::linux_abi::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
         } != 0
         {
             return Err(io::Error::last_os_error());
@@ -589,7 +589,7 @@ impl WriteWatch {
             mode: UFFDIO_WRITEPROTECT_MODE_WP,
         };
         if unsafe {
-            libc::ioctl(
+            polytime_core::linux_abi::ioctl(
                 self.uffd.as_raw_fd(),
                 UFFDIO_WRITEPROTECT,
                 &mut protect,
@@ -623,7 +623,7 @@ impl WriteWatch {
             ioctls: 0,
         };
         if unsafe {
-            libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
+            polytime_core::linux_abi::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
         } != 0
         {
             return Err(io::Error::last_os_error());
@@ -645,7 +645,7 @@ impl WriteWatch {
             mode: UFFDIO_WRITEPROTECT_MODE_WP,
         };
         if unsafe {
-            libc::ioctl(
+            polytime_core::linux_abi::ioctl(
                 self.uffd.as_raw_fd(),
                 UFFDIO_WRITEPROTECT,
                 &mut protect,
@@ -688,7 +688,7 @@ impl WriteWatch {
                 return_mask: PAGE_IS_WRITTEN,
             };
             let count = unsafe {
-                libc::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
+                polytime_core::linux_abi::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
             };
             if count < 0 {
                 return Err(io::Error::last_os_error());
@@ -738,7 +738,7 @@ impl WriteWatch {
                 return_mask: PAGE_IS_WRITTEN,
             };
             let count = unsafe {
-                libc::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
+                polytime_core::linux_abi::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
             };
             if count < 0 {
                 return Err(io::Error::last_os_error());
@@ -771,13 +771,13 @@ impl WriteWatch {
         if inner_end >= inner_start + 2 * HUGE {
             let length = (inner_end - inner_start) as usize;
             unsafe {
-                libc::madvise(
-                    inner_start as *mut libc::c_void,
+                polytime_core::linux_abi::madvise(
+                    inner_start as *mut polytime_core::linux_abi::c_void,
                     length,
-                    libc::MADV_HUGEPAGE,
+                    polytime_core::linux_abi::MADV_HUGEPAGE,
                 );
-                libc::madvise(
-                    inner_start as *mut libc::c_void,
+                polytime_core::linux_abi::madvise(
+                    inner_start as *mut polytime_core::linux_abi::c_void,
                     length,
                     MADV_COLLAPSE,
                 );
@@ -790,7 +790,7 @@ impl WriteWatch {
             ioctls: 0,
         };
         if unsafe {
-            libc::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
+            polytime_core::linux_abi::ioctl(self.uffd.as_raw_fd(), UFFDIO_REGISTER, &mut register)
         } != 0
         {
             return Err(io::Error::last_os_error());
@@ -811,7 +811,7 @@ impl WriteWatch {
                 mode: UFFDIO_WRITEPROTECT_MODE_WP,
             };
             if unsafe {
-                libc::ioctl(
+                polytime_core::linux_abi::ioctl(
                     self.uffd.as_raw_fd(),
                     UFFDIO_WRITEPROTECT,
                     &mut protect,
@@ -911,7 +911,7 @@ impl WriteWatch {
                         mode: UFFDIO_WRITEPROTECT_MODE_WP,
                     };
                     if unsafe {
-                        libc::ioctl(
+                        polytime_core::linux_abi::ioctl(
                             self.uffd.as_raw_fd(),
                             UFFDIO_WRITEPROTECT,
                             &mut protect,
@@ -963,7 +963,7 @@ impl WriteWatch {
                 return_mask: PAGE_IS_WRITTEN,
             };
             let count = unsafe {
-                libc::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
+                polytime_core::linux_abi::ioctl(self.pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut scan)
             };
             if count < 0 {
                 return Err(io::Error::last_os_error());
@@ -994,27 +994,27 @@ fn resolve(uffd: RawFd, stop: RawFd, runs: &Mutex<Vec<(u64, u64, bool)>>) {
     let mut messages = [Message::default(); MESSAGES];
     loop {
         let mut ready = [
-            libc::pollfd {
+            polytime_core::linux_abi::pollfd {
                 fd: uffd,
-                events: libc::POLLIN,
+                events: polytime_core::linux_abi::POLLIN,
                 revents: 0,
             },
-            libc::pollfd {
+            polytime_core::linux_abi::pollfd {
                 fd: stop,
-                events: libc::POLLIN,
+                events: polytime_core::linux_abi::POLLIN,
                 revents: 0,
             },
         ];
         // SAFETY: the watch joins this thread before it closes either
         // descriptor.
-        if unsafe { libc::poll(ready.as_mut_ptr(), 2, -1) } < 0 {
+        if unsafe { polytime_core::linux_abi::poll(ready.as_mut_ptr(), 2, -1) } < 0 {
             continue;
         }
         if ready[1].revents != 0 {
             return;
         }
         let read = unsafe {
-            libc::read(
+            polytime_core::linux_abi::read(
                 uffd,
                 messages.as_mut_ptr().cast(),
                 std::mem::size_of_val(&messages),
@@ -1038,18 +1038,18 @@ fn resolve(uffd: RawFd, stop: RawFd, runs: &Mutex<Vec<(u64, u64, bool)>>) {
                         mode: 0,
                     };
                     while unsafe {
-                        libc::ioctl(uffd, UFFDIO_WRITEPROTECT, &mut open)
+                        polytime_core::linux_abi::ioctl(uffd, UFFDIO_WRITEPROTECT, &mut open)
                     } != 0
                     {
                         if io::Error::last_os_error().raw_os_error()
-                            != Some(libc::EAGAIN)
+                            != Some(polytime_core::linux_abi::EAGAIN)
                         {
                             let mut range = RangeArgument {
                                 start: page,
                                 length: PAGE,
                             };
                             unsafe {
-                                libc::ioctl(uffd, UFFDIO_WAKE, &mut range);
+                                polytime_core::linux_abi::ioctl(uffd, UFFDIO_WAKE, &mut range);
                             }
                             break;
                         }

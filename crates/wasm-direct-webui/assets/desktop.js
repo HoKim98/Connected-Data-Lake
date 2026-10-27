@@ -234,10 +234,19 @@ export class DesktopSession {
   // 교시: "원격 데스크톱 기능을 추가하라, KVM, 오디오 지원"
   // Enabling a source omitted at capture start requires a new native session.
   // Keep its last picture while the current user selection takes effect.
-  // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
+  // 교시: "컨트롤러의 모든 기능은 브라우저에서 클릭이나 반응 시 0.1초 안에 응답해야 한다는 영구적 조건"
   async configure(options){
-    this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;
-    return this.restartCapture();
+    const capture=this.captureOptions;
+    const changed=['monitor','width','height','fps','bitrateKbps','codec','encoder'].some(key=>options[key]!==capture[key])
+      || options.input&&!capture.input
+      || options.audio&&(!capture.audio||options.audioSource!==capture.audioSource);
+    if(changed){this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;return this.restartCapture();}
+    const work=[];
+    if(options.input!==this.options.input)work.push(this.setInput(options.input));
+    if(options.audio!==this.options.audio)work.push(this.setAudio(options.audio));
+    this.options={...options};
+    await Promise.all(work);
+    if(this.ready)this.onState({state:'connected',...this.ready});
   }
   async restartCapture(){
     if(this.closed)return;

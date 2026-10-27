@@ -44,15 +44,23 @@ fn fault_error(fault: &Fault) -> io::Error {
 pub(super) fn changes(outcomes: &[Outcome]) -> String {
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for outcome in outcomes.iter().filter(|outcome| outcome.changed) {
-        let op = serde_json::to_value(&outcome.action)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("op")
-                    .and_then(|op| op.as_str())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
+        use polylogy_control::Action;
+        let op = match outcome.action {
+            Action::Bind { .. } => "bind",
+            Action::Unbind { .. } => "unbind",
+            Action::Override { .. } => "override",
+            Action::Probe { .. } => "probe",
+            Action::Autoprobe { .. } => "autoprobe",
+            Action::Reset { .. } => "reset",
+            Action::Remove { .. } => "remove",
+            Action::Rescan => "rescan",
+            Action::Enable { .. } => "enable",
+            Action::DpcClear { .. } => "dpc-clear",
+            Action::Acs { .. } => "acs",
+            Action::Insmod { .. } => "insmod",
+            Action::Modprobe { .. } => "modprobe",
+            Action::Rmmod { .. } => "rmmod",
+        }.to_owned();
         *counts.entry(op).or_default() += 1;
     }
     if counts.is_empty() {

@@ -36,7 +36,13 @@ The macOS package includes its removal wizard, uses Developer ID signing and
 attaches Apple's notarization tickets during the build. Its local payload
 contains the controller and runtime components used by the Installer wizard.
 [Publication](../../hack/controller/publish.sh) renders the single POSIX
-[installer](../../hack/controller/install.sh) and the package catalog.
+[installer](../../hack/controller/install.sh) and the package catalog. Its
+`--releases` argument supplies the controller release files and manifests.
+`--importer` argument selects the build host's native controller executable.
+The `store-import` command places the release, every installer and `installers.tsv` in
+`public/releases`; `public/install/controller.sh` supplies the installer.
+[The SCRATCH release image](../Containerfile.controller-releases) copies this
+complete `public/` tree into its image volume.
 
 Keep build output under repository-relative `target/`. Package metadata carries
 the publisher and identity required by the operating system. Private input

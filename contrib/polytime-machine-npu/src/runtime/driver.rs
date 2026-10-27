@@ -21,7 +21,7 @@ pub(crate) use crate::consts::runtime::driver::{
     HBM_BASE, HBM_USABLE, MAX_PE_REPLY, MAX_PE_REQUEST, PE_MEMORY_BASE,
     PEER_REMOTES,
 };
-use io_uring::{IoUring, opcode, types};
+use polytime_core::uring::{Ring, Command};
 
 /// Physically contiguous host pages that large device-to-host spans land in.
 ///
@@ -33,7 +33,7 @@ use io_uring::{IoUring, opcode, types};
 /// a large span lands in these 2 MiB pages at its device address's page
 /// offset and reaches its destination through one CPU copy.
 struct Staging {
-    mapping: *mut libc::c_void,
+    mapping: *mut polytime_core::linux_abi::c_void,
     base: *mut u8,
 }
 
@@ -44,16 +44,16 @@ impl Staging {
     fn new() -> io::Result<Self> {
         let length = STAGE_BYTES + HUGE_PAGE;
         let mapping = unsafe {
-            libc::mmap(
+            polytime_core::linux_abi::mmap(
                 core::ptr::null_mut(),
                 length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                polytime_core::linux_abi::PROT_READ | polytime_core::linux_abi::PROT_WRITE,
+                polytime_core::linux_abi::MAP_PRIVATE | polytime_core::linux_abi::MAP_ANONYMOUS,
                 -1,
                 0,
             )
         };
-        if mapping == libc::MAP_FAILED {
+        if mapping == polytime_core::linux_abi::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         let base = unsafe {
@@ -62,11 +62,11 @@ impl Staging {
                 .add(HUGE_PAGE - mapping as usize % HUGE_PAGE)
         };
         unsafe {
-            libc::madvise(base.cast(), STAGE_BYTES, libc::MADV_HUGEPAGE);
+            polytime_core::linux_abi::madvise(base.cast(), STAGE_BYTES, polytime_core::linux_abi::MADV_HUGEPAGE);
             for page in (0..STAGE_BYTES).step_by(4096) {
                 base.add(page).write_volatile(0);
             }
-            libc::madvise(base.cast(), STAGE_BYTES, 25); // MADV_COLLAPSE
+            polytime_core::linux_abi::madvise(base.cast(), STAGE_BYTES, 25); // MADV_COLLAPSE
         }
         Ok(Self { mapping, base })
     }
@@ -75,7 +75,7 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         unsafe {
-            libc::munmap(self.mapping, STAGE_BYTES + HUGE_PAGE);
+            polytime_core::linux_abi::munmap(self.mapping, STAGE_BYTES + HUGE_PAGE);
         }
     }
 }
@@ -84,8 +84,8 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-fn request(number: u8, size: u16) -> libc::c_ulong {
-    libc::c_ulong::from(
+fn request(number: u8, size: u16) -> polytime_core::linux_abi::c_ulong {
+    polytime_core::linux_abi::c_ulong::from(
         0xc000_4e00u32 | (u32::from(size) << 16) | u32::from(number),
     )
 }
@@ -94,11 +94,11 @@ fn control(
     file: &File,
     number: u8,
     size: u16,
-    data: *mut libc::c_void,
+    data: *mut polytime_core::linux_abi::c_void,
 ) -> io::Result<i32> {
     // The node handler reads exactly the request's encoded packed extent.
     let result =
-        unsafe { libc::ioctl(file.as_raw_fd(), request(number, size), data) };
+        unsafe { polytime_core::linux_abi::ioctl(file.as_raw_fd(), request(number, size), data) };
     if result < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -236,7 +236,7 @@ pub(crate) struct RngdSession {
     channels: Vec<File>,
     peers: Option<File>,
     groups: Vec<PeGroup>,
-    ring: IoUring,
+    ring: Ring,
     next_command: u64,
     arena_cursor: u64,
     shared_cursor: u64,
@@ -312,11 +312,7 @@ impl RngdSession {
         let channels = (0..8)
             .map(|channel| open(&format!("ch{channel}")))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut builder = IoUring::builder();
-        if let Some(idle) = config.sq_thread_idle {
-            builder.setup_sqpoll(idle);
-        }
-        let ring = builder.build(config.ring_entries)?;
+        let ring = Ring::open(config.ring_entries, config.sq_thread_idle)?;
         Ok(Self {
             config,
             management,
@@ -379,20 +375,18 @@ impl RngdSession {
     fn await_completion(&mut self, spinning: Instant) -> io::Result<()> {
         let deadline = spinning + COMPLETION_LIMIT - COMPLETION_SPIN;
         let left = deadline.saturating_duration_since(Instant::now());
-        let timespec = types::Timespec::from(left);
-        let arguments = types::SubmitArgs::new().timespec(&timespec);
-        match self.ring.submitter().submit_with_args(1, &arguments) {
+        match self.ring.wait(1, left) {
             Ok(_) => Ok(()),
             Err(failure) if failure.kind() == io::ErrorKind::Interrupted => {
                 Ok(())
             }
             Err(failure)
-                if failure.raw_os_error() == Some(libc::ETIME)
-                    && !self.ring.completion().is_empty() =>
+                if failure.raw_os_error() == Some(polytime_core::linux_abi::ETIME)
+                    && self.ring.ready() =>
             {
                 Ok(())
             }
-            Err(failure) if failure.raw_os_error() == Some(libc::ETIME) => {
+            Err(failure) if failure.raw_os_error() == Some(polytime_core::linux_abi::ETIME) => {
                 let report = self
                     .groups
                     .iter()
@@ -1099,7 +1093,7 @@ impl RngdSession {
             // SAFETY: the caller hands the destination over through the
             // submission; collapsing keeps every byte of the page.
             unsafe {
-                libc::madvise(page as *mut libc::c_void, HUGE_PAGE, 25) == 0 // MADV_COLLAPSE
+                polytime_core::linux_abi::madvise(page as *mut polytime_core::linux_abi::c_void, HUGE_PAGE, 25) == 0 // MADV_COLLAPSE
             }
         })
     }
@@ -1651,7 +1645,7 @@ impl RngdSession {
             header[8..10].copy_from_slice(&(capacity as u16).to_le_bytes());
             header[10..12].copy_from_slice(&(input.len() as u16).to_le_bytes());
             let result = unsafe {
-                libc::ioctl(*fd, request(0x42, 16), header.as_mut_ptr())
+                polytime_core::linux_abi::ioctl(*fd, request(0x42, 16), header.as_mut_ptr())
             };
             if result < 0 {
                 return Err(io::Error::last_os_error());
@@ -1670,13 +1664,10 @@ impl RngdSession {
                 header[8..10].copy_from_slice(&(capacity as u16).to_le_bytes());
                 header[10..12]
                     .copy_from_slice(&(input.len() as u16).to_le_bytes());
-                opcode::UringCmd16::new(types::Fd(*fd), 0)
-                    .cmd(header)
-                    .build()
-                    .user_data(first_id + index as u64)
+                Command::new(*fd, 0, header, first_id + index as u64)
             })
             .collect::<Vec<_>>();
-        unsafe { self.ring.submission().push_multiple(&entries) }.map_err(
+        unsafe { self.ring.push(&entries) }.map_err(
             |_| {
                 io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -1700,7 +1691,7 @@ impl RngdSession {
         }
         let spinning = Instant::now() + COMPLETION_SPIN;
         while remaining > 0 {
-            for done in self.ring.completion() {
+            while let Some(done) = self.ring.pop() {
                 let index = done
                     .user_data()
                     .checked_sub(first_id)
@@ -1833,12 +1824,9 @@ impl RngdSession {
         header[..8].copy_from_slice(&(reply.as_mut_ptr() as u64).to_le_bytes());
         header[8..10].copy_from_slice(&(reply.len() as u16).to_le_bytes());
         header[10..12].copy_from_slice(&(frame.len() as u16).to_le_bytes());
-        let entry = opcode::UringCmd16::new(types::Fd(fd), 0)
-            .cmd(header)
-            .build()
-            .user_data(id);
+        let entry = Command::new(fd, 0, header, id);
         // The reply buffer stays owned by `in_flight` until its CQE.
-        unsafe { self.ring.submission().push(&entry) }.map_err(|_| {
+        unsafe { self.ring.push(core::slice::from_ref(&entry)) }.map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "PE batch submission queue",
@@ -1868,7 +1856,7 @@ impl RngdSession {
         };
         let spinning = Instant::now() + COMPLETION_SPIN;
         let result = loop {
-            if let Some(done) = self.ring.completion().next() {
+            if let Some(done) = self.ring.pop() {
                 if done.user_data() != id {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -1998,13 +1986,10 @@ impl RngdSession {
             .next_command
             .checked_add(1)
             .ok_or_else(|| invalid("RNGD command sequence"))?;
-        let entry = opcode::UringCmd16::new(types::Fd(fd), opcode)
-            .cmd(header)
-            .build()
-            .user_data(id);
+        let entry = Command::new(fd, opcode, header, id);
         let submitted = self.pe_timing.map(|_| Instant::now());
         // One mutable session owns the ring and the addressed request buffers.
-        unsafe { self.ring.submission().push(&entry) }.map_err(|_| {
+        unsafe { self.ring.push(core::slice::from_ref(&entry)) }.map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "RNGD submission queue full",
@@ -2021,7 +2006,7 @@ impl RngdSession {
         }
         let spinning = Instant::now() + COMPLETION_SPIN;
         loop {
-            if let Some(done) = self.ring.completion().next() {
+            if let Some(done) = self.ring.pop() {
                 if done.user_data() != id {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

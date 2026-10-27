@@ -3,11 +3,6 @@
 use windows_sys::core::GUID;
 
 pub(super) const PATH_UNITS: usize = 32768;
-pub(super) const REPOSITORY_KEY: &str =
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx";
-pub(super) const REPOSITORY_VALUE: &str = "PackageRepositoryRoot";
-pub(super) const FAMILIES: &str = "Families/ApplicationData";
-pub(super) const MACHINE: &str = "Machine";
 pub(super) const TEMPLATE: &str = "configuration.json";
 pub(super) const MULTITHREADED: u32 = 1;
 pub(super) const INSPECTABLE_METHODS: usize = 3;

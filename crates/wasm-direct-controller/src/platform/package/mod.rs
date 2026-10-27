@@ -2,14 +2,15 @@
 //!
 //! 교시: "로그 정보, JSON 설정 파일도 Microsoft 가 정의한 데이터
 //! 디렉토리에서 관리해야 하고"
+//! 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+//! 트레이 아이콘을 가져야 한다."
 
 mod consts;
 mod user;
 #[cfg(feature = "lifecycle")]
 pub use wasm_direct_controller_engine::package::install;
 
-use alloc::{string::String, vec, vec::Vec};
-use core::ptr::null_mut;
+use alloc::{string::String, vec};
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
@@ -22,20 +23,12 @@ use windows_sys::Win32::{
         GetCurrentPackageFamilyName, GetCurrentPackageFullName,
         GetCurrentPackagePath,
     },
-    System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-        RRF_SUBKEY_WOW6464KEY, RegGetValueW,
-    },
 };
 
 pub struct Package {
     pub full_name: String,
     pub installation: PathBuf,
     pub state: PathBuf,
-}
-
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
 }
 
 fn string(buffer: &[u16]) -> Result<String> {
@@ -77,42 +70,15 @@ impl Package {
         }
         let installation =
             PathBuf::try_from(string(&buffer)?.replace('\\', "/"))?;
-        if !user::is_system()? {
-            return Ok(Some(Self {
-                full_name,
-                installation,
-                state: user::state(&family)?,
-            }));
-        }
-        length = (buffer.len() * size_of::<u16>()) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                wide(consts::REPOSITORY_KEY).as_ptr(),
-                wide(consts::REPOSITORY_VALUE).as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_SUBKEY_WOW6464KEY,
-                null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut length,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(Error::from_raw_os_error(status as i32));
-        }
-        let state = PathBuf::try_from(string(&buffer)?.replace('\\', "/"))?
-            .join(consts::FAMILIES)
-            .join(&family)
-            .join(consts::MACHINE);
         Ok(Some(Self {
             full_name,
             installation,
-            state,
+            state: user::state(&family)?,
         }))
     }
 
     pub async fn validate_state(&self) -> Result<()> {
-        // This directory belongs to deployment. Creating it here would lose
-        // the package's uninstall cleanup and access-control guarantees.
+        // Windows owns the package user's application data directory.
         let metadata = builtins::fs::statx(&self.state).await?;
         if !metadata.is_dir() {
             return Err(ErrorKind::NotADirectory.into());

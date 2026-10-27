@@ -50,6 +50,11 @@ struct Options {
 #[derive(Subcommand)]
 enum Command {
     Daemon,
+    // 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이
+    // 있어야 한다."
+    #[cfg(all(windows, feature = "lifecycle"))]
+    #[command(hide = true)]
+    Activate,
     #[cfg(all(windows, feature = "lifecycle"))]
     #[command(hide = true)]
     PackageInstall {
@@ -133,13 +138,23 @@ fn default_state(environment: &platform::Environment) -> Result<PathBuf> {
 #[cfg(feature = "host")]
 fn main() -> Result<()> {
     let options = Options::parse();
-    #[cfg(feature = "desktop")]
-    wasm_direct_controller::desktop::configure_environment()?;
     // 교시: "선택 없으면 HTTP·인증·저장·조사까지 I/O 없이 대기"
-    if options.subsystems.is_empty()
-        && matches!(options.command, None | Some(Command::Daemon))
-    {
-        return options.runtime.try_block_on(core::future::pending());
+    if options.subsystems.is_empty() {
+        let resident = match &options.command {
+            None | Some(Command::Daemon) => true,
+            #[cfg(all(windows, feature = "lifecycle"))]
+            Some(Command::Activate) => true,
+            _ => false,
+        };
+        if resident {
+            return options.runtime.try_block_on(core::future::pending());
+        }
+    }
+    // 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정
+    // 서브시스템만 활성화하는 방식"
+    #[cfg(feature = "desktop")]
+    if options.subsystems.contains(&Subsystem::Desktop) {
+        wasm_direct_controller::desktop::configure_environment()?;
     }
     // 교시: "컨트롤러도 마찬가지로 내 화면에 터미널 따위를 띄우는 일이
     // 없게 하라."
@@ -150,6 +165,26 @@ fn main() -> Result<()> {
 
 #[cfg(feature = "host")]
 fn run(options: Options) -> Result<()> {
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+    // 환경에서는 트레이 아이콘을 가져야 한다."
+    // Startup and app activation reach the resident before any log owner or
+    // subsystem starts in this process.
+    #[cfg(all(windows, feature = "lifecycle"))]
+    let active = if matches!(
+        options.command,
+        None | Some(Command::Daemon | Command::Activate)
+    ) {
+        options
+            .runtime
+            .clone()
+            .try_block_on(platform::activation::running(options.listen))?
+    } else {
+        false
+    };
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if active && !matches!(options.command, Some(Command::Activate)) {
+        return Ok(());
+    }
     #[cfg(all(windows, feature = "lifecycle"))]
     if let Some(Command::PackageInstall {
         path,
@@ -241,7 +276,24 @@ fn run(options: Options) -> Result<()> {
     };
     settings.validate()?;
 
-    match options.command.unwrap_or(Command::Daemon) {
+    let command = options.command.unwrap_or(Command::Daemon);
+    // 교시: "콘솔은 stateless frontend 일 뿐이다."
+    // The packaged app opens the same console as its tray. Its startup task
+    // uses Daemon, so signing in keeps the desktop quiet.
+    #[cfg(all(windows, feature = "lifecycle"))]
+    let command = if matches!(command, Command::Activate) {
+        options.runtime.clone().try_block_on(platform::open(
+            &settings,
+            &settings.config.console_origin,
+        ))?;
+        if active {
+            return Ok(());
+        }
+        Command::Daemon
+    } else {
+        command
+    };
+    match command {
         Command::Login => options.runtime.try_block_on(platform::open(
             &settings,
             &settings.config.console_origin,
@@ -289,7 +341,7 @@ fn run(options: Options) -> Result<()> {
         #[cfg(feature = "modec")]
         Command::Modec { .. } => unreachable!(),
         #[cfg(all(windows, feature = "lifecycle"))]
-        Command::PackageInstall { .. } => unreachable!(),
+        Command::Activate | Command::PackageInstall { .. } => unreachable!(),
         #[cfg(feature = "lifecycle")]
         Command::StoreImport { .. } | Command::StoreCollect { .. } => {
             unreachable!()

@@ -33,7 +33,7 @@ use crate::compiler::{
     store::{FsStore, Store},
 };
 use crate::consts::offload::cache::AREA;
-use serde_json::{Value, json};
+use polytime_core::json::{Value, json};
 
 /// The root this process attached, else the root of the user's cache
 /// directory.
@@ -46,11 +46,7 @@ fn store() -> Result<Arc<dyn Store>, String> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    polytime_core::content::key(bytes)
 }
 
 /// The object key of one `.poly` the process holds, computed once for its
@@ -168,7 +164,7 @@ pub(crate) fn executable() -> Value {
 /// The stored outcome of the latest deployment of one `.poly`.
 pub(crate) fn read_outcome(bytes: &[u8]) -> Option<Value> {
     let store = store().ok()?;
-    serde_json::from_slice(
+    polytime_core::json::parse(
         &store
             .read(&format!("{AREA}/{}/outcome.json", sha256(bytes)))
             .ok()?,
@@ -210,7 +206,7 @@ pub(crate) fn store_phase(bytes: &[u8], phase: &Value) {
 /// The stored warm-up profile of one `.poly`.
 pub(crate) fn read_profile(bytes: &[u8]) -> Option<Value> {
     let store = store().ok()?;
-    serde_json::from_slice(
+    polytime_core::json::parse(
         &store
             .read(&format!("{AREA}/{}/profile.json", sha256(bytes)))
             .ok()?,
@@ -223,7 +219,7 @@ fn write_json(
     name: &str,
     value: &Value,
 ) -> Result<(), String> {
-    serde_json::to_vec_pretty(value)
+    polytime_core::json::encode(value)
         .map_err(|error| error.to_string())
         .and_then(|bytes| store.write(name, bytes))
         .map(|_| ())
@@ -280,7 +276,7 @@ pub(crate) fn prepare_stages(
 ) -> Result<PreparedOffloads, String> {
     let store = store()?;
     let layout =
-        serde_json::to_vec(stages).map_err(|error| error.to_string())?;
+        polytime_core::json::encode(stages).map_err(|error| error.to_string())?;
     let directory = format!("{AREA}/{}/{}", sha256(bytes), sha256(&layout));
     let device = format!("{directory}/device.json");
     let stages_name = format!("{directory}/stages.json");
@@ -293,7 +289,7 @@ pub(crate) fn prepare_stages(
     let held = store
         .read(&record_name)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        .and_then(|bytes| polytime_core::json::parse(&bytes).ok());
     if held.as_ref() == Some(&expected)
         && let Ok(path) = store
             .stat(&device)
@@ -301,7 +297,7 @@ pub(crate) fn prepare_stages(
     {
         let started = Instant::now();
         let cached =
-            serde_json::from_slice::<Value>(&store.read(&stages_name)?)
+            polytime_core::json::parse(&store.read(&stages_name)?)
                 .map_err(|error| error.to_string())?
                 .as_array()
                 .ok_or("stored stages require an array")?
@@ -343,11 +339,11 @@ pub(crate) fn prepare_stages(
     }
     let compiled =
         Value::Array(prepared.stages.iter().map(stage_json).collect());
-    let stored = serde_json::to_vec(&compiled)
+    let stored = polytime_core::json::encode(&compiled)
         .map_err(|error| error.to_string())
         .and_then(|bytes| store.write(&stages_name, bytes))
         .and_then(|_| {
-            serde_json::to_vec_pretty(&expected)
+            polytime_core::json::encode(&expected)
                 .map_err(|error| error.to_string())
         })
         .and_then(|bytes| store.write(&record_name, bytes));
@@ -397,7 +393,7 @@ pub(crate) fn prepare_linear(
     let held = store
         .read(&record_name)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        .and_then(|bytes| polytime_core::json::parse(&bytes).ok());
     if held.as_ref() == Some(&expected)
         && let Ok(program) = store
             .read(&program_name)
@@ -418,7 +414,7 @@ pub(crate) fn prepare_linear(
     let stored = store
         .write(&program_name, program.to_bytes())
         .and_then(|_| {
-            serde_json::to_vec_pretty(&expected)
+            polytime_core::json::encode(&expected)
                 .map_err(|error| error.to_string())
         })
         .and_then(|bytes| store.write(&record_name, bytes));

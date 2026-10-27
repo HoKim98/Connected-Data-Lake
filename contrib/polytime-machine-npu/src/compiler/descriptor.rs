@@ -9,7 +9,7 @@ use crate::layout::{
     AxisTag, CopyFragment, CopySlice, DistributedShape, StridedAxis,
     StridedShape, TaggedAxis, TaskTensorBinding,
 };
-use serde_json::{Value, json};
+use polytime_core::json::{Value, json};
 
 use crate::compiler::{
     compile::{DeviceLowering, LoweredModel, SourceCompilation},
@@ -254,7 +254,7 @@ impl DescriptorLowering {
     /// names stand beside it.
     pub(crate) fn read(store: &dyn Store, name: &str) -> Result<Self, String> {
         let bytes = store.read(name)?;
-        let deployment: Value = serde_json::from_slice(&bytes)
+        let deployment: Value = polytime_core::json::parse(&bytes)
             .map_err(|e| format!("{name}: {e}"))?;
         Ok(Self {
             deployment,
@@ -2690,7 +2690,7 @@ impl DeviceLowering for DescriptorLowering {
                 .program()
                 .function_by_record(baseline.root_record)
                 .ok_or("native source function")?;
-            bindings.push(serde_json::json!({"entry": entry,
+            bindings.push(polytime_core::json::json!({"entry": entry,
                 "record": baseline.root_record, "source_parameters": source_function.params.len(),
                 "source_steps": source_function.count, "source_closure": closure.reachable_records,
                 "arguments": argument_values, "inputs": input_values, "outputs": output_values,

@@ -9,6 +9,7 @@ umask 077
 CDL_SOURCE=
 CDL_OUTPUT=
 CDL_READOBJ=llvm-readobj
+CDL_PACKAGED='|'
 CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || { printf 'Missing value: %s\n' "$1" >&2; exit 2; }
@@ -28,20 +29,25 @@ CDL_OUTPUT=$(CDPATH= cd -- "$CDL_OUTPUT" && pwd -P)
 [ "$CDL_SOURCE" != "$CDL_OUTPUT" ] \
     || { printf 'Use a separate output directory.\n' >&2; exit 2; }
 
-# 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 # Follow the controller's plugin selection and each PE import recursively.
 # Windows supplies its system DLLs; bundled imports stay with the runtime.
 copy_runtime() {
-    [ ! -f "$CDL_OUTPUT/$1" ] || return 0
+    case "$CDL_PACKAGED" in
+        *"|$1|"*) return 0 ;;
+    esac
+    CDL_PACKAGED=$CDL_PACKAGED$1'|'
     mkdir -p "$(dirname -- "$CDL_OUTPUT/$1")"
-    cp "$CDL_SOURCE/$1" "$CDL_OUTPUT/$1"
-    "$CDL_READOBJ" --coff-imports "$CDL_SOURCE/$1" \
-        | sed -n 's/^  Name: \(.*\)$/\1/p' \
-        | while IFS= read -r CDL_IMPORT; do
-            if [ -f "$CDL_SOURCE/bin/$CDL_IMPORT" ]; then
-                copy_runtime "bin/$CDL_IMPORT"
-            fi
-        done
+    cp -f "$CDL_SOURCE/$1" "$CDL_OUTPUT/$1"
+    CDL_OBJECT=$("$CDL_READOBJ" --coff-imports "$CDL_SOURCE/$1")
+    CDL_IMPORTS=$(printf '%s\n' "$CDL_OBJECT" \
+        | sed -n 's/^  Name: \(.*\)$/\1/p')
+    while IFS= read -r CDL_IMPORT; do
+        if [ -f "$CDL_SOURCE/bin/$CDL_IMPORT" ]; then
+            copy_runtime "bin/$CDL_IMPORT"
+        fi
+    done <<EOF
+$CDL_IMPORTS
+EOF
 }
 
 for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
@@ -58,5 +64,5 @@ for CDL_FILE in "$CDL_SOURCE"/libexec/gstreamer-1.0/*.exe; do
     [ -f "$CDL_FILE" ] || continue
     copy_runtime "${CDL_FILE#"$CDL_SOURCE"/}"
 done
-mkdir -p "$CDL_OUTPUT/share"
-cp -R "$CDL_SOURCE/share/licenses" "$CDL_OUTPUT/share/licenses"
+mkdir -p "$CDL_OUTPUT/share/licenses"
+cp -Rf "$CDL_SOURCE/share/licenses/." "$CDL_OUTPUT/share/licenses/"

@@ -233,6 +233,7 @@ pub(crate) fn open(
         machine.profile_share = settings.profile_share;
         machine.host_visibility_trace = settings.host_visibility_trace;
         machine.resident_timing = settings.resident_timing;
+        machine.profile_kinds = settings.profile_kinds;
         machine.resident_trace = settings.resident_trace;
         machine.residency_decisions = settings.residency_decisions;
         machine.seal_log = settings.seal_log;

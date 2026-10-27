@@ -282,7 +282,7 @@ class Queue {
 }
 
 export class FilesystemSession {
-  constructor({request,token,controller,location}) {Object.assign(this,{request,token,controller,location});this.queues=[];this.next=0;this.closed=false;this.active=0;this.transfers=new Set();}
+  constructor({request,token,controller,location}) {Object.assign(this,{request,token,controller,location});this.queues=[];this.next=0;this.closed=false;this.active=0;this.transfers=new Set();this.downloads=new Map();}
   // 교시: "모든 기능이 바로 수행되고"
   // A queue remains owned between transfer chunks and until every submitted
   // command completes. Leaving a page can release only an unowned session.
@@ -309,6 +309,11 @@ export class FilesystemSession {
   async call(operation,values={},data) {
     this.active++;
     try {
+      // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+      // Read cursors belong to this browser session. The controller reads
+      // the selected file through its existing FS-over-WebSocket owner.
+      const download=this.downloads.get(values.transfer);
+      if(operation==='cancel' && download){this.downloads.delete(values.transfer);return {cancelled:true};}
       if(!this.opening)this.opening=this.open().catch(error=>{this.close(error);throw error;});
       await this.opening;
       if(this.closed)throw Error('파일 연결이 종료되었습니다. 파일시스템을 다시 열어 주세요.');
@@ -318,11 +323,39 @@ export class FilesystemSession {
       if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
       queue.inflight++;
       try {
-        const result=await queue.submit({operation,location:this.location,...values},data);
+        let result;
+        if(operation==='download') {
+          const metadata=await queue.submit({command:'stat',path:values.path});
+          if(metadata.directory)throw Error('다운로드할 파일을 선택해 주세요.');
+          const transfer=crypto.randomUUID();
+          this.downloads.set(transfer,{path:values.path,size:metadata.size});
+          result={transfer,size:metadata.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
+        } else if(operation==='read' && download) {
+          const length=Math.min(values.length ?? MAX_DATA,MAX_DATA,download.size-values.offset);
+          const part=await queue.submit({command:'read',path:download.path,offset:values.offset,length});
+          result={...part,offset:values.offset,end:values.offset+part.data.length===download.size};
+        } else if(operation==='delete') {
+          if(!values.path)throw Error('삭제할 파일이나 폴더를 선택해 주세요.');
+          await this.remove(queue,values.path);
+          result={ok:true};
+        } else result=await queue.submit({operation,location:this.location,...values},data);
         if(result.transfer)this.transfers.add(result.transfer);
         return result;
       } finally {queue.inflight--;}
     } finally {if(operation==='finish' || operation==='cancel')this.transfers.delete(values.transfer);this.active--;}
   }
-  close(error=Error('파일 연결을 종료했습니다.')) {if(this.closed)return;this.closed=true;for(const queue of this.queues)queue.fail(error);}
+  // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+  // Directory links are removed as entries; their targets keep their files.
+  async remove(queue,path,metadata) {
+    metadata ??=await queue.submit({command:'stat',path});
+    if(metadata.directory && !metadata.reparseTag) {
+      for(;;) {
+        const page=await queue.submit({command:'list',path,offset:0});
+        if(!page.entries.length)break;
+        for(const [name,entry] of page.entries)await this.remove(queue,`${path}/${name}`,entry);
+      }
+    }
+    await queue.submit({command:'remove',path,directory:metadata.directory});
+  }
+  close(error=Error('파일 연결을 종료했습니다.')) {if(this.closed)return;this.closed=true;this.downloads.clear();this.transfers.clear();for(const queue of this.queues)queue.fail(error);}
 }

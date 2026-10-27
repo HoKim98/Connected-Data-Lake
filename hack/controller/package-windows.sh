@@ -166,7 +166,14 @@ printf '"%s" "%s"\r\n' \
 
 if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     /p "$(wslpath -w "$CDL_OUTPUT")" /o > "$CDL_LOG" 2>&1; then
+    CDL_PACKAGE_SHA=$(sha256sum "$CDL_OUTPUT")
+    CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
+    CDL_CATALOG=$(dirname -- "$CDL_OUTPUT")/installers.tsv
+    printf 'windows\twindows\t11\t%s\tmsix-submission\t%s\t%s\n' \
+        "$CDL_ARCH" "$CDL_PACKAGE_SHA" "$(basename -- "$CDL_OUTPUT")" \
+        > "$CDL_CATALOG"
     printf 'Prepared MSIX: %s\n' "$CDL_OUTPUT"
+    printf 'Prepared package catalog: %s\n' "$CDL_CATALOG"
 else
     CDL_STATUS=$?
     printf 'MakeAppx failed (%s). See the private build log: %s\n' "$CDL_STATUS" "$CDL_LOG" >&2

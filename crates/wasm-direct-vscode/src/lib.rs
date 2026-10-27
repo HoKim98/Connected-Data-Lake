@@ -1,0 +1,49 @@
+//! Data Pond's Windows VS Code application and native installation owner.
+
+mod consts;
+#[cfg(all(windows, feature = "installer"))]
+mod installer;
+
+use napi_derive::napi;
+
+// 교시: "VS Code 에 당장 에이전트를 붙여라."
+#[napi(object)]
+pub struct Console {
+    pub title: String,
+    pub command: String,
+    pub focus: String,
+    pub view: String,
+    pub browser: String,
+    pub url: String,
+    pub urls: String,
+    pub label: String,
+    pub tooltip: String,
+    pub install_question: String,
+    pub install_accept: String,
+    pub install_progress: String,
+    pub install_command: String,
+    pub install_declined: String,
+    pub install_notice: String,
+}
+
+#[cfg(feature = "console")]
+#[napi]
+pub fn console() -> Console {
+    Console {
+        title: consts::TITLE.into(),
+        command: consts::COMMAND.into(),
+        focus: consts::FOCUS.into(),
+        view: consts::VIEW.into(),
+        browser: consts::BROWSER.into(),
+        url: consts::URL.into(),
+        urls: consts::URLS.into(),
+        label: consts::LABEL.into(),
+        tooltip: consts::TOOLTIP.into(),
+        install_question: consts::INSTALL_QUESTION.into(),
+        install_accept: consts::INSTALL_ACCEPT.into(),
+        install_progress: consts::INSTALL_PROGRESS.into(),
+        install_command: consts::INSTALL_COMMAND.into(),
+        install_declined: consts::INSTALL_DECLINED.into(),
+        install_notice: consts::INSTALL_NOTICE.into(),
+    }
+}

@@ -10,7 +10,7 @@ use std::{
 
 use crate::stage::StageSet;
 use polytime_core::ir::Image;
-use serde_json::Value;
+use polytime_core::json::Value;
 
 use crate::compiler::{
     constants::Constants,
@@ -294,14 +294,14 @@ pub(crate) fn prepare_stage_offloads(
     // "stages"); a layout whose `profile` is true also times bodies, bulk
     // copies, matrix phases and replayed rows.
     // Every stage spans the PE clusters its placement's PEs fill. A
-    // deployment that times its resident calls also times each program's
-    // steps (layout `profile` "kinds").
+    // deployment asked for it also times each program's steps (layout
+    // `profile` "kinds"): a mark drains cluster 0's queue after every step.
     let clusters = u64::from(placement.pes)
         .div_ceil(crate::consts::compiler::descriptor::CLUSTER_PES)
         .max(1);
     let profile = cfg_select! {
         all(feature = "linux", target_os = "linux") => {
-            if crate::offload::settings().resident_timing {
+            if crate::offload::settings().profile_kinds {
                 "kinds"
             } else {
                 "stages"
@@ -309,12 +309,12 @@ pub(crate) fn prepare_stage_offloads(
         }
         _ => "stages",
     };
-    let deployment = serde_json::json!({
+    let deployment = polytime_core::json::json!({
         "stages": stages,
         "profile": profile,
         "clusters_per_chip": clusters,
     });
-    let bytes = serde_json::to_vec_pretty(&deployment)
+    let bytes = polytime_core::json::encode(&deployment)
         .map_err(|error| error.to_string())?;
     store.write(&layout, bytes)?;
     let lowerer = crate::compiler::descriptor::DescriptorLowering::read(

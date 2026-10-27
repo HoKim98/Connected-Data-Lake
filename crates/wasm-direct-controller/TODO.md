@@ -1,7 +1,9 @@
-- [ ] 사용자 세션의 단일 컨트롤러 프로세스가 Data Pond 트레이와 모든 서브시스템 task를 소유하도록 적용한다. MSIX 자동 시작과 자동 업데이트를 연결하고 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 로컬 제어·투명 패널 아이콘·Explorer 복원 동작을 실행한다.
+- [ ] 자동 업데이트로 준비한 MSIX의 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성하고, Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
 - [ ] 단일 컨트롤러의 트레이 우클릭 메뉴와 콘솔 열기·종료를 복구한다.
-- [ ] 원격 데스크톱 설정 표시·적용과 파일시스템을 포함한 모든 컨트롤러 기능이 브라우저의 클릭·입력부터 실제 기능 응답까지 0.1초 이내로 동작하도록 구현하고 Chrome headless의 실제 콘솔 조작으로 확인한다.
-- [ ] 사용자 `LocalCacheFolder`의 JSON·로그 저장 수명을 Windows 설정의 데이터 사용량 집계·초기화 버튼에 연결하고 실제 콘솔 화면에서 실행한다.
+- [ ] 파일 삭제가 컨트롤러 데이터에 원본 복사본을 남기는 경로를 제거하고 실제 콘솔에서 삭제·용량 결과를 확인한다.
+- [ ] 파일 미리보기·일반 다운로드가 FS-over-WebSocket에서 원본을 직접 읽도록 바꾸고 컨트롤러 데이터 복사본 없이 실제 콘솔에서 실행한다.
+- [ ] 화면 열기의 모니터·인코더 정보 조회, 원격 데스크톱 설정 표시·적용과 파일시스템을 포함한 모든 컨트롤러 기능과 모든 클릭 행위가 브라우저의 클릭·입력부터 실제 사용 가능한 상태까지 0.1초 이내로 동작하도록 구현하고 Chrome headless의 실제 콘솔 조작으로 확인한다.
+- [ ] Windows 설정의 Data Pond 초기화를 통한 사용자 `LocalCacheFolder`의 설정·로그 삭제 결과를 Chrome headless의 실제 콘솔 조작으로 확인한다.
 - [ ] Data Pond와 컨트롤러·단축·앱 아이콘을 포함한 각종 이미지의 투명 배경을 적용하고 Chrome headless 화면에서 확인한다. Windows Data Pond의 패널 아이콘을 상시 표시한다.
 - [ ] 별도 `wasm-direct-console-relay` Deployment와 Ingress `/relay` 경로를 구현한다. 단일 `/relay/session` WS가 살아있는 동안만 머신 UUID별 컨트롤러를 보유하고 `/relay/<uuid>/v1`로 전체 API를 전달한다. 사용자 검증은 로컬 컨트롤러에서 수행하고 로컬 계정 연결을 보존한다.
 - [ ] 콘솔은 로컬 컨트롤러를 우선하고, 없으면 `GET /relay`의 현재 사용자 컨트롤러를 자동 선택한다. 살아있는 연결이 없을 때만 설치 안내로 이동한다. VPN 홀펀칭도 릴레이 세션으로 연결한다.
@@ -41,3 +43,4 @@
 - [ ] 전화·문자·카카오톡·Discord·이메일의 네이티브 채널과 응답 시험·자기개선 경로를 컨트롤러에서 실행한다.
 - [ ] 각 담당 기능의 lock·mutex·rwlock·semaphore와 공유 상태를 단일 소유 수명과 요청 전달 구조로 정리하고 Windows Chrome 콘솔에서 실제 동작을 실행한다.
 - [ ] 각 서브시스템을 cfg feature와 Clap 선택으로 분리하고, 무선택 상태의 무한 대기·Clap 전용 입력·모듈별 consts.rs를 현재 담당 Windows 기능에 적용한다.
+- [ ] Complete actual Windows VS Code console sign-in and controller access. Run the English commands, sidebar, status bar and editor icon. Complete execution of installation consent, persisted rejection, the single decline notice and the combined installation command while preserving active controller connections.

@@ -48,7 +48,7 @@ use polyasm_format::{
     executable::Opcode,
     operator::{self, OPERAND_WORDS, RANK, field},
 };
-use serde_json::Value;
+use polytime_core::json::Value;
 
 use super::rows;
 use crate::compiler::trace::{ExtentLaw, ReplayLaws};

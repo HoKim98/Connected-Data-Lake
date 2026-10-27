@@ -67,6 +67,11 @@ pub(crate) mod experiment {
     /// resident.
     pub(crate) const VM_BASE_GIB: u64 = 32;
 
+    /// The node memory in GiB the host keeps beside its VMs (the runner,
+    /// QEMU and the 9p servers): the node's VM share is its available memory
+    /// less this reserve, about 112 GiB, four VMs of 28 GiB side by side.
+    pub(crate) const VM_HOST_RESERVE_GIB: u64 = 6;
+
     /// The VM memory in GiB the gateway (goal 3) takes beyond the bytes it
     /// holds resident: the GPT-OSS-20B gateway peaks at 16.9 GB in its
     /// 28 GiB VM, one card's share of the node.

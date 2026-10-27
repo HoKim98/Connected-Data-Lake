@@ -1,6 +1,5 @@
 //! Resident device stages, tensor transfers and private PE argument tables.
 
-use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Barrier, Mutex,
@@ -259,7 +258,7 @@ pub(crate) struct Moved {
 pub(crate) struct ResidentProgram {
     pub(crate) stages: Vec<ResidentStage>,
     sessions: Vec<RngdSession>,
-    workers: rayon::ThreadPool,
+    workers: polytime_core::workers::Workers,
     tensors: BTreeMap<u64, Vec<TensorAllocation>>,
     /// Device buffers of retired tensors (one buffer per chip, with their
     /// shared kind) a later tensor takes before the arena grows.
@@ -638,10 +637,7 @@ impl ResidentProgram {
                 output_plans,
             });
         }
-        let workers = rayon::ThreadPoolBuilder::new()
-            .num_threads(sessions.len())
-            .thread_name(|index| format!("rngd-{index}"))
-            .build()
+        let workers = polytime_core::workers::Workers::new(sessions.len(), "rngd")
             .map_err(|error| error.to_string())?;
         // Write faults reach the watch as they happen, so an unwritten call
         // walks no page; a process without the full userfaultfd walks the
@@ -2402,7 +2398,7 @@ impl ResidentProgram {
         let durations = if chips == 1 {
             vec![run_chip(0)]
         } else {
-            self.workers.broadcast(|context| run_chip(context.index()))
+            self.workers.broadcast(run_chip)
         };
         drop(sessions);
         let mut elapsed = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -2846,20 +2842,14 @@ fn collect_downloads(
 }
 
 fn sessions_parallel(
-    pool: &rayon::ThreadPool,
+    pool: &polytime_core::workers::Workers,
     sessions: &mut [RngdSession],
     operation: impl Fn(usize, &mut RngdSession) -> Result<(), String> + Sync,
 ) -> Result<(), String> {
     if sessions.len() == 1 {
         return operation(0, &mut sessions[0]);
     }
-    let results = pool.install(|| {
-        sessions
-            .par_iter_mut()
-            .enumerate()
-            .map(|(chip, session)| operation(chip, session))
-            .collect::<Vec<_>>()
-    });
+    let results = pool.map_mut(sessions, operation);
     for result in results {
         result?;
     }

@@ -14,6 +14,8 @@ umask 077
 CDL_ORIGIN=${WASM_DIRECT_RELEASE_ORIGIN:-}
 CDL_OUT=
 CDL_SOURCE=
+CDL_RELEASES=
+CDL_IMPORTER=
 CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CDL_ENV_FILE=$CDL_DIRECTORY/../../.env
 while [ "$#" -gt 0 ]; do
@@ -22,6 +24,8 @@ while [ "$#" -gt 0 ]; do
         --origin) CDL_ORIGIN=$2; shift 2 ;;
         --out) CDL_OUT=$2; shift 2 ;;
         --source) CDL_SOURCE=$2; shift 2 ;;
+        --releases) CDL_RELEASES=$2; shift 2 ;;
+        --importer) CDL_IMPORTER=$2; shift 2 ;;
         --env-file) CDL_ENV_FILE=$2; shift 2 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
@@ -40,13 +44,16 @@ CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-}}
 
 case "$CDL_ORIGIN" in
     https://*) ;;
-    *) fail 'Required: --origin HTTPS_ORIGIN --out PATH [--source PATH]' ;;
+    *) fail 'Required: --origin HTTPS_ORIGIN --out PATH --releases PATH --importer PROGRAM [--source PATH]' ;;
 esac
 CDL_HOST=${CDL_ORIGIN#https://}
 case "$CDL_HOST" in
     ''|*[!a-zA-Z0-9.:-]*) fail 'Use an HTTPS origin without a path.' ;;
 esac
 [ -n "$CDL_OUT" ] || fail 'An output directory is required.'
+[ -d "$CDL_RELEASES" ] || fail 'A release directory is required: --releases PATH'
+[ -x "$CDL_IMPORTER" ] || fail 'A native controller store importer is required: --importer PROGRAM'
+CDL_RELEASES=$(CDPATH= cd -- "$CDL_RELEASES" && pwd)
 mkdir -p "$CDL_OUT"
 CDL_OUT=$(CDPATH= cd -- "$CDL_OUT" && pwd)
 CDL_SOURCE=${CDL_SOURCE:-$CDL_OUT/installers}
@@ -85,6 +92,16 @@ publish() {
         "$CDL_ARCH" "$CDL_FORMAT" "$CDL_FILE_SHA" "$2" \
         >> "$CDL_STAGE/installers.tsv"
 }
+
+###########################################################
+#   Include the Controller Release                        #
+###########################################################
+
+for CDL_FILE in "$CDL_RELEASES"/*; do
+    [ -f "$CDL_FILE" ] || continue
+    cp -f "$CDL_FILE" "$CDL_DOWNLOADS/${CDL_FILE##*/}"
+    chmod 644 "$CDL_DOWNLOADS/${CDL_FILE##*/}"
+done
 
 ###########################################################
 #   Publish Existing Native Packages                      #
@@ -160,5 +177,18 @@ while IFS= read -r CDL_LINE || [ -n "$CDL_LINE" ]; do
 done < "$CDL_DIRECTORY/install.sh" > "$CDL_STAGE/controller.sh"
 install -m 644 "$CDL_STAGE/controller.sh" "$CDL_INSTALL/controller.sh"
 install -m 644 "$CDL_STAGE/installers.tsv" "$CDL_DOWNLOADS/installers.tsv"
+
+###########################################################
+#   Assemble the Release Image Volume                     #
+###########################################################
+
+for CDL_FILE in "$CDL_DOWNLOADS"/*; do
+    [ -f "$CDL_FILE" ] || continue
+    "$CDL_IMPORTER" store-import \
+        --root "$CDL_OUT/public/releases" \
+        --source "$CDL_FILE" \
+        --name "downloads/${CDL_FILE##*/}"
+done
 printf 'Prepared installer: %s\n' "$CDL_INSTALL/controller.sh"
 printf 'Prepared package catalog: %s\n' "$CDL_DOWNLOADS/installers.tsv"
+printf 'Prepared release image volume: %s\n' "$CDL_OUT/public"

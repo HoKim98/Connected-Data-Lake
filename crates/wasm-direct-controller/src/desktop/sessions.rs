@@ -13,6 +13,8 @@ use alloc::{
 };
 use core::future::pending;
 use serde_json::{Value, json};
+#[cfg(windows)]
+use wasm_direct_console::desktop::Capabilities;
 use wasm_direct_console::{User, desktop::Start, storage};
 use wasm_direct_core::{
     builtins,
@@ -47,6 +49,8 @@ struct Active {
 
 enum Command {
     Start(Box<Request>, Reply<Value>),
+    #[cfg(windows)]
+    Capabilities(Reply<Capabilities>),
     Stop(String, String, Reply<Value>),
     Count(Reply<u32>),
     Close(Reply<()>),
@@ -58,12 +62,40 @@ enum Event {
 }
 
 impl Sessions {
-    pub(crate) async fn open() -> Result<(Self, LocalJoinHandle<Result<()>>)> {
+    pub(crate) async fn open(
+        settings: &Settings,
+    ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
+        // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+        // The desktop owner discovers installed encoders before serving
+        // requests. Each click reads this owner's in-memory catalog.
+        #[cfg(windows)]
+        let capabilities = super::capture::capabilities(settings).await?;
+        #[cfg(not(windows))]
+        let _ = settings;
         let commands = builtins::pipe::pipe2(SESSION_REQUESTS).await?;
         let sessions = Self {
             commands: commands.tx.detach(),
         };
-        Ok((sessions, spawn_local(run(commands))))
+        Ok((
+            sessions,
+            spawn_local(run(
+                commands,
+                #[cfg(windows)]
+                capabilities,
+            )),
+        ))
+    }
+
+    pub async fn capabilities(&self, settings: &Settings) -> Result<Value> {
+        #[cfg(windows)]
+        {
+            super::gstreamer::check_desktop()?;
+            let mut capabilities = self.request(Command::Capabilities).await?;
+            capabilities.monitors = super::capture::monitors(settings).await?;
+            Ok(serde_json::to_value(capabilities)?)
+        }
+        #[cfg(not(windows))]
+        super::capabilities(settings).await
     }
 
     async fn request<T: Send + Unpin>(
@@ -143,7 +175,10 @@ async fn finish(active: &mut BTreeMap<String, Active>, id: &str) -> Result<()> {
     answer
 }
 
-async fn run(commands: TypedPipe2<Command>) -> Result<()> {
+async fn run(
+    commands: TypedPipe2<Command>,
+    #[cfg(windows)] capabilities: Capabilities,
+) -> Result<()> {
     let mut active = BTreeMap::<String, Active>::new();
     let mut workers = FuturesUnordered::new();
     let mut closing = None;
@@ -196,6 +231,8 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                         match prepared {
                             Ok((stop, work)) => {
                                 let id = start.session.clone();
+                                #[cfg(windows)]
+                                let capabilities = capabilities.clone();
                                 active.insert(
                                     id.clone(),
                                     Active {
@@ -207,7 +244,13 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                                 );
                                 workers.push(crate::task::run(async move {
                                     capture(
-                                        settings, user.sub, start, stop, reply,
+                                        settings,
+                                        user.sub,
+                                        start,
+                                        stop,
+                                        reply,
+                                        #[cfg(windows)]
+                                        capabilities,
                                     )
                                     .await;
                                     Ok(id)
@@ -216,6 +259,11 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                             Err(error) => complete(reply, Err(error)).await,
                         }
                     }
+                    command.set(commands.rx.next().fuse());
+                }
+                #[cfg(windows)]
+                Event::Command(Ok(Command::Capabilities(reply))) => {
+                    complete(reply, Ok(capabilities.clone())).await;
                     command.set(commands.rx.next().fuse());
                 }
                 Event::Command(Ok(Command::Stop(owner, id, reply))) => {
@@ -294,14 +342,27 @@ async fn capture(
     start: Start,
     stop: Signal,
     reply: Reply<Value>,
+    #[cfg(windows)] mut capabilities: Capabilities,
 ) {
     let result = async {
+        #[cfg(windows)]
+        {
+            capabilities.monitors = super::capture::monitors(&settings).await?;
+        }
         complete(
             reply,
             Ok(json!({"session":start.session,"state":"connecting"})),
         )
         .await;
-        super::run(&settings, &owner, &start, stop).await
+        super::run(
+            &settings,
+            &owner,
+            &start,
+            stop,
+            #[cfg(windows)]
+            &capabilities,
+        )
+        .await
     }
     .await;
     if let Err(error) = result {

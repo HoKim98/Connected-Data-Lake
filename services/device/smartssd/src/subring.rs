@@ -24,9 +24,9 @@ pub use wasm_direct_core::subring::{
 };
 
 pub mod pages;
-pub mod tcp;
 #[cfg(feature = "rdma")]
 pub mod rdma;
+pub mod tcp;
 
 use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
 
@@ -47,6 +47,7 @@ struct Pending {
 enum Completion {
     Nvme,
     Receive,
+    File,
     #[cfg(feature = "rdma")]
     Rdma {
         receive: bool,
@@ -65,6 +66,7 @@ enum Submission {
     Rdma {
         device: u32,
         receive: bool,
+        offset: u32,
         length: u32,
     },
 }
@@ -131,7 +133,10 @@ pub struct Retirement {
 
 /// Native descriptors bound by the operator. Socket and RDMA commands use word
 /// 0 for send (1) or receive (2), word 1 for the target, and zero remaining
-/// words. Successful network replies carry the transferred byte count in
+/// words. RDMA and direct-file commands select a payload subrange with word 2
+/// (byte offset) and word 3 (byte length, or zero for the remaining payload).
+/// Direct-file commands carry their file byte offset in words 10 and 11.
+/// Successful network and file replies carry the transferred byte count in
 /// `Reply::result`.
 pub enum Target {
     Nvme(File),
@@ -140,6 +145,7 @@ pub enum Target {
         namespace: u32,
     },
     Socket(OwnedFd),
+    DirectFile(File),
     #[cfg(feature = "rdma")]
     Rdma(rdma::Queue),
 }
@@ -205,6 +211,19 @@ impl Driver {
         let io = IoRing::builder().setup_cqsize(cq).build(count)?;
         let mut targets = BTreeMap::new();
         for (id, target) in devices {
+            if let Target::DirectFile(file) = &target {
+                let flags =
+                    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+                if flags < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if flags & libc::O_DIRECT == 0
+                    || flags & libc::O_APPEND != 0
+                    || !file.metadata()?.is_file()
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+            }
             #[cfg(feature = "rdma")]
             if let Target::Rdma(queue) = &target {
                 if !queue.belongs_to(&arena) {
@@ -458,19 +477,84 @@ impl Driver {
         let target = self.devices.get(&words[1]).ok_or(-19)?;
         let length =
             u32::try_from(frame.buffer.len() - HEADER).map_err(|_| -22)?;
+        let subrange = || {
+            let offset = words[2];
+            let remaining = length.checked_sub(offset).ok_or(-22)?;
+            let count = if words[3] == 0 { remaining } else { words[3] };
+            if count > remaining {
+                return Err(-22);
+            }
+            Ok((offset, count))
+        };
         let (file, namespace, operation) = match target {
             Target::Nvme(file) => (file, words[1], 0x4e80),
             Target::NvmeAdmin { file, namespace } => (file, *namespace, 0x4e82),
-            #[cfg(feature = "rdma")]
-            Target::Rdma(_) => {
-                if words[2..].iter().any(|word| *word != 0)
+            Target::DirectFile(file) => {
+                if words[4..10]
+                    .iter()
+                    .chain(words[12..].iter())
+                    .any(|word| *word != 0)
                     || !matches!(words[0], 1 | 2)
                 {
                     return Err(-22);
                 }
+                let (offset, count) = subrange()?;
+                let position =
+                    u64::from(words[10]) | (u64::from(words[11]) << 32);
+                if count > i32::MAX as u32
+                    || position
+                        .checked_add(u64::from(count))
+                        .is_none_or(|end| end > i64::MAX as u64)
+                {
+                    return Err(-22);
+                }
+                let address = unsafe {
+                    frame.buffer.pointer().add(HEADER + offset as usize)
+                };
+                let fd = io_uring::types::Fd(file.as_raw_fd());
+                let fixed = self.pinned_bytes != 0 && count != 0;
+                let command = match (words[0], fixed) {
+                    (1, true) => {
+                        io_uring::opcode::WriteFixed::new(fd, address, count, 0)
+                            .offset(position)
+                            .build()
+                    }
+                    (2, true) => {
+                        io_uring::opcode::ReadFixed::new(fd, address, count, 0)
+                            .offset(position)
+                            .build()
+                    }
+                    (1, false) => {
+                        io_uring::opcode::Write::new(fd, address, count)
+                            .offset(position)
+                            .build()
+                    }
+                    (2, false) => {
+                        io_uring::opcode::Read::new(fd, address, count)
+                            .offset(position)
+                            .build()
+                    }
+                    _ => return Err(-22),
+                };
+                return Ok(Submission::Uring(
+                    io_uring::squeue::Entry128::from(command)
+                        .user_data(self.sequence),
+                    Completion::File,
+                    fixed,
+                ));
+            }
+            #[cfg(feature = "rdma")]
+            Target::Rdma(_) => {
+                if words[4..].iter().any(|word| *word != 0)
+                    || !matches!(words[0], 1 | 2)
+                {
+                    return Err(-22);
+                }
+                let (offset, length) = subrange()?;
                 return Ok(Submission::Rdma {
                     device: words[1],
                     receive: words[0] == 2,
+                    offset,
                     length,
                 });
             }
@@ -576,7 +660,9 @@ impl Driver {
             };
             let outcome = match &mut pending.completion {
                 Completion::Nvme => Some((cqe.result(), cqe.big_cqe()[0])),
-                Completion::Receive => Some(bytes(cqe.result())),
+                Completion::Receive | Completion::File => {
+                    Some(bytes(cqe.result()))
+                }
                 #[cfg(feature = "rdma")]
                 Completion::Rdma { .. } => {
                     unreachable!("RNIC uses its owned CQ")
@@ -753,6 +839,7 @@ impl Driver {
                         Submission::Rdma {
                             device,
                             receive,
+                            offset,
                             length,
                         } => {
                             let Target::Rdma(queue) =
@@ -763,7 +850,10 @@ impl Driver {
                             let posted = unsafe {
                                 queue.post(
                                     self.sequence,
-                                    frame.buffer.pointer().add(HEADER),
+                                    frame
+                                        .buffer
+                                        .pointer()
+                                        .add(HEADER + offset as usize),
                                     length,
                                     receive,
                                 )

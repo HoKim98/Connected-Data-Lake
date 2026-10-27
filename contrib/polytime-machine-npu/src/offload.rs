@@ -357,7 +357,7 @@ pub(crate) fn open(
     // deployment of this executable served zero buckets of the image, only
     // hinted calls bind.
     let unserved = cache::read_outcome(bytes).filter(|outcome| {
-        outcome.get("served").and_then(serde_json::Value::as_u64) == Some(0)
+        outcome.get("served").and_then(polytime_core::json::Value::as_u64) == Some(0)
             && outcome.get("executable") == Some(&cache::executable())
     });
     ::wasm_direct_core::tracing::info!(
@@ -440,7 +440,7 @@ pub(crate) fn open(
              zero buckets ({}); {} hinted candidates bind",
             outcome
                 .get("reason")
-                .and_then(serde_json::Value::as_str)
+                .and_then(polytime_core::json::Value::as_str)
                 .unwrap_or(""),
             ports.len()
         );
@@ -1552,7 +1552,7 @@ impl Execution {
                 phases
                     .iter()
                     .map(|&(phase, at)| {
-                        serde_json::json!({
+                        polytime_core::json::json!({
                             "phase": phase_name(phase),
                             "seconds": at,
                         })
@@ -1572,7 +1572,7 @@ impl Execution {
         );
         cache::store_phase(
             &self.bytes,
-            &serde_json::json!({
+            &polytime_core::json::json!({
                 "executable": cache::executable(),
                 "phase": phase_name(phase),
                 "phases": phases,
@@ -2045,19 +2045,19 @@ impl Execution {
     /// The profile as stored: this process's rows beside the rows the stored
     /// profile holds for records this profile binds elsewhere (the linear
     /// candidates it selected), so a later process binds them again.
-    fn profile_json(&self) -> serde_json::Value {
+    fn profile_json(&self) -> polytime_core::json::Value {
         let mut value = self.profile.json(&|record| self.name(record));
         let Some(stored) = cache::read_profile(&self.bytes) else {
             return value;
         };
         let kept = stored
             .get("records")
-            .and_then(serde_json::Value::as_array)
+            .and_then(polytime_core::json::Value::as_array)
             .into_iter()
             .flatten()
             .filter(|row| {
                 row.get("record")
-                    .and_then(serde_json::Value::as_u64)
+                    .and_then(polytime_core::json::Value::as_u64)
                     .and_then(|record| u32::try_from(record).ok())
                     .is_some_and(|record| {
                         !self.profile.records.contains(&record)
@@ -2065,13 +2065,13 @@ impl Execution {
             })
             .cloned()
             .collect::<Vec<_>>();
-        if value.get("outer_ns").and_then(serde_json::Value::as_u64) == Some(0)
+        if value.get("outer_ns").and_then(polytime_core::json::Value::as_u64) == Some(0)
         {
             value["outer_ns"] = stored["outer_ns"].clone();
         }
         if let Some(rows) = value
             .get_mut("records")
-            .and_then(serde_json::Value::as_array_mut)
+            .and_then(polytime_core::json::Value::as_array_mut)
         {
             rows.extend(kept);
         }
@@ -2140,7 +2140,7 @@ impl Execution {
                 })
                 .map(|(callee, observed, key, bucket)| {
                     let variant = &observed.variants[key[0].to_usize_or_max()];
-                    serde_json::json!({
+                    polytime_core::json::json!({
                         "callee": callee,
                         "entry": self.name(callee),
                         "key": key,
@@ -2169,7 +2169,7 @@ impl Execution {
         };
         cache::store_warm_up(
             &self.bytes,
-            &serde_json::json!({"buckets": rows}),
+            &polytime_core::json::json!({"buckets": rows}),
             &self.profile_json(),
         );
     }
@@ -3423,8 +3423,8 @@ impl Execution {
         if count > TRACED_STEPS {
             return;
         }
-        let mut info = core::mem::MaybeUninit::<libc::Dl_info>::zeroed();
-        let name = |text: *const libc::c_char| {
+        let mut info = core::mem::MaybeUninit::<polytime_core::linux_abi::Dl_info>::zeroed();
+        let name = |text: *const polytime_core::linux_abi::c_char| {
             if text.is_null() {
                 String::new()
             } else {
@@ -3434,7 +3434,7 @@ impl Execution {
             }
         };
         let (object, offset, symbol) = if unsafe {
-            libc::dladdr(
+            polytime_core::linux_abi::dladdr(
                 core::ptr::with_exposed_provenance(site.to_usize_or_max()),
                 info.as_mut_ptr(),
             )
@@ -4604,7 +4604,7 @@ fn deploy(execution: &Arc<Execution>) {
     let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
     cache::store_outcome(
         &execution.bytes,
-        &serde_json::json!({
+        &polytime_core::json::json!({
             "executable": cache::executable(),
             "served": served,
             "reason": reason,
@@ -4890,7 +4890,7 @@ fn npu_deployment(execution: &Arc<Execution>) -> Result<(), String> {
 /// whose source admission stops takes every stage entered at its record.
 fn failed_stages(
     prepared: &PreparedOffloads,
-    stages: &[serde_json::Value],
+    stages: &[polytime_core::json::Value],
 ) -> BTreeMap<usize, String> {
     use crate::compiler::compile::{OffloadPlacement, OffloadReason};
     let mut failed = BTreeMap::new();
@@ -4931,7 +4931,7 @@ fn failed_stages(
                     .filter(|(_, stage)| {
                         stage
                             .pointer("/entry/record")
-                            .and_then(serde_json::Value::as_u64)
+                            .and_then(polytime_core::json::Value::as_u64)
                             == Some(record)
                     })
                     .map(|(ordinal, _)| ordinal)
@@ -5061,7 +5061,7 @@ fn answered(execution: &Execution, callee: u32) {
 fn answers_cpu(plan: &StagePlan) -> bool {
     plan.stage
         .get("replay")
-        .and_then(serde_json::Value::as_array)
+        .and_then(polytime_core::json::Value::as_array)
         .is_some_and(|events| {
             events.iter().any(|event| {
                 event.get("guard").is_some() || event.get("again").is_some()
@@ -5355,7 +5355,7 @@ unsafe fn execute_with(
     for field in plan
         .stage
         .get("borrowed")
-        .and_then(serde_json::Value::as_array)
+        .and_then(polytime_core::json::Value::as_array)
         .into_iter()
         .flatten()
     {
@@ -5363,7 +5363,7 @@ unsafe fn execute_with(
         let word = |index: usize| {
             parts
                 .get(index)
-                .and_then(serde_json::Value::as_u64)
+                .and_then(polytime_core::json::Value::as_u64)
                 .and_then(|word| words.get(word.to_usize_or_max()))
                 .copied()
                 .ok_or("borrowed address word")
@@ -5371,7 +5371,7 @@ unsafe fn execute_with(
         let offset = |index: usize| {
             parts
                 .get(index)
-                .and_then(serde_json::Value::as_i64)
+                .and_then(polytime_core::json::Value::as_i64)
                 .ok_or("borrowed address offset")
         };
         held.push((
@@ -5414,7 +5414,7 @@ unsafe fn execute_with(
         let written = plan
             .stage
             .pointer(&format!("/fresh/{}/written", fresh.allocation))
-            .and_then(serde_json::Value::as_array)
+            .and_then(polytime_core::json::Value::as_array)
             .and_then(|span| {
                 Some((span.first()?.as_u64()?, span.get(1)?.as_u64()?))
             });

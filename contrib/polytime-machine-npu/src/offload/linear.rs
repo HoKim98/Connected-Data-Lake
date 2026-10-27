@@ -703,16 +703,16 @@ fn end_objects(state: &mut State) {
 fn fault_seconds() -> Option<f64> {
     let bytes = (FAULT_PROBE_PAGES * PAGE).to_usize_or_max();
     let map = unsafe {
-        libc::mmap(
+        polytime_core::linux_abi::mmap(
             core::ptr::null_mut(),
             bytes,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            polytime_core::linux_abi::PROT_READ | polytime_core::linux_abi::PROT_WRITE,
+            polytime_core::linux_abi::MAP_PRIVATE | polytime_core::linux_abi::MAP_ANONYMOUS,
             -1,
             0,
         )
     };
-    if map == libc::MAP_FAILED {
+    if map == polytime_core::linux_abi::MAP_FAILED {
         return None;
     }
     let start = map.expose_provenance().to_u64();
@@ -738,7 +738,7 @@ fn fault_seconds() -> Option<f64> {
         touch(2);
         Some(began.elapsed().as_secs_f64() / to_f64(FAULT_PROBE_PAGES))
     });
-    unsafe { libc::munmap(map, bytes) };
+    unsafe { polytime_core::linux_abi::munmap(map, bytes) };
     measured
 }
 

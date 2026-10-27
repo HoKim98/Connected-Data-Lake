@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::Value;
+use polytime_core::json::Value;
 
 use crate::compiler::store::{Origin, Store};
 use crate::consts::compiler::constants::PART;
@@ -141,7 +141,7 @@ impl Constants {
         let mut declared = BTreeMap::new();
         let mut files = BTreeSet::new();
         if let Ok(bytes) = store.read(&index) {
-            let value: Value = serde_json::from_slice(&bytes)
+            let value: Value = polytime_core::json::parse(&bytes)
                 .map_err(|error| format!("{index}: {error}"))?;
             let map = value
                 .get("weight_map")
@@ -263,7 +263,7 @@ fn read_header(
         return Err(format!("{file} has an invalid header extent"));
     }
     let header = store.read_range(file, 8, header_size)?;
-    let value: Value = serde_json::from_slice(&header)
+    let value: Value = polytime_core::json::parse(&header)
         .map_err(|error| format!("{file}: {error}"))?;
     let members = value
         .as_object()

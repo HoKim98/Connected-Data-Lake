@@ -6,9 +6,10 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap10 desktop rescap">
+  IgnorableNamespaces="uap uap10 uap17 desktop rescap">
   <Identity
     Name="@IDENTITY@"
     Publisher="@PUBLISHER@"
@@ -18,6 +19,8 @@
     <DisplayName>Data Pond</DisplayName>
     <PublisherDisplayName>@PUBLISHER_NAME@</PublisherDisplayName>
     <Logo>Assets\Logo50.png</Logo>
+    <!-- 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다." -->
+    <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
   </Properties>
   <Resources>
     <Resource Language="ko-KR" />
@@ -26,12 +29,13 @@
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Applications>
+    <!-- 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다." -->
     <Application
       Id="DataPond"
       Executable="wasm-direct-controller.exe"
       uap10:RuntimeBehavior="packagedClassicApp"
       uap10:TrustLevel="mediumIL"
-      uap10:Parameters="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay daemon">
+      uap10:Parameters="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay activate">
       <uap:VisualElements
         DisplayName="Data Pond"
         Description="브라우저에서 파일, 장치, 원격 데스크톱을 관리합니다."

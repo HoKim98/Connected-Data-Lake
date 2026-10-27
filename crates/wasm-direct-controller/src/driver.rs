@@ -163,7 +163,7 @@ async fn materialize(
             // driver's separate installation and reboot requirements.
             let features = if kind == "ceph-client" {
                 "ADDLOCAL=CephCLI,VC142Redist"
-            } else if kind == "winspd" {
+            } else if matches!(kind, "winfsp" | "winspd") {
                 // 교시: "내가 명시한 기능들만 최소한의 깔끔하고 우아하고
                 // 정렬된 디자인으로 구현한다."
                 "ADDLOCAL=F.Main,F.User"

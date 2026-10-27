@@ -19,8 +19,8 @@ use super::{backend, claim::polylogy};
 fn current_numa() -> Option<u32> {
     let (mut cpu, mut node) = (0_u32, 0_u32);
     let answered = unsafe {
-        libc::syscall(
-            libc::SYS_getcpu,
+        polytime_core::linux_abi::syscall(
+            polytime_core::linux_abi::SYS_getcpu,
             &mut cpu,
             &mut node,
             core::ptr::null_mut::<u8>(),

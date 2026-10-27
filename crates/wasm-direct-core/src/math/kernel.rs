@@ -1208,7 +1208,7 @@ fn exp32(value: f32) -> f32 {
 }
 
 /// The hyperbolic tangent, rounded once from binary64.
-fn tanh64(value: f64) -> f64 {
+pub fn tanh64(value: f64) -> f64 {
     if value.is_nan() {
         return value;
     }
@@ -1226,7 +1226,7 @@ fn tanh64(value: f64) -> f64 {
 
 /// The error function, rounded once from binary64: its Maclaurin series
 /// below two and the continued fraction of its complement above.
-fn erf64(value: f64) -> f64 {
+pub fn erf64(value: f64) -> f64 {
     if value.is_nan() {
         return value;
     }

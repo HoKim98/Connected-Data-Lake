@@ -63,7 +63,7 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
-        unsafe { libc::munmap(self.base.cast(), self.length) };
+        unsafe { polytime_core::linux_abi::munmap(self.base.cast(), self.length) };
     }
 }
 
@@ -120,16 +120,16 @@ impl PeWindow {
         let length = usize::try_from(length.div_ceil(PAGE) * PAGE)
             .map_err(|_| invalid("PE window length"))?;
         let base = unsafe {
-            libc::mmap(
+            polytime_core::linux_abi::mmap(
                 core::ptr::null_mut(),
                 length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
+                polytime_core::linux_abi::PROT_READ | polytime_core::linux_abi::PROT_WRITE,
+                polytime_core::linux_abi::MAP_SHARED,
                 self.file.as_raw_fd(),
-                offset as libc::off_t,
+                offset as polytime_core::linux_abi::off_t,
             )
         };
-        if base == libc::MAP_FAILED {
+        if base == polytime_core::linux_abi::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         Ok(Span {

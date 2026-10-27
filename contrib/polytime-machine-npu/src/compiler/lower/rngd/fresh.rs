@@ -17,7 +17,7 @@
 //! and its tail bytes on the core.
 
 use crate::lift::calls::{self, Allocator};
-use serde_json::Value;
+use polytime_core::json::Value;
 
 use crate::compiler::{
     descriptor::LeafBody,

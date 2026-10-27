@@ -28,7 +28,7 @@ use crate::compiler::trace::{
     Entry, ObservedBucket, Path as WordPath, PortKind, Protocol, StagePlan,
     TraceMode, Tracer, bucket_key, capacity_classes, same_path,
 };
-use serde_json::Value;
+use polytime_core::json::Value;
 
 use super::{Capture, Deployed, Execution, Variant};
 pub(super) use crate::consts::offload::classes::RUNTIME_PORT;
@@ -49,16 +49,16 @@ unsafe impl Sync for GuestMemory {}
 impl GuestMemory {
     pub(crate) fn new(length: usize) -> Result<Self, String> {
         let base = unsafe {
-            libc::mmap(
+            polytime_core::linux_abi::mmap(
                 core::ptr::null_mut(),
                 length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                polytime_core::linux_abi::PROT_READ | polytime_core::linux_abi::PROT_WRITE,
+                polytime_core::linux_abi::MAP_PRIVATE | polytime_core::linux_abi::MAP_ANONYMOUS | polytime_core::linux_abi::MAP_NORESERVE,
                 -1,
                 0,
             )
         };
-        if base == libc::MAP_FAILED {
+        if base == polytime_core::linux_abi::MAP_FAILED {
             return Err(format!(
                 "private memory of {length} bytes: {}",
                 std::io::Error::last_os_error()
@@ -82,7 +82,7 @@ impl GuestMemory {
 impl Drop for GuestMemory {
     fn drop(&mut self) {
         unsafe {
-            libc::munmap(self.base.cast(), self.length);
+            polytime_core::linux_abi::munmap(self.base.cast(), self.length);
         }
     }
 }

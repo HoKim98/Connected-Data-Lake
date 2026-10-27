@@ -162,13 +162,8 @@ pub(crate) async fn remote_capabilities(
     .await
 }
 
+#[cfg(not(windows))]
 pub async fn capabilities(settings: &Settings) -> Result<Value> {
-    #[cfg(windows)]
-    {
-        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
-        // 환경에서는 트레이 아이콘을 가져야 한다."
-        gstreamer::check_desktop()?;
-    }
     Ok(serde_json::to_value(
         capture::capabilities(settings).await?,
     )?)
@@ -422,6 +417,7 @@ async fn run(
     owner: &str,
     start: &Start,
     stop: control::Signal,
+    #[cfg(windows)] capabilities: &Capabilities,
 ) -> Result<()> {
     let path = format!("desktop/{}/state.yaml", start.session);
     storage::write(
@@ -462,7 +458,10 @@ async fn run(
                 );
             }
         }
-        let result = stream(settings, owner, start, stop, &mut socket, &mut stage).await;
+        let result = stream(settings, owner, start, stop, &mut socket, &mut stage,
+            #[cfg(windows)]
+            capabilities,
+        ).await;
         if result.is_err() {
             let (_, sender) = socket.split();
             let _ = send_json(
@@ -489,6 +488,7 @@ async fn stream(
     stop: control::Signal,
     socket: &mut wasm_direct_tls::websocket::Client,
     stage: &mut &'static str,
+    #[cfg(windows)] cap: &Capabilities,
 ) -> Result<()> {
     if stopping(settings, &stop).await? {
         return Ok(());
@@ -498,12 +498,16 @@ async fn stream(
     let result = async {
     #[cfg(windows)]
     gstreamer::check_desktop()?;
+    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+    // Windows capture uses the catalog already owned by the desktop task.
+    #[cfg(not(windows))]
     let cap = capture::capabilities(&settings).await;
     // A probe retains its process and eDMA completions until it finishes.
     // A closed session then exits before another probe or capture starts.
     if stopping(settings, &stop).await? {
         return Ok(());
     }
+    #[cfg(not(windows))]
     let cap = cap?;
     *stage = "encoder";
     let encoder =

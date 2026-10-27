@@ -5919,21 +5919,21 @@ impl LeafLowering for SeparateAttentionLeaves {
         let dense = context
             .stage
             .get("dense_attention")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(polytime_core::json::Value::as_bool)
             .unwrap_or(false);
         // Stage key `tensor_scores`: the row path's decode rows take their
         // query-key dot products from one tensor-unit batch.
         let tensor = context
             .stage
             .get("tensor_scores")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(polytime_core::json::Value::as_bool)
             .unwrap_or(false);
         // Those rows' value products run on the tensor unit as well unless
         // the stage sets `tensor_values` false.
         let values = context
             .stage
             .get("tensor_values")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(polytime_core::json::Value::as_bool)
             .unwrap_or(true);
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;

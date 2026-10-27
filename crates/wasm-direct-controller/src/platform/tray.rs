@@ -567,7 +567,11 @@ pub(crate) async fn run(
         max_local_threads: consts::WORKERS,
         rt: runtime,
     }
-    .build(worker)
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+    // 환경에서는 트레이 아이콘을 가져야 한다."
+    // The window task owns its future on the heap before the core worker
+    // constructs its runtime on the thread stack.
+    .build(|args| Box::pin(worker(args)))
     .await?;
     pool.send(Start {
         settings,

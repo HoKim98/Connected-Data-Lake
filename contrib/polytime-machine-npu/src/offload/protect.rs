@@ -221,9 +221,9 @@ pub(super) fn protect(
     SITES[site].fetch_add(1, Ordering::Relaxed);
     let address = base + first.to_u64() * PAGE;
     let protection = match state {
-        CLOSED => libc::PROT_NONE,
-        SEALED => libc::PROT_READ,
-        _ => libc::PROT_READ | libc::PROT_WRITE,
+        CLOSED => polytime_core::linux_abi::PROT_NONE,
+        SEALED => polytime_core::linux_abi::PROT_READ,
+        _ => polytime_core::linux_abi::PROT_READ | polytime_core::linux_abi::PROT_WRITE,
     };
     let (Ok(address), Ok(page)) =
         (usize::try_from(address), usize::try_from(PAGE))
@@ -231,7 +231,7 @@ pub(super) fn protect(
         return false;
     };
     unsafe {
-        libc::mprotect(
+        polytime_core::linux_abi::mprotect(
             core::ptr::with_exposed_provenance_mut(address),
             pages * page,
             protection,
@@ -302,8 +302,8 @@ pub(super) fn settled() {
     REOPENED.set((0, 0));
 }
 
-static PREVIOUS: OnceLock<libc::sigaction> = OnceLock::new();
-static PREVIOUS_TRAP: OnceLock<libc::sigaction> = OnceLock::new();
+static PREVIOUS: OnceLock<polytime_core::linux_abi::sigaction> = OnceLock::new();
+static PREVIOUS_TRAP: OnceLock<polytime_core::linux_abi::sigaction> = OnceLock::new();
 /// Guest instructions single-stepped over an opened page.
 pub(super) static STEPS: AtomicU64 = AtomicU64::new(0);
 
@@ -342,8 +342,8 @@ cfg_select! {
                 return false;
             }
             unsafe {
-                (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_EFL.to_usize()] |= 0x100
+                (*context.cast::<polytime_core::linux_abi::ucontext_t>()).uc_mcontext.gregs
+                    [polytime_core::linux_abi::REG_EFL.to_usize()] |= 0x100
             };
             true
         }
@@ -419,8 +419,8 @@ cfg_select! {
 }
 
 unsafe extern "C" fn on_trap(
-    signal: libc::c_int,
-    info: *mut libc::siginfo_t,
+    signal: polytime_core::linux_abi::c_int,
+    info: *mut polytime_core::linux_abi::siginfo_t,
     context: *mut c_void,
 ) {
     let count = STEPPED_COUNT.replace(0);
@@ -441,8 +441,8 @@ cfg_select! {
                 return;
             }
             unsafe {
-                (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_EFL.to_usize()] &= !0x100
+                (*context.cast::<polytime_core::linux_abi::ucontext_t>()).uc_mcontext.gregs
+                    [polytime_core::linux_abi::REG_EFL.to_usize()] &= !0x100
             };
         }
     }
@@ -458,11 +458,11 @@ pub(super) fn install() -> Result<(), String> {
     INSTALLED
         .get_or_init(|| unsafe {
             for (signal, handler, previous) in [
-                (libc::SIGSEGV, self::handler(on_fault), &PREVIOUS),
-                (libc::SIGTRAP, self::handler(on_trap), &PREVIOUS_TRAP),
+                (polytime_core::linux_abi::SIGSEGV, self::handler(on_fault), &PREVIOUS),
+                (polytime_core::linux_abi::SIGTRAP, self::handler(on_trap), &PREVIOUS_TRAP),
             ] {
-                let mut held = MaybeUninit::<libc::sigaction>::zeroed();
-                if libc::sigaction(signal, core::ptr::null(), held.as_mut_ptr())
+                let mut held = MaybeUninit::<polytime_core::linux_abi::sigaction>::zeroed();
+                if polytime_core::linux_abi::sigaction(signal, core::ptr::null(), held.as_mut_ptr())
                     != 0
                 {
                     return Err(format!(
@@ -472,11 +472,11 @@ pub(super) fn install() -> Result<(), String> {
                 }
                 let _ = previous.set(held.assume_init());
                 let mut action =
-                    MaybeUninit::<libc::sigaction>::zeroed().assume_init();
+                    MaybeUninit::<polytime_core::linux_abi::sigaction>::zeroed().assume_init();
                 action.sa_sigaction = handler;
-                action.sa_flags = libc::SA_SIGINFO;
-                libc::sigemptyset(&mut action.sa_mask);
-                if libc::sigaction(signal, &action, core::ptr::null_mut()) != 0
+                action.sa_flags = polytime_core::linux_abi::SA_SIGINFO;
+                polytime_core::linux_abi::sigemptyset(&mut action.sa_mask);
+                if polytime_core::linux_abi::sigaction(signal, &action, core::ptr::null_mut()) != 0
                 {
                     return Err(format!(
                         "fault handler: {}",
@@ -497,17 +497,17 @@ pub(super) fn install() -> Result<(), String> {
 )]
 fn handler(
     handler: unsafe extern "C" fn(
-        libc::c_int,
-        *mut libc::siginfo_t,
+        polytime_core::linux_abi::c_int,
+        *mut polytime_core::linux_abi::siginfo_t,
         *mut c_void,
     ),
-) -> libc::sighandler_t {
-    handler as libc::sighandler_t
+) -> polytime_core::linux_abi::sighandler_t {
+    handler as polytime_core::linux_abi::sighandler_t
 }
 
 unsafe extern "C" fn on_fault(
-    signal: libc::c_int,
-    info: *mut libc::siginfo_t,
+    signal: polytime_core::linux_abi::c_int,
+    info: *mut polytime_core::linux_abi::siginfo_t,
     context: *mut c_void,
 ) {
     let address = unsafe { (*info).si_addr() }.addr().to_u64();
@@ -534,8 +534,8 @@ cfg_select! {
                 return 0;
             }
             unsafe {
-                (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs
-                    [libc::REG_RIP.to_usize()]
+                (*context.cast::<polytime_core::linux_abi::ucontext_t>()).uc_mcontext.gregs
+                    [polytime_core::linux_abi::REG_RIP.to_usize()]
                 .to_unsigned()
             }
         }
@@ -547,38 +547,38 @@ cfg_select! {
     }
 }
 
-unsafe fn restore_default(signal: libc::c_int) {
+unsafe fn restore_default(signal: polytime_core::linux_abi::c_int) {
     unsafe {
-        let mut action = MaybeUninit::<libc::sigaction>::zeroed().assume_init();
-        action.sa_sigaction = libc::SIG_DFL;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(signal, &action, core::ptr::null_mut());
+        let mut action = MaybeUninit::<polytime_core::linux_abi::sigaction>::zeroed().assume_init();
+        action.sa_sigaction = polytime_core::linux_abi::SIG_DFL;
+        polytime_core::linux_abi::sigemptyset(&mut action.sa_mask);
+        polytime_core::linux_abi::sigaction(signal, &action, core::ptr::null_mut());
     }
 }
 
 /// Hand a foreign fault to the handler this one replaced.
 unsafe fn chain(
-    previous: &OnceLock<libc::sigaction>,
-    signal: libc::c_int,
-    info: *mut libc::siginfo_t,
+    previous: &OnceLock<polytime_core::linux_abi::sigaction>,
+    signal: polytime_core::linux_abi::c_int,
+    info: *mut polytime_core::linux_abi::siginfo_t,
     context: *mut c_void,
 ) {
     let Some(previous) = previous.get() else {
         return unsafe { restore_default(signal) };
     };
     let handler = previous.sa_sigaction;
-    if handler == libc::SIG_DFL || handler == libc::SIG_IGN {
+    if handler == polytime_core::linux_abi::SIG_DFL || handler == polytime_core::linux_abi::SIG_IGN {
         return unsafe { restore_default(signal) };
     }
-    if previous.sa_flags & libc::SA_SIGINFO != 0 {
+    if previous.sa_flags & polytime_core::linux_abi::SA_SIGINFO != 0 {
         let call: extern "C" fn(
-            libc::c_int,
-            *mut libc::siginfo_t,
+            polytime_core::linux_abi::c_int,
+            *mut polytime_core::linux_abi::siginfo_t,
             *mut c_void,
         ) = unsafe { core::mem::transmute(handler) };
         call(signal, info, context);
     } else {
-        let call: extern "C" fn(libc::c_int) =
+        let call: extern "C" fn(polytime_core::linux_abi::c_int) =
             unsafe { core::mem::transmute(handler) };
         call(signal);
     }

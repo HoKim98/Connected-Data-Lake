@@ -13,16 +13,7 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
-use windows_sys::{
-    Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
-        Security::{
-            CheckTokenMembership, CreateWellKnownSid, SECURITY_MAX_SID_SIZE,
-            WinLocalSystemSid,
-        },
-    },
-    core::GUID,
-};
+use windows_sys::{Win32::Foundation::RPC_E_CHANGED_MODE, core::GUID};
 
 type Object = *mut c_void;
 
@@ -163,31 +154,6 @@ fn check(status: i32) -> Result<()> {
         return Err(Error::from_raw_os_error(status));
     }
     Ok(())
-}
-
-pub(super) fn is_system() -> Result<bool> {
-    let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
-    let mut length = size_of_val(&sid) as u32;
-    let mut member = 0;
-    if unsafe {
-        CreateWellKnownSid(
-            WinLocalSystemSid,
-            null_mut(),
-            sid.as_mut_ptr().cast(),
-            &mut length,
-        )
-    } == 0
-        || unsafe {
-            CheckTokenMembership(
-                null_mut(),
-                sid.as_mut_ptr().cast(),
-                &mut member,
-            )
-        } == 0
-    {
-        return Err(Error::last_os_error());
-    }
-    Ok(member != 0)
 }
 
 pub(super) fn state(family: &str) -> Result<PathBuf> {

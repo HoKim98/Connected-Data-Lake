@@ -115,8 +115,7 @@ impl State {
             }
             #[cfg(feature = "desktop")]
             Call::DesktopCapabilities => {
-                self.desktops()?;
-                crate::desktop::capabilities(&self.settings).await
+                self.desktops()?.capabilities(&self.settings).await
             }
             #[cfg(feature = "inventory")]
             Call::Telemetry => Ok(serde_json::to_value(self.sample().await?)?),

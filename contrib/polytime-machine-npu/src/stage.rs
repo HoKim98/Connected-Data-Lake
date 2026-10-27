@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde_json::{Value, json};
+use polytime_core::json::{Value, json};
 
 #[cfg(all(feature = "linux", target_os = "linux"))]
 use crate::layout::TaggedAxis;
@@ -239,15 +239,15 @@ impl StageSet {
             .names
             .iter()
             .map(|name| (name.clone(), stage_json(&self.stages[name])))
-            .collect::<serde_json::Map<_, _>>();
-        serde_json::to_vec(&json!({ "order": self.names, "stages": stages }))
+            .collect::<polytime_core::json::Map<_, _>>();
+        polytime_core::json::encode(&json!({ "order": self.names, "stages": stages }))
             .map_err(|error| error.to_string())
     }
 
     #[cfg(all(feature = "linux", target_os = "linux"))]
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let value: Value =
-            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+            polytime_core::json::parse(bytes).map_err(|error| error.to_string())?;
         let mut set = Self::new();
         let stages = value
             .get("stages")

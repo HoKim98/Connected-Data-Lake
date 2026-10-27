@@ -591,8 +591,7 @@ impl State {
         }
         #[cfg(feature = "desktop")]
         if admits!(plan, Desktop, method == "GET" && path == "/v1/desktop") {
-            self.desktops()?;
-            return crate::desktop::capabilities(&self.settings).await;
+            return self.desktops()?.capabilities(&self.settings).await;
         }
         #[cfg(feature = "inventory")]
         if admits!(plan, Telemetry, method == "GET" && path == "/v1/telemetry")
@@ -1743,7 +1742,8 @@ async fn serve_owned(
     };
     #[cfg(feature = "desktop")]
     let (desktops, desktop_work) = if settings.subsystems.desktop() {
-        let (sessions, work) = crate::desktop::Sessions::open().await?;
+        let (sessions, work) =
+            crate::desktop::Sessions::open(&settings).await?;
         (Some(sessions), Some(work))
     } else {
         (None, None)

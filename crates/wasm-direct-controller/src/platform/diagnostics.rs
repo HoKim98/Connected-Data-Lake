@@ -1,4 +1,10 @@
 //! One resident task owns the lifecycle's bounded plain diagnostic file.
+//!
+//! 교시: "로그 파일은 실행 시 1개가 자동 생성되며, 생애주기와
+//! 함께해야 하며, plain 으로 저장해야 하고, 용량이 MiB 로 가는
+//! 일이 없어야 하며, 오류 등 중요 진단 정보만 포함해야 한다."
+//! 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
+//! 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
 mod consts;
 
 use alloc::{collections::VecDeque, format, string::String, vec::Vec};
@@ -93,7 +99,7 @@ impl fmt::Write for Text {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         for character in value.chars() {
             let character = if character.is_control() {
-                ' '
+                CONTROL_CHARACTER
             } else {
                 character
             };
@@ -113,7 +119,7 @@ impl Diagnostics {
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         options.validate()?;
         let directory = directory.to_path_buf().join(DIRECTORY);
-        builtins::fs::mkdir(&directory, 0o700, true).await?;
+        builtins::fs::mkdir(&directory, DIRECTORY_MODE, true).await?;
         let stamp = builtins::clock::wall_clock_now().await?.as_microsecond();
         let mut token = [0u8; TOKEN_BYTES];
         builtins::clock::fill_random(&mut token).await?;
@@ -193,8 +199,8 @@ async fn transmit(address: SocketAddr, record: DiagnosticRecord) -> Result<()> {
     let mut client = HttpClient::connect(address).await?;
     let result = async {
         let mut request = client.post(PATH);
-        request.header("Host", &address.to_string())?;
-        request.header("Content-Type", "application/json")?;
+        request.header(HEADER_HOST, &address.to_string())?;
+        request.header(HEADER_CONTENT_TYPE, CONTENT_TYPE)?;
         let response = request
             .body(&serde_json::to_vec(&record)?)
             .await?
@@ -202,7 +208,7 @@ async fn transmit(address: SocketAddr, record: DiagnosticRecord) -> Result<()> {
             .await?;
         let status = response.status();
         let _ = response.body().await?;
-        if status != 204 {
+        if status != HTTP_COMPLETE {
             return Err(ErrorKind::ConnectionAborted.into());
         }
         Ok(())
@@ -268,8 +274,8 @@ async fn run(
                         continue;
                     }
                     let label = match level {
-                        DiagnosticLevel::Warn => "WARN",
-                        DiagnosticLevel::Error => "ERROR",
+                        DiagnosticLevel::Warn => LABEL_WARN,
+                        DiagnosticLevel::Error => LABEL_ERROR,
                     };
                     let stamp = match builtins::clock::wall_clock_now().await {
                         Ok(stamp) => stamp,
@@ -283,7 +289,7 @@ async fn run(
                         limit: options.max_bytes.saturating_sub(1),
                     };
                     let _ = write!(text, "{stamp} {label} {message}");
-                    text.value.push('\n');
+                    text.value.push(RECORD_END);
                     while size + text.value.len() > options.max_bytes {
                         if let Some(retired) = records.pop_front() {
                             size -= retired.len();
@@ -322,7 +328,7 @@ async fn persist(path: &Path, records: &VecDeque<String>) -> Result<()> {
                 bytes = &bytes[written..];
             }
         }
-        let padding = [b' '; 1024];
+        let padding = [PADDING_BYTE; PADDING_BYTES];
         while (offset as u64) < file.metadata.size {
             let count = (file.metadata.size - offset as u64)
                 .min(padding.len() as u64) as usize;

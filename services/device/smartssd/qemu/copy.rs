@@ -361,6 +361,9 @@ struct State {
     to_memory: bool,
     flags: ffi::BdrvRequestFlags,
     canceled: bool,
+    metadata: Vec<u8>,
+    metadata_offset: i64,
+    metadata_pending: bool,
 }
 
 #[repr(C)]
@@ -432,11 +435,15 @@ unsafe extern "C" fn completed(opaque: *mut c_void, ret: i32) {
             (*req).status = if (*state).to_memory { 0x281 } else { 0x280 };
             finish(io);
         } else {
-            (*state).index = if (*state).to_memory {
-                (*state).index + 1
+            if (*state).to_memory {
+                (*state).index += 1;
+            } else if !(*state).metadata.is_empty()
+                && !(*state).metadata_pending
+            {
+                (*state).metadata_pending = true;
             } else {
-                (*state).ranges.len()
-            };
+                (*state).index = (*state).ranges.len();
+            }
             issue(io);
         }
     }
@@ -476,7 +483,13 @@ unsafe fn issue(io: *mut CopyIo) {
         }
         let iov = ptr::addr_of_mut!((*io).iov);
         ffi::qemu_iovec_reset(iov);
-        if (*state).to_memory {
+        if (*state).metadata_pending {
+            ffi::qemu_iovec_add(
+                iov,
+                (*state).metadata.as_mut_ptr().cast(),
+                (*state).metadata.len(),
+            );
+        } else if (*state).to_memory {
             ffi::qemu_iovec_add(iov, range.data.cast(), range.length);
         } else {
             for source in &(*state).ranges {
@@ -496,7 +509,11 @@ unsafe fn issue(io: *mut CopyIo) {
         } else {
             ffi::blk_aio_pwritev(
                 blk,
-                range.offset,
+                if (*state).metadata_pending {
+                    (*state).metadata_offset
+                } else {
+                    range.offset
+                },
                 iov,
                 (*state).flags,
                 Some(completed),
@@ -563,6 +580,109 @@ unsafe fn bounds(
     }
 }
 
+unsafe fn destination_metadata(
+    ns: *mut NvmeNamespace,
+    cmd: *const ffi::NvmeCmd,
+    ranges: &[Range],
+    start: u64,
+    total: u64,
+) -> Result<(Vec<u8>, i64), u16> {
+    // SAFETY: BQL retains the namespace format and SLM mapping while the
+    // command is admitted. Data stays in the source mappings; only PI tuples
+    // are allocated. Descriptor boundaries may split a logical block.
+    unsafe {
+        let size = usize::from((*ns).lbaf.ms);
+        if size == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        let kind = (*ns).id_ns.dps & 7;
+        let control = (dispatch::word(cmd, 48) >> 26) & 15;
+        let tuple = match (*ns).pif {
+            0 => 8,
+            2 => 16,
+            _ => return Err(INCOMPATIBLE),
+        };
+        // A byte-addressable source supplies data and carries no metadata.
+        // PRACT therefore inserts an entire PI tuple in each destination LBA.
+        if !(1..=3).contains(&kind) || size != tuple || control & 8 == 0 {
+            return Err(INCOMPATIBLE);
+        }
+        let mask = if tuple == 8 {
+            0xffff_ffff
+        } else {
+            0xffff_ffff_ffff
+        };
+        let mut reference = (u64::from(dispatch::word(cmd, 56))
+            | (u64::from(dispatch::word(cmd, 8)) << 32))
+            & mask;
+        if control & 1 != 0
+            && (kind == 3 || (kind == 1 && start & mask != reference))
+        {
+            return Err(0x181 | DNR);
+        }
+        let application = (dispatch::word(cmd, 60) as u16).to_be_bytes();
+        let block = 1_u64.checked_shl((*ns).lbaf.ds as u32).ok_or(ADDRESS)?;
+        let count = usize::try_from(total / block).map_err(|_| LIMIT)?;
+        let length = count.checked_mul(size).ok_or(LIMIT)?;
+        let offset = start
+            .checked_mul(size as u64)
+            .and_then(|offset| i64::try_from(offset).ok())
+            .and_then(|offset| (*ns).moff.checked_add(offset))
+            .ok_or(ADDRESS)?;
+        offset.checked_add(length as i64).ok_or(ADDRESS)?;
+        let mut metadata = vec![0; length];
+        let mut within = 0_u64;
+        let mut row = 0;
+        let mut crc16 = 0_u16;
+        let mut crc64 = u64::MAX;
+        for range in ranges {
+            for index in 0..range.length {
+                let byte = ptr::read_volatile(range.data.add(index));
+                if tuple == 8 {
+                    crc16 ^= u16::from(byte) << 8;
+                    for _ in 0..8 {
+                        crc16 = (crc16 << 1)
+                            ^ if crc16 & 0x8000 != 0 { 0x8bb7 } else { 0 };
+                    }
+                } else {
+                    crc64 ^= u64::from(byte);
+                    for _ in 0..8 {
+                        crc64 = (crc64 >> 1)
+                            ^ if crc64 & 1 != 0 {
+                                0x9a6c_9329_ac4b_c9b5
+                            } else {
+                                0
+                            };
+                    }
+                }
+                within += 1;
+                if within == block {
+                    let entry = &mut metadata[row * size..(row + 1) * size];
+                    if tuple == 8 {
+                        entry[..2].copy_from_slice(&crc16.to_be_bytes());
+                        entry[2..4].copy_from_slice(&application);
+                        entry[4..]
+                            .copy_from_slice(&(reference as u32).to_be_bytes());
+                    } else {
+                        entry[..8].copy_from_slice(&(!crc64).to_be_bytes());
+                        entry[8..10].copy_from_slice(&application);
+                        entry[10..]
+                            .copy_from_slice(&reference.to_be_bytes()[2..]);
+                    }
+                    if kind != 3 {
+                        reference = reference.wrapping_add(1) & mask;
+                    }
+                    row += 1;
+                    within = 0;
+                    crc16 = 0;
+                    crc64 = u64::MAX;
+                }
+            }
+        }
+        Ok((metadata, offset))
+    }
+}
+
 unsafe fn prepare(
     n: *mut NvmeCtrl,
     ns: *mut NvmeNamespace,
@@ -594,12 +714,8 @@ unsafe fn prepare(
         {
             return Err(LIMIT);
         }
-        if !to_memory && ((*ns).lbaf.ms != 0 || (*ns).params.zoned) {
-            return Err(if (*ns).id_ns.dps & 7 != 0 {
-                NSID
-            } else {
-                INCOMPATIBLE
-            });
+        if !to_memory && (*ns).params.zoned {
+            return Err(INCOMPATIBLE);
         }
         let size = if format == 3 { 40 } else { 32 };
         let length = dispatch::payload_limit(n, (count * size) as u64)?;
@@ -717,6 +833,11 @@ unsafe fn prepare(
             }
             bounds(ns, start, total / block)?;
         }
+        let (metadata, metadata_offset) = if to_memory {
+            (Vec::new(), 0)
+        } else {
+            destination_metadata(ns, cmd, &ranges, start, total)?
+        };
         let owners =
             names.into_iter().map(|peer| Owner::acquire(peer)).collect();
         Ok(State {
@@ -730,6 +851,9 @@ unsafe fn prepare(
                 0
             },
             canceled: false,
+            metadata,
+            metadata_offset,
+            metadata_pending: false,
         })
     }
 }

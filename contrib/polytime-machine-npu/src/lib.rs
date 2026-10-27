@@ -81,6 +81,9 @@ pub struct RngdMachine {
     pub host_visibility_trace: bool,
     /// Per-stage phase timing of every resident call.
     pub resident_timing: bool,
+    /// Each program's steps of every device stage carry profile pairs
+    /// beside the stage's own (layout `profile` "kinds").
+    pub profile_kinds: bool,
     /// Wide inputs of every resident call go to the log.
     pub resident_trace: bool,
     /// Every residency decision goes to the log.

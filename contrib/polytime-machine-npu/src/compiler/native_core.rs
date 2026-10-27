@@ -1553,7 +1553,7 @@ impl crate::compiler::descriptor::LeafLowering for PairRowLeaves {
             .get("bucket")
             .and_then(|bucket| bucket.get("tokenwise"))
             .and_then(|tokenwise| tokenwise.get("input_size"))
-            .and_then(serde_json::Value::as_u64);
+            .and_then(polytime_core::json::Value::as_u64);
         let core_only = rows.is_some_and(|rows| {
             rows < crate::compiler::native_stream::CORE_PAIR_ELEMENTS
                 / crate::compiler::native_stream::PAIR_ROW_ELEMENTS
@@ -2883,7 +2883,7 @@ impl crate::compiler::descriptor::LeafLowering for NormLeaves {
                         .get("bucket")
                         .and_then(|bucket| bucket.get("tokenwise"))
                         .and_then(|tokenwise| tokenwise.get("input_size"))
-                        .and_then(serde_json::Value::as_u64);
+                        .and_then(polytime_core::json::Value::as_u64);
                     let (task, native_stack_bytes) = if rows.is_some_and(|rows|
                         rows <= crate::compiler::native_stream::CORE_NORM_ROWS) {
                         (emit_rms_norm_ranged(arguments)?, RANGED_STACK_BYTES)

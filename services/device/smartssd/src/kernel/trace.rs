@@ -2,7 +2,8 @@
 use alloc::{format, vec};
 use super::attach;
 use crate::subring::{Event, Frame, Instrument};
-use polytime_machine_sigbpf::{Options, SigBpfImage};
+use polytime::sigbpf::prelude::*;
+use polytime::sigbpf::{Options, SigBpfImage};
 use std::{
     collections::VecDeque,
     io,

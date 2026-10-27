@@ -283,18 +283,18 @@ impl Profile {
         let asked = std::fs::read(directory.join("snapshot.json"))
             .ok()
             .and_then(|bytes| {
-                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                polytime_core::json::parse(&bytes).ok()
             });
         let snapshots = asked
             .as_ref()
             .map(|asked| {
                 let call = asked
                     .get("call")
-                    .and_then(serde_json::Value::as_u64)
+                    .and_then(polytime_core::json::Value::as_u64)
                     .unwrap_or(1);
                 asked
                     .get("records")
-                    .and_then(serde_json::Value::as_array)
+                    .and_then(polytime_core::json::Value::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|record| record.as_u64())
@@ -312,7 +312,7 @@ impl Profile {
         let patterns = asked
             .as_ref()
             .and_then(|asked| asked.get("patterns"))
-            .and_then(serde_json::Value::as_array)
+            .and_then(polytime_core::json::Value::as_array)
             .into_iter()
             .flatten()
             .map(|group| {
@@ -320,7 +320,7 @@ impl Profile {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(polytime_core::json::Value::as_str)
                     .map(hex)
                     .filter(|bytes| !bytes.is_empty())
                     .collect::<Vec<_>>()
@@ -330,7 +330,7 @@ impl Profile {
         let capturing = asked
             .as_ref()
             .and_then(|asked| asked.get("captures"))
-            .and_then(serde_json::Value::as_bool)
+            .and_then(polytime_core::json::Value::as_bool)
             .unwrap_or(true);
         let pointer = if image.pointer_width()
             == polyasm_format::syscall::PointerWidth::Bits32
@@ -378,17 +378,17 @@ impl Profile {
             if steps == 0 && calls == 0 {
                 continue;
             }
-            rows.push(serde_json::json!({
+            rows.push(polytime_core::json::json!({
                 "record": record, "name": self.names[record as usize], "first": first, "count": count,
                 "calls": calls, "steps": steps,
             }));
         }
-        let document = serde_json::json!({
+        let document = polytime_core::json::json!({
             "instructions": self.steps.len(), "steps": total, "strays": self.strays, "records": rows,
         });
         std::fs::write(
             self.directory.join("profile.json"),
-            serde_json::to_vec_pretty(&document)?,
+            polytime_core::json::encode(&document).map_err(std::io::Error::other)?,
         )
     }
 }
@@ -596,13 +596,13 @@ impl Recorder {
             }
             file.set_len(memory.len() as u64)?;
             let pointer = self.pointer;
-            let document = serde_json::json!({"record": record, "call": call, "linear_bytes": memory.len(), "pointer": pointer,
+            let document = polytime_core::json::json!({"record": record, "call": call, "linear_bytes": memory.len(), "pointer": pointer,
                 "window_linear_bytes": windows.linear_bytes, "stack_base": windows.stack_base,
                 "stack_bytes": windows.stack_bytes, "nonzero_pages": nonzero, "page": PAGE,
                 "retired": self.retired});
             std::fs::write(
                 directory.join(format!("{stem}.json")),
-                serde_json::to_vec_pretty(&document)?,
+                polytime_core::json::encode(&document).map_err(std::io::Error::other)?,
             )?;
             Ok(nonzero)
         })();
