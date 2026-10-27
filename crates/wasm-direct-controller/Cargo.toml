@@ -51,7 +51,6 @@ host = [
     "dep:anyhow",
     "dep:base64",
     "dep:libc",
-    "dep:modec",
     "dep:polylogy-graph",
     "dep:polylogy-probe",
     "dep:serde",
@@ -63,12 +62,13 @@ host = [
     "dep:wasm-direct-http",
     "dep:wasm-direct-tls",
     "dep:windows-sys",
+    "wasm-direct-controller-engine/process",
 ]
 inventory = ["dep:sysinfo", "host", "wasm-direct-controller-engine/inventory"]
 inventory-trace = ["inventory"]
 lifecycle = ["dep:libloading", "host", "wasm-direct-controller-engine/lifecycle"]
 lifecycle-trace = ["lifecycle"]
-modec = ["host", "modec/archive-host", "modec/commands", "wasm-direct-controller-engine/modec"]
+modec = ["dep:modec", "host", "modec/archive-host", "modec/commands", "wasm-direct-controller-engine/modec"]
 modec-host = ["modec"]
 relay = ["dep:wasm-direct-console-relay", "host"]
 vpn = ["dep:wasm-direct-vpn", "host", "wasm-direct-fs-driver/shell-icon", "wasm-direct-controller-engine/vpn"]

@@ -17,7 +17,7 @@ use wasm_direct_core::{
 };
 use wasm_direct_tls::websocket::{Message, Receiver, Sender};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Parameters {
     pub id: u16,

@@ -569,14 +569,14 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Asynchronous {
     Timer,
     WorkQueue,
     TaskWork,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct AsyncCallback {
     entry: usize,
     map: usize,

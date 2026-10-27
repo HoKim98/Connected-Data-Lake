@@ -29,7 +29,7 @@ enum Command {
     Close(TypedTx<bool>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) struct Tunnels(TypedTx<Command, RawFd>);
 
 impl Tunnels {

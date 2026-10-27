@@ -56,7 +56,7 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use crate::{
     error::{Error, ErrorKind},
     executable::AbiParam,
@@ -550,6 +550,21 @@ pub enum External {
         readable: bool,
         writable: bool,
     },
+    /// A shared range whose retained extent lies between zero and the ceiling.
+    Range {
+        alignment: u32,
+        maximum: u32,
+        readable: bool,
+        writable: bool,
+    },
+    /// An object whose fields retain distinct access widths and meanings.
+    Fields {
+        alignment: u32,
+        length: u32,
+        /// Accesses use the object base; the opcode supplies the displacement.
+        base_only: bool,
+        fields: Vec<ExternalField>,
+    },
     /// An effect-free callable with the declared ABI and result expression.
     Pure {
         parameters: Vec<AbiParam>,
@@ -563,6 +578,29 @@ pub enum External {
         accesses: Vec<ExternalAccess>,
         answer: ExternalReturn,
     },
+    /// A callable whose retained meaning follows an argument's object identity.
+    ByObject {
+        argument: u32,
+        cases: Vec<(Vec<u8>, External)>,
+    },
+    /// A callable that receives defined scalar values in the named arguments.
+    Scalars {
+        arguments: Vec<u32>,
+        callable: Box<External>,
+    },
+    /// A callable that acquires or releases an exclusive retained object cell.
+    Exclusive {
+        argument: u32,
+        locations: Vec<(Vec<u8>, u32)>,
+        acquire: bool,
+        callable: Box<External>,
+    },
+    /// A callable that consumes one owned instance of a declared object kind.
+    Consume {
+        argument: u32,
+        objects: Vec<Vec<u8>>,
+        callable: Box<External>,
+    },
     /// The environment's effects remain open to analysis.
     Open,
 }
@@ -575,6 +613,25 @@ pub enum ExternalReturn {
     Constant(u64),
     Argument(u32),
     Address { symbol: Vec<u8>, offset: u32 },
+    /// The exclusive bound of a retained range, used for address comparisons.
+    End { symbol: Vec<u8> },
+    /// A fresh abstract instance of a shared region, optionally absent as zero.
+    Instance { symbol: Vec<u8>, nullable: bool },
+    /// A fresh instance whose present branch requires exactly one consumption.
+    Owned { symbol: Vec<u8>, nullable: bool },
+}
+
+/// A field of a retained object, at a byte offset from that object.
+#[derive(Clone, Debug)]
+pub struct ExternalField {
+    pub offset: u32,
+    pub length: u32,
+    /// Bit N permits a naturally aligned read of 2^N bytes, for N in 0..4.
+    pub read: u8,
+    /// Bit N permits a naturally aligned write of 2^N bytes, for N in 0..4.
+    pub write: u8,
+    /// The value supplied by a read; an absent value leaves the meaning open.
+    pub value: Option<ExternalReturn>,
 }
 
 /// A synchronous borrowed range; a write initializes every byte in the range.
@@ -590,6 +647,8 @@ pub struct ExternalAccess {
 pub enum ExternalLength {
     Bytes(u32),
     Argument(u32),
+    /// A size argument retained within an inclusive range of byte counts.
+    BoundedArgument { argument: u32, minimum: u32, maximum: u32 },
 }
 
 /// One PolyASM program, in whatever shape the stage that made it holds it.

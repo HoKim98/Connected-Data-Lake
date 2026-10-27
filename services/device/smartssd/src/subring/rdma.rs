@@ -19,7 +19,7 @@ mod abi {
     include!(concat!(env!("OUT_DIR"), "/rdma.rs"));
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Address {
     pub gid: [u8; 16],
     pub queue: u32,

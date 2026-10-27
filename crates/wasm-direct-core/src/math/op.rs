@@ -79,7 +79,7 @@ pub const fn integral(encoding: u64) -> bool {
 /// One tensor: an address, an encoding and a strided layout over at most
 /// [`RANK`] axes, outermost first. Strides count elements and may be zero
 /// (a broadcast axis) or negative.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct View {
     /// The guest byte address of element `(0, .., 0)`.
     pub address: u64,

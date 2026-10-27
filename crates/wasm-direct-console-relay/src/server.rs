@@ -40,7 +40,7 @@ enum Command {
     Find(String, Option<String>, TypedTx<Vec<Live>>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Registry(TypedTx<Command, RawFd>);
 
 impl Registry {

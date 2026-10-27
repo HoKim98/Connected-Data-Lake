@@ -12,7 +12,7 @@ use wasm_direct_core::{
 };
 
 type Connection = *mut c_void;
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 struct Cookie {
     sequence: u32,

@@ -17,7 +17,7 @@ enum Operand {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Operator {
     Move,
     Select(u8),

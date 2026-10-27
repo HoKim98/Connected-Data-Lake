@@ -44,7 +44,7 @@ impl Attributes {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Sample {
     pub count: u64,
     pub arguments: [u64; 5],

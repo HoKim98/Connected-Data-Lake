@@ -3,7 +3,7 @@ use core::{cell::Cell, ptr};
 
 pub(super) use crate::consts::native::dynptr::SIZE_MASK;
 pub use crate::consts::native::dynptr::{
-    ADJUST, CLONE, COPY, FROM_SKB, FROM_SKB_META, FROM_XDP, IS_NULL, IS_RDONLY,
+    ADJUST, Copy, Clone, FROM_SKB, FROM_SKB_META, FROM_XDP, IS_NULL, IS_RDONLY,
     MEMSET, PROBE_KERNEL, PROBE_KERNEL_STR, PROBE_USER, PROBE_USER_STR, SIZE,
     SLICE, SLICE_RDWR,
 };

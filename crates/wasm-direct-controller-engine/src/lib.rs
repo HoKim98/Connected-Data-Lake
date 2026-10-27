@@ -7,6 +7,8 @@ pub mod command;
 mod lifecycle;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub mod package;
+#[cfg(feature = "process")]
+pub mod process;
 #[cfg(all(windows, feature = "lifecycle"))]
 mod tray;
 #[cfg(all(windows, feature = "lifecycle"))]
@@ -54,6 +56,16 @@ pub fn wasm_direct_controller_command(
     })
 }
 
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+// 컨트롤러를 무중단 배포하라."
+#[cfg(all(windows, feature = "process"))]
+#[unsafe(no_mangle)]
+pub fn wasm_direct_controller_process(request: Vec<u8>) -> Answer<'static> {
+    Box::pin(native(async move {
+        process::execute(serde_json::from_slice(&request)?).await
+    }))
+}
+
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
 #[cfg(all(windows, feature = "lifecycle"))]
@@ -92,7 +104,7 @@ pub fn wasm_direct_controller_tray_open(console: &str) -> Completion<'_> {
 
 // Each module's local waker submits to the resident's imported runtime ABI.
 // The enclosing request retains its host context for native owner callbacks.
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(all(windows, any(feature = "lifecycle", feature = "process")))]
 async fn native<F: Future>(future: F) -> F::Output {
     let mut future = core::pin::pin!(future);
     core::future::poll_fn(|_cx| {

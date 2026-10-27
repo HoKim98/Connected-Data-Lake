@@ -4,9 +4,9 @@
 //! directories. [`run_all`] spawns a batch of runs, a bounded number at a
 //! time, each with its output under `<state>/proc`,
 //! polls `process::status` with `time::sleep` between polls, terminates a
-//! run past its deadline and reads both files back. Windows uses the existing
-//! modec Host adapter so tools inherit no visible console window. The
-//! controller's volume and inventory observations use its own worker task.
+//! run past its deadline and reads both files back. Windows runs each batch
+//! in the selected controller DLL over the resident's windowless eDMA process
+//! owner. Volume and inventory observations use their own worker task.
 
 use alloc::{
     format,
@@ -16,73 +16,19 @@ use alloc::{
 };
 use core::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub use wasm_direct_controller_engine::process::{Exit, Job};
 use wasm_direct_core::{builtins, path::PathBuf};
 
+#[cfg(not(windows))]
 mod consts;
 #[cfg(all(windows, feature = "inventory"))]
 mod probes;
+#[cfg(not(windows))]
 use consts::RUNNING;
+#[cfg(not(windows))]
 use polylogy_probe::sysfs;
 #[cfg(all(windows, feature = "inventory"))]
 pub use probes::Probes;
-
-// 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
-// 없도록 하라. 마운트를 했더니 터미널 창이 켜지는 형편없는 일이
-// 없도록 하라."
-pub(crate) async fn spawn(
-    program: &str,
-    args: &[&str],
-    directory: &str,
-    stdout: &str,
-    stderr: &str,
-) -> wasm_direct_core::result::Result<u64> {
-    #[cfg(windows)]
-    {
-        // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
-        // A reused mount keeps its UUID while its driver command can shrink.
-        // Replace the launch record so the next command has no old suffix.
-        let launch =
-            PathBuf::try_from(format!("{stdout}.process/launch").as_str())?;
-        match builtins::fs::unlink(&launch).await {
-            Ok(()) => (),
-            Err(error)
-                if *error.kind()
-                    == wasm_direct_core::error::ErrorKind::NotFound =>
-            {
-                ()
-            }
-            Err(error) => return Err(error),
-        }
-        modec::process::windows::resident(
-            &modec::process::Command {
-                program: program.into(),
-                arguments: args.iter().map(|arg| (*arg).into()).collect(),
-                directory: directory.into(),
-                input: Vec::new(),
-            },
-            &PathBuf::try_from(stdout)?,
-            &PathBuf::try_from(stderr)?,
-            Duration::from_millis(crate::consts::TOOL_POLL_MILLISECONDS),
-        )
-        .await
-        .map_err(|error| {
-            // 교시: "모든 검증은 실행을 통해 확인환다."
-            // Core errors retain their original kind. Adapter binding errors
-            // retain their diagnostic before the invalid launch is returned.
-            match error.downcast::<wasm_direct_core::error::Error>() {
-                Ok(error) => error,
-                Err(error) => {
-                    wasm_direct_core::error::error!(InvalidInput, "{error}")
-                }
-            }
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        builtins::process::spawn(program, args, directory, stdout, stderr).await
-    }
-}
 
 /// Native observations owned by the running controller.
 #[cfg(all(windows, feature = "inventory"))]
@@ -166,57 +112,14 @@ pub(crate) async fn file(path: &str) -> bool {
 /// Where tools resolve and how their runs go.
 #[derive(Clone, Debug)]
 pub struct Tools {
+    #[cfg(windows)]
+    pub(crate) processes: crate::process::Processes,
     #[cfg(all(windows, feature = "inventory"))]
     pub(crate) probes: Option<Probes>,
     pub dirs: Vec<String>,
     /// The directory the output files go to.
     pub scratch: String,
     pub poll_ms: u64,
-}
-
-/// One run to make.
-#[derive(Clone, Debug)]
-pub struct Job {
-    pub tool: String,
-    pub args: Vec<String>,
-}
-
-impl Job {
-    pub fn new(tool: &str, args: &[&str]) -> Self {
-        Self {
-            tool: tool.to_string(),
-            args: args.iter().map(ToString::to_string).collect(),
-        }
-    }
-}
-
-/// The finished run of one tool.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Exit {
-    pub program: String,
-    pub args: Vec<String>,
-    /// The exit code; `-2` after a signal or a terminated run, `-3` when the
-    /// tool resolves nowhere or the spawn fails.
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-    pub millis: u64,
-}
-
-impl Exit {
-    /// Standard error, or the exit code when standard error stays empty.
-    pub fn reason(&self) -> String {
-        let text = self.stderr.trim();
-        if text.is_empty() {
-            format!("{} exits {}", self.program, self.code)
-        } else {
-            text.to_string()
-        }
-    }
-
-    pub const fn ok(&self) -> bool {
-        self.code == 0
-    }
 }
 
 /// The wall clock in milliseconds; a clock failure reads `0`.
@@ -227,6 +130,7 @@ pub(crate) async fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(windows))]
 async fn unlink(path: &str) {
     if let Ok(path) = PathBuf::try_from(path) {
         let _ = builtins::fs::unlink(&path).await;
@@ -299,6 +203,7 @@ impl Tools {
         None
     }
 
+    #[cfg(not(windows))]
     async fn scratch_dir(&self) {
         if let Ok(path) = PathBuf::try_from(self.scratch.as_str()) {
             let _ = builtins::fs::mkdir(&path, 0o755, true).await;
@@ -315,36 +220,57 @@ impl Tools {
 
     /// Runs every job, at most `concurrency` at a time, each within its
     /// deadline; the exits come back in the order of the jobs.
+    #[cfg(windows)]
     pub async fn run_all(
         &self,
         jobs: Vec<Job>,
         concurrency: usize,
         deadline: Duration,
     ) -> Vec<Exit> {
-        #[cfg(not(windows))]
-        return self.run_native(jobs, concurrency, deadline).await;
-        #[cfg(windows)]
-        {
-            use wasm_direct_core::futures::{StreamExt, stream};
-            self.scratch_dir().await;
-            let mut exits = stream::iter(jobs.into_iter().enumerate())
-                .map(|(index, job)| async move {
-                    (index, self.run_windowless(job, deadline).await)
+        use wasm_direct_controller_engine::process::{Batch, FAILED, Run};
+
+        // 교시: "자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
+        // A batch retains its selected module through completion. The eDMA
+        // process table remains owned by the resident runtime.
+        let mut runs = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            runs.push(Run {
+                program: self.resolve(&job.tool).await,
+                job: job.clone(),
+            });
+        }
+        let batch = Batch {
+            jobs: runs,
+            directory: self.scratch.clone(),
+            concurrency,
+            deadline_ms: u64::try_from(deadline.as_millis())
+                .unwrap_or(u64::MAX),
+            poll_ms: self.poll_ms,
+        };
+        match self.processes.batch(batch).await {
+            Ok(exits) => exits,
+            Err(error) => jobs
+                .into_iter()
+                .map(|job| Exit {
+                    program: job.tool,
+                    args: job.args,
+                    code: FAILED,
+                    stderr: error.to_string(),
+                    ..Exit::default()
                 })
-                .buffer_unordered(concurrency.max(1))
-                .collect::<Vec<_>>()
-                .await;
-            exits.sort_by_key(|(index, _)| *index);
-            exits.into_iter().map(|(_, exit)| exit).collect()
+                .collect(),
         }
     }
 
-    async fn run_native(
+    #[cfg(not(windows))]
+    pub async fn run_all(
         &self,
         jobs: Vec<Job>,
         concurrency: usize,
         deadline: Duration,
     ) -> Vec<Exit> {
+        // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+        // 예외는 없다."
         self.scratch_dir().await;
         let limit = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
         let poll = Duration::from_millis(self.poll_ms.max(1));
@@ -451,82 +377,6 @@ impl Tools {
             }
         }
         exits.into_iter().map(Option::unwrap_or_default).collect()
-    }
-
-    #[cfg(windows)]
-    async fn run_windowless(&self, job: Job, deadline: Duration) -> Exit {
-        use modec::{
-            model::Budget,
-            process::{Command, Manager},
-        };
-        let tools = self;
-        let start = crate::tool::now_ms().await;
-        let program = tools.resolve(&job.tool).await;
-        let result: anyhow::Result<modec::process::Output> = async {
-            let program = program.as_ref().ok_or_else(|| {
-                wasm_direct_core::error::error!(
-                    NotFound,
-                    "tool executable is missing"
-                )
-            })?;
-            let budget =
-                Budget::after(deadline.as_millis().try_into()?).await?;
-            let (manager, client) = Manager::new(
-                format!("{}/tools", tools.scratch),
-                1,
-                Duration::from_millis(tools.poll_ms.max(1)),
-            )?;
-            // The same eDMA-owned, windowless process path as desktop probes.
-            // Each admitted tool retains its deadline and check interval.
-            let (result, cleanup) = wasm_direct_core::futures::future::join(
-                async {
-                    let result = client
-                        .run(
-                            Command {
-                                program: program.clone(),
-                                arguments: job.args.clone(),
-                                directory: tools.scratch.clone(),
-                                input: Vec::new(),
-                            },
-                            budget,
-                        )
-                        .await;
-                    client.close();
-                    result
-                },
-                manager.serve(),
-            )
-            .await;
-            cleanup?;
-            result
-        }
-        .await;
-        let (code, stdout, stderr) = match result {
-            Ok(output) => (
-                output.code,
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ),
-            Err(error) => (
-                if now_ms().await.saturating_sub(start)
-                    >= u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX)
-                {
-                    -2
-                } else {
-                    -3
-                },
-                String::new(),
-                error.to_string(),
-            ),
-        };
-        crate::tool::Exit {
-            program: program.unwrap_or(job.tool),
-            args: job.args,
-            code,
-            stdout,
-            stderr,
-            millis: crate::tool::now_ms().await.saturating_sub(start),
-        }
     }
 }
 

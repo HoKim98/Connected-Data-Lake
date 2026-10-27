@@ -10,7 +10,7 @@ use wasm_direct_core::{
 };
 
 /// A stage budget. Copying it preserves the original deadline.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Budget {
     at: u64,
 }

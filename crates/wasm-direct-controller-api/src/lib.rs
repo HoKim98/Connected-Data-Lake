@@ -19,7 +19,7 @@ pub struct Profile {
 
 // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
 // stateless frontend 일 뿐이다."
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Operation {
     Resources,

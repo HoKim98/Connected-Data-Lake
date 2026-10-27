@@ -30,7 +30,7 @@ use crate::{
     types::Gate,
 };
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Copy, Clone, clap::ValueEnum)]
 pub(crate) enum Format {
     Bpf,
     Circuit,

@@ -15,7 +15,7 @@ pub use crate::consts::{
 };
 
 /// Submission entry, adapted from core's NVMe submission entry.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C, align(64))]
 pub struct Submission {
     pub opcode: u8,
@@ -37,7 +37,7 @@ pub struct Submission {
 }
 
 /// Completion entry, adapted from core's NVMe completion entry.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 #[repr(C, align(16))]
 pub struct Entry {
     pub command_specific: u32,

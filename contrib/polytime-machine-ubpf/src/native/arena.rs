@@ -10,7 +10,7 @@ pub const RESERVE: u32 = 0x8000_0502;
 pub(super) const ACCESS: u32 = 0x8000_0503;
 pub const PAGE_SIZE: u64 = 4096;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Span {
     end: u32,
     order: u64,

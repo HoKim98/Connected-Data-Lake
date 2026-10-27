@@ -19,7 +19,7 @@ pub use stun::{Observation, observe};
 
 // 교시: "Wireguard 를 응용하되, 전 구간 암호화가 보장되어야 하며,
 // 암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Options {
     pub mtu: u32,
     pub keepalive: u16,
@@ -44,7 +44,7 @@ pub struct Peer {
 
 // 교시: "한 컨트롤러가 다른 컨트롤러의 망을 사용할 수 있어야 한다."
 #[cfg(windows)]
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Network {
     pub address: Ipv4Addr,
     pub prefix: u8,

@@ -15,14 +15,14 @@ use super::{
     weights::{Encoding, Float16},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Q4_0;
 /// Micro-scaled four-bit floats: one eight-bit power-of-two exponent followed
 /// by thirty-two packed codes, each carrying one sign bit, two exponent bits
 /// and one mantissa bit. This is the encoding an MXFP4 expert ships in.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Mxfp4;
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Q8_0;
 
 macro_rules! encoding {
@@ -222,7 +222,7 @@ impl Encoding for Mxfp4 {
 ///
 /// Nothing is copied and nothing is allocated: both planes stay borrowed for
 /// the life of this reader, as they do for [`super::weights::Weights`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Mxfp4Planes<'a> {
     blocks: &'a [u8],
     scales: &'a [u8],

@@ -45,8 +45,7 @@ sh hack/controller/package-winget.sh \
 | 설치 루트의 파일 | 역할 |
 | --- | --- |
 | `wasm-direct-controller.exe` | 트레이와 리소스 task를 소유하는 단일 사용자 세션 컨트롤러 |
-| `wasm-direct-controller-engine.dll` | 컨트롤러 프로세스 안에서 갱신하는 API 명령 모듈 |
-| `wasm-direct-modec-host.exe` | 기존 코덱 실행 호스트 |
+| `wasm-direct-controller-engine.dll` | API, tray, tool batches and child process control updated inside the resident process |
 | `wasm-direct-fs-driver.exe` | 파일시스템 사용자 모드 드라이버 |
 | `wasm-direct-nvme-driver.exe` | NVMe 사용자 모드 드라이버 |
 | `wireguard.dll` | 기존 VPN 라이브러리 |

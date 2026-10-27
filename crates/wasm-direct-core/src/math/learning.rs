@@ -3,7 +3,7 @@
 use super::consts::{F32_ONE, F32_ZERO, ZERO};
 
 /// A scalar loss and its derivative with respect to each input logit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Classification<const CLASSES: usize, T = f32> {
     pub loss: T,
     pub gradient: [T; CLASSES],

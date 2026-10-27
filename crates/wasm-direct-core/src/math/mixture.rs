@@ -12,7 +12,7 @@ use super::{
 };
 
 /// One selected expert and the weight its route carries.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Route {
     /// Index of the expert inside the layer.
     pub expert: usize,
@@ -21,7 +21,7 @@ pub struct Route {
 }
 
 /// How a router turns its scores into combination weights.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Gate {
     /// Softmax over the selected scores alone, as the open-weight mixture
     /// models apply it after the top-k choice.

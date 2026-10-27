@@ -13,6 +13,7 @@ pub const STATE_UNIX: &str = ".local/state";
 pub const DATA: &str = "data";
 pub const PROC: &str = "proc";
 pub const LISTEN_PORT: u16 = 17832;
+pub const LISTEN_BACKLOG: i32 = 128;
 pub const RESCAN_SECONDS: u64 = 60;
 // 교시: "컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
 pub const UPDATE_SECONDS: u64 = 30 * 60;

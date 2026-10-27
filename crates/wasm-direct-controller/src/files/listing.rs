@@ -13,7 +13,7 @@ pub(super) struct Entry {
     pub modified: Option<i64>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(super) struct Sort {
     key: &'static str,
     descending: bool,

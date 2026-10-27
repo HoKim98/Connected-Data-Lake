@@ -24,4 +24,5 @@ default = []
 std = ["wasm-direct-core/std"]
 
 [dependencies]
+polyasm = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

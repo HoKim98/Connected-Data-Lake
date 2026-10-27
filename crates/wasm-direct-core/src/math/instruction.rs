@@ -151,7 +151,7 @@ pub unsafe fn portable(descriptor: *const u64) -> u64 {
 macro_rules! rows {
     ($($(#[$doc:meta])* $marker:ident => $tag:ident, $intrinsic:ident;)+) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
         pub struct $marker;
 
         impl Row for $marker {

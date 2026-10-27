@@ -9,7 +9,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(super) struct Wake {
     commands: TypedTx<Command, RawFd>,
 }

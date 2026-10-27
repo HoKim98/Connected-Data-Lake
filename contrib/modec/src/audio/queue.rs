@@ -22,7 +22,7 @@ pub enum SendError<T> {
     Closed(T),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TryRecvError {
     Empty,
     Closed,

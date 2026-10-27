@@ -11,7 +11,7 @@ use super::consts::{F32_ONE, F32_ZERO, ONE, ZERO};
 
 /// A portable bfloat16 cache element. Computation still uses binary32 values.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bfloat16(pub u16);
 
 impl Bfloat16 {
@@ -54,7 +54,7 @@ impl CacheScalar for Bfloat16 {
 }
 
 /// One token's key/value heads; keys have already been normalized and rotated.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct KeyValue<const HEADS: usize, const WIDTH: usize, T = f32> {
     pub key: [[T; WIDTH]; HEADS],
     pub value: [[T; WIDTH]; HEADS],

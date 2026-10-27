@@ -62,11 +62,11 @@ pub trait Encoding {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Float32;
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Float16;
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct BFloat16;
 
 impl Encoding for Float32 {
@@ -141,7 +141,7 @@ impl Encoding for Float16 {
 }
 
 /// Runtime checkpoint dtype, retaining the same access API as static encodings.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum Dtype {
     F32,
     F16,
@@ -225,7 +225,7 @@ impl Encoding for Dtype {
 }
 
 /// A checked raw tensor payload from a checkpoint container.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Weights<'a, E> {
     bytes: &'a [u8],
     encoding: E,

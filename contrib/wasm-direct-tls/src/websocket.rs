@@ -391,7 +391,7 @@ impl Client {
 }
 
 /// The serialized outgoing direction of a connection.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Sender<'a> {
     writer: &'a Lock<Writer>,
 }

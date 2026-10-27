@@ -131,7 +131,7 @@ impl PacketGeometry {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct FieldLoad {
     pub instruction: usize,
     pub offset: i16,

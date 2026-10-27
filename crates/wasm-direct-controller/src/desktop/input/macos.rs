@@ -11,7 +11,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 struct Point {
     x: f64,

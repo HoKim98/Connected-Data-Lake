@@ -3,7 +3,7 @@
 use super::{Allocation, Layout, ObjectHeap};
 use std::{string::String, vec::Vec};
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum CgroupCounter {
     Permanent,
     PerCpu(*mut u64),

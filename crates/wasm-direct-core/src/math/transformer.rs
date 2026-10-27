@@ -101,7 +101,7 @@ pub fn rotary<const WIDTH: usize>(
 /// published model configurations parameterize them with `factor`,
 /// `beta_fast`, `beta_slow`, `original_max_position_embeddings` and
 /// `truncate`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Yarn {
     /// The unscaled rotary frequency base.
     pub base: f32,

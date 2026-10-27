@@ -2,7 +2,7 @@
 //! Controller-wide submission arbitration in QEMU's serialized device
 //! context.
 
-use crate::{dispatch, ffi, INVALID_FIELD};
+use crate::{INVALID_FIELD, dispatch, ffi};
 use ffi::{NvmeAtomic, NvmeCmd, NvmeCtrl, NvmeRequest, NvmeSQueue};
 use std::{ffi::c_void, ptr, sync::Mutex};
 
@@ -34,20 +34,20 @@ extern "C" {
 const DEFAULT: u32 = 7;
 const QUANTUM: usize = 1024;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Queue {
     address: usize,
     id: u16,
     priority: u8,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Grant {
     address: usize,
     remaining: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Choice {
     queue: Queue,
     class: usize,

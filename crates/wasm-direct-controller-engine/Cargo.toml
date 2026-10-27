@@ -28,6 +28,7 @@ guest = []
 inventory = []
 lifecycle = ["wasm-direct-core/builtins-process"]
 modec = []
+process = ["wasm-direct-core/builtins-process"]
 vpn = []
 
 [dependencies]

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, string::String};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub struct PageDescriptor {
     pub compound_head: u64,
     pub page_type: u32,

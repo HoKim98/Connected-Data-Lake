@@ -14,7 +14,7 @@ mod types;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::{alloc::GlobalAlloc, cell::RefCell};
 use polyasm_format::{
-    ir::{External, Program, Site},
+    ir::{External, ExternalReturn, Program, Site},
     plugin::Role,
 };
 use polytime_core::{
@@ -80,6 +80,9 @@ pub struct SignalPlugin {
     externals: BTreeMap<Vec<u8>, External>,
 
     #[arg(skip)]
+    arguments: Vec<ExternalReturn>,
+
+    #[arg(skip)]
     memory: memory::Memory,
 
     #[arg(skip)]
@@ -100,6 +103,7 @@ impl Default for SignalPlugin {
             paths: options.paths,
             steps: options.steps,
             externals: BTreeMap::new(),
+            arguments: Vec::new(),
             memory: memory::Memory::default(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
@@ -117,6 +121,7 @@ impl Clone for SignalPlugin {
             paths: self.paths,
             steps: self.steps,
             externals: self.externals.clone(),
+            arguments: self.arguments.clone(),
             memory: self.memory.clone(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
@@ -140,6 +145,15 @@ where
 impl From<(Self, BTreeMap<Vec<u8>, External>)> for SignalPlugin {
     fn from((mut plugin, externals): (Self, BTreeMap<Vec<u8>, External>)) -> Self {
         plugin.externals = externals;
+        plugin.answers.get_mut().clear();
+        *plugin.failure.get_mut() = None;
+        plugin
+    }
+}
+
+impl From<(Self, Vec<ExternalReturn>)> for SignalPlugin {
+    fn from((mut plugin, arguments): (Self, Vec<ExternalReturn>)) -> Self {
+        plugin.arguments = arguments;
         plugin.answers.get_mut().clear();
         *plugin.failure.get_mut() = None;
         plugin
@@ -281,6 +295,7 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for SignalPlugin {
                 &self.memory,
                 self.memory_input,
                 &self.externals,
+                &self.arguments,
             );
             Self::observed(analyzed.site, analyzed.outcome);
             self.answers.borrow_mut().push((record, analyzed.outcome));

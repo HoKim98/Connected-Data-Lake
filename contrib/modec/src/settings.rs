@@ -20,7 +20,7 @@ pub struct Settings {
     pub config: Option<Config>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageName {
     Judgment,

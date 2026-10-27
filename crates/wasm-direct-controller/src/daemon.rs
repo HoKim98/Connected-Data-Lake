@@ -1685,12 +1685,15 @@ async fn supervise(state: Rc<State>) -> Result<()> {
 pub(crate) async fn serve(
     settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
+    #[cfg(windows)] listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     // 교시: "wasm-direct-core task spawn + pipe2 로"
     serve_owned(
         settings,
         runtime,
+        #[cfg(windows)]
+        listener,
         #[cfg(feature = "lifecycle")]
         updates,
     )
@@ -1700,6 +1703,7 @@ pub(crate) async fn serve(
 async fn serve_owned(
     mut settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
+    #[cfg(windows)] listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
@@ -1940,8 +1944,22 @@ async fn serve_owned(
     } else {
         None
     };
-    let mut server: HttpServer<StaticHttpRouter> =
-        HttpServer::bind(state.settings.listen, 128).await?;
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    // Bind selects the resident; this HTTP owner submits and consumes accept.
+    #[cfg(windows)]
+    let mut server = HttpServer::from_bound_socket(
+        listener,
+        crate::consts::LISTEN_BACKLOG,
+        StaticHttpRouter::default(),
+    )
+    .await?;
+    #[cfg(not(windows))]
+    let mut server: HttpServer<StaticHttpRouter> = HttpServer::bind(
+        state.settings.listen,
+        crate::consts::LISTEN_BACKLOG,
+    )
+    .await?;
     let handlers = state.clone();
     server.register(
         0,

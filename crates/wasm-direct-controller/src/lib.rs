@@ -30,6 +30,7 @@ pub mod modec;
 pub mod mount;
 mod peer;
 pub mod platform;
+pub mod process;
 pub mod relay;
 pub mod shutdown;
 mod subsystems;
@@ -50,6 +51,7 @@ use wasm_direct_core::{RuntimeBuilder, result::Result};
 
 #[derive(Clone)]
 pub struct Settings {
+    pub processes: process::Processes,
     #[cfg(all(windows, feature = "inventory"))]
     pub probes: Option<tool::Probes>,
     pub diagnostics: Option<platform::Diagnostics>,
@@ -83,6 +85,8 @@ impl Settings {
 
     pub fn tools(&self) -> tool::Tools {
         tool::Tools {
+            #[cfg(windows)]
+            processes: self.processes.clone(),
             #[cfg(all(windows, feature = "inventory"))]
             probes: self.probes.clone(),
             dirs: tool::default_dirs(self.environment.path.as_deref()),
@@ -103,7 +107,12 @@ pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
 pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
-    runtime.clone().try_block_on(serve(runtime, settings))
+    runtime.clone().try_block_on(serve(
+        runtime,
+        settings,
+        #[cfg(windows)]
+        None,
+    ))
 }
 
 // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
@@ -112,14 +121,27 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 pub async fn serve(
     runtime: RuntimeBuilder,
     mut settings: Settings,
+    #[cfg(windows)] listener: Option<wasm_direct_core::fd::OwnedFd>,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
         return core::future::pending().await;
     }
     settings.validate()?;
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+    // Library callers acquire the same listener before creating owners.
+    #[cfg(windows)]
+    let listener = match listener {
+        Some(listener) => listener,
+        None => match platform::activation::bind(settings.listen).await? {
+            Some(listener) => listener,
+            None => return Ok(()),
+        },
+    };
     {
         let (shutdown, shutdown_work) = settings.shutdown.attach().await?;
         settings.shutdown = shutdown.clone();
+        #[cfg(windows)]
+        configuration::initialize(&settings.config_path).await?;
         configuration::identity(&settings.config_path).await?;
         let (preferences, preferences_work) =
             configuration::Owner::open(settings.config_path.clone()).await?;
@@ -140,6 +162,8 @@ pub async fn serve(
         } else {
             (None, None)
         };
+        #[cfg(all(windows, feature = "lifecycle"))]
+        settings.processes.follow(updates.clone());
         #[cfg(unix)]
         platform::install_stop_handler(&settings)?;
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
@@ -177,6 +201,8 @@ pub async fn serve(
                 let result = daemon::serve(
                     owned,
                     runtime,
+                    #[cfg(windows)]
+                    listener,
                     #[cfg(feature = "lifecycle")]
                     current,
                 )

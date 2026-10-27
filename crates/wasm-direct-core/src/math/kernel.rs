@@ -290,7 +290,7 @@ pub mod selecting {
 
 /// One operand record of a descriptor.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Operand {
     /// The guest byte address of element `(0, .., 0)`.
     pub address: u64,
@@ -644,7 +644,7 @@ pub fn single_to_e2m1(value: f32) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// One operand read out of its record, over the base the caller resolved.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct View {
     base: *mut u8,
     code: u64,
@@ -1774,7 +1774,7 @@ impl Element for Half {
 const TILE: usize = 64;
 
 /// Where one row of the plain matrix road reads and how far it reaches.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Plain {
     a: *const u8,
     a_row: isize,

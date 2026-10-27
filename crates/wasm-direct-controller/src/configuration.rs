@@ -68,8 +68,6 @@ pub async fn load(path: &Path) -> Result<Loaded> {
     if let Some(package) = &package {
         package.validate_state().await?;
     }
-    #[cfg(windows)]
-    let mut initialize = false;
     let bytes = match read(path).await {
         Ok(bytes) => bytes,
         #[cfg(windows)]
@@ -80,7 +78,6 @@ pub async fn load(path: &Path) -> Result<Loaded> {
             if &*package.state.join(consts::CONFIG) != path {
                 return Err(error);
             }
-            initialize = true;
             read(&package.template()).await?
         }
         Err(error) => return Err(error),
@@ -128,15 +125,33 @@ pub async fn load(path: &Path) -> Result<Loaded> {
         config
     };
     config.validate()?;
-    #[cfg(windows)]
-    if initialize {
-        wasm_direct_console::io::write(path, &bytes).await?;
-    }
     Ok(Loaded {
         config,
         update_secs,
         logging,
     })
+}
+
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+// Only the owner of the local listener creates the initial configuration.
+// Concurrent app activation reads the installed template to open the console.
+#[cfg(windows)]
+pub(crate) async fn initialize(path: &Path) -> Result<()> {
+    match builtins::fs::statx(path).await {
+        Ok(_) => Ok(()),
+        Err(error) if *error.kind() == ErrorKind::NotFound => {
+            let Some(package) = crate::platform::package::Package::current()?
+            else {
+                return Err(error);
+            };
+            if &*package.state.join(consts::CONFIG) != path {
+                return Err(error);
+            }
+            let bytes = read(&package.template()).await?;
+            wasm_direct_console::io::write(path, &bytes).await
+        },
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn state(path: &Path) -> Result<Resident> {

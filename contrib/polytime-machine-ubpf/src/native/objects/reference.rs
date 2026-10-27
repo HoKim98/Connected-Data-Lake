@@ -6,7 +6,7 @@ use super::{
 };
 use std::{string::String, vec, vec::Vec};
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub enum ReferenceCall {
     Acquire(u64),
     Release,

@@ -81,7 +81,7 @@ pub fn encode(request: HttpRequest<'_>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Framing {
     Length(usize),
     Chunked,
@@ -95,7 +95,7 @@ struct Head {
     framing: Framing,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Chunk {
     Size,
     Data(usize),

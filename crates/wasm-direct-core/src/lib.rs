@@ -8,9 +8,9 @@
                 any(feature = "std", not(target_os = "none")),
             ),
             all(
-        feature = "foreign-lang-items",
-        not(feature = "std"),
-        target_os = "unknown",
+                feature = "foreign-lang-items",
+                not(feature = "std"),
+                target_os = "unknown",
             ),
         ),
     ),
@@ -130,6 +130,8 @@ pub mod edma;
 // ePipe
 #[cfg(feature = "epipe")]
 pub mod epipe;
+#[cfg(feature = "epipe")]
+pub mod subring;
 
 // Errors & Result
 pub mod error;
@@ -158,8 +160,13 @@ pub mod panic;
 
 // Security
 pub mod digest {
-    // Re-exports
-    pub use ring::digest::*;
+    cfg_select! {
+        feature = "ring" => {
+            // Re-exports
+            pub use ring::digest::*;
+        }
+        _ => {}
+    }
 }
 
 // Systems

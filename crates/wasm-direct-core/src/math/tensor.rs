@@ -50,7 +50,7 @@ pub type Cube<const N: usize, T, B> =
     Tensor<CUBE_RANK, T, B, Hypercube<Static<N>>>;
 
 /// Matrix multiplication specialized once for a const tile edge.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Matmul<const TILE: usize = TILE_EDGE>;
 
 impl<const TILE: usize> Matmul<TILE> {

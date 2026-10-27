@@ -247,15 +247,20 @@ async fn process(
         .join(format!("desktop-{name}.out"));
     let err = out.with_extension("err");
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    crate::tool::spawn(
-        program,
-        &args,
-        &settings.state.to_string_lossy(),
-        &out.to_string_lossy(),
-        &err.to_string_lossy(),
-    )
-    .await
-    .map(Some)
+    // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
+    // 없도록 하라."
+    // eDMA owns the windowless child directly through its final exit.
+    settings
+        .processes
+        .spawn(
+            program,
+            &args,
+            &settings.state.to_string_lossy(),
+            &out.to_string_lossy(),
+            &err.to_string_lossy(),
+        )
+        .await
+        .map(Some)
 }
 async fn send_json(
     sender: &wasm_direct_tls::websocket::Sender<'_>,
@@ -342,7 +347,7 @@ async fn start_video(
             let started = crate::tool::now_ms().await;
             while !finished.get() {
                 if stopping(settings, stop).await?
-                    || builtins::process::status(process).await? != -1
+                    || settings.processes.status(process).await? != -1
                 {
                     return Err(ErrorKind::ConnectionAborted.into());
                 }
@@ -366,7 +371,7 @@ async fn start_video(
         };
         finished.set(true);
         if !first.is_terminated() {
-            let _ = builtins::process::terminate(process).await;
+            let _ = settings.processes.terminate(process).await;
             if !connected.get() {
                 if let Ok(wake) = builtins::socket::connect_tcp(
                     SocketAddr::from(([127, 0, 0, 1], port)),
@@ -393,8 +398,8 @@ async fn start_video(
                 }));
             }
             Err(error) => {
-                let _ = builtins::process::terminate(process).await;
-                let _ = builtins::process::release(process).await;
+                let _ = settings.processes.terminate(process).await;
+                let _ = settings.processes.release(process).await;
                 if let Some(diagnostics) = &settings.diagnostics {
                     let _ = diagnostics
                         .write(
@@ -797,7 +802,7 @@ async fn stream(
                     }
                     #[cfg(windows)]
                     gstreamer::check_desktop()?;
-                    if builtins::process::status(video_process).await? != -1 {
+                    if settings.processes.status(video_process).await? != -1 {
                         bail!(Other, "video capture stopped; inspect the capture permission and encoder logs");
                     }
                     if let Some(audio) = &audio_process {
@@ -816,7 +821,7 @@ async fn stream(
             // Stop the producers and relay, then settle every branch.
             let close = async {
                 if !clipboard_done { let _ = clipboard_commands.tx.send(Input::Stop).await; }
-                let _ = builtins::process::terminate(video_process).await;
+                let _ = settings.processes.terminate(video_process).await;
                 if let Some(audio) = &audio_process {
                     audio.stop().await;
                 }
@@ -856,8 +861,8 @@ async fn stream(
     }
     .await;
     let _ = controls.release().await;
-    let _ = builtins::process::terminate(video_process).await;
-    let _ = builtins::process::release(video_process).await;
+    let _ = settings.processes.terminate(video_process).await;
+    let _ = settings.processes.release(video_process).await;
     if let Some(audio) = audio_process {
         audio.close().await;
     }

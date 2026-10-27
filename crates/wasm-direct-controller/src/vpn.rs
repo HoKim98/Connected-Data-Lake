@@ -77,7 +77,7 @@ impl Active {
 }
 
 // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Copy, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preferences {
     mtu: u32,

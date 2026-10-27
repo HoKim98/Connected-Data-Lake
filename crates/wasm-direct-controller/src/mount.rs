@@ -281,14 +281,16 @@ async fn start_with(
     // 교시: "마운트를 했더니 터미널 창이 켜지는 형편없는 일이 없도록 하라."
     // Native mount drivers have a Windows GUI subsystem. Their core process
     // handle does not bind the volume to a parent-monitored tool helper.
-    let process = builtins::process::spawn(
-        &program,
-        &argv,
-        &settings.state.to_string_lossy(),
-        &stdout,
-        &stderr,
-    )
-    .await;
+    let process = settings
+        .processes
+        .spawn(
+            &program,
+            &argv,
+            &settings.state.to_string_lossy(),
+            &stdout,
+            &stderr,
+        )
+        .await;
     let process = match process {
         Ok(process) => process,
         Err(error) => {
@@ -315,7 +317,7 @@ async fn start_with(
                 }
                 return Ok(());
             }
-            let exit = builtins::process::status(process).await?;
+            let exit = settings.processes.status(process).await?;
             if exit != consts::RUNNING {
                 // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
                 // 부재/구현중 상태가 아니라면 사용할 수 없다."
@@ -330,8 +332,8 @@ async fn start_with(
     }
     .await;
     if let Err(error) = answer {
-        let _ = builtins::process::terminate(process).await;
-        let _ = builtins::process::release(process).await;
+        let _ = settings.processes.terminate(process).await;
+        let _ = settings.processes.release(process).await;
         if junction {
             let _ = builtins::fs::mkdir(
                 &target,
@@ -429,12 +431,12 @@ pub async fn stop(
             // 있어야 한다." A removed volume can precede its worker's exit.
             // Retain the process handle until the worker has finished.
             if let Some(process) = live.process {
-                if builtins::process::status(process).await? == consts::RUNNING
+                if settings.processes.status(process).await? == consts::RUNNING
                 {
                     builtins::time::sleep(consts::INTERVAL).await?;
                     continue;
                 }
-                builtins::process::release(process).await?;
+                settings.processes.release(process).await?;
                 live.process = None;
             }
             if cfg!(windows) && target.len() != consts::DRIVE_LENGTH {

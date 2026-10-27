@@ -2,6 +2,7 @@
 
 #![no_std]
 
+use polyasm::property::{Native, arch, offload};
 use wasm_direct_core as _;
 
 /// Sums every byte of the buffer, wrapping at 64 bits.
@@ -14,5 +15,6 @@ pub fn checksum(bytes: &[u8]) -> u64 {
 
 /// Publishes the byte loop as this crate's PolyASM entry point.
 pub fn polyasm_entry(bytes: &[u8]) -> u64 {
+    let checksum = offload::<Native, arch::Current, _>(checksum);
     checksum(bytes)
 }

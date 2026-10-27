@@ -19,7 +19,7 @@ pub trait Shape<const R: usize> {
 }
 
 /// Runtime dimensions, with a compile-time rank.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Dynamic<const R: usize>;
 
 impl<const R: usize> Shape<R> for Dynamic<R> {
@@ -32,7 +32,7 @@ impl<const R: usize> Shape<R> for Dynamic<R> {
 }
 
 /// Runtime rank and dimensions, bounded by the tensor's const rank capacity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Bounded;
 
 impl<const R: usize> Shape<R> for Bounded {
@@ -45,11 +45,11 @@ impl<const R: usize> Shape<R> for Bounded {
 }
 
 /// The end of an axis list; also the shape of a scalar.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Scalar;
 
 /// One static (`Some(N)`) or dynamic (`None`) axis followed by more axes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Axis<N, Tail = Scalar>(PhantomData<(N, Tail)>);
 
 /// Recursive axis lists avoid a fixed upper limit on static tensor rank.
@@ -91,7 +91,7 @@ impl<const R: usize, S: Axes> Shape<R> for S {
 }
 
 /// Equal-length axes of any const rank, including cubes and hypercubes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Hypercube<N>(PhantomData<N>);
 
 impl<const R: usize, N: Dimension> Shape<R> for Hypercube<N> {
@@ -120,7 +120,7 @@ pub trait Dimension {
 }
 
 /// A statically known extent. Zero is an ordinary empty dimension.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Static<const N: usize>;
 
 impl<const N: usize> Dimension for Static<N> {
@@ -128,7 +128,7 @@ impl<const N: usize> Dimension for Static<N> {
 }
 
 /// A runtime extent; absence is represented by `Option`, never a sentinel.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Runtime;
 
 impl Dimension for Runtime {

@@ -4,7 +4,7 @@ use wasm_direct_core::subring::{
     Arena, DeviceBuffer, Entry, RingError, SubRing,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Area {
     pub arena: u64,
     pub capacity: usize,

@@ -88,7 +88,7 @@ impl PrintContext {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Spec {
     width: Option<usize>,
     left: bool,

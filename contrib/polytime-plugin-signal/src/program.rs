@@ -5,7 +5,7 @@ use polyasm_format::{
         AbiParam, AtomicOperation, INTEGER_ARGUMENT_REGISTERS, Opcode, ScalarType,
     },
     frame,
-    ir::{External, ExternalAccess, ExternalLength, ExternalReturn, Program, Site},
+    ir::{External, ExternalAccess, ExternalField, ExternalLength, ExternalReturn, Program, Site},
     operands::OpCode,
     register::Register,
     saved,
@@ -18,13 +18,15 @@ use crate::{
 
 mod partial;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 struct Address {
     frame: usize,
     offset: i64,
+    end: bool,
+    nullable: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Value {
     word: Word,
     open: u64,
@@ -71,7 +73,7 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Byte {
     bits: [u32; 8],
     open: u8,
@@ -95,13 +97,19 @@ struct State {
     held: Vec<u32>,
     read_only: BTreeSet<usize>,
     regions: BTreeMap<usize, (bool, bool)>,
+    extents: BTreeMap<usize, (u32, u32)>,
+    fields: BTreeMap<usize, Vec<ExternalField>>,
+    base_only: BTreeSet<usize>,
     objects: BTreeMap<Vec<u8>, usize>,
+    origins: BTreeMap<usize, usize>,
+    owned: BTreeSet<usize>,
+    exclusive: Option<Address>,
     memory: BTreeMap<(usize, i64), Byte>,
     slots: BTreeMap<(usize, u16), Value>,
     calls: Vec<Call>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Arithmetic {
     Add,
     Subtract,
@@ -130,7 +138,7 @@ enum Arithmetic {
     MaxSigned,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Unary {
     ZeroExtend,
     SignExtend,
@@ -220,10 +228,97 @@ fn unary<M: Memory + ?Sized>(
 
 enum Flow {
     Next,
-    Branch { condition: u32, target: u32 },
+    Branch { condition: Option<u32>, target: u32, extent: Option<Extent>, present: Option<(usize, bool)> },
     Table { value: Word, arms: Vec<Option<u32>> },
     Call { target: u32, arguments: Vec<Value> },
     Return,
+}
+
+#[derive(Copy, Clone)]
+struct Extent {
+    frame: usize,
+    taken: (i64, i64),
+    rest: (i64, i64),
+}
+
+fn extent_branch(state: &State, left: Value, right: Value, width: usize,
+    operation: Arithmetic, target: u32) -> Option<Flow>
+{
+    let (left, right) = (left.address?, right.address?);
+    if width != 64 || left.frame != right.frame || left.end == right.end { return None; }
+    let &(minimum, maximum) = state.extents.get(&left.frame)?;
+    let held = i64::from(*state.held.get(left.frame)?);
+    let (end, at) = if left.end { (left, right) } else { (right, left) };
+    let at = at.offset.checked_add(held)?;
+    if !(0..=held).contains(&at) { return None; }
+    let at = at.checked_sub(end.offset)?;
+    let all = (i64::MIN, i64::MAX);
+    let (taken, rest) = match (operation, left.end) {
+        (Arithmetic::Less, false) => ((at.checked_add(1)?, i64::MAX), (i64::MIN, at)),
+        (Arithmetic::LessEqual, false) => ((at, i64::MAX), (i64::MIN, at.checked_sub(1)?)),
+        (Arithmetic::Less, true) => ((i64::MIN, at.checked_sub(1)?), (at, i64::MAX)),
+        (Arithmetic::LessEqual, true) => ((i64::MIN, at), (at.checked_add(1)?, i64::MAX)),
+        (Arithmetic::Equal, _) => ((at, at), all),
+        (Arithmetic::Different, _) => (all, (at, at)),
+        _ => return None,
+    };
+    let possible = |range: (i64, i64)| range.0.max(i64::from(minimum)) <= range.1.min(i64::from(maximum));
+    let exact = minimum == maximum && i64::from(minimum) == at;
+    let condition = match operation {
+        Arithmetic::Equal if exact => Some(1),
+        Arithmetic::Different if exact => Some(0),
+        _ if !possible(taken) => Some(0),
+        _ if !possible(rest) => Some(1),
+        _ => None,
+    };
+    Some(Flow::Branch { condition, target, extent: Some(Extent { frame: left.frame, taken, rest }), present: None })
+}
+
+fn presence_branch(left: Value, right: Value, width: usize,
+    operation: Arithmetic, target: u32) -> Option<Flow>
+{
+    if width != 64 || !matches!(operation, Arithmetic::Equal | Arithmetic::Different) { return None; }
+    let (pointer, scalar) = if left.address.is_some() { (left, right) } else { (right, left) };
+    let address = pointer.address?;
+    if scalar.scalar()?.constant(64)? != 0 || address.end { return None; }
+    let present = matches!(operation, Arithmetic::Different);
+    Some(Flow::Branch { condition: (!address.nullable).then_some(u32::from(present)),
+        target, extent: None, present: address.nullable.then_some((address.frame, present)) })
+}
+
+fn refine_presence(state: &mut State, presence: Option<(usize, bool)>, taken: bool) {
+    if let Some((frame, present_on_taken)) = presence {
+        let present = taken == present_on_taken;
+        if !present { state.owned.remove(&frame); }
+        let refine = |value: &mut Value| {
+            if value.address.is_some_and(|address| address.frame == frame && address.nullable) {
+                if present { value.address.as_mut().unwrap().nullable = false; }
+                else { *value = Value::literal(0); }
+            }
+        };
+        for value in &mut state.registers { refine(value); }
+        for value in state.slots.values_mut() { refine(value); }
+        for byte in state.memory.values_mut() {
+            if let Some(value) = byte.value.as_mut() { refine(value); }
+        }
+        for call in &mut state.calls {
+            for value in &mut call.registers { refine(value); }
+        }
+    }
+}
+
+fn refine_extent(state: &mut State, extent: Option<Extent>, taken: bool) {
+    if let Some(extent) = extent {
+        let range = if taken { extent.taken } else { extent.rest };
+        if let Some((minimum, maximum)) = state.extents.get_mut(&extent.frame) {
+            let low = i64::from(*minimum).max(range.0);
+            let high = i64::from(*maximum).min(range.1);
+            if low > high { state.path = 0; } else {
+                *minimum = low as u32;
+                *maximum = high as u32;
+            }
+        }
+    }
 }
 
 pub(crate) struct Analyzed {
@@ -264,7 +359,7 @@ fn arithmetic<M: Memory + ?Sized>(
     operation: Arithmetic,
 ) -> Option<Value> {
     if let (Some(left), Some(right)) = (left.address, right.address) {
-        if width == 64 && left.frame == right.frame {
+        if width == 64 && left.frame == right.frame && left.end == right.end {
             let equal = left.offset == right.offset;
             return match operation {
                 Arithmetic::Equal => Some(Value::literal(u64::from(equal))),
@@ -275,6 +370,7 @@ fn arithmetic<M: Memory + ?Sized>(
         return None;
     }
     if let Some(mut address) = left.address {
+        if address.end || address.nullable { return None; }
         let by = right.scalar()?.constant(width)?;
         if matches!(operation, Arithmetic::Add | Arithmetic::Subtract) {
             let by = if width == 32 {
@@ -456,9 +552,17 @@ fn address(
     bytes: usize,
 ) -> Option<Address> {
     let mut address = base.address?;
-    address.offset = address.offset.checked_add(displacement)?;
+    if address.end || address.nullable { return None; }
     let held = *state.held.get(address.frame)?;
+    if state.base_only.contains(&address.frame) && address.offset != -i64::from(held) {
+        return None;
+    }
+    address.offset = address.offset.checked_add(displacement)?;
     let end = address.offset.checked_add(i64::try_from(bytes).ok()?)?;
+    if let Some(&(minimum, _)) = state.extents.get(&address.frame) {
+        return (address.offset >= -i64::from(held)
+            && end.checked_add(i64::from(held))? <= i64::from(minimum)).then_some(address);
+    }
     (address.offset >= -i64::from(held) && end <= 0).then_some(address)
 }
 
@@ -475,9 +579,41 @@ fn load<Ir: Program + ?Sized>(
     let mut result = Value::literal(0);
     if base.address.is_some() {
         let at = address(state, base, displacement, bytes)?;
-        if let Some(&(readable, _)) = state.regions.get(&at.frame) {
-            return readable.then(Value::unconstrained);
-        }
+        if state.fields.contains_key(&at.frame) {
+            let field = field(state, at, bytes, false)?;
+            let within = at.offset + i64::from(state.held[at.frame]) - i64::from(field.offset);
+            match field.value.as_ref()? {
+                ExternalReturn::Unconstrained => {
+                    result.open = u64::MAX >> (64 - bytes * 8);
+                }
+                ExternalReturn::Constant(value) => {
+                    if field.length > 8 { return None; }
+                    let value = value.to_le_bytes();
+                    for byte in 0..bytes {
+                        let into = if big { bytes - byte - 1 } else { byte } * 8;
+                        let scalar = Word::literal(u64::from(*value.get(usize::try_from(within).ok()? + byte)?));
+                        result.word.bits[into..into + 8].copy_from_slice(&scalar.bits[..8]);
+                    }
+                }
+                ExternalReturn::Address { symbol, offset } => {
+                    if within != 0 || bytes != field.length as usize || signed || big { return None; }
+                    let frame = *state.objects.get(symbol)?;
+                    return Some(Value::pointer(Address { frame, end: false, nullable: false,
+                        offset: i64::from(*offset) - i64::from(*state.held.get(frame)?) }));
+                }
+                ExternalReturn::End { symbol } => {
+                    if within != 0 || bytes != field.length as usize || signed || big { return None; }
+                    let frame = *state.objects.get(symbol)?;
+                    state.extents.get(&frame)?;
+                    return Some(Value::pointer(Address { frame, offset: 0, end: true, nullable: false }));
+                }
+                ExternalReturn::Argument(_) | ExternalReturn::Instance { .. }
+                | ExternalReturn::Owned { .. } => return None,
+            }
+        } else if let Some(&(readable, _)) = state.regions.get(&at.frame) {
+            if !readable { return None; }
+            result.open = u64::MAX >> (64 - bytes * 8);
+        } else {
         if bytes == 8 && at.offset.rem_euclid(8) == 0 {
             if let Some(value) = state.memory.get(&(at.frame, at.offset))?.value
             {
@@ -495,6 +631,7 @@ fn load<Ir: Program + ?Sized>(
             let into = if big { bytes - byte - 1 } else { byte } * 8;
             result.word.bits[into..into + 8].copy_from_slice(&cell.bits);
             result.open |= u64::from(cell.open) << into;
+        }
         }
     } else {
         // The Program view carries data bytes without their lifetime or
@@ -522,6 +659,10 @@ fn store(
     value: Value,
 ) -> Option<()> {
     let at = address(state, base, displacement, bytes)?;
+    if state.fields.contains_key(&at.frame) {
+        field(state, at, bytes, true)?;
+        return value.defined_scalar().then_some(());
+    }
     if let Some(&(_, writable)) = state.regions.get(&at.frame) {
         return (writable && value.address.is_none() && value.word.kind != 0)
             .then_some(());
@@ -571,6 +712,19 @@ fn store(
     Some(())
 }
 
+fn field(state: &State, at: Address, bytes: usize, write: bool) -> Option<&ExternalField> {
+    if !bytes.is_power_of_two() || bytes > 8 { return None; }
+    let offset = u32::try_from(at.offset.checked_add(i64::from(*state.held.get(at.frame)?))?).ok()?;
+    let bytes = u32::try_from(bytes).ok()?;
+    if offset % bytes != 0 { return None; }
+    let end = offset.checked_add(bytes)?;
+    state.fields.get(&at.frame)?.iter().find(|field| {
+        let widths = if write { field.write } else { field.read };
+        widths & (1 << bytes.trailing_zeros()) != 0 && offset >= field.offset
+            && field.offset.checked_add(field.length).is_some_and(|limit| end <= limit)
+    })
+}
+
 fn frame_move<Ir: Program + ?Sized>(
     ir: &Ir,
     state: &mut State,
@@ -583,6 +737,8 @@ fn frame_move<Ir: Program + ?Sized>(
     let expected = Address {
         frame: state.frame,
         offset: -i64::from(held),
+        end: false,
+        nullable: false,
     };
     if state.registers[sp].address != Some(expected) {
         return None;
@@ -616,6 +772,8 @@ fn frame_move<Ir: Program + ?Sized>(
         let base = Value::pointer(Address {
             frame: state.frame,
             offset: -i64::from(next),
+            end: false,
+            nullable: false,
         });
         for (ordinal, register) in registers.iter().enumerate() {
             state.registers[index(register)] = load(
@@ -634,6 +792,8 @@ fn frame_move<Ir: Program + ?Sized>(
     state.registers[sp] = Value::pointer(Address {
         frame: state.frame,
         offset: -i64::from(next),
+        end: false,
+        nullable: false,
     });
     if !reserve {
         state.memory.retain(|&(frame, offset), _| {
@@ -657,7 +817,7 @@ fn atomic<Ir: Program + ?Sized, M: Memory + ?Sized>(
 ) -> Option<Flow> {
     let base = state.registers[index(base)];
     let at = address(state, base, i64::from(displacement), bytes)?;
-    if state.regions.contains_key(&at.frame) {
+    if state.regions.contains_key(&at.frame) || state.fields.contains_key(&at.frame) {
         return None;
     }
     if state.read_only.contains(&at.frame) {
@@ -724,6 +884,8 @@ fn object(
     let (alignment, length) = match declaration {
         External::ReadOnly { alignment, bytes } => (*alignment, u32::try_from(bytes.len()).ok()?),
         External::Region { alignment, length, .. } => (*alignment, *length),
+        External::Range { alignment, maximum, .. } => (*alignment, *maximum),
+        External::Fields { alignment, length, .. } => (*alignment, *length),
         _ => return None,
     };
     if !alignment.is_power_of_two() || offset > length { return None; }
@@ -748,11 +910,62 @@ fn object(
             External::Region { readable, writable, .. } => {
                 state.regions.insert(frame, (*readable, *writable));
             }
+            External::Range { readable, writable, maximum, .. } => {
+                state.regions.insert(frame, (*readable, *writable));
+                state.extents.insert(frame, (0, *maximum));
+            }
+            External::Fields { fields, base_only, .. } => {
+                let mut previous = 0;
+                for (index, field) in fields.iter().enumerate() {
+                    let end = field.offset.checked_add(field.length)?;
+                    if field.length == 0 || field.offset < previous || end > length
+                        || field.read & !15 != 0 || field.write & !15 != 0
+                    { return None; }
+                    let unconstrained = matches!(field.value, Some(ExternalReturn::Unconstrained));
+                    if field.write != 0 && !unconstrained { return None; }
+                    if fields[..index].iter().any(|prior| {
+                        prior.offset + prior.length > field.offset
+                            && !(unconstrained && matches!(prior.value, Some(ExternalReturn::Unconstrained)))
+                    }) { return None; }
+                    if let Some(ExternalReturn::Address { symbol, offset }) = &field.value {
+                        if !matches!(field.length, 4 | 8) || field.write != 0 { return None; }
+                        object(state, externals, symbol, *offset)?;
+                    }
+                    if let Some(ExternalReturn::End { symbol }) = &field.value {
+                        if !matches!(field.length, 4 | 8) || field.write != 0 { return None; }
+                        let target = object(state, externals, symbol, 0)?.address?;
+                        state.extents.get(&target.frame)?;
+                    }
+                    previous = field.offset;
+                }
+                state.fields.insert(frame, fields.clone());
+                if *base_only { state.base_only.insert(frame); }
+            }
             _ => return None,
         }
         frame
     };
-    Some(Value::pointer(Address { frame, offset: i64::from(offset) - i64::from(length) }))
+    Some(Value::pointer(Address { frame, offset: i64::from(offset) - i64::from(length), end: false, nullable: false }))
+}
+
+fn instance(state: &mut State, externals: &BTreeMap<Vec<u8>, External>,
+    symbol: &[u8], nullable: bool) -> Option<Value>
+{
+    if !matches!(externals.get(symbol)?, External::Region { .. } | External::Fields { .. }) { return None; }
+    let prototype = object(state, externals, symbol, 0)?.address?;
+    let length = *state.held.get(prototype.frame)?;
+    let frame = state.held.len();
+    state.held.try_reserve(1).ok()?;
+    state.held.push(length);
+    state.origins.insert(frame, prototype.frame);
+    if let Some(permissions) = state.regions.get(&prototype.frame).copied() {
+        state.regions.insert(frame, permissions);
+    }
+    if let Some(fields) = state.fields.get(&prototype.frame).cloned() {
+        state.fields.insert(frame, fields);
+    }
+    if state.base_only.contains(&prototype.frame) { state.base_only.insert(frame); }
+    Some(Value::pointer(Address { frame, offset: -i64::from(length), end: false, nullable }))
 }
 
 fn borrowed<Ir: Program + ?Sized, M: Memory + ?Sized>(
@@ -770,6 +983,12 @@ fn borrowed<Ir: Program + ?Sized, M: Memory + ?Sized>(
             ExternalLength::Bytes(bytes) => usize::try_from(bytes).ok()?,
             ExternalLength::Argument(index) => usize::try_from(inputs
                 .get(usize::try_from(index).ok()?)?.scalar()?.constant(64)?).ok()?,
+            ExternalLength::BoundedArgument { argument, minimum, maximum } => {
+                let bytes = inputs.get(usize::try_from(argument).ok()?)?
+                    .scalar()?.constant(64)?;
+                if bytes < u64::from(minimum) || bytes > u64::from(maximum) { return None; }
+                usize::try_from(bytes).ok()?
+            }
         };
         if length == 0 { continue; }
         let at = address(state, base, 0, length)?;
@@ -777,6 +996,13 @@ fn borrowed<Ir: Program + ?Sized, M: Memory + ?Sized>(
             if state.read_only.contains(&at.frame)
                 || state.regions.get(&at.frame).is_some_and(|&(_, write)| !write)
             { return None; }
+            if state.fields.contains_key(&at.frame) {
+                for offset in (0..length).step_by(8) {
+                    let bytes = (length - offset).min(8);
+                    let at = address(state, base, i64::try_from(offset).ok()?, bytes)?;
+                    field(state, at, bytes, true)?;
+                }
+            }
             writes.push((base, length));
         } else {
             for offset in (0..length).step_by(8) {
@@ -797,6 +1023,39 @@ fn borrowed<Ir: Program + ?Sized, M: Memory + ?Sized>(
     Some(())
 }
 
+fn owned(state: &mut State, externals: &BTreeMap<Vec<u8>, External>,
+    symbol: &[u8], nullable: bool) -> Option<Value>
+{
+    let value = instance(state, externals, symbol, nullable)?;
+    state.owned.insert(value.address?.frame);
+    Some(value)
+}
+
+fn consume(state: &mut State, value: Value, objects: &[Vec<u8>]) -> Option<()> {
+    let address = value.address?;
+    if address.end || address.nullable
+        || address.offset != -i64::from(*state.held.get(address.frame)?)
+    { return None; }
+    let origin = *state.origins.get(&address.frame)?;
+    if !objects.iter().any(|symbol| state.objects.get(symbol) == Some(&origin))
+        || !state.owned.remove(&address.frame)
+    { return None; }
+    let retire = |value: &mut Value| {
+        if value.address.is_some_and(|held| held.frame == address.frame) {
+            *value = Value::empty();
+        }
+    };
+    for value in &mut state.registers { retire(value); }
+    for value in state.slots.values_mut() { retire(value); }
+    for byte in state.memory.values_mut() {
+        if let Some(value) = byte.value.as_mut() { retire(value); }
+    }
+    for call in &mut state.calls {
+        for value in &mut call.registers { retire(value); }
+    }
+    Some(())
+}
+
 fn external_call<Ir: Program + ?Sized, M: Memory + ?Sized>(
     engine: &mut Engine<'_, M>,
     ir: &Ir,
@@ -806,26 +1065,88 @@ fn external_call<Ir: Program + ?Sized, M: Memory + ?Sized>(
     explicit: &[Value],
 ) -> Option<()> {
     let symbol = ir.external(target)?;
-    let (parameters, returns, answer, accesses) = match externals.get(symbol)? {
+    let (arguments, answers) = scalar_slots(ir, target)?;
+    if answers > 1 || explicit.len() > arguments { return None; }
+    let mut inputs = state.registers;
+    for (index, value) in explicit.iter().copied().enumerate() { inputs[index] = value; }
+    if inputs[..arguments].iter().any(|value| value.word.kind == 0) { return None; }
+    let mut declaration = externals.get(symbol)?;
+    let mut exclusive_call = false;
+    loop {
+        if !engine.spend() { return None; }
+        match declaration {
+            External::ByObject { argument, cases } => {
+                let address = inputs.get(usize::try_from(*argument).ok()?)
+                    .filter(|_| (*argument as usize) < arguments)?.address?;
+                if address.end || address.nullable || address.offset != -i64::from(*state.held.get(address.frame)?) {
+                    return None;
+                }
+                declaration = &cases.iter().find(|(symbol, _)| state.objects.get(symbol) == Some(&address.frame))?.1;
+            }
+            External::Scalars { arguments: indices, callable } => {
+                for index in indices {
+                    if usize::try_from(*index).ok()? >= arguments
+                        || !inputs[*index as usize].defined_scalar()
+                    { return None; }
+                }
+                declaration = callable;
+            }
+            External::Exclusive { argument, locations, acquire, callable } => {
+                if exclusive_call || usize::try_from(*argument).ok()? >= arguments { return None; }
+                let address = inputs[*argument as usize].address?;
+                if address.end || address.nullable { return None; }
+                let origin = state.origins.get(&address.frame).copied().unwrap_or(address.frame);
+                let offset = address.offset.checked_add(i64::from(*state.held.get(address.frame)?))?;
+                if !locations.iter().any(|(symbol, at)| state.objects.get(symbol) == Some(&origin)
+                    && offset == i64::from(*at)) { return None; }
+                if *acquire {
+                    if state.exclusive.is_some() { return None; }
+                    state.exclusive = Some(address);
+                } else {
+                    if state.exclusive != Some(address) { return None; }
+                    state.exclusive = None;
+                }
+                exclusive_call = true;
+                declaration = callable;
+            }
+            External::Consume { argument, objects, callable } => {
+                if usize::try_from(*argument).ok()? >= arguments { return None; }
+                let frame = inputs[*argument as usize].address?.frame;
+                consume(state, inputs[*argument as usize], objects)?;
+                for value in &mut inputs {
+                    if value.address.is_some_and(|address| address.frame == frame) { *value = Value::empty(); }
+                }
+                declaration = callable;
+            }
+            _ => break,
+        }
+    }
+    if state.exclusive.is_some() && !exclusive_call { return None; }
+    let (parameters, returns, answer, accesses) = match declaration {
         External::Pure { parameters, returns, answer } => (parameters, returns, answer, &[][..]),
         External::Borrowed { parameters, returns, accesses, answer } => (parameters, returns, answer, accesses.as_slice()),
         _ => return None,
     };
-    let (arguments, answers) = scalar_slots(ir, target)?;
     if ir.parameters(target)? != parameters || ir.returns(target)? != returns
-        || answers != 1 || explicit.len() > arguments
     { return None; }
-    let mut inputs = state.registers;
-    for (index, value) in explicit.iter().copied().enumerate() { inputs[index] = value; }
-    if inputs[..arguments].iter().any(|value| value.word.kind == 0) { return None; }
     borrowed(engine, ir, state, &inputs[..arguments], accesses)?;
-    let value = match answer {
+    let value = if answers == 0 { Value::empty() } else { match answer {
         ExternalReturn::Unconstrained => Value::unconstrained(),
         ExternalReturn::Constant(value) => Value::literal(*value),
         ExternalReturn::Argument(index) => *inputs.get(usize::try_from(*index).ok()?)
             .filter(|_| usize::try_from(*index).ok().is_some_and(|index| index < arguments))?,
         ExternalReturn::Address { symbol, offset } => object(state, externals, symbol, *offset)?,
-    };
+        ExternalReturn::Instance { symbol, nullable } => instance(state, externals, symbol, *nullable)?,
+        ExternalReturn::Owned { symbol, nullable } => owned(state, externals, symbol, *nullable)?,
+        ExternalReturn::End { symbol } => {
+            let mut value = object(state, externals, symbol, 0)?;
+            let address = value.address.as_mut()?;
+            state.extents.get(&address.frame)?;
+            address.end = true;
+            address.offset = 0;
+            value
+        }
+    }};
     let preserved = saved::banked(saved::every())?;
     let sp = stack_register()?;
     for register in 1..Register::WIDTH {
@@ -893,6 +1214,12 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             } else {
                 (left, right)
             };
+            if let Some(flow) = presence_branch(left, right, $width, Arithmetic::$operation, $o.target) {
+                return Some(flow);
+            }
+            if let Some(flow) = extent_branch(state, left, right, $width, Arithmetic::$operation, $o.target) {
+                return Some(flow);
+            }
             let result = arithmetic(
                 engine,
                 state.path,
@@ -902,8 +1229,10 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 Arithmetic::$operation,
             )?;
             Some(Flow::Branch {
-                condition: result.scalar()?.bits[0],
+                condition: result.scalar().map(|word| word.bits[0]),
                 target: $o.target,
+                extent: None,
+                present: None,
             })
         }};
     }
@@ -1169,29 +1498,41 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             call!(o, argument0, argument1, argument2, argument3)
         }
         OpCode::Jump(o) => Some(Flow::Branch {
-            condition: 1,
+            condition: Some(1),
             target: o.target,
+            extent: None,
+            present: None,
         }),
         OpCode::BrIf(o) => {
             let value = state.registers[index(o.condition.register)];
+            if let Some(flow) = presence_branch(value, Value::literal(0), 64, Arithmetic::Different, o.target) {
+                return Some(flow);
+            }
             let condition = arithmetic(
                 engine, state.path, value, Value::literal(0), 64,
                 Arithmetic::Different,
-            )?.scalar()?.bits[0];
+            )?.scalar().map(|word| word.bits[0]);
             Some(Flow::Branch {
                 condition,
                 target: o.target,
+                extent: None,
+                present: None,
             })
         }
         OpCode::BrIfNot(o) => {
             let value = state.registers[index(o.condition.register)];
+            if let Some(flow) = presence_branch(value, Value::literal(0), 64, Arithmetic::Equal, o.target) {
+                return Some(flow);
+            }
             let condition = arithmetic(
                 engine, state.path, value, Value::literal(0), 64,
                 Arithmetic::Equal,
-            )?.scalar()?.bits[0];
+            )?.scalar().map(|word| word.bits[0]);
             Some(Flow::Branch {
                 condition,
                 target: o.target,
+                extent: None,
+                present: None,
             })
         }
         OpCode::BrTable32(o) => Some(Flow::Table {
@@ -1414,6 +1755,10 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             state.registers[index(o.rhs.register)],
             false
         ),
+        OpCode::BrIfXsgt32(o) => branch!(o, 32, LessSigned, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXsgteq32(o) => branch!(o, 32, LessEqualSigned, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXugt32(o) => branch!(o, 32, Less, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXugteq32(o) => branch!(o, 32, LessEqual, state.registers[index(o.rhs.register)], true),
         OpCode::BrIfXeq32I8(o) => branch!(
             o,
             32,
@@ -1656,6 +2001,10 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             state.registers[index(o.rhs.register)],
             false
         ),
+        OpCode::BrIfXsgt64(o) => branch!(o, 64, LessSigned, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXsgteq64(o) => branch!(o, 64, LessEqualSigned, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXugt64(o) => branch!(o, 64, Less, state.registers[index(o.rhs.register)], true),
+        OpCode::BrIfXugteq64(o) => branch!(o, 64, LessEqual, state.registers[index(o.rhs.register)], true),
         OpCode::BrIfXeq64I8(o) => branch!(
             o,
             64,
@@ -1888,6 +2237,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     site: &mut Site,
     memory_input: bool,
     externals: &BTreeMap<Vec<u8>, External>,
+    bindings: &[ExternalReturn],
 ) {
     let Some(sp) = stack_register() else {
         engine.fail(2);
@@ -1912,6 +2262,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     if arguments > engine.arguments.len()
         || answers != 1
         || (memory_input && arguments != 1)
+        || (!bindings.is_empty() && (memory_input || bindings.len() != arguments))
     {
         engine.fail(2);
         return;
@@ -1927,7 +2278,13 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         held: alloc::vec![0],
         read_only: BTreeSet::new(),
         regions: BTreeMap::new(),
+        extents: BTreeMap::new(),
+        fields: BTreeMap::new(),
+        base_only: BTreeSet::new(),
         objects: BTreeMap::new(),
+        origins: BTreeMap::new(),
+        owned: BTreeSet::new(),
+        exclusive: None,
         memory: BTreeMap::new(),
         slots: BTreeMap::new(),
         calls: Vec::new(),
@@ -1940,6 +2297,8 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         state.registers[0] = Value::pointer(Address {
             frame: 0,
             offset: -i64::from(bytes),
+            end: false,
+            nullable: false,
         });
         for (word, argument) in engine.arguments.iter().enumerate() {
             for byte in 0..8 {
@@ -1952,16 +2311,57 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
             }
         }
     } else {
+        let symbolic: [Word; 5] = core::array::from_fn(|index| engine.arguments[index]);
         for argument in 0..arguments {
             state.registers[argument].word = engine.arguments[argument];
+        }
+        for (argument, binding) in bindings.iter().enumerate() {
+            let value = match binding {
+                ExternalReturn::Unconstrained => Some(Value { word: symbolic[argument], open: 0, address: None }),
+                ExternalReturn::Constant(value) => Some(Value::literal(*value)),
+                ExternalReturn::Argument(input) => symbolic.get(*input as usize)
+                    .map(|word| Value { word: *word, open: 0, address: None }),
+                ExternalReturn::Address { symbol, offset } => object(&mut state, externals, symbol, *offset),
+                ExternalReturn::Instance { symbol, nullable } => instance(&mut state, externals, symbol, *nullable),
+                ExternalReturn::Owned { symbol, nullable } => owned(&mut state, externals, symbol, *nullable),
+                ExternalReturn::End { symbol } => object(&mut state, externals, symbol, 0).and_then(|mut value| {
+                    let address = value.address.as_mut()?;
+                    state.extents.get(&address.frame)?;
+                    address.end = true;
+                    address.offset = 0;
+                    Some(value)
+                }),
+            };
+            let Some(value) = value else { engine.fail(2); return; };
+            state.registers[argument] = value;
+        }
+        if !bindings.is_empty() {
+            let referenced = |argument: usize| rules.iter().any(|rule| {
+                rule.conditions[..wide(rule.condition_count)].iter().any(|condition|
+                    condition.mask != 0 && wide(condition.argument) == argument)
+                    || rule.projections[..wide(rule.projection_count)].iter().any(|projection|
+                        wide(projection.value) == argument
+                            && projection.mask.checked_shl(projection.shift).unwrap_or(0) != 0)
+            });
+            for argument in 0..engine.arguments.len() {
+                let value = state.registers[argument].scalar();
+                if referenced(argument) && (argument >= arguments || value.is_none()) {
+                    engine.fail(2);
+                    return;
+                }
+                engine.arguments[argument] = value.unwrap_or_else(|| Word::literal(0));
+            }
         }
     }
     state.registers[sp] = Value::pointer(Address {
         frame: state.frame,
         offset: 0,
+        end: false,
+        nullable: false,
     });
     engine.result.paths = 1;
     let mut pending = alloc::vec![state];
+    let mut open_path = false;
     while let Some(mut state) = pending.pop() {
         while state.path != 0 && engine.result.status == 0 {
             *site = state.site;
@@ -1989,7 +2389,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 Flow::Next => {
                     state.site.index = state.site.index.saturating_add(1)
                 }
-                Flow::Branch { condition, target } => {
+                Flow::Branch { condition, target, extent, present } => {
                     if !landing(
                         ir,
                         Site {
@@ -2000,19 +2400,32 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         engine.fail(2);
                         break;
                     }
-                    let taken = engine.apply(AND, state.path, condition);
-                    let other = engine.invert(condition);
-                    let rest = engine.apply(AND, state.path, other);
+                    let (taken, rest) = if let Some(condition) = condition {
+                        let taken = engine.apply(AND, state.path, condition);
+                        let other = engine.invert(condition);
+                        (taken, engine.apply(AND, state.path, other))
+                    } else {
+                        open_path = true;
+                        (state.path, state.path)
+                    };
                     if taken != 0 && rest != 0 {
                         if !push(engine, &mut pending, &state, taken, target) {
                             break;
                         }
+                        if let Some(fork) = pending.last_mut() {
+                            refine_extent(fork, extent, true);
+                            refine_presence(fork, present, true);
+                        }
                     } else if taken != 0 {
                         state.site.index = target;
                         state.path = taken;
+                        refine_extent(&mut state, extent, true);
+                        refine_presence(&mut state, present, true);
                         continue;
                     }
                     state.path = rest;
+                    refine_extent(&mut state, extent, false);
+                    refine_presence(&mut state, present, false);
                     state.site.index = state.site.index.saturating_add(1);
                 }
                 Flow::Table { value, arms } => {
@@ -2129,6 +2542,8 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                     state.registers[sp] = Value::pointer(Address {
                         frame: state.frame,
                         offset: 0,
+                        end: false,
+                        nullable: false,
                     });
                     state.site = Site {
                         record: target,
@@ -2141,6 +2556,8 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                             != Some(Address {
                                 frame: state.frame,
                                 offset: 0,
+                                end: false,
+                                nullable: false,
                             })
                     {
                         engine.fail(2);
@@ -2193,14 +2610,26 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         state.frame = call.frame;
                         state.site = call.resume;
                     } else {
+                        if state.exclusive.is_some() || !state.owned.is_empty() {
+                            engine.fail(2);
+                            break;
+                        }
                         let output = state.registers[0];
                         if let Some(output) = output.scalar() {
                             engine.finish_word(&output, state.path, rules);
                         } else if output.defined_scalar() && rules.iter().all(|rule| {
-                            rule.expected == 0 && rule.projections[..wide(rule.projection_count)]
-                                .iter().all(|projection| projection.mask == 0)
+                            rule.projections[..wide(rule.projection_count)].iter().all(|projection| {
+                                projection.value != 5 || (output.open >> projection.shift) & projection.mask == 0
+                            })
                         }) {
-                            engine.covered = engine.apply(OR, engine.covered, state.path);
+                            let mut known = output.word;
+                            known.kind = SCALAR;
+                            engine.finish_word(&known, state.path, rules);
+                            if engine.result.status == 1 {
+                                engine.result.status = 2;
+                                engine.result.arguments = [0; 5];
+                                engine.result.output = 0;
+                            }
                         } else {
                             engine.fail(2);
                         }
@@ -2212,6 +2641,11 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         if engine.result.status != 0 {
             break;
         }
+    }
+    if open_path && engine.result.status == 1 {
+        engine.result.status = 2;
+        engine.result.arguments = [0; 5];
+        engine.result.output = 0;
     }
     if engine.result.status == 0 && engine.covered != 1 {
         engine.fail(2);
@@ -2226,6 +2660,7 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
     memory: &M,
     memory_input: bool,
     externals: &BTreeMap<Vec<u8>, External>,
+    bindings: &[ExternalReturn],
 ) -> Analyzed {
     let mut result = Analyzed {
         outcome: Outcome::default(),
@@ -2252,6 +2687,7 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 &mut result.site,
                 memory_input,
                 externals,
+                bindings,
             );
         }
         engine.result.nodes = engine.used;

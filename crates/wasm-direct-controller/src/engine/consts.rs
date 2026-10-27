@@ -5,6 +5,8 @@ pub(super) const ENTRY: &[u8] = b"wasm_direct_controller_command\0";
 #[cfg(windows)]
 pub(super) const PACKAGE: &[u8] = b"wasm_direct_controller_package\0";
 #[cfg(windows)]
+pub(super) const PROCESS: &[u8] = b"wasm_direct_controller_process\0";
+#[cfg(windows)]
 pub(super) const TRAY_DISPATCH: &[u8] =
     b"wasm_direct_controller_tray_dispatch\0";
 #[cfg(windows)]

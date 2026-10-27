@@ -1,0 +1,111 @@
+//! Native handles retain their eDMA owner across implementation changes.
+
+#[cfg(windows)]
+use alloc::{string::ToString, vec::Vec};
+use core::fmt;
+#[cfg(windows)]
+use wasm_direct_controller_engine::process::{Batch, Exit, Request};
+#[cfg(not(windows))]
+use wasm_direct_core::builtins;
+use wasm_direct_core::result::Result;
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+// 끊기지 않게 하는 것을 포함한다."
+#[derive(Clone, Default)]
+pub struct Processes {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    updates: Option<crate::update::Updates>,
+}
+
+impl fmt::Debug for Processes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Processes")
+    }
+}
+
+impl Processes {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    pub(crate) fn follow(&mut self, updates: Option<crate::update::Updates>) {
+        self.updates = updates;
+    }
+
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    // The release task selects the module. This call retains that selection
+    // until its future and result have both left the module.
+    #[cfg(windows)]
+    async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        request: Request,
+    ) -> Result<T> {
+        let request = serde_json::to_vec(&request)?;
+        #[cfg(feature = "lifecycle")]
+        if let Some(updates) = &self.updates {
+            let generation = updates.acquire().await?;
+            let response = generation.process(request).await?;
+            return Ok(serde_json::from_slice(&response)?);
+        }
+        let response =
+            wasm_direct_controller_engine::wasm_direct_controller_process(
+                request,
+            )
+            .await?;
+        Ok(serde_json::from_slice(&response)?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn batch(&self, batch: Batch) -> Result<Vec<Exit>> {
+        self.call(Request::Batch(batch)).await
+    }
+
+    pub(crate) async fn spawn(
+        &self,
+        program: &str,
+        arguments: &[&str],
+        directory: &str,
+        stdout: &str,
+        stderr: &str,
+    ) -> Result<u64> {
+        #[cfg(windows)]
+        {
+            self.call(Request::Spawn {
+                program: program.to_string(),
+                arguments: arguments.iter().map(ToString::to_string).collect(),
+                directory: directory.to_string(),
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+            })
+            .await
+        }
+        #[cfg(not(windows))]
+        builtins::process::spawn(program, arguments, directory, stdout, stderr)
+            .await
+    }
+
+    pub(crate) async fn status(&self, process: u64) -> Result<i32> {
+        #[cfg(windows)]
+        {
+            self.call(Request::Status(process)).await
+        }
+        #[cfg(not(windows))]
+        builtins::process::status(process).await
+    }
+
+    pub(crate) async fn terminate(&self, process: u64) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.call(Request::Terminate(process)).await
+        }
+        #[cfg(not(windows))]
+        builtins::process::terminate(process).await
+    }
+
+    pub(crate) async fn release(&self, process: u64) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.call(Request::Release(process)).await
+        }
+        #[cfg(not(windows))]
+        builtins::process::release(process).await
+    }
+}

@@ -7,7 +7,7 @@
 
 use super::{consts::*, decoder::Math};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Portable;
 
 /// The elementary functions of one floating-point element type.

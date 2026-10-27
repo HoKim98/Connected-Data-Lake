@@ -18,7 +18,7 @@ const HEAD_MAX: usize = 64 << 10;
 const WIRE_MAX: usize = BODY_MAX * 2 + HEAD_MAX;
 const MAX_HEADERS: usize = 128;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Framing {
     Length(usize),
     Chunked,
@@ -32,7 +32,7 @@ struct Head {
     framing: Framing,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Chunk {
     Size,
     Data(usize),

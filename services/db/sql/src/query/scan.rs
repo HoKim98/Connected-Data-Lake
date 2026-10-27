@@ -15,7 +15,7 @@ pub struct Partition<'a> {
     rows: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Copy, Clone, Debug, Default, Serialize)]
 pub struct Reads {
     pub cached: usize,
     pub backing: usize,

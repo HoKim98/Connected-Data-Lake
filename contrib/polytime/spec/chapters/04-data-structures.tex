@@ -522,11 +522,24 @@ The caller retains that meaning through analysis and through execution of the co
 The object declaration names an immutable readable byte range and its alignment.
 A shared region declaration names its extent, alignment, and read and write permissions.
 Each byte of that region starts initialized and remains open to concurrent environment updates.
+A dynamic range retains an extent between zero and its declared ceiling, and its end expression supplies an exclusive bound for address comparisons.
+A structured object retains field offsets and lengths within its extent.
+Its base-only flag requires the original object base for accesses, with the opcode supplying the displacement.
+Each field supplies permitted naturally aligned access widths separately for reads and writes.
+The field's read expression supplies a constant, an object address, or an unconstrained scalar; an absent expression remains open.
+Writable fields carry unconstrained values, and overlapping field declarations carry unconstrained values alike.
+The caller binds each entry argument through the same constant, symbolic-argument, and object-address expressions.
 A borrowed-memory callable retains its ABI, result expression, and synchronous access ranges.
 Each range selects an argument address and a fixed extent or an argument supplying the extent.
+A size argument may retain an inclusive range of byte counts, and a callable may require defined scalar values in selected arguments.
 Read ranges consume initialized scalar bytes; write ranges initialize every addressed byte with an unconstrained value.
 Every access completes within the call, and the callable retains zero borrowed addresses after returning.
 An effect-free callable declaration supplies its ABI and a constant, an argument, or an object address as its result.
+A callable declaration may select its meaning by the retained object at an argument's original base.
+An instance result takes the extent, fields, and permissions of a retained shared object and a fresh abstract identity; a nullable instance also admits zero.
+An exclusive callable acquires or releases one declared object cell by argument; the cell's identity and offset persist through aliases and nested calls.
+An exclusive interval permits its matching release and internal calls, and ends before the root returns.
+An owned instance carries one consumption obligation on its present branch; a consuming callable names the accepted object kinds and its argument.
 An unconstrained scalar result carries a defined value with every bit left open by the retained environment.
 Copies retain that open value, and a use of its bits requires an analysis of those bits.
 An open declaration keeps the corresponding analysis outcome open.

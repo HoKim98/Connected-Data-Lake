@@ -1,5 +1,5 @@
 mod consts;
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(windows)]
 pub mod activation;
 mod diagnostics;
 pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};

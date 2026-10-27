@@ -71,7 +71,7 @@ impl Drop for Mapping {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Activity {
     pub received_bytes: u64,
     pub received_fragments: u64,
@@ -82,7 +82,7 @@ pub struct Activity {
     pub exhausted: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum Binding {
     Queue {
         interface: u32,
@@ -97,7 +97,7 @@ struct Socket {
     active: bool,
     retry: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Held {
     entry: Entry,
     offset: u64,
@@ -629,7 +629,7 @@ impl Drop for Receiver {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum StorageOperation {
     Write,
     Compare,
@@ -649,7 +649,7 @@ struct StoragePending {
     fixed_buffer: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum StorageTarget {
     Namespace(u32),
     DirectFile,

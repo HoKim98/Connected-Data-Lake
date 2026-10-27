@@ -38,5 +38,5 @@ CDL_IMPORTS=$CDL_TARGET/controller-engine
     -l "$CDL_IMPORTS/resident.lib"
 "$CDL_CARGO" rustc --release --target x86_64-pc-windows-msvc \
     --target-dir "$CDL_TARGET" -p wasm-direct-controller-engine --lib \
-    --features guest,lifecycle,filesystem,desktop,inventory,vpn \
+    --features guest,lifecycle,filesystem,desktop,inventory,process,vpn \
     -- -C "link-arg=$CDL_IMPORTS/resident.lib"

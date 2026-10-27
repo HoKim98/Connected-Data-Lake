@@ -1,14 +1,16 @@
 //! Session-owned audio capture, with native cleanup before socket teardown.
 use crate::Settings;
-use wasm_direct_core::result::Result;
 #[cfg(not(target_os = "macos"))]
-use wasm_direct_core::{builtins, error::bail};
+use wasm_direct_core::error::bail;
+use wasm_direct_core::result::Result;
 
 pub(super) struct Capture {
     #[cfg(target_os = "macos")]
     native: super::macos_audio::Capture,
     #[cfg(not(target_os = "macos"))]
     process: u64,
+    #[cfg(not(target_os = "macos"))]
+    processes: crate::process::Processes,
 }
 
 impl Capture {
@@ -33,7 +35,10 @@ impl Capture {
             let args = super::gstreamer::audio_args(source, port);
             Ok(super::process(settings, launch, &args, name, stop)
                 .await?
-                .map(|process| Self { process }))
+                .map(|process| Self {
+                    process,
+                    processes: settings.processes.clone(),
+                }))
         }
     }
 
@@ -44,7 +49,7 @@ impl Capture {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            if builtins::process::status(self.process).await? != -1 {
+            if self.processes.status(self.process).await? != -1 {
                 bail!(
                     Other,
                     "audio capture stopped; inspect the capture permission and audio device logs"
@@ -59,7 +64,7 @@ impl Capture {
         self.native.stop();
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = builtins::process::terminate(self.process).await;
+            let _ = self.processes.terminate(self.process).await;
         }
     }
 
@@ -67,7 +72,7 @@ impl Capture {
         self.stop().await;
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = builtins::process::release(self.process).await;
+            let _ = self.processes.release(self.process).await;
         }
     }
 }

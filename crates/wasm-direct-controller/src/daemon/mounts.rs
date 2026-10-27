@@ -314,18 +314,19 @@ impl Owner {
             if !mounted {
                 live.record.state = consts::UNMOUNTED.to_string();
                 if let Some(process) = live.process {
-                    if builtins::process::status(process).await?
+                    if self.state.settings.processes.status(process).await?
                         == consts::RUNNING
                     {
                         continue;
                     }
-                    builtins::process::release(process).await?;
+                    self.state.settings.processes.release(process).await?;
                     live.process = None;
                 }
                 changed.push((key.clone(), live.record.clone()));
                 removed.push(key.clone());
             } else if let Some(process) = live.process
-                && builtins::process::status(process).await? != consts::RUNNING
+                && self.state.settings.processes.status(process).await?
+                    != consts::RUNNING
             {
                 live.record.error = Some(consts::DRIVER_STOPPED.to_string());
                 changed.push((key.clone(), live.record.clone()));

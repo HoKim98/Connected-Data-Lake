@@ -4,6 +4,8 @@ pub(crate) use wasm_direct_controller_engine::command;
 mod consts;
 
 use alloc::string::String;
+#[cfg(windows)]
+use alloc::vec::Vec;
 use libloading::Library;
 use serde_json::Value;
 use wasm_direct_core::{error::ErrorKind, result::Result};
@@ -19,6 +21,8 @@ type PackageEntry =
 #[cfg(windows)]
 type TrayOpen =
     for<'a> fn(&'a str) -> wasm_direct_controller_engine::Completion<'a>;
+#[cfg(windows)]
+type ProcessEntry = fn(Vec<u8>) -> Answer<'static>;
 
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
 // 트레이 아이콘을 가져야 한다."
@@ -28,6 +32,8 @@ pub(crate) struct Generation {
     entry: Entry,
     #[cfg(windows)]
     package: PackageEntry,
+    #[cfg(windows)]
+    process: ProcessEntry,
     #[cfg(windows)]
     tray_dispatch: fn() -> bool,
     #[cfg(windows)]
@@ -46,6 +52,9 @@ impl Generation {
             #[cfg(windows)]
             package:
                 wasm_direct_controller_engine::wasm_direct_controller_package,
+            #[cfg(windows)]
+            process:
+                wasm_direct_controller_engine::wasm_direct_controller_process,
             #[cfg(windows)]
             tray_dispatch:
                 wasm_direct_controller_engine::wasm_direct_controller_tray_dispatch,
@@ -73,6 +82,9 @@ impl Generation {
         let package = *unsafe { library.get::<PackageEntry>(consts::PACKAGE) }
             .map_err(|_| ErrorKind::InvalidData)?;
         #[cfg(windows)]
+        let process = *unsafe { library.get::<ProcessEntry>(consts::PROCESS) }
+            .map_err(|_| ErrorKind::InvalidData)?;
+        #[cfg(windows)]
         let tray_dispatch =
             *unsafe { library.get::<fn() -> bool>(consts::TRAY_DISPATCH) }
                 .map_err(|_| ErrorKind::InvalidData)?;
@@ -88,6 +100,8 @@ impl Generation {
             entry,
             #[cfg(windows)]
             package,
+            #[cfg(windows)]
+            process,
             #[cfg(windows)]
             tray_dispatch,
             #[cfg(windows)]
@@ -111,6 +125,13 @@ impl Generation {
     pub(crate) async fn close(self) -> Result<()> {
         drop(self);
         Ok(())
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    #[cfg(windows)]
+    pub(crate) async fn process(&self, request: Vec<u8>) -> Result<Vec<u8>> {
+        (self.process)(request).await
     }
 
     #[cfg(windows)]

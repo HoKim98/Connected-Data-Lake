@@ -31,7 +31,7 @@ pub struct Directory {
     pub path: String,
     pub permissions: BTreeMap<String, Vec<Access>>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
     Read,

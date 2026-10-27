@@ -2022,6 +2022,17 @@ impl<R> HttpServer<R> {
         // bind
         let fd = builtins::socket::bind_tcp(addr).await?;
 
+        Self::from_bound_socket(fd, backlog, router).await
+    }
+
+    /// Starts accepting on a bound socket in the calling eDMA task.
+    // 교시: "전용으로 만들어 작업을 비동기 제출+대기하는 식으로
+    // 작업 큐를 구성해 처리해야 한다."
+    pub async fn from_bound_socket(
+        fd: OwnedFd,
+        backlog: i32,
+        router: R,
+    ) -> Result<Self> {
         // listen
         {
             let fd = fd.as_raw_fd();

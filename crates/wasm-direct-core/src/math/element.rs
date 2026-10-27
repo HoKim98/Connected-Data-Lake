@@ -1,7 +1,7 @@
 //! Explicit runtime element types. Missing values are `Option<Value>`.
 
 /// A runtime numeric dtype. Arithmetic never silently coerces variants.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Value {
     F32(f32),
     F64(f64),

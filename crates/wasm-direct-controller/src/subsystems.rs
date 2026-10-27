@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
 #[derive(
-    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum,
+    Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum Subsystem {

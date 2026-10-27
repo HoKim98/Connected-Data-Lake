@@ -170,19 +170,25 @@ fn main() -> Result<()> {
 async fn run(options: Options) -> Result<()> {
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
     // 환경에서는 트레이 아이콘을 가져야 한다."
-    // Startup and app activation reach the resident before any log owner or
-    // subsystem starts in this process.
-    #[cfg(all(windows, feature = "lifecycle"))]
-    let active = if matches!(
-        options.command,
-        None | Some(Command::Daemon | Command::Activate)
-    ) {
-        platform::activation::running(options.listen).await?
-    } else {
-        false
+    // Claim the listener before loading configuration or creating log,
+    // tray and subsystem owners. App activation retains its console action.
+    #[cfg(windows)]
+    let (resident, activate) = match &options.command {
+        None | Some(Command::Daemon) => (true, false),
+        #[cfg(feature = "lifecycle")]
+        Some(Command::Activate) => (true, true),
+        _ => (false, false),
     };
-    #[cfg(all(windows, feature = "lifecycle"))]
-    if active && !matches!(options.command, Some(Command::Activate)) {
+    #[cfg(windows)]
+    let listener = if resident {
+        platform::activation::bind(options.listen).await?
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let active = resident && listener.is_none();
+    #[cfg(windows)]
+    if active && !activate {
         return Ok(());
     }
     #[cfg(all(windows, feature = "lifecycle"))]
@@ -245,6 +251,7 @@ async fn run(options: Options) -> Result<()> {
     let config = options.config.unwrap_or_else(|| state.join(consts::CONFIG));
     let loaded = configuration::load(&platform::native_path(&config)?).await?;
     let settings = Settings {
+        processes: wasm_direct_controller::process::Processes::default(),
         #[cfg(all(windows, feature = "inventory"))]
         probes: None,
         #[cfg(feature = "desktop")]
@@ -330,7 +337,13 @@ async fn run(options: Options) -> Result<()> {
             platform::logs(&settings.state.to_string_lossy())?;
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
             // 환경에서는 트레이 아이콘을 가져야 한다."
-            wasm_direct_controller::serve(options.runtime, settings).await
+            wasm_direct_controller::serve(
+                options.runtime,
+                settings,
+                #[cfg(windows)]
+                listener,
+            )
+            .await
         }
         #[cfg(feature = "modec")]
         Command::Modec { .. } => unreachable!(),

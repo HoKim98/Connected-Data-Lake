@@ -51,7 +51,7 @@ struct Proposal {
     stage: Level,
     pattern: Pattern,
 }
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
 enum Level {
     Judgment,

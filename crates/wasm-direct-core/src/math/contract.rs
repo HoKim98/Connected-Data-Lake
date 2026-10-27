@@ -6,7 +6,7 @@ use super::{
 
 /// Contracts `K` paired axes. Rank capacities and element/storage types remain
 /// generic; no scratch allocator or architecture-specific operation is used.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Contract<const K: usize>;
 
 impl<const K: usize> Contract<K> {

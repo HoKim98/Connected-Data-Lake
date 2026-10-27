@@ -97,7 +97,7 @@ jq -e 'type == "object"' "$CDL_SOURCE/configuration.json" >/dev/null
 mapped_file "$CDL_SOURCE/configuration.json" configuration.json
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
 for CDL_KIND in \
-    wasm-direct-controller wasm-direct-controller-engine wasm-direct-modec-host \
+    wasm-direct-controller wasm-direct-controller-engine \
     wasm-direct-fs-driver wasm-direct-nvme-driver wireguard winfsp winspd
 do
     CDL_ENTRY=$(jq -er --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \

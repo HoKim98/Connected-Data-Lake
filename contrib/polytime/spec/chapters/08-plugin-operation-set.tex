@@ -93,10 +93,26 @@ Every caller reaches a Plugin through the implementation, the Plugin role, and t
 The caller supplies retained external declarations through the settings of the implementation.
 An external name in the program selects that declaration and carries zero authority by itself.
 The Plugin checks the ordinary call ABI against the caller's callable declaration.
+An object-selected callable checks the identity and original base of the selected argument.
+The Plugin gives each instance result a distinct abstract identity and propagates each zero comparison to all aliases of that instance.
+The instance retains its declared field boundaries and access widths under that identity.
+The Plugin tracks an exclusive acquisition by object identity and offset, admitting its matching release as the sole environment call within the interval.
+Each root return requires the release of its acquired exclusive cell, and a callable with zero returns leaves its answer registers undefined.
+The Plugin tracks owned instances across calls, clears an absent instance's obligation, and requires every present instance's consumption before the root returns.
+Consumption ends the instance's lifetime and makes all retained aliases undefined, including aliases in caller frames and spill slots.
+Only the present branch supplies the instance's memory permissions.
 The Plugin reads an immutable object within the declared extent and stops a write into it.
 The Plugin bounds each shared region access by its retained extent and permissions.
+For a dynamic range, ordinary address comparisons narrow the extent on each branch, and each access stays within the lower bound of that branch.
 Each shared read carries an unconstrained scalar value, and a shared write retains zero constant contents for a later read.
+The caller supplies entry argument bindings as settings of the implementation, with one expression per declared argument.
+The Plugin reads structured fields only at the declared widths and permissions, within both field and object extents.
+For a base-only object, the Plugin checks the original base before adding the access displacement.
+A constant field retains its bytes, and an address field retains the identity and offset of its declared object.
+An unconstrained field read keeps each loaded bit open and preserves the widening of the ordinary memory opcode.
+The Plugin settles a relation over known selected bits while retaining an open outcome for every relation reaching open bits.
 The Plugin bounds each borrowed range and meets all read and write permissions before applying the call's effects.
+The Plugin checks retained scalar argument requirements and inclusive size ranges before applying the callable's effects.
 Each declared write initializes its complete range while preserving the memory outside the declared ranges.
 An open environment effect keeps the analysis open and stops admission.
 An unconstrained scalar result preserves a defined value through moves and whole-word storage.

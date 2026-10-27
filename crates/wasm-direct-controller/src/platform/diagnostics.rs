@@ -29,7 +29,7 @@ use wasm_direct_http::HttpClient;
 pub(crate) use consts::PATH as DIAGNOSTIC_PATH;
 use consts::*;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Copy, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiagnosticLevel {
     #[default]

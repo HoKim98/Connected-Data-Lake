@@ -3,7 +3,11 @@
 - [ ] Windows 설치의 관리자 작업을 단일 승격 수명으로 묶고 승격된 실행 환경을 재사용하여 관리자 권한 승인 창을 최소화한다.
 - [ ] 새 Windows 패키지를 활성화한 컨트롤러에서 Chrome headless 콘솔의 AppData 파일·HKCU 레지스트리 쓰기와 승격 권한 재사용을 실행한다.
 - [ ] Windows 설치·승격·WinGet·패키지 활성화·보조 실행에서 터미널을 생성하는 호출을 제거하고 Chrome headless 콘솔의 화면과 로그로 실행 결과를 확인한다.
+- [ ] 새 Windows 실행판에서 Chrome headless 콘솔의 화면·도구 실행과 종료를 통해 창 없는 eDMA 자식 프로세스 수명과 launch·stdin 파일 미생성을 확인한다.
+- [ ] 컨트롤러 DLL로 옮긴 Windows 도구 배치와 화면, 오디오, 마운트의 자식 프로세스 제어를 적용하고, 교체 중 실행 작업과 상주 eDMA 프로세스 핸들의 수명을 Chrome headless 콘솔에서 확인한다.
+- [ ] 같은 빌드의 상주 EXE·컨트롤러 DLL을 포함한 Windows 설치 패키지의 자동 적용과 연결 수명을 Chrome headless 콘솔에서 확인한다. 화면·도구 실행은 eDMA 경로를 사용하고 modec 중간 실행 파일을 제거한 구성을 적용한다.
 - [ ] Chrome headless 콘솔에서 Windows 설치 프로그램의 컨트롤러 기동과 WinGet 성공 반환을 실행하고 상주 프로세스의 지속 실행을 확인한다.
+- [ ] 새 Windows 실행판에서 앱 활성화·로그인 자동 시작을 함께 실행하고 Chrome headless 콘솔에서 단일 PID와 설정·로그·트레이 소유 수명을 확인한다.
 - [ ] Chrome headless 콘솔에서 Windows 최초 설치의 WinFsp·WinSpd 무인 설치, 단일 승격 수명, 컨트롤러 기동과 WinGet 종료 코드 전달을 실행한다.
 - [ ] Chrome headless 콘솔 화면·로그에서 Windows 표준 트레이 메뉴 전체가 해당 모니터의 작업 표시줄 위에 표시되는지 확인한다. 영어 `Open`, `About`, `Stop` 순서, 영어 About 창, 콘솔 열기, 종료와 메뉴 소유 수명을 실제 실행으로 확인한다.
 - [ ] 파일 삭제가 컨트롤러 데이터에 원본 복사본을 남기는 경로를 제거하고 실제 콘솔에서 삭제·용량 결과를 확인한다.
