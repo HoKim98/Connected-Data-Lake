@@ -10,6 +10,7 @@ use core::net::SocketAddr;
 use serde::Deserialize;
 use wasm_direct_core::{error::ErrorKind, result::Result};
 use wasm_direct_http::HttpClient;
+use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 #[derive(Deserialize)]
 struct Resident {
@@ -17,6 +18,13 @@ struct Resident {
 }
 
 pub async fn running(address: SocketAddr) -> Result<bool> {
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+    // 환경에서는 트레이 아이콘을 가져야 한다."
+    // The tray identifies its owner while the HTTP listener is starting.
+    if !unsafe { FindWindowW(consts::WINDOW_CLASS, core::ptr::null()) }.is_null()
+    {
+        return Ok(true);
+    }
     let mut client = match HttpClient::connect(address).await {
         Ok(client) => client,
         Err(error) if *error.kind() == ErrorKind::ConnectionRefused => {

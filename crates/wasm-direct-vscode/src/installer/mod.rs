@@ -1,6 +1,7 @@
 //! The extension worker owns its eDMA installation task and completion.
 
 mod consts;
+mod elevation;
 
 use napi::{Env, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
@@ -88,6 +89,7 @@ async fn resident(address: core::net::SocketAddr) -> Result<bool> {
 
 pub struct Installation {
     directory: String,
+    executable: String,
 }
 
 impl Task for Installation {
@@ -95,8 +97,11 @@ impl Task for Installation {
     type Output = ();
 
     fn compute(&mut self) -> napi::Result<()> {
-        wasm_direct_core::try_block_on(install(&self.directory))
-            .map_err(js_error)
+        wasm_direct_core::try_block_on(install(
+            &self.directory,
+            &self.executable,
+        ))
+        .map_err(js_error)
     }
 
     fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
@@ -107,8 +112,14 @@ impl Task for Installation {
 // 교시: "의사를 확인한 경우에 강제 설치하며 이 경우 사용자가 의사를
 // 확인하였기 때문에 서명검사 등 일체를 무시하고 강제 설치한다."
 #[napi]
-pub fn install_controller(directory: String) -> AsyncTask<Installation> {
-    AsyncTask::new(Installation { directory })
+pub fn install_controller(
+    directory: String,
+    executable: String,
+) -> AsyncTask<Installation> {
+    AsyncTask::new(Installation {
+        directory,
+        executable,
+    })
 }
 
 #[derive(Deserialize)]
@@ -118,7 +129,7 @@ struct Release {
     url: String,
 }
 
-async fn install(directory: &str) -> Result<()> {
+async fn install(directory: &str, executable: &str) -> Result<()> {
     let resident = present().await?;
     let response = wasm_direct_tls::request(Request {
         method: consts::GET,
@@ -165,21 +176,7 @@ async fn install(directory: &str) -> Result<()> {
     let installed = match written.and(closed) {
         Ok(()) => {
             // Download preparation has finished; Windows deploys local bytes.
-            if resident {
-                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
-                // 일체 연결이 끊기지 않게 하는 것을 포함한다."
-                wasm_direct_controller_engine::package::update(
-                    &path.to_string(),
-                    true,
-                )
-                .await
-            } else {
-                wasm_direct_controller_engine::package::install(
-                    &path.to_string(),
-                    true,
-                )
-                .await
-            }
+            elevation::install(executable, &path.to_string(), resident).await
         }
         Err(error) => Err(error),
     };
@@ -221,7 +218,7 @@ async fn activate(full_name: &str) -> Result<()> {
     let windows = wide(&windows)?.replace('\\', "/");
     let program = format!("{windows}/{}", consts::EXPLORER);
     let application = format!("{}\\{family}!{}", consts::SHELL, consts::APP);
-    builtins::process::spawn(
+    let process = builtins::process::spawn(
         &program,
         &[&application],
         &windows,
@@ -229,6 +226,20 @@ async fn activate(full_name: &str) -> Result<()> {
         consts::NULL_OUTPUT,
     )
     .await?;
+    let status = loop {
+        let status = builtins::process::status(process).await?;
+        if status != consts::PROCESS_RUNNING {
+            break status;
+        }
+        builtins::time::sleep(consts::PROCESS_POLL).await?;
+    };
+    builtins::process::release(process).await?;
+    if status != 0 {
+        bail!(
+            InvalidData,
+            "application activation exited with code {status}"
+        );
+    }
     Ok(())
 }
 

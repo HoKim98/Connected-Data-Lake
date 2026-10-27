@@ -334,6 +334,7 @@ pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     #[cfg(not(windows))]
     let status = process::status(handle).await?;
     match status {
+        #[cfg(not(windows))]
         -1 => Ok(()),
         0 => process::release(handle).await,
         code => {

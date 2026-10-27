@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::attach;
 use alloc::{format, vec, vec::Vec};
-use polytime::sigbpf::prelude::*;
-use polytime::sigbpf::{Options, SigBpfImage};
+use polytime_machine_sigbpf::{Options, SigBpfImage};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -525,7 +524,7 @@ impl Work<'_> {
     }
 
     pub fn invoke(&mut self, count: u32, stride: u32) -> io::Result<u64> {
-        if polytime::sigbpf::memory_span(count, stride)
+        if polytime_machine_sigbpf::memory_span(count, stride)
             != Some(self.rows.len())
         {
             return Err(io::Error::new(

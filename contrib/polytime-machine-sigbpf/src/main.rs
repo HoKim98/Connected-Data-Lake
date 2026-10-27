@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use polytime_machine_sigbpf::{
-    Options, Rule, SigBpfImage,
+    CircuitImage, Options, Rule, SigBpfImage,
     rtl::{self, InputDomain, Mapping, SourceMode},
 };
 use std::{
@@ -27,6 +27,10 @@ enum Relation {
     Hold(Image),
     /// The paired relation over a raw eBPF image.
     Paired(Image),
+    /// Emit an SQ/CQ circuit for holding-related eBPF instruments.
+    QueueHold(QueueImages),
+    /// Emit an SQ/CQ circuit for paired-related eBPF instruments.
+    QueuePaired(QueueImages),
     /// The holding relation over an emitted Verilog design.
     RtlHold(Design),
     /// The paired relation over an emitted Verilog design.
@@ -50,6 +54,15 @@ struct Image {
     output: Option<PathBuf>,
     #[arg(long)]
     verilog: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct QueueImages {
+    /// Output Verilog module with a shared SQ/CQ interface.
+    output: PathBuf,
+    /// Raw eBPF instruments in completion-result lane order.
+    #[arg(required = true)]
+    images: Vec<PathBuf>,
 }
 
 /// An emitted Verilog design and the bound it is read under.
@@ -161,6 +174,8 @@ fn main() -> ExitCode {
     match relation {
         Relation::Hold(image) => scalar(Rule::hold(), image),
         Relation::Paired(image) => scalar(Rule::paired(), image),
+        Relation::QueueHold(images) => queue(Rule::hold(), images),
+        Relation::QueuePaired(images) => queue(Rule::paired(), images),
         Relation::RtlHold(design) => {
             design_relation(Rule::hold(), design, &scratch)
         }
@@ -304,6 +319,37 @@ fn main() -> ExitCode {
                     environment.source_mode
                 ),
             )
+        }
+    }
+}
+
+fn queue(rule: Rule, arguments: QueueImages) -> ExitCode {
+    let mut circuits = Vec::new();
+    for path in &arguments.images {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                return ExitCode::from(64);
+            }
+        };
+        match SigBpfImage::new(bytes, vec![rule], Options::default())
+            .and_then(|image| image.circuit(Options::default()))
+        {
+            Ok(circuit) => circuits.push(circuit),
+            Err(outcome) => return report(outcome),
+        }
+    }
+    let references: Vec<_> = circuits.iter().collect();
+    let design = match CircuitImage::queue_verilog(&references) {
+        Ok(design) => design,
+        Err(outcome) => return report(outcome),
+    };
+    match fs::write(arguments.output, design) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(64)
         }
     }
 }

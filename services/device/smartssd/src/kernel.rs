@@ -67,7 +67,7 @@ impl Kernel {
         memory[12] = 5;
         memory[13] = 1;
         memory[14] =
-            u8::from_usize_or_max(polytime::sigbpf::MEMORY_ROW_BYTES);
+            u8::from_usize_or_max(polytime_machine_sigbpf::MEMORY_ROW_BYTES);
         memory[15] = 3;
         Ok(Self {
             device: Arc::new(device),
@@ -192,7 +192,7 @@ impl Runtime for Kernel {
             }
             let count = parameters[1].low_half();
             let stride = parameters[1].high_half();
-            let length = polytime::sigbpf::memory_span(count, stride)
+            let length = polytime_machine_sigbpf::memory_span(count, stride)
                 .ok_or(Status::FIELD)?;
             // CPARAM1 selects a range within an already admitted range set.
             // Its bounds are program parameters, distinct from the SQE RSID.

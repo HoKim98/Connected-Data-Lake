@@ -3,3 +3,5 @@
 pub(super) const HOST: &str = "Host";
 pub(super) const INFO: &str = "/v1/info";
 pub(super) const OK: u16 = 200;
+pub(super) const WINDOW_CLASS: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.NotificationArea");

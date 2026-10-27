@@ -77,22 +77,30 @@ impl Pages {
         }
     }
 
-    fn row(&self, offset: usize) -> Option<LocalRow> {
+    fn rows(
+        &self,
+        offset: usize,
+        stride: usize,
+        limit: usize,
+    ) -> Option<LocalRows> {
         assert!(offset <= self.length - 48 && offset & 7 == 0);
         let at = self.first + offset;
         let within = at % bindings::PAGE_SIZE;
         if within > bindings::PAGE_SIZE - 48 {
             return None;
         }
-        // SAFETY: The pin retains this page, and all six aligned words fit
-        // inside it. The mapping remains local to the invoking task.
+        let count = limit.min((bindings::PAGE_SIZE - within - 48) / stride + 1);
+        // SAFETY: The pin retains this page. Every row fits in the page and
+        // the checked request extent. The map stays on the invoking task.
         unsafe {
             let page =
                 self.entries.as_ptr().add(at / bindings::PAGE_SIZE).read();
             let base = bindings::kmap_local_page(page);
-            Some(LocalRow {
+            Some(LocalRows {
                 base,
                 words: base.cast::<u8>().add(within).cast(),
+                stride: stride / 8,
+                count,
             })
         }
     }
@@ -141,32 +149,38 @@ impl Drop for LocalWord {
     }
 }
 
-struct LocalRow {
+struct LocalRows {
     base: *mut c_void,
     words: *mut u64,
+    stride: usize,
+    count: usize,
 }
 
-impl LocalRow {
-    fn arguments(&self) -> [u64; 5] {
+impl LocalRows {
+    fn arguments(&self, row: usize) -> [u64; 5] {
+        assert!(row < self.count);
         core::array::from_fn(|index| {
             // SAFETY: The scoped mapping holds all six aligned words. Each
             // atomic load independently observes a concurrently writable word.
             u64::from_le(
-                unsafe { Atomic::from_ptr(self.words.add(index)) }
-                    .load(Relaxed),
+                unsafe {
+                    Atomic::from_ptr(self.words.add(row * self.stride + index))
+                }
+                .load(Relaxed),
             )
         })
     }
 
-    fn write(&self, output: u64) {
+    fn write(&self, row: usize, output: u64) {
+        assert!(row < self.count);
         // SAFETY: Word five lies within the writable pinned page. Atomic
         // storage preserves the scalar semantics of the split-page path.
-        unsafe { Atomic::from_ptr(self.words.add(5)) }
+        unsafe { Atomic::from_ptr(self.words.add(row * self.stride + 5)) }
             .store(output.to_le(), Relaxed);
     }
 }
 
-impl Drop for LocalRow {
+impl Drop for LocalRows {
     fn drop(&mut self) {
         // SAFETY: This task releases the local map before its next yield.
         unsafe { bindings::kunmap_local(self.base) };
@@ -187,38 +201,49 @@ pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
         return Err(EINVAL);
     }
     let mut pages = Pages::pin(address, length)?;
-    for row in 0..request.count {
-        if kernel::current!().signal_pending() {
-            return Err(EINTR);
-        }
-        let offset = row as usize * request.stride as usize;
-        // The owning program handle retains registration throughout normal
-        // execution. Each row independently holds RCU while calling BPF.
-        let output = if let Some(row) = pages.row(offset) {
-            let output = super::invoke(
-                request.channel,
-                request.member,
-                row.arguments(),
-            )?;
-            row.write(output);
-            output
-        } else {
-            let mut arguments = [0; 5];
-            for (index, argument) in arguments.iter_mut().enumerate() {
-                *argument = pages.word(offset + index * 8).read();
+    let mut row = 0;
+    while row < request.count {
+        let end = row + (request.count - row).min(64);
+        {
+            let invocation =
+                super::Invocation::new(request.channel, request.member)?;
+            while row < end {
+                if kernel::current!().signal_pending() {
+                    return Err(EINTR);
+                }
+                let offset = row as usize * request.stride as usize;
+                if let Some(rows) = pages.rows(
+                    offset,
+                    request.stride as usize,
+                    (end - row) as usize,
+                ) {
+                    for index in 0..rows.count {
+                        if kernel::current!().signal_pending() {
+                            return Err(EINTR);
+                        }
+                        let output = invocation.call(rows.arguments(index));
+                        rows.write(index, output);
+                        pages.dirty = true;
+                        request.output = output;
+                        request.completed += 1;
+                        row += 1;
+                    }
+                } else {
+                    let mut arguments = [0; 5];
+                    for (index, argument) in arguments.iter_mut().enumerate() {
+                        *argument = pages.word(offset + index * 8).read();
+                    }
+                    let output = invocation.call(arguments);
+                    pages.word(offset + 40).write(output);
+                    pages.dirty = true;
+                    request.output = output;
+                    request.completed += 1;
+                    row += 1;
+                }
             }
-            let output =
-                super::invoke(request.channel, request.member, arguments)?;
-            pages.word(offset + 40).write(output);
-            output
-        };
-        pages.dirty = true;
-        request.output = output;
-        request.completed += 1;
-        if row & 63 == 63 {
-            // SAFETY: All local mappings and RCU guards have been released.
-            unsafe { bindings::__cond_resched() };
         }
+        // SAFETY: Both local mappings and the bounded RCU owner are released.
+        unsafe { bindings::__cond_resched() };
     }
     Ok(())
 }

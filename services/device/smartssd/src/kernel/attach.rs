@@ -5,7 +5,7 @@ use core::{
     ffi::{CStr, c_char, c_int, c_long, c_void},
     ptr::NonNull,
 };
-use polytime::sigbpf::{MAX_RULES, Rule};
+use polytime_machine_sigbpf::{MAX_RULES, Rule};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -25,10 +25,10 @@ pub struct Device(File);
 pub fn admit_circuit(
     device: &Device,
     program: BorrowedFd<'_>,
-    circuit: &polytime::sigbpf::CircuitImage,
+    circuit: &polytime_machine_sigbpf::CircuitImage,
     rules: &[Rule],
-) -> io::Result<polytime::sigbpf::Outcome> {
-    use polytime::sigbpf::{
+) -> io::Result<polytime_machine_sigbpf::Outcome> {
+    use polytime_machine_sigbpf::{
         CIRCUIT_IOCTL, CIRCUIT_REQUEST_BYTES, Outcome,
     };
     if rules.is_empty() || rules.len() > MAX_RULES {
@@ -111,7 +111,7 @@ pub fn invoke_memory(
     count: u32,
     stride: u32,
 ) -> io::Result<u64> {
-    use polytime::sigbpf::{MEMORY_IOCTL, MemoryRequest, memory_span};
+    use polytime_machine_sigbpf::{MEMORY_IOCTL, MemoryRequest, memory_span};
     if memory_span(count, stride) != Some(rows.len()) {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
@@ -469,7 +469,7 @@ pub fn attach_rules(
 pub fn attach_circuit(
     device: &Device,
     image: &[u8],
-    circuit: &polytime::sigbpf::CircuitImage,
+    circuit: &polytime_machine_sigbpf::CircuitImage,
     member: u32,
     channel: u32,
     rules: &[Rule],
@@ -487,7 +487,7 @@ fn attach_inner(
     channel: u32,
     rules: &[Rule],
     log: &mut [u8],
-    circuit: Option<(&Device, &polytime::sigbpf::CircuitImage)>,
+    circuit: Option<(&Device, &polytime_machine_sigbpf::CircuitImage)>,
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)

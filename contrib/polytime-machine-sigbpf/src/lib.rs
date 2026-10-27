@@ -15,6 +15,7 @@ use alloc::{
 use core::ptr::NonNull;
 
 pub mod circuit;
+mod queue;
 mod consts;
 pub mod linux;
 pub mod signal;

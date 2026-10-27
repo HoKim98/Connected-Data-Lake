@@ -15,3 +15,4 @@ pub const INSTALL_PROGRESS: &str = "Installing Data Pond Controller";
 pub const INSTALL_COMMAND: &str = "dataPond.installController";
 pub const INSTALL_DECLINED: &str = "dataPond.installDeclined";
 pub const INSTALL_NOTICE: &str = "You can install or reinstall the controller with \"Data Pond: Install or Reinstall Controller\" in the Command Palette.";
+pub const INSTALLER: &str = "data-pond-install.exe";

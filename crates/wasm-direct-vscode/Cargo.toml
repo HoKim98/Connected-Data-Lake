@@ -20,10 +20,16 @@ workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[[bin]]
+name = "data-pond-install"
+path = "src/installer/main.rs"
+required-features = ["installer"]
+
 [features]
 default = ["console", "installer"]
 console = []
 installer = [
+    "dep:clap",
     "dep:serde",
     "dep:serde-json",
     "dep:wasm-direct-controller-engine",
@@ -34,14 +40,15 @@ installer = [
 ]
 
 [dependencies]
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 napi = { version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
 napi-derive = { version = "3.5", default-features = false }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", optional = true, features = ["lifecycle"] }
-wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "edma-windows", "std"] }
+wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "edma-windows", "macros", "std"] }
 wasm-direct-http = { workspace = true, optional = true, features = ["runtime", "std"] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -22,3 +22,6 @@ pub const APP: &str = "DataPond";
 pub const EXPLORER: &str = "explorer.exe";
 pub const SHELL: &str = "shell:AppsFolder";
 pub const NULL_OUTPUT: &str = "NUL";
+pub const PROCESS_RUNNING: i32 = -1;
+pub const PROCESS_POLL: core::time::Duration =
+    core::time::Duration::from_millis(16);

@@ -43,4 +43,4 @@
 - [ ] 전화·문자·카카오톡·Discord·이메일의 네이티브 채널과 응답 시험·자기개선 경로를 컨트롤러에서 실행한다.
 - [ ] 각 담당 기능의 lock·mutex·rwlock·semaphore와 공유 상태를 단일 소유 수명과 요청 전달 구조로 정리하고 Windows Chrome 콘솔에서 실제 동작을 실행한다.
 - [ ] 각 서브시스템을 cfg feature와 Clap 선택으로 분리하고, 무선택 상태의 무한 대기·Clap 전용 입력·모듈별 consts.rs를 현재 담당 Windows 기능에 적용한다.
-- [ ] Complete actual Windows VS Code console sign-in and controller access. Run the English commands, sidebar, status bar and editor icon. Complete execution of installation consent, persisted rejection, the single decline notice and the combined installation command while preserving active controller connections.
+- [ ] Complete actual Windows VS Code console sign-in and controller access. Run the English commands, sidebar, status bar and editor icon. Complete execution of installation consent, elevated unsigned package deployment, persisted rejection, the single decline notice and the combined installation command while preserving active controller connections.

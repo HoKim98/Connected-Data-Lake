@@ -1,5 +1,10 @@
 //! Data Pond's Windows VS Code application and native installation owner.
 
+#![cfg_attr(
+    all(windows, feature = "installer"),
+    feature(const_default, const_trait_impl, thread_local)
+)]
+
 mod consts;
 #[cfg(all(windows, feature = "installer"))]
 mod installer;
@@ -24,6 +29,7 @@ pub struct Console {
     pub install_command: String,
     pub install_declined: String,
     pub install_notice: String,
+    pub installer: String,
 }
 
 #[cfg(feature = "console")]
@@ -45,5 +51,6 @@ pub fn console() -> Console {
         install_command: consts::INSTALL_COMMAND.into(),
         install_declined: consts::INSTALL_DECLINED.into(),
         install_notice: consts::INSTALL_NOTICE.into(),
+        installer: consts::INSTALLER.into(),
     }
 }

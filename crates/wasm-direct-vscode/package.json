@@ -2,7 +2,7 @@
   "name": "data-pond",
   "displayName": "Data Pond",
   "description": "Open the Data Pond console, files, and remote desktops in VS Code.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "ulagbulag",
   "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
   "repository": {"type": "git", "url": "https://github.com/SmartX-Team/Connected-Data-Lake"},

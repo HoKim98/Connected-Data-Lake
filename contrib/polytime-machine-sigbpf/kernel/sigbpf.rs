@@ -402,43 +402,59 @@ unsafe extern "C" fn unregister(data: *mut c_void, _: *mut bindings::bpf_link) {
     unsafe { bindings::synchronize_rcu() };
 }
 
+struct Invocation {
+    step: Step,
+    _guard: rcu::Guard,
+}
+
+impl Invocation {
+    fn new(channel: u32, member: u32) -> Result<Self> {
+        let offset = match member {
+            0 => 0,
+            1 => 8,
+            2 => 24,
+            _ => return Err(EINVAL),
+        };
+        let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
+        let guard = rcu::read_lock();
+        let operations =
+            ptr::with_exposed_provenance_mut::<sigbpf_ops>(slot.load(Acquire));
+        if operations.is_null() {
+            return Err(ENODEV);
+        }
+        // SAFETY: RCU retains the immutable BPF allocation. Acquire observes
+        // initialized fields; every non-null member has the five-word ABI.
+        let step = unsafe {
+            operations
+                .cast::<u8>()
+                .add(offset)
+                .cast::<Option<Step>>()
+                .read()
+        }
+        .ok_or(ENODEV)?;
+        Ok(Self {
+            step,
+            _guard: guard,
+        })
+    }
+
+    fn call(&self, arguments: [u64; 5]) -> u64 {
+        // SAFETY: The owned RCU guard retains the trampoline through this
+        // non-sleepable call and prevents transfer to another task.
+        unsafe {
+            (self.step)(
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+                arguments[4],
+            )
+        }
+    }
+}
+
 fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
-    let offset = match member {
-        0 => 0,
-        1 => 8,
-        2 => 24,
-        _ => return Err(EINVAL),
-    };
-    let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
-    let _guard = rcu::read_lock();
-    let operations =
-        ptr::with_exposed_provenance_mut::<sigbpf_ops>(slot.load(Acquire));
-    if operations.is_null() {
-        return Err(ENODEV);
-    }
-    // SAFETY: RCU retains this immutable BPF allocation, and the
-    // release/acquire pair publishes initialized fields. Option<Step>
-    // permits the null field of an unused operation. All members share the
-    // stated five-word ABI.
-    let step = unsafe {
-        operations
-            .cast::<u8>()
-            .add(offset)
-            .cast::<Option<Step>>()
-            .read()
-    }
-    .ok_or(ENODEV)?;
-    // SAFETY: BPF admits only non-sleepable programs with this ABI. The RCU
-    // guard keeps the trampoline and its owning allocation alive during call.
-    Ok(unsafe {
-        step(
-            arguments[0],
-            arguments[1],
-            arguments[2],
-            arguments[3],
-            arguments[4],
-        )
-    })
+    Ok(Invocation::new(channel, member)?.call(arguments))
 }
 
 /// # Safety
