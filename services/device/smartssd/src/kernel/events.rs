@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::attach;
 use alloc::{format, string::String, vec, vec::Vec};
-use polytime_machine_sigbpf::{Options, SigBpfImage};
 use std::{
     fs, io,
     os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
@@ -156,7 +155,7 @@ impl Events {
     /// path.
     pub fn attach(
         device: Arc<attach::Device>,
-        images: &[(&SigBpfImage, u32)],
+        images: &[(&[u8], &[u8], &[u8], u32)],
         major: u32,
         minor: u32,
         completion: bool,
@@ -176,22 +175,15 @@ impl Events {
         }
         let mut log = vec![0u8; 65536];
         let mut admissions = Vec::new();
-        for &(image, channel) in images {
-            let circuit =
-                image.circuit(Options::default()).map_err(|outcome| {
-                    io::Error::other(format!(
-                        "signal circuit status {}",
-                        outcome.status
-                    ))
-                })?;
+        for &(image, circuit, declarations, channel) in images {
             admissions.push(
                 attach::attach_circuit(
                     &device,
-                    image.bytes(),
-                    &circuit,
+                    image,
+                    circuit,
                     2,
                     channel,
-                    image.rules(),
+                    declarations,
                     &mut log,
                 )
                 .map_err(|error| {
@@ -254,10 +246,10 @@ impl Events {
             code.push(0x7a, 9, 0, 40, 0);
         }
         let mut calls = Vec::new();
-        for (index, &(image, _)) in images.iter().enumerate() {
+        for (index, &(image, _, _, _)) in images.iter().enumerate() {
             code.push(0xbf, 1, 9, 0, 0);
             code.push(0x07, 1, 0, 0, 8);
-            if !code.inline(image.bytes())? {
+            if !code.inline(image)? {
                 calls.push((code.push(0x85, 0, 1, 0, 0), index));
             }
             code.push(0x79, 9, 10, -8, 0);
@@ -269,13 +261,12 @@ impl Events {
             code.branch(branch, exit)?;
         }
         for (call, index) in calls {
-            let (image, _) = images[index];
+            let (image, _, _, _) = images[index];
             let displacement = i32::try_from(code.0.len() - call - 1)
                 .map_err(|_| io::ErrorKind::InvalidInput)?;
             code.0[call][4..8].copy_from_slice(&displacement.to_le_bytes());
             code.0.extend(
                 image
-                    .bytes()
                     .chunks_exact(8)
                     .map(|bytes| <[u8; 8]>::try_from(bytes).unwrap()),
             );

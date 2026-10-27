@@ -99,30 +99,12 @@ fn main() -> ExitCode {
         u32::from(mode == "paired")
     };
     let registration = (|| -> io::Result<OwnedFd> {
-        use polytime_machine_sigbpf::{CircuitImage, Options, Rule};
-        let rules = if mode == "rules" {
-            polytime_machine_sigbpf::decode_rules(&fs::read(&arguments[3])?)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+        if mode == "rules" {
+            let declarations = fs::read(&arguments[3])?;
+            attach::attach_rules(&image, 0, &declarations, &mut log)
         } else {
-            vec![if member == 0 {
-                Rule::hold()
-            } else {
-                Rule::paired()
-            }]
-        };
-        let circuit =
-            CircuitImage::from_bpf(&image, &rules, Options::default())
-                .map_err(|outcome| {
-                    io::Error::from_raw_os_error(match outcome.status {
-                        3 => libc::E2BIG,
-                        4 => libc::EINVAL,
-                        _ => libc::EACCES,
-                    })
-                })?;
-        let device = attach::Device::open(std::path::Path::new("/dev/sigbpf"))?;
-        attach::attach_circuit(
-            &device, &image, &circuit, member, 0, &rules, &mut log,
-        )
+            attach::attach(&image, member, 0, &mut log)
+        }
     })();
     let descriptor = match registration {
         Ok(descriptor) => Registration(descriptor),
@@ -173,7 +155,6 @@ fn main() -> ExitCode {
 }
 
 fn automatic(arguments: &[String]) -> ExitCode {
-    use polytime_machine_sigbpf::{Options, Rule, SigBpfImage};
     use std::path::Path;
     if arguments.len() != 9 {
         eprintln!("usage: sigbpf-load <auto-hold|auto-paired> image namespace[,namespace...] state input auxiliary metadata lane\nUse - for local kernel placement.");
@@ -181,8 +162,7 @@ fn automatic(arguments: &[String]) -> ExitCode {
     }
     let result = (|| -> io::Result<u64> {
         let member = u32::from(arguments[1] == "auto-paired");
-        let image = SigBpfImage::new(fs::read(&arguments[2])?, vec![if member == 0 { Rule::hold() } else { Rule::paired() }], Options::default())
-            .map_err(|outcome| io::Error::new(io::ErrorKind::InvalidData, format!("signal image status {}", outcome.status)))?;
+        let image = fs::read(&arguments[2])?;
         let mut inputs = [0; 5];
         for (input, text) in inputs.iter_mut().zip(&arguments[4..]) {
             *input = argument(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

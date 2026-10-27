@@ -8,6 +8,9 @@ use core::ptr;
 
 use self::{handle::EfiHandle, status::EfiStatus, table::EfiSystemTable};
 
+/// The number of UCS-2 code units of a NUL-terminated copy of `N` bytes.
+const CSTR16_LEN<const N: usize>: usize = N + 1;
+
 type Result<T> = ::core::result::Result<T, EfiStatus>;
 
 macro_rules! uefi_call {
@@ -27,18 +30,19 @@ macro_rules! uefi_call {
 /// # Safety
 ///
 /// The item pointer should be valid.
-///
 #[inline]
 const unsafe fn get_or_abort<'a, T>(item: *mut T) -> Result<&'a mut T> {
     unsafe { item.as_mut() }.ok_or(EfiStatus::Aborted)
 }
 
 #[inline]
-const fn to_cstr16<const N: usize>(bytes: &[u8; N]) -> [u16; N + 1]
+const fn to_cstr16<const N: usize>(
+    bytes: &[u8; N],
+) -> [u16; ::core::gca!(CSTR16_LEN::<N>)]
 where
-    [(); N + 1]:,
+    [(); ::core::gca!(CSTR16_LEN::<N>)]:,
 {
-    let mut out = [0; N + 1];
+    let mut out = [0; ::core::gca!(CSTR16_LEN::<N>)];
     let mut index = 0;
     while index < N {
         out[index] = bytes[index].into();
@@ -54,7 +58,9 @@ fn load_image_from_current(
     // Read the memory map size
     {
         let message = to_cstr16(b"[UEFI] Read the current memory map size\n");
-        let _ = unsafe { uefi_call!(@method stdout.output_string(message.as_ptr())) };
+        let _ = unsafe {
+            uefi_call!(@method stdout.output_string(message.as_ptr()))
+        };
     }
     let mut map_size = 0;
     let mut map_key = 0;
@@ -76,17 +82,25 @@ fn load_image_from_current(
     // Allocate an image memory pool
     {
         let message = to_cstr16(b"[UEFI] Allocate an image memory pool\n");
-        let _ = unsafe { uefi_call!(@method stdout.output_string(message.as_ptr())) };
+        let _ = unsafe {
+            uefi_call!(@method stdout.output_string(message.as_ptr()))
+        };
     }
     let mut buffer = ptr::null_mut();
     let _ = unsafe {
         // SAFETY: Valid memory map size
-        uefi_call!(boot_services.allocate_pool(MemoryType::LOADER_DATA, map_size, &mut buffer))
+        uefi_call!(boot_services.allocate_pool(
+            MemoryType::LOADER_DATA,
+            map_size,
+            &mut buffer
+        ))
     };
 
     {
         let message = to_cstr16(b"[UEFI] Load the image memory map\n");
-        let _ = unsafe { uefi_call!(@method stdout.output_string(message.as_ptr())) };
+        let _ = unsafe {
+            uefi_call!(@method stdout.output_string(message.as_ptr()))
+        };
     }
     // SAFETY: Valid memory map buffer
     let _ = unsafe {
@@ -128,7 +142,9 @@ fn try_efi_image_entry_point(
     // SAFETY: Valid system table
     {
         let message = to_cstr16(b"[UEFI] Load boot services\n");
-        let _ = unsafe { uefi_call!(@method stdout.output_string(message.as_ptr())) };
+        let _ = unsafe {
+            uefi_call!(@method stdout.output_string(message.as_ptr()))
+        };
     }
     let boot_services = unsafe { get_or_abort(system_table.boot_services)? };
 
@@ -138,10 +154,17 @@ fn try_efi_image_entry_point(
     // Exit boot services
     // SAFETY: Valid memory map key
     {
-        let message = to_cstr16(b"[UEFI] Done; Disable VGA and Enter to the kernel\n");
-        let _ = unsafe { uefi_call!(@method stdout.output_string(message.as_ptr())) };
+        let message =
+            to_cstr16(b"[UEFI] Done; Disable VGA and Enter to the kernel\n");
+        let _ = unsafe {
+            uefi_call!(@method stdout.output_string(message.as_ptr()))
+        };
     }
-    let _ = unsafe { uefi_call!(boot_services.exit_boot_services(image_handle, image_map_key)) };
+    let _ = unsafe {
+        uefi_call!(
+            boot_services.exit_boot_services(image_handle, image_map_key)
+        )
+    };
 
     crate::main()
 }
@@ -149,12 +172,13 @@ fn try_efi_image_entry_point(
 /// This is the main entry point for a UEFI Image.
 /// This entry point is the same for UEFI applications and UEFI drivers.
 ///
-/// The most significant parameter that is passed to an image is a pointer to the [EfiSystemTable]
-/// (see definition immediately below), the main entry point for a UEFI Image.
-/// The [EfiSystemTable] contains pointers to the active console devices, a pointer to the Boot Services Table,
-/// a pointer to the Runtime Services Table, and a pointer to the list of system configuration tables
-/// such as ACPI, SMBIOS, and the SAL [EfiSystemTable]. This section describes the [EfiSystemTable] in detail.
-///
+/// The most significant parameter that is passed to an image is a pointer to
+/// the [EfiSystemTable] (see definition immediately below), the main entry
+/// point for a UEFI Image. The [EfiSystemTable] contains pointers to the active
+/// console devices, a pointer to the Boot Services Table, a pointer to the
+/// Runtime Services Table, and a pointer to the list of system configuration
+/// tables such as ACPI, SMBIOS, and the SAL [EfiSystemTable]. This section
+/// describes the [EfiSystemTable] in detail.
 #[cfg(target_os = "uefi")]
 #[cold]
 #[unsafe(export_name = "efi_main")]

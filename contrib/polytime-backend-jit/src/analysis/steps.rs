@@ -8,15 +8,16 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 use ::polyasm_format::SectionKind;
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::bank::SCHEMA_SLOTS;
 use ::polyasm_format::executable::{
-    self, Opcode, Relocation, RelocationKind, RelocationTarget, STACK_POINTER,
+    self, AbiParam, Opcode, Relocation, RelocationKind, RelocationTarget,
+    STACK_POINTER,
 };
-use ::polyasm_format::ir::Site;
+use ::polyasm_format::ir::{Program, Site};
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
@@ -347,6 +348,8 @@ pub struct Body {
 #[derive(Clone, Debug, Default)]
 pub struct Bodies {
     bodies: Vec<Body>,
+    parameters: BTreeMap<u32, Vec<AbiParam>>,
+    returns: BTreeMap<u32, Vec<AbiParam>>,
     /// Immutable input provenance, indexed by original instruction site.
     address_relocations: Vec<AddressRelocation>,
     data: Vec<u8>,
@@ -370,6 +373,14 @@ pub struct Bodies {
 }
 
 impl Bodies {
+    pub(super) fn declared_parameters(&self, record: u32) -> Option<&[AbiParam]> {
+        self.parameters.get(&record).map(Vec::as_slice)
+    }
+
+    pub(super) fn declared_returns(&self, record: u32) -> Option<&[AbiParam]> {
+        self.returns.get(&record).map(Vec::as_slice)
+    }
+
     /// Input provenance at original sites; later rewrites keep their own.
     #[inline]
     pub fn address_relocations(&self) -> &[AddressRelocation] {
@@ -648,6 +659,8 @@ impl Bodies {
                 frame_elided: false,
                 answers: ::polyasm_format::answer::answered(&raw.returns),
             })?;
+            opened.parameters.insert(raw.record, raw.params.clone());
+            opened.returns.insert(raw.record, raw.returns.clone());
         }
         Ok(opened)
     }
@@ -662,6 +675,24 @@ impl Bodies {
             data: data.to_vec(),
             entry,
             ..Default::default()
+        }
+    }
+
+    /// Carries declared ABI facts through a change of instruction storage.
+    pub(crate) fn carry_declarations(
+        &mut self,
+        program: &(impl Program + ?Sized),
+    ) {
+        for ordinal in 0..program.records() {
+            let Some(record) = program.record(ordinal) else {
+                continue;
+            };
+            if let Some(parameters) = program.parameters(ordinal) {
+                self.parameters.insert(record.ordinal, parameters.to_vec());
+            }
+            if let Some(returns) = program.returns(ordinal) {
+                self.returns.insert(record.ordinal, returns.to_vec());
+            }
         }
     }
 

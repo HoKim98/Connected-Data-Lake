@@ -200,7 +200,7 @@ pub trait StaticElement {
     fn link_sinks<U>(
         template: &Self::Template,
         ctx: &mut ElementContext<U>,
-    ) -> Result<[EPipeBufQueue; Self::NUM_SINKS]>
+    ) -> Result<[EPipeBufQueue; ::core::gca!(Self::NUM_SINKS)]>
     where
         U: BigPrimitive,
     {
@@ -211,8 +211,8 @@ pub trait StaticElement {
     /// Initializes a state. This method is called once at runtime.
     fn init(
         template: &Self::Template,
-        srcs: &[EPipeBufQueue; Self::NUM_SRCS],
-        sinks: &[EPipeBufQueue; Self::NUM_SINKS],
+        srcs: &[EPipeBufQueue; ::core::gca!(Self::NUM_SRCS)],
+        sinks: &[EPipeBufQueue; ::core::gca!(Self::NUM_SINKS)],
     ) -> impl Future<Output = Result<Self>>
     where
         Self: Sized;
@@ -220,8 +220,8 @@ pub trait StaticElement {
     /// Processes the given source buffers.
     fn call(
         &mut self,
-        srcs: [Option<EPipeBuf>; Self::NUM_SRCS],
-        sinks: &mut [EPipeBufQueue; Self::NUM_SINKS],
+        srcs: [Option<EPipeBuf>; ::core::gca!(Self::NUM_SRCS)],
+        sinks: &mut [EPipeBufQueue; ::core::gca!(Self::NUM_SINKS)],
     ) -> impl Future<Output = Result<ElementResult>>;
 }
 

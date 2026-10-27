@@ -1,6 +1,12 @@
 //! Signal-checked PolyASM bodies admitted and invoked by the Linux subsystem.
 use super::*;
-use polytime_machine_sigbpf::{Rule, SigBpfImage};
+use clap::Parser;
+use polytime::{
+    Runtime, backend_aot::AotBackend, backend_jit::JitBackend,
+    core::plugin::ChainPlugin, frontend_polyasm::PolyasmFrontend,
+    plugin_loops::LoopsPlugin, plugin_signal::SignalPlugin,
+};
+use polytime_machine_sigbpf::SigBpfMachine;
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Relation {
@@ -9,13 +15,6 @@ enum Relation {
 }
 
 impl Relation {
-    fn rule(self) -> Rule {
-        match self {
-            Self::Hold => Rule::hold(),
-            Self::Paired => Rule::paired(),
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Hold => "hold",
@@ -43,67 +42,145 @@ pub(super) struct Options {
     /// Destination for the admitted eBPF transition's Verilog circuit.
     #[arg(long)]
     sigbpf_verilog: Option<PathBuf>,
+    /// Destination for the admitted transition's gate circuit.
+    #[arg(long)]
+    sigbpf_circuit: Option<PathBuf>,
+    /// State bits fixed throughout the generated circuit's execution.
+    #[arg(long)]
+    sigbpf_state_mask: Option<u64>,
+    /// Value of the fixed state bits.
+    #[arg(long, requires = "sigbpf_state_mask", default_value_t = 0)]
+    sigbpf_state_value: u64,
+    /// First state of the generated circuit; defaults to the fixed value.
+    #[arg(long, requires = "sigbpf_state_mask")]
+    sigbpf_state_initial: Option<u64>,
 }
 
 impl Options {
-    fn rules(&self) -> Result<Vec<Rule>> {
-        let Some(path) = &self.sigbpf_rules else {
-            return Ok(vec![self.sigbpf_relation.rule()]);
-        };
-        polytime_machine_sigbpf::decode_rules(&std::fs::read(path)?)
-            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))
-    }
+    pub(super) fn artifact(&self, program: &Program) -> Result<Vec<u8>> {
+        use std::fmt::Write as _;
 
-    pub(super) fn artifact(
-        &self,
-        program: &Program,
-    ) -> Result<Vec<u8>> {
-        let body =
-            polytime_machine_linux::Program::decode(&bpf::artifact(program)?)?;
-        if body.linked_data().is_some() {
-            bail!(
-                Unsupported,
-                "sigBPF scalar transitions use register arguments and private stack state"
-            )
-        }
-        let image = match SigBpfImage::from_scalar_body(
-            &body.encode(),
-            self.rules()?,
-            Default::default(),
-        ) {
-            Ok(image) => image,
-            Err(outcome) => bail!(
-                InvalidData,
-                "sigBPF admission status={} instruction={} rule={} arguments={:?} output={}",
-                outcome.status,
-                outcome.instruction,
-                outcome.rule,
-                outcome.arguments,
-                outcome.output
-            ),
-        };
-        let circuit = image.circuit(Default::default()).map_err(|outcome| {
-            ::wasm_direct_core::error::error!(
-                InvalidData,
-                "sigBPF circuit status={} instruction={} rule={}",
-                outcome.status,
-                outcome.instruction,
-                outcome.rule
-            )
-        })?;
-        if let Some(destination) = &self.sigbpf_verilog {
-            let design = circuit.verilog().map_err(|outcome| {
-                ::wasm_direct_core::error::error!(
-                    InvalidData,
-                    "sigBPF circuit emission status={}",
-                    outcome.status
+        if let Some(mask) = self.sigbpf_state_mask {
+            let value = self.sigbpf_state_value;
+            let initial = self.sigbpf_state_initial.unwrap_or(value);
+            if value & !mask != 0 || initial & mask != value {
+                bail!(
+                    InvalidInput,
+                    "the initial state and fixed value must satisfy the state mask"
                 )
+            }
+            if self.sigbpf_circuit.is_none() && self.sigbpf_verilog.is_none() {
+                bail!(
+                    InvalidInput,
+                    "a fixed state region requires a circuit or Verilog destination"
+                )
+            }
+        }
+        let mut arguments = vec![String::from("signal")];
+        arguments.extend([
+            String::from("--signal-record"),
+            program.entry.to_string(),
+        ]);
+        if let Some(path) = &self.sigbpf_rules {
+            let declarations = std::fs::read(path)?;
+            if declarations.is_empty()
+                || !declarations.len().is_multiple_of(176)
+                || declarations.len() / 176
+                    + usize::from(self.sigbpf_state_mask.is_some())
+                    > 64
+            {
+                bail!(
+                    InvalidData,
+                    "signal declarations use 1 through 64 rows of 176 bytes"
+                )
+            }
+            for declaration in declarations.chunks_exact(176) {
+                let mut hex = String::with_capacity(352);
+                for byte in declaration {
+                    write!(&mut hex, "{byte:02x}").expect("String formatting");
+                }
+                arguments.extend([String::from("--signal-rule"), hex]);
+            }
+        } else {
+            arguments.extend([
+                String::from("--signal-rule"),
+                self.sigbpf_relation.name().to_owned(),
+            ]);
+        }
+        if let Some(mask) = self.sigbpf_state_mask {
+            let mut declaration = [0_u8; 176];
+            declaration[..8].copy_from_slice(&mask.to_le_bytes());
+            declaration[8..16]
+                .copy_from_slice(&self.sigbpf_state_value.to_le_bytes());
+            declaration[96..104].copy_from_slice(&mask.to_le_bytes());
+            declaration[104..108].copy_from_slice(&5_u32.to_le_bytes());
+            declaration[160..168]
+                .copy_from_slice(&self.sigbpf_state_value.to_le_bytes());
+            declaration[168..172].copy_from_slice(&1_u32.to_le_bytes());
+            declaration[172..176].copy_from_slice(&1_u32.to_le_bytes());
+            let mut hex = String::with_capacity(352);
+            for byte in declaration {
+                write!(&mut hex, "{byte:02x}").expect("String formatting");
+            }
+            arguments.extend([String::from("--signal-rule"), hex]);
+        }
+        let signal =
+            SignalPlugin::try_parse_from(arguments).map_err(|error| {
+                ::wasm_direct_core::error::error!(InvalidInput, "{error}")
             })?;
-            std::fs::write(destination, design)?;
+        let mut allocated = program.allocated(bpf::map())?.program;
+        let runtime = Runtime::new(
+            PolyasmFrontend::default(),
+            ChainPlugin {
+                first: ChainPlugin {
+                    first: LoopsPlugin::default(),
+                    second: signal,
+                },
+                second: program.checks.chain(),
+            },
+            AotBackend::from(
+                JitBackend::default().composed::<(SigBpfMachine,), ()>(),
+            ),
+            (),
+        );
+        let mut machines = (SigBpfMachine::default(),);
+        runtime.transform(&mut allocated, &machines.0.capabilities())?;
+        let object = runtime.compile(&allocated, &mut machines)?.object;
+        let bytes = target_record(&object, program.entry)?.to_vec();
+        for (format, destination) in [
+            ("circuit", &self.sigbpf_circuit),
+            ("verilog", &self.sigbpf_verilog),
+        ] {
+            let Some(destination) = destination else { continue };
+            let mut settings = vec![
+                String::from("sigbpf"),
+                String::from("--sigbpf-format"),
+                String::from(format),
+            ];
+            if let Some(mask) = self.sigbpf_state_mask {
+                settings.extend([
+                    String::from("--sigbpf-state-mask"),
+                    mask.to_string(),
+                    String::from("--sigbpf-state-value"),
+                    self.sigbpf_state_value.to_string(),
+                    String::from("--sigbpf-state-initial"),
+                    self.sigbpf_state_initial
+                        .unwrap_or(self.sigbpf_state_value)
+                        .to_string(),
+                ]);
+            }
+            let mut machines = (SigBpfMachine::try_parse_from(settings)
+                .map_err(|error| {
+                    ::wasm_direct_core::error::error!(InvalidInput, "{error}")
+                })?,);
+            let object = runtime.compile(&allocated, &mut machines)?.object;
+            std::fs::write(
+                destination,
+                target_record(&object, program.entry)?,
+            )?;
         }
         ::wasm_direct_core::tracing::info!(
             record = program.entry,
-            gates = circuit.gates().len(),
             relation = if self.sigbpf_rules.is_some() {
                 "declared"
             } else {
@@ -111,7 +188,7 @@ impl Options {
             },
             "sigBPF eBPF image and gate-circuit emission completed"
         );
-        Ok(image.bytes().to_vec())
+        Ok(bytes)
     }
 
     pub(super) fn execute(
@@ -141,40 +218,11 @@ impl Options {
                 bail!(InvalidInput, "sigBPF returns its signal word in R0")
             }
         }
-        let image =
-            SigBpfImage::new(bytes.to_vec(), self.rules()?, Default::default())
-                .map_err(|outcome| {
-                    ::wasm_direct_core::error::error!(
-                        InvalidData,
-                        "sigBPF admission status={} instruction={} rule={}",
-                        outcome.status,
-                        outcome.instruction,
-                        outcome.rule
-                    )
-                })?;
-        if let Some(destination) = &self.sigbpf_verilog {
-            let circuit =
-                image.verilog(Default::default()).map_err(|outcome| {
-                    ::wasm_direct_core::error::error!(
-                        InvalidData,
-                        "sigBPF circuit status={} instruction={} rule={}",
-                        outcome.status,
-                        outcome.instruction,
-                        outcome.rule
-                    )
-                })?;
-            std::fs::write(destination, circuit)?;
-        }
         let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
-        std::fs::write(file.path(), image.bytes())?;
-        let declarations = if self.sigbpf_rules.is_some() {
+        std::fs::write(file.path(), bytes)?;
+        let declarations = if let Some(source) = &self.sigbpf_rules {
             let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
-            let bytes: Vec<_> = image
-                .rules()
-                .iter()
-                .flat_map(|rule| rule.to_le_bytes())
-                .collect();
-            std::fs::write(file.path(), bytes)?;
+            std::fs::copy(source, file.path())?;
             Some(file)
         } else {
             None
@@ -226,4 +274,41 @@ impl Options {
         }
         Ok(elapsed)
     }
+}
+
+fn target_record(object: &[u8], entry: u32) -> Result<&[u8]> {
+    let field = |offset: usize| {
+        object
+            .get(offset..offset.checked_add(4)?)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    if object.get(..4) != Some(b"PAOT") {
+        bail!(InvalidData, "the target uses a PAOT record table")
+    }
+    let count =
+        field(8).ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+    for index in 0..count as usize {
+        let at = index
+            .checked_mul(12)
+            .and_then(|at| at.checked_add(24))
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+        if field(at) != Some(entry) {
+            continue;
+        }
+        let start = field(at + 4)
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?
+            as usize;
+        let length = field(at + 8)
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?
+            as usize;
+        return start
+            .checked_add(length)
+            .and_then(|end| object.get(start..end))
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData));
+    }
+    bail!(
+        InvalidData,
+        "the target object requires entry record {entry}"
+    )
 }

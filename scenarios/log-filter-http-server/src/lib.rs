@@ -1,11 +1,5 @@
 //! Filters a local file or a request body through the log filtering
 //! pipeline over HTTP.
-#![expect(
-    incomplete_features,
-    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
-the element arrays of the epipe builtins use it"
-)]
-#![feature(generic_const_exprs)]
 #![feature(more_qualified_paths)]
 #![feature(type_alias_impl_trait)]
 #![no_std]

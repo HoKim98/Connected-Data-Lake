@@ -71,7 +71,8 @@ use ::polytime_core::{
     },
     machine::{Machine, Machines, Member},
     placement::{Placed as PlacedOn, Placement},
-    plugin::Guard,
+    plugin::{Guard, Stop, Stopped},
+    portable::site::Site as StopSite,
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -728,19 +729,65 @@ where
             whole,
         } = self;
         if D::WHOLE {
-            return match written_through(WrittenThrough {
-                into: &mut whole.scratch,
-                machine: &*machine,
-                program,
-                record: body.record,
-            }) {
+            let mut stop = None;
+            let written = (|| {
+                if !plugin.admits_record(body.record) {
+                    stop = Some(Stop::Record);
+                    let first = bodies.window(body).first();
+                    let pc = first.map_or(body.pc, |step| step.pc);
+                    plugin.stopped(Stopped {
+                        site: StopSite {
+                            function: body.record,
+                            pc,
+                        },
+                        stop: Stop::Record,
+                    })?;
+                    let opcode = first.map(|step| step.opcode);
+                    bail!(
+                        PermissionDenied,
+                        "record {} at PC {pc} ({opcode:?}): Record",
+                        body.record
+                    )
+                }
+                let written = written_through(WrittenThrough {
+                    into: &mut whole.scratch,
+                    machine: &*machine,
+                    program,
+                    record: body.record,
+                });
+                let settled = plugin.settled(body.record).or_else(|fault| {
+                    plugin.stopped(Stopped {
+                        site: StopSite {
+                            function: body.record,
+                            pc: bodies
+                                .window(body)
+                                .last()
+                                .map_or(body.pc, |step| step.pc),
+                        },
+                        stop: Stop::Settled,
+                    })?;
+                    Err(fault)
+                });
+                let written = written?;
+                if let Err(fault) = settled {
+                    stop = Some(Stop::Settled);
+                    return Err(fault);
+                }
+                Ok(written)
+            })();
+            return match written {
                 Ok(written) => whole.push(body.record, written),
                 Err(fault) if backend.strict => Err(fault),
                 Err(fault) => {
-                    laid.tally(format!(
-                        "the machine stops {} while lowering this body whole",
-                        fault.kind()
-                    ));
+                    laid.tally(match stop {
+                        Some(stop) => {
+                            format!("a check stopped the body: {stop:?}")
+                        }
+                        None => format!(
+                            "the machine stops {} while lowering this body whole",
+                            fault.kind()
+                        ),
+                    });
                     Ok(())
                 }
             };

@@ -102,12 +102,22 @@ pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
-pub fn resident(runtime: RuntimeBuilder, mut settings: Settings) -> Result<()> {
+pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
+    runtime.clone().try_block_on(serve(runtime, settings))
+}
+
+// 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+// 예외는 없다."
+// The caller keeps configuration I/O and subsystem owners in one runtime.
+pub async fn serve(
+    runtime: RuntimeBuilder,
+    mut settings: Settings,
+) -> Result<()> {
     if settings.subsystems.is_empty() {
-        return runtime.try_block_on(core::future::pending());
+        return core::future::pending().await;
     }
     settings.validate()?;
-    runtime.clone().try_block_on(async move {
+    {
         let (shutdown, shutdown_work) = settings.shutdown.attach().await?;
         settings.shutdown = shutdown.clone();
         configuration::identity(&settings.config_path).await?;
@@ -226,5 +236,5 @@ pub fn resident(runtime: RuntimeBuilder, mut settings: Settings) -> Result<()> {
         let closed = diagnostics.close().await;
         let joined = diagnostic_work.await;
         result.and(closed).and(joined)
-    })
+    }
 }

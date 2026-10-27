@@ -335,13 +335,18 @@ impl Window {
         }
         // 교시: "모든 기능에 지연이 없어야 한다니까?"
         // Native callbacks finish before we release or create menu handles.
-        // The modeless menu keeps this task's eDMA subscriptions progressing.
+        // Windows tracks the standard popup on this dedicated tray worker.
         if unsafe { core::mem::take(&mut (*self.state.get()).menu_closed) } {
             self.close_menu();
         }
         let point = unsafe { (*self.state.get()).menu_request.take() };
-        if let Some(point) = point {
-            self.close_menu();
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
+        // Keep the active popup until Windows sends its dismissal. Repeated
+        // context requests belong to that popup's existing ownership.
+        if let Some(point) = point
+            && unsafe { (*self.state.get()).menu.is_null() }
+        {
             let window = unsafe { (*self.state.get()).notification.hWnd };
             let menu = match generation {
                 Some(generation) => {

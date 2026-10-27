@@ -27,10 +27,10 @@ pub async fn running(address: SocketAddr) -> Result<bool> {
     }
     let mut client = match HttpClient::connect(address).await {
         Ok(client) => client,
-        Err(error) if *error.kind() == ErrorKind::ConnectionRefused => {
-            return Ok(false);
-        }
-        Err(error) => return Err(error),
+        // 교시: "로컬엔 반드시 컨트롤러가 설치되어야 한다."
+        // The first resident has no listener to answer this lookup. The
+        // daemon owns the listening socket when it starts.
+        Err(_) => return Ok(false),
     };
     let answer: Result<bool> = async {
         let host = address.to_string();

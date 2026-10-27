@@ -2,7 +2,9 @@
 
 교시: "MSIX 파일을 통한 설치는 그대로 진행하고, winget 패키지 설치가 추가되었다. winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
 
-Windows installs and removes Data Pond through the Microsoft MSIX package lifecycle. Direct MSIX installation remains available. The WinGet package references the same MSIX for automatic installation in VS Code and Windows shell environments. Both downloads come from `get.mobilex.kr`.
+교시: "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다. 이 경우에도 관리 체계는 MSIX 와 동일하게 따르는 것을 원칙으로 한다, 즉 MSIX 가 아닐 뿐이다. GUI 도 없다. MSIX 파일 생성 코드는 훗날 Windows Store 등록 가능성을 위해 유지한다."
+
+WinGet installs a GUI-free unsigned Rust EXE from the separate [wasm-direct-installer crate](../../../crates/wasm-direct-installer/) through `get.mobilex.kr`. The EXE contains the package and deploys it through Microsoft's elevated `AllowUnsigned` API. Windows owns application registration, uninstall and per-user application data. MSIX generation remains available for Store submission.
 
 ## 패키지 작성
 
@@ -19,7 +21,22 @@ sh hack/controller/package-windows.sh \
   --version "<빌드의 증가하는 4자리 버전>"
 ```
 
-스크립트는 `jq`, `sha256sum`, `wslpath`와 지정한 Windows SDK의 MakeAppx를 사용합니다. 배포 대상은 Windows 11 `x86_64`이며 출력 파일명은 `wasm-direct-installer-windows-11-x86_64.msix`입니다. 같은 출력 디렉터리의 `installers.tsv`에 해당 MSIX의 파일명·SHA-256·`msix-submission` 행을 생성합니다. `--runtime`과 `--crt`는 필수 입력입니다. MakeAppx 출력은 스테이징 폴더의 `makeappx.log`에 저장하며 `--log`로 경로를 지정합니다. 로그와 생성된 매니페스트는 식별값을 포함하므로 저장소 기준 `target/`의 비공개 빌드 산출물로 관리합니다.
+The script uses `jq`, `sha256sum`, `wslpath` and Windows SDK MakeAppx. It builds `wasm-direct-installer-windows-11-x86_64.msix` and its `installers.tsv` entry. `--runtime` and `--crt` supply the complete local runtime. `--log` selects MakeAppx's build log.
+
+Unsigned packaging appends Microsoft's unsigned publisher OID to the supplied publisher when needed. Package updates retain the installed application's name and publisher identity.
+
+[WinGet packaging](../../../hack/controller/package-winget.sh) appends the MSIX payload to the Rust installer and emits its `.winget` manifest. The manifest declares `InstallerType: exe`, administrator elevation and silent switches. `--origin` selects the download origin. The installer extracts its package into a temporary directory and removes that directory after deployment.
+
+```sh
+cargo build --release --target x86_64-pc-windows-msvc -p wasm-direct-installer
+sh hack/controller/package-winget.sh \
+  --bootstrap target/x86_64-pc-windows-msvc/release/wasm-direct-installer.exe \
+  --package target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix \
+  --release target/controller-build/downloads/controller-windows.json \
+  --version '<package version>' \
+  --output target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.exe \
+  --publisher 'Ho Kim'
+```
 
 교시: "설치 중에는 인터넷에 접근하는 일이 없어야 한다. 즉, 설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
@@ -47,7 +64,11 @@ sh hack/controller/package-windows.sh \
 
 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
 
-[공표 구성](../../../hack/controller/publish.sh)의 Windows 입력은 `installers/windows/windows/11/x86_64/msix-submission/`의 MSIX입니다. `--releases`에는 같은 MSIX를 참조하는 패키지 메타데이터·릴리스 목록·컨트롤러·드라이버 파일이 있는 디렉터리를 전달합니다. `--importer`에는 빌드 호스트의 네이티브 컨트롤러를 지정합니다. 이 명령은 릴리스 파일·설치 파일·`installers.tsv`를 같은 `public/releases` 저장소에 담고, 설치 스크립트를 `public/install/controller.sh`에 배치합니다. [SCRATCH 이미지](../../Containerfile.controller-releases)는 출력의 `public/` 전체를 복사합니다.
+[Publication](../../../hack/controller/publish.sh) reads the EXE from `installers/windows/windows/11/x86_64/exe/`, the MSIX from `installers/windows/windows/11/x86_64/msix/` and the matching manifest from `installers/windows/windows/11/x86_64/winget/`. `--releases` supplies the package metadata, controller and drivers. `--importer` selects the build host's native controller. The [SCRATCH image](../../Containerfile.controller-releases) copies `public/` and is mounted as an image volume.
+
+교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob 를 실제로 다운로드하게 하고, 사용자 입장에서의 파일명은 wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의 파일명을 그대로 사용하게 한다."
+
+The public EXE, MSIX and WinGet URLs redirect with HTTP 307 to `/downloads/blobs/<sha256sum>.blob`. The final blob response sets `Content-Disposition: attachment` with the original public filename. Package bytes and their catalog come from the release image volume. The same publication rule applies to every package format.
 
 ```sh
 sh hack/controller/publish.sh \
@@ -75,9 +96,9 @@ MSIX 다운로드는 최초 설치에 사용합니다. 설치한 컨트롤러의
 
 ## 제출 및 실행 범위
 
-교시: "등록된 MSIX 파일은 Windows 가 무료로 서명하므로, 자체 서명은 사용하지 않는다."
+교시: "서명은 추후 교시할 때까지 사용하지 않는다."
 
-Partner Center 발급값은 `.env` 또는 CI의 비공개 환경변수로 전달합니다. 실제 값을 문서·스크립트·명령 인자에 기록하지 않습니다. 생성된 MSIX 매니페스트에는 Windows가 요구하는 식별값이 포함되므로 배포 패키지의 메타데이터 자체가 비밀로 유지되는 것은 아닙니다. unsigned MSIX를 Store에 제출하고, 제출 파일은 다운로드 전용 SCRATCH 이미지의 `downloads/`에서 제공합니다. Store Product ID와 게시 링크는 발급값을 사용합니다. 실제 Store 게시와 설치 실행을 마친 뒤 사용자 다운로드 버튼을 Store 제품 링크로 교체합니다. 자체 서명, 인증서 가져오기, 별도 EXE 설치를 사용자에게 요구하지 않습니다. [Store 제출 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+WinGet distribution and MSIX artifacts use `get.mobilex.kr`, independently of Store submission. Package identity and publisher values come from `.env` or CI configuration. The EXE uses Microsoft's unsigned publisher namespace and elevated `AddPackageOptions.AllowUnsigned` deployment. Store forms and issued identifiers are maintained separately in the [controller README](../../../crates/wasm-direct-controller/README.md). [Unsigned MSIX deployment](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package)
 
 `runFullTrust`의 사용 사유는 사용자 데스크톱의 Win32 파일·장치·네트워크·화면·입력 제어입니다. Store 제출 양식에는 이 사용 범위를 기재합니다. [제한 기능 선언](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
 

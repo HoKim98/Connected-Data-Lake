@@ -21,7 +21,7 @@ use alloc::{
     vec::Vec,
 };
 use core::mem;
-use sha2::{Digest, Sha256};
+use wasm_direct_core::digest::{Context, SHA256};
 mod scalar;
 use scalar::Number;
 mod ring;
@@ -1771,7 +1771,7 @@ fn analyze(
                 unsupported(pc, "exclusive map program identity")
             })?;
             let actual = program_key.get_or_insert_with(|| {
-                let mut state = Sha256::new();
+                let mut state = Context::new(&SHA256);
                 let mut map_operand = false;
                 for bytes in image.as_chunks::<8>().0 {
                     let mut word = *bytes;
@@ -1787,9 +1787,11 @@ fn analyze(
                     } else {
                         map_operand = false;
                     }
-                    state.update(word);
+                    state.update(&word);
                 }
-                <[u8; 32]>::from(state.finalize())
+                let mut key = [0; 32];
+                key.copy_from_slice(state.finish().as_ref());
+                key
             });
             if *actual != expected {
                 return Err(reject(pc, "exclusive map program access"));

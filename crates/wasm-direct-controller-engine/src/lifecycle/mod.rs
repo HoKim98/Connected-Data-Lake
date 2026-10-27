@@ -35,6 +35,7 @@ pub(crate) fn status() -> Result<Value> {
             "thread": thread,
             "responsive": !window.is_null()
                 && unsafe { IsHungAppWindow(window) } == 0,
+            "menu": crate::tray::status(window),
         },
     }))
 }

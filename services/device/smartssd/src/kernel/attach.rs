@@ -5,7 +5,6 @@ use core::{
     ffi::{CStr, c_char, c_int, c_long, c_void},
     ptr::NonNull,
 };
-use polytime_machine_sigbpf::{MAX_RULES, Rule};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -21,39 +20,52 @@ use wasm_direct_core::primitive::{
 /// An open descriptor belonging to the registered sigBPF miscellaneous device.
 pub struct Device(File);
 
-/// Establish full circuit output equality with a retained Linux program.
+fn declaration_count(declarations: &[u8]) -> io::Result<u32> {
+    if declarations.is_empty()
+        || !declarations.len().is_multiple_of(176)
+        || declarations.len() / 176 > 64
+    {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    Ok(u32::from_usize_or_max(declarations.len() / 176))
+}
+
+/// Submit circuit output equality to the retained Linux program's owner.
+///
+/// The circuit contains a little-endian gate count, 64 output wire numbers,
+/// and three little-endian wire numbers per gate. Declarations contain
+/// 176-byte little-endian rows. The returned 72-byte kernel result keeps six
+/// 32-bit fields, five 64-bit input words, and one 64-bit output word in that
+/// same byte order.
 pub fn admit_circuit(
     device: &Device,
     program: BorrowedFd<'_>,
-    circuit: &polytime_machine_sigbpf::CircuitImage,
-    rules: &[Rule],
-) -> io::Result<polytime_machine_sigbpf::Outcome> {
-    use polytime_machine_sigbpf::{
-        CIRCUIT_IOCTL, CIRCUIT_REQUEST_BYTES, Outcome,
-    };
-    if rules.is_empty() || rules.len() > MAX_RULES {
+    circuit: &[u8],
+    declarations: &[u8],
+) -> io::Result<[u8; 72]> {
+    let count = declaration_count(declarations)?;
+    let header = circuit
+        .get(..260)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let gates = u32::from_le_bytes(header[..4].try_into().unwrap());
+    if usize::try_from(gates)
+        .ok()
+        .and_then(|count| count.checked_mul(12))
+        .and_then(|bytes| bytes.checked_add(260))
+        != Some(circuit.len())
+    {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    let gates: Vec<u8> = circuit
-        .gates()
-        .iter()
-        .flat_map(|gate| {
-            [gate.condition, gate.when_clear, gate.when_set]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-        })
-        .collect();
-    let declarations: Vec<u8> =
-        rules.iter().flat_map(|rule| rule.to_le_bytes()).collect();
-    let mut request = [0u8; CIRCUIT_REQUEST_BYTES];
+    let mut request = [0u8; 360];
     request[..4].copy_from_slice(&program.as_raw_fd().to_ne_bytes());
-    request[4..8].copy_from_slice(
-        &u32::from_usize_or_max(circuit.gates().len()).to_ne_bytes(),
-    );
-    request[8..12]
-        .copy_from_slice(&u32::from_usize_or_max(rules.len()).to_ne_bytes());
+    request[4..8].copy_from_slice(&gates.to_ne_bytes());
+    request[8..12].copy_from_slice(&count.to_ne_bytes());
     request[16..24].copy_from_slice(
-        &gates.as_ptr().expose_provenance().to_u64().to_ne_bytes(),
+        &circuit[260..]
+            .as_ptr()
+            .expose_provenance()
+            .to_u64()
+            .to_ne_bytes(),
     );
     request[24..32].copy_from_slice(
         &declarations
@@ -62,42 +74,42 @@ pub fn admit_circuit(
             .to_u64()
             .to_ne_bytes(),
     );
-    for (wire, bytes) in circuit
-        .outputs()
-        .iter()
+    for (wire, bytes) in header[4..]
+        .chunks_exact(4)
         .zip(request[32..288].chunks_exact_mut(4))
     {
-        bytes.copy_from_slice(&wire.to_ne_bytes());
+        bytes.copy_from_slice(
+            &u32::from_le_bytes(wire.try_into().unwrap()).to_ne_bytes(),
+        );
     }
     // SAFETY: The synchronous operation borrows initialized request bytes and
     // immutable backing arrays. BorrowedFd retains the program descriptor.
     if unsafe {
         libc::ioctl(
             device.0.as_raw_fd(),
-            libc::c_ulong::from(CIRCUIT_IOCTL),
+            libc::c_ulong::from(0xc1685303u32),
             request.as_mut_ptr(),
         )
     } != 0
     {
         return Err(io::Error::last_os_error());
     }
-    let word = |at| u32::from_ne_bytes(request[at..at + 4].try_into().unwrap());
-    let mut outcome = Outcome {
-        status: word(288),
-        instruction: word(292),
-        rule: word(296),
-        nodes: word(300),
-        paths: word(304),
-        steps: word(308),
-        ..Outcome::default()
-    };
-    for (value, bytes) in outcome
-        .arguments
-        .iter_mut()
-        .chain(core::iter::once(&mut outcome.output))
+    let mut outcome = [0; 72];
+    for (value, bytes) in outcome[..24]
+        .chunks_exact_mut(4)
+        .zip(request[288..312].chunks_exact(4))
+    {
+        value.copy_from_slice(
+            &u32::from_ne_bytes(bytes.try_into().unwrap()).to_le_bytes(),
+        );
+    }
+    for (value, bytes) in outcome[24..]
+        .chunks_exact_mut(8)
         .zip(request[312..360].chunks_exact(8))
     {
-        *value = u64::from_ne_bytes(bytes.try_into().unwrap());
+        value.copy_from_slice(
+            &u64::from_ne_bytes(bytes.try_into().unwrap()).to_le_bytes(),
+        );
     }
     Ok(outcome)
 }
@@ -111,34 +123,35 @@ pub fn invoke_memory(
     count: u32,
     stride: u32,
 ) -> io::Result<u64> {
-    use polytime_machine_sigbpf::{MEMORY_IOCTL, MemoryRequest, memory_span};
-    if memory_span(count, stride) != Some(rows.len()) {
+    if super::memory_span(count, stride) != Some(rows.len()) {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    let mut request = MemoryRequest {
-        address: rows.as_mut_ptr().expose_provenance().to_u64(),
-        count,
-        stride,
-        member,
-        channel,
-        ..MemoryRequest::default()
-    };
+    let mut request = [0u8; 40];
+    request[..8].copy_from_slice(
+        &rows.as_mut_ptr().expose_provenance().to_u64().to_ne_bytes(),
+    );
+    for (value, bytes) in [count, stride, member, channel]
+        .iter()
+        .zip(request[8..24].chunks_exact_mut(4))
+    {
+        bytes.copy_from_slice(&value.to_ne_bytes());
+    }
     // SAFETY: The synchronous ioctl borrows the complete writable row extent.
     // The caller retains its admitted program and range owners through return.
     if unsafe {
         libc::ioctl(
             device.0.as_raw_fd(),
-            libc::c_ulong::from(MEMORY_IOCTL),
-            &mut request,
+            libc::c_ulong::from(0xc0285302u32),
+            request.as_mut_ptr(),
         )
     } != 0
     {
         return Err(io::Error::last_os_error());
     }
-    if request.completed != count {
+    if u32::from_ne_bytes(request[32..36].try_into().unwrap()) != count {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
-    Ok(request.output)
+    Ok(u64::from_ne_bytes(request[24..32].try_into().unwrap()))
 }
 
 impl Device {
@@ -456,38 +469,37 @@ pub fn attach(
 pub fn attach_rules(
     image: &[u8],
     channel: u32,
-    rules: &[Rule],
+    declarations: &[u8],
     log: &mut [u8],
 ) -> io::Result<OwnedFd> {
-    if rules.is_empty() || rules.len() > MAX_RULES {
-        return Err(io::Error::from_raw_os_error(libc::EINVAL));
-    }
-    attach_inner(image, 2, channel, rules, log, None)
+    declaration_count(declarations)?;
+    attach_inner(image, 2, channel, declarations, log, None)
 }
 
 /// Register a transition after Linux admits its matching hardware circuit.
 pub fn attach_circuit(
     device: &Device,
     image: &[u8],
-    circuit: &polytime_machine_sigbpf::CircuitImage,
+    circuit: &[u8],
     member: u32,
     channel: u32,
-    rules: &[Rule],
+    declarations: &[u8],
     log: &mut [u8],
 ) -> io::Result<OwnedFd> {
-    if member > 2 || rules.is_empty() || rules.len() > MAX_RULES {
+    if member > 2 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    attach_inner(image, member, channel, rules, log, Some((device, circuit)))
+    declaration_count(declarations)?;
+    attach_inner(image, member, channel, declarations, log, Some((device, circuit)))
 }
 
 fn attach_inner(
     image: &[u8],
     member: u32,
     channel: u32,
-    rules: &[Rule],
+    declarations: &[u8],
     log: &mut [u8],
-    circuit: Option<(&Device, &polytime_machine_sigbpf::CircuitImage)>,
+    circuit: Option<(&Device, &[u8])>,
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
@@ -552,9 +564,10 @@ fn attach_inner(
         result => result?,
     };
     if let Some((device, circuit)) = circuit {
-        let outcome = admit_circuit(device, program.as_fd(), circuit, rules)?;
-        if outcome.status != 0 {
-            return Err(io::Error::from_raw_os_error(match outcome.status {
+        let outcome = admit_circuit(device, program.as_fd(), circuit, declarations)?;
+        let status = u32::from_le_bytes(outcome[..4].try_into().unwrap());
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(match status {
                 3 => libc::E2BIG,
                 4 => libc::EINVAL,
                 _ => libc::EACCES,
@@ -602,27 +615,49 @@ fn attach_inner(
         write(
             &mut value,
             data + btf.field(type_id, c"rule_count")?.1,
-            &u32::from_usize_or_max(rules.len()).to_ne_bytes(),
+            &declaration_count(declarations)?.to_ne_bytes(),
         )?;
         let mut at = data + btf.field(type_id, c"rules")?.1;
         // Encode integer fields individually, keeping padding and unused rows
         // zero independently of the caller's Rust object representation.
-        for rule in rules {
-            let mut bytes = Vec::with_capacity(176);
-            for condition in &rule.conditions {
-                bytes.extend_from_slice(&condition.mask.to_ne_bytes());
-                bytes.extend_from_slice(&condition.value.to_ne_bytes());
-                bytes.extend_from_slice(&condition.argument.to_ne_bytes());
-                bytes.extend_from_slice(&condition.reserved.to_ne_bytes());
+        for rule in declarations.chunks_exact(176) {
+            let mut bytes = [0; 176];
+            for (input, output) in rule[..96]
+                .chunks_exact(24)
+                .zip(bytes[..96].chunks_exact_mut(24))
+            {
+                for offset in [0, 8] {
+                    output[offset..offset + 8].copy_from_slice(
+                        &u64::from_le_bytes(input[offset..offset + 8].try_into().unwrap()).to_ne_bytes(),
+                    );
+                }
+                for offset in [16, 20] {
+                    output[offset..offset + 4].copy_from_slice(
+                        &u32::from_le_bytes(input[offset..offset + 4].try_into().unwrap()).to_ne_bytes(),
+                    );
+                }
             }
-            for projection in &rule.projections {
-                bytes.extend_from_slice(&projection.mask.to_ne_bytes());
-                bytes.extend_from_slice(&projection.value.to_ne_bytes());
-                bytes.extend_from_slice(&projection.shift.to_ne_bytes());
+            for (input, output) in rule[96..160]
+                .chunks_exact(16)
+                .zip(bytes[96..160].chunks_exact_mut(16))
+            {
+                output[..8].copy_from_slice(
+                    &u64::from_le_bytes(input[..8].try_into().unwrap()).to_ne_bytes(),
+                );
+                for offset in [8, 12] {
+                    output[offset..offset + 4].copy_from_slice(
+                        &u32::from_le_bytes(input[offset..offset + 4].try_into().unwrap()).to_ne_bytes(),
+                    );
+                }
             }
-            bytes.extend_from_slice(&rule.expected.to_ne_bytes());
-            bytes.extend_from_slice(&rule.condition_count.to_ne_bytes());
-            bytes.extend_from_slice(&rule.projection_count.to_ne_bytes());
+            bytes[160..168].copy_from_slice(
+                &u64::from_le_bytes(rule[160..168].try_into().unwrap()).to_ne_bytes(),
+            );
+            for offset in [168, 172] {
+                bytes[offset..offset + 4].copy_from_slice(
+                    &u32::from_le_bytes(rule[offset..offset + 4].try_into().unwrap()).to_ne_bytes(),
+                );
+            }
             write(&mut value, at, &bytes)?;
             at += bytes.len();
         }

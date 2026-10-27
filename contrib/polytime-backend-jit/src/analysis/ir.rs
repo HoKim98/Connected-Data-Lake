@@ -27,6 +27,7 @@ use ::alloc::vec::Vec;
 use ::polyasm_format::{
     decode::{Fields, decoded},
     error::{Error, ErrorKind},
+    executable::AbiParam,
     ir::{Program, Record, Site},
     operands::OpCode,
     result::Result as FormatResult,
@@ -94,8 +95,12 @@ impl Bodies {
             entry: program.entry(),
             data: program.constants(),
         });
+        opened.carry_declarations(program);
         let mut calls: Vec<(u32, u32)> = Vec::new();
         for ordinal in 0..program.records() {
+            if program.external(ordinal).is_some() {
+                bail!(Unsupported, "external callable requires a target binding");
+            }
             let Some(record) = program.record(ordinal) else {
                 continue;
             };
@@ -111,6 +116,9 @@ impl Bodies {
                     record: ordinal,
                     index,
                 };
+                if program.reference(site).is_some() {
+                    bail!(Unsupported, "external object requires a target binding");
+                }
                 let Some(opcode) = program.at(site) else {
                     bail!(
                         InvalidData,
@@ -370,6 +378,16 @@ impl Program for Bodies {
             return "";
         };
         ::core::str::from_utf8(self.name(body)).unwrap_or("")
+    }
+
+    fn parameters(&self, ordinal: u32) -> Option<&[AbiParam]> {
+        let record = self.body_at(ordinal)?.record;
+        self.declared_parameters(record)
+    }
+
+    fn returns(&self, ordinal: u32) -> Option<&[AbiParam]> {
+        let record = self.body_at(ordinal)?.record;
+        self.declared_returns(record)
     }
 
     fn length(&self, record: u32) -> u32 {

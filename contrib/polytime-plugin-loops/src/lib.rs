@@ -67,7 +67,6 @@ mod consts;
 mod global;
 
 use ::alloc::vec::Vec;
-use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::core::cell::RefCell;
 use ::polyasm_format::{
     ir::{Attributes, Program, Site},
@@ -76,6 +75,9 @@ use ::polyasm_format::{
 use ::polytime_core::Result;
 use ::polytime_core::plugin::{Guard, Plugin, Transforming};
 use ::std::string::String;
+use ::wasm_direct_core::clap::{
+    self, ArgAction, Parser, builder::BoolishValueParser,
+};
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
 /// The check that reads a record's transfers and answers whether it loops.

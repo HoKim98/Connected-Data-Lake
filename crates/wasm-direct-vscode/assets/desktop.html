@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- 교시: "vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고" -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{source}}; script-src {{source}}; img-src {{source}} data:;">
+  <title>Remote Desktop</title>
+  <link rel="stylesheet" href="{{style}}">
+</head>
+<body>
+  <header><h1 id="title">Remote Desktop</h1><button id="disconnect" class="secondary">Disconnect</button></header>
+  <main><canvas id="desktop" tabindex="0" aria-label="Remote desktop"></canvas></main>
+  <script type="module" src="{{script}}"></script>
+</body>
+</html>

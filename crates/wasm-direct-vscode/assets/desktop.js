@@ -1,6 +1,7 @@
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 // Rust transports the stream; this view owns decoding and user input.
-class DataPondDesktop {
+import {lowLatencyAvc} from "./avc.js";
+export class DataPondDesktop {
   constructor(canvas, send) {
     this.canvas = canvas;
     this.send = send;
@@ -81,7 +82,8 @@ class DataPondDesktop {
         }
         this.video.configure({codec, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware", codedWidth: this.options.width, codedHeight: this.options.height});
       }
-      this.video.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp, data}));
+      this.video.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp,
+        data: key && this.options.codec === "h264" ? lowLatencyAvc(data) : data}));
     } else if (bytes[0] === 2 && this.audio) this.audio.decode(new EncodedAudioChunk({type: "key", timestamp, data}));
   }
   play(data) {

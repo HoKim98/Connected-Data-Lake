@@ -39,6 +39,7 @@ mod options;
 mod plugin;
 
 use core::cell::Cell;
+use wasm_direct_core::clap;
 
 use self::{options::CostOptions, plugin::CostCause};
 
@@ -47,7 +48,7 @@ use self::{options::CostOptions, plugin::CostCause};
 /// Every price is a setting, a field read through the `clap` derive (each
 /// with a long flag, an environment variable and a default) or through
 /// [`Default`]; the ledger beside the prices starts empty in both.
-#[derive(Clone, Debug, Default, ::clap::Parser)]
+#[derive(Clone, Debug, Default, clap::Parser)]
 #[command(name = "polytime-plugin-cost")]
 pub struct CostPlugin {
     /// Every price one body is charged, and the budget it is charged against.

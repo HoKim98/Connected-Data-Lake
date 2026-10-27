@@ -7,31 +7,28 @@ extern crate alloc;
 extern crate std;
 
 mod engine;
+mod memory;
 mod program;
 mod types;
 
-use alloc::{
-    alloc::{alloc, dealloc},
-    string::String,
-    vec::Vec,
-};
-use core::{alloc::Layout, cell::RefCell, ptr::NonNull};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use core::{alloc::GlobalAlloc, cell::RefCell};
 use polyasm_format::{
-    ir::{Program, Site},
+    ir::{External, Program, Site},
     plugin::Role,
 };
 use polytime_core::{
     Result,
     plugin::{Guard, Plugin, Transforming},
 };
-use wasm_direct_core::error::bail;
+use wasm_direct_core::{clap, error::bail};
 
 /// Establishes declared signal relations by reading each selected record.
 ///
 /// The selected callable receives five scalar signal words in integer
 /// registers 0 through 4 and returns its signal word in integer register 0.
 /// Calls and memory accesses retain the semantics of the PolyASM operations.
-#[derive(Debug, ::clap::Parser)]
+#[derive(Debug, clap::Parser)]
 #[command(next_help_heading = "PolyASM signals")]
 pub struct SignalPlugin {
     /// Record ordinals; an empty selection reads the entry record.
@@ -50,6 +47,10 @@ pub struct SignalPlugin {
         default_value = "hold"
     )]
     rules: Vec<String>,
+
+    /// Supply the five signal words through one read-only memory argument.
+    #[arg(long = "signal-memory-input", env = "POLYTIME_SIGNAL_MEMORY_INPUT")]
+    memory_input: bool,
 
     /// Decision node capacity of each record analysis.
     #[arg(
@@ -76,26 +77,16 @@ pub struct SignalPlugin {
     steps: u32,
 
     #[arg(skip)]
+    externals: BTreeMap<Vec<u8>, External>,
+
+    #[arg(skip)]
+    memory: memory::Memory,
+
+    #[arg(skip)]
     answers: RefCell<Vec<(u32, types::Outcome)>>,
 
     #[arg(skip)]
     failure: RefCell<Option<(Site, types::Outcome)>>,
-}
-
-struct Heap;
-
-// SAFETY: The global allocator supplies exclusive aligned allocations, and
-// each release uses the original pointer and layout.
-unsafe impl engine::Memory for Heap {
-    fn allocate(&self, layout: Layout) -> Option<NonNull<u8>> {
-        // SAFETY: Engine buffers request positive, well-formed layouts.
-        NonNull::new(unsafe { alloc(layout) })
-    }
-
-    unsafe fn release(&self, allocation: NonNull<u8>, layout: Layout) {
-        // SAFETY: The engine relinquishes this original allocation once.
-        unsafe { dealloc(allocation.as_ptr(), layout) }
-    }
 }
 
 impl Default for SignalPlugin {
@@ -104,9 +95,12 @@ impl Default for SignalPlugin {
         Self {
             records: Vec::new(),
             rules: alloc::vec![String::from("hold")],
+            memory_input: false,
             nodes: options.nodes,
             paths: options.paths,
             steps: options.steps,
+            externals: BTreeMap::new(),
+            memory: memory::Memory::default(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
         }
@@ -118,12 +112,37 @@ impl Clone for SignalPlugin {
         Self {
             records: self.records.clone(),
             rules: self.rules.clone(),
+            memory_input: self.memory_input,
             nodes: self.nodes,
             paths: self.paths,
             steps: self.steps,
+            externals: self.externals.clone(),
+            memory: self.memory.clone(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
         }
+    }
+}
+
+impl<A, C> From<(Self, A, C)> for SignalPlugin
+where
+    A: GlobalAlloc + Send + Sync + 'static,
+    C: Fn() -> bool + Send + Sync + 'static,
+{
+    fn from((mut plugin, allocator, checkpoint): (Self, A, C)) -> Self {
+        plugin.memory = memory::Memory::from((allocator, checkpoint));
+        plugin.answers.get_mut().clear();
+        *plugin.failure.get_mut() = None;
+        plugin
+    }
+}
+
+impl From<(Self, BTreeMap<Vec<u8>, External>)> for SignalPlugin {
+    fn from((mut plugin, externals): (Self, BTreeMap<Vec<u8>, External>)) -> Self {
+        plugin.externals = externals;
+        plugin.answers.get_mut().clear();
+        *plugin.failure.get_mut() = None;
+        plugin
     }
 }
 
@@ -164,6 +183,27 @@ impl SignalPlugin {
             outcome.arguments,
             outcome.output,
         )
+    }
+
+    fn observed(site: Site, outcome: types::Outcome) {
+        wasm_direct_core::tracing::info!(
+            name: "signal_analysis",
+            target: "polytime::signal",
+            record = site.record,
+            index = site.index,
+            counter = outcome.instruction,
+            status = outcome.status,
+            rule = outcome.rule,
+            nodes = outcome.nodes,
+            paths = outcome.paths,
+            steps = outcome.steps,
+            argument_0 = outcome.arguments[0],
+            argument_1 = outcome.arguments[1],
+            argument_2 = outcome.arguments[2],
+            argument_3 = outcome.arguments[3],
+            argument_4 = outcome.arguments[4],
+            output = outcome.output,
+        );
     }
 }
 
@@ -210,6 +250,7 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for SignalPlugin {
                 record: ir.entry().unwrap_or(0),
                 index: 0,
             };
+            Self::observed(site, outcome);
             *self.failure.borrow_mut() = Some((site, outcome));
             return Self::report(site, outcome);
         };
@@ -227,17 +268,22 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for SignalPlugin {
                 record: 0,
                 index: 0,
             };
+            Self::observed(site, outcome);
             *self.failure.borrow_mut() = Some((site, outcome));
             return Self::report(site, outcome);
         }
         for record in records {
-            let analyzed = program::analyze(ir, record, &rules, options, &Heap);
-            self.answers.borrow_mut().extend(
-                analyzed
-                    .records
-                    .into_iter()
-                    .map(|record| (record, analyzed.outcome)),
+            let analyzed = program::analyze(
+                ir,
+                record,
+                &rules,
+                options,
+                &self.memory,
+                self.memory_input,
+                &self.externals,
             );
+            Self::observed(analyzed.site, analyzed.outcome);
+            self.answers.borrow_mut().push((record, analyzed.outcome));
             if analyzed.outcome.status != 0 {
                 *self.failure.borrow_mut() =
                     Some((analyzed.site, analyzed.outcome));

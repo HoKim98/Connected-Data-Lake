@@ -1036,20 +1036,20 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 /* 교시: "색상, 테마 등은 반드시 Monokai 블랙/화이트를 따른다" */
 /* 교시: "설치 안내 페이지엔 현재 OS 의 심볼 이미지를 적극 사용하라." */
 /* 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라." */
-/* 교시: "화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
+/* 교시: "설치 안내 페이지는 예외로 Flex 도 가운데 정렬한다." */
 .installation{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:28px;width:100%;min-height:calc(100dvh - 180px);margin:0;text-align:center}
 .installation h1{margin:0}
 .installation-intro{display:grid;justify-items:center;gap:12px}
 .installation-intro>.icon{width:56px;height:56px}
-.installation-features{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:16px;list-style:none;padding:0;margin:0;width:100%}
-.installation-features>li{display:flex;flex:1 1 220px;align-items:flex-start;gap:12px;padding:18px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);text-align:left;min-width:0}
+.installation-features{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;list-style:none;padding:0;margin:0;width:100%}
+.installation-features>li{display:flex;flex:1 1 220px;flex-direction:column;align-items:center;gap:12px;padding:18px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);text-align:center;min-width:0}
 .installation-features>li>.icon{color:var(--accent);margin-top:2px}
 .installation-features h2{font-size:14px;margin:0 0 6px}
 .installation-features p{font-size:12px;word-break:keep-all;overflow-wrap:anywhere}
-.installation-download{display:grid;justify-items:start;gap:14px;text-align:left}
+.installation-download{display:grid;justify-items:center;gap:14px;text-align:center}
 .installation-os{display:block;width:72px;height:72px}
 .installation-download h2{font-size:16px}
-.installation-platforms,.installation-packages{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:10px;width:100%}
+.installation-platforms,.installation-packages{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:100%}
 .installation-platforms img{width:20px;height:20px}
 .installation-platforms [aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft)}
 .installation-packages .button{justify-content:center;gap:8px}
@@ -1065,7 +1065,7 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .installation-download>p{word-break:keep-all;overflow-wrap:anywhere}
 .installation-packages{min-width:0;max-width:100%}
 .installation-packages .button{white-space:normal;text-align:center}
-.installation-command{min-width:0;width:100%}
+.installation-command{min-width:0;justify-content:center}
 .installation-command code{flex:1;min-width:0}
 @media (prefers-color-scheme:dark){.installation-os{filter:invert(1)}}
 @media (prefers-color-scheme:dark){.installation-platforms img{filter:invert(1)}}

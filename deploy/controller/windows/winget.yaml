@@ -2,7 +2,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# 교시: "MSIX 파일을 통한 설치는 그대로 진행하고, winget 패키지 설치가 추가되었다."
+# 교시: "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다."
 # 교시: "winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
 PackageIdentifier: HoKim.DataPond
 PackageVersion: @VERSION@
@@ -12,11 +12,17 @@ PackageName: Data Pond
 License: GPL-3.0-or-later WITH Classpath-exception-2.0
 ShortDescription: Control your files, devices and remote desktops from Data Pond.
 Moniker: data-pond
-InstallerType: msix
+InstallerType: exe
+ElevationRequirement: elevationRequired
+PackageFamilyName: @FAMILY@
 Scope: user
 MinimumOSVersion: 10.0.22000.0
 InstallModes:
   - silent
+InstallerSwitches:
+  Silent: --silent
+  SilentWithProgress: --silent
+  Log: '--log "<LOGPATH>"'
 UpgradeBehavior: install
 Installers:
   - Architecture: @ARCHITECTURE@

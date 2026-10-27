@@ -224,6 +224,23 @@ pub fn filesystem(ready: Ready) -> AsyncTask<Owner> {
 }
 
 impl Request {
+    fn key(&self) -> Result<(String, String, String, String)> {
+        let claims =
+            self.token.split('.').nth(1).ok_or(ErrorKind::InvalidData)?;
+        let claims: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(claims)
+                .map_err(|_| ErrorKind::InvalidData)?,
+        )?;
+        let account = claims["sub"].as_str().ok_or(ErrorKind::InvalidData)?;
+        Ok((
+            self.base.clone(),
+            account.into(),
+            self.controller.clone(),
+            self.location.clone(),
+        ))
+    }
+
     async fn open(&self, runtime: RuntimeBuilder) -> Result<Session> {
         let session = crate::connection::request(
             &format!("{}{}", self.base, consts::SESSION),
@@ -276,66 +293,60 @@ async fn run(
     let mut active = FuturesUnordered::new();
     let mut result = async {
         loop {
-        let request = {
-            let incoming = requests.next().fuse();
-            let completed = async {
-                if active.is_empty() {
-                    core::future::pending().await
-                } else {
-                    active.next().await
+            let request = {
+                let incoming = requests.next().fuse();
+                let completed = async {
+                    if active.is_empty() {
+                        core::future::pending().await
+                    } else {
+                        active.next().await
+                    }
                 }
-            }
-            .fuse();
-            wasm_direct_core::futures::pin_mut!(incoming, completed);
-            wasm_direct_core::futures::select! {
-                value = incoming => value?,
-                result = completed => { if let Some(result) = result { result?; } continue; },
-            }
-        };
-        let Some(request) = request else {
-            break;
-        };
-        let claims = request
-            .token
-            .split('.')
-            .nth(1)
-            .ok_or(ErrorKind::InvalidData)?;
-        let claims: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(claims)
-                .map_err(|_| ErrorKind::InvalidData)?,
-        )?;
-        let account = claims["sub"].as_str().ok_or(ErrorKind::InvalidData)?;
-        let key = (
-            request.base.clone(),
-            account.into(),
-            request.controller.clone(),
-            request.location.clone(),
-        );
-        if !sessions.contains_key(&key) {
-            match request.open(runtime.clone()).await {
-                Ok(session) => {
-                    sessions.insert(key.clone(), session);
+                .fuse();
+                wasm_direct_core::futures::pin_mut!(incoming, completed);
+                wasm_direct_core::futures::select! {
+                    value = incoming => value?,
+                    result = completed => {
+                        if let Some(result) = result { result?; }
+                        continue;
+                    },
                 }
+            };
+            let Some(request) = request else {
+                break;
+            };
+            let key = match request.key() {
+                Ok(key) => key,
                 Err(error) => {
                     request.reply.send(Err(error)).await?;
                     request.reply.close().await?;
                     continue;
                 }
+            };
+            if !sessions.contains_key(&key) {
+                match request.open(runtime.clone()).await {
+                    Ok(session) => {
+                        sessions.insert(key.clone(), session);
+                    }
+                    Err(error) => {
+                        request.reply.send(Err(error)).await?;
+                        request.reply.close().await?;
+                        continue;
+                    }
+                }
             }
-        }
-        let filesystem = Filesystem::new(sessions[&key].remote());
-        active.push(async move {
-            let result =
-                execute(&filesystem, request.operation, &request.contents)
-                    .await
-                    .map(|(metadata, contents)| {
-                        (metadata.to_string(), contents)
-                    });
-            let sent = request.reply.send(result).await;
-            let closed = request.reply.close().await;
-            sent.and(closed)
-        });
+            let filesystem = Filesystem::new(sessions[&key].remote());
+            active.push(async move {
+                let result =
+                    execute(&filesystem, request.operation, &request.contents)
+                        .await
+                        .map(|(metadata, contents)| {
+                            (metadata.to_string(), contents)
+                        });
+                let sent = request.reply.send(result).await;
+                let closed = request.reply.close().await;
+                sent.and(closed)
+            });
         }
         Ok(())
     }

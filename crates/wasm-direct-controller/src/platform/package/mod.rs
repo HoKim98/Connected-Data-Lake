@@ -44,7 +44,7 @@ impl Package {
     // 교시: "자동 업데이트를 위한 dll 파일은 최대 1개까지 데이터 공간
     // 점유를 허가한며"
     // Windows owns staged package files independently of the app data store.
-    pub(crate) fn staged(full_name: &str) -> Result<PathBuf> {
+    pub fn staged(full_name: &str) -> Result<PathBuf> {
         let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
         let mut buffer = vec![0; consts::PATH_UNITS];
         let mut length = buffer.len() as u32;

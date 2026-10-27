@@ -21,10 +21,11 @@
 //! wrote it: this check answers one site at a time and has no figure to act
 //! on once a body ends.
 //!
-//! [`BoundsPlugin`] is a [`Plugin`] over every IR, with the default
-//! [`Plugin::transform`]: the IR stays as the frontend wrote it, and every
-//! question this check answers is about an offset and a width, which are
-//! numbers the asking site already holds. So the check is the `G` of a
+//! [`BoundsPlugin`] is a [`Plugin`] over every IR. Its forward IR walk carries
+//! integer ranges through arithmetic and branches, and stops a known access
+//! outside both windows. The IR stays as the frontend wrote it. Every guard
+//! question names an offset and a width, so dynamic addresses keep the window
+//! guards selected by those settings. The check is the `G` of a
 //! `polytime::Runtime` on its own, or one link of a
 //! [`::polytime_core::plugin::ChainPlugin`] pair, and a runtime turns it on
 //! by naming it there rather than by asking with a `cfg` whether the check
@@ -37,17 +38,24 @@
 #![feature(macro_attr)]
 #![no_std]
 
+extern crate alloc;
 extern crate std;
 
 mod consts;
 mod global;
+mod program;
+mod scalar;
 
-use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
 use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
-use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped, Stretch, Touched};
+use ::polytime_core::plugin::{
+    Guard, Plugin, Stop, Stopped, Stretch, Touched, Transforming,
+};
 use ::std::string::String;
+use ::wasm_direct_core::clap::{
+    self, ArgAction, Parser, builder::BoolishValueParser,
+};
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
 use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
@@ -287,6 +295,8 @@ impl Guard for BoundsPlugin {
     }
 }
 
-/// The check rewrites nothing, so the IR reaches the backend as the
-/// frontend wrote it and this answers every question through [`Guard`].
-impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {}
+impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        program::analyze(self, transforming.ir)
+    }
+}

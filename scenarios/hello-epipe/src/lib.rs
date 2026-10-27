@@ -1,14 +1,10 @@
 //! Log filtering scenarios over epipes, guest elements and host pipelines.
-#![expect(
-    incomplete_features,
-    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
-the element arrays of the epipe elements use it"
-)]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 #![feature(decl_macro)]
 #![feature(derive_const)]
-#![feature(generic_const_exprs)]
+#![feature(gca_const_items)]
+#![feature(gca_min_const_items)]
 #![feature(type_alias_impl_trait)]
 #![no_std]
 

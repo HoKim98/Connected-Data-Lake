@@ -36,7 +36,7 @@
 | 로컬 백엔드·stateless 콘솔           | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
 | PolyASM·Wasm 바이트코드 오프로딩      | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
 | 화면·파일·마운트 동시 실행           | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
-| 터미널 창 없는 프로세스 실행         | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
+| 터미널 창 없는 프로세스 실행         | ☐ 부재     | ☐ 부재 | ☐ 부재 |
 | 자동 등록·구성 경로                  | ☐ 부재     | ☐ 부재 | ☐ 부재 |
 | 마운트 해제·컨트롤러 종료 시 정리       | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
 | 연결 가능한 장치·리소스만 표시        | ☑ 실행가능 | ☐ 부재 | ☐ 부재 |
@@ -53,18 +53,26 @@
 각 담당자는 자신의 항목을 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 실행한다. Linux와 macOS의 설치·부팅·제거는 Windows 준비를 마친 뒤 VM에서 실행한다.
 사용 중인 Windows 화면에 입력을 보내거나 창을 활성화하는 검증은 제외한다. Chrome headless의 콘솔 화면과 로그로 작업하며 설치에 필요한 화면만 사용한다.
 
-Windows는 MSIX 직접 설치와 WinGet 패키지 설치를 함께 제공한다. 공개 링크는 `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix`와 `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget`이다. WinGet 매니페스트의 설치 형식은 `msix`이며 VS Code 등의 자동 설치와 Windows 설치 스크립트에서 사용한다. 서명 없이 배포하며 Microsoft 패키지 설치·제거와 앱 데이터 사용량·초기화를 연결한다. Data Pond와 각종 이미지의 기본 배경은 투명이다.
-컨트롤러 상주·설치의 Windows 범위는 WinGet 패키지 추가, MSIX 앱 활성화의 기존 프로세스 재사용·콘솔 열기와 사용자 로그인 자동 시작이다.
+Windows 설치 안내는 WinGet 설치 명령만 표시하고 가운데 Flex 정렬을 적용한다. MSIX 언급·다운로드 버튼과 WinGet 다운로드 링크는 설치 안내에서 제거한다. 배포 계층은 GUI 없는 무서명 Rust EXE와 WinGet 매니페스트를 제공하며 매니페스트의 설치 형식은 `exe`다. EXE에 포함한 패키지는 관리자 권한의 Microsoft 패키지 API로 배포하여 설치·제거와 앱 데이터 사용량·초기화를 연결한다. MSIX 생성 코드는 Windows Store 제출용으로 유지한다. 사용자 교시 "Key 는 절대 Windows 서명을 받지 않을 것이다. 사용자 PC 에도 절대 키 등록을 하지 않을 것이다. 난 분명히 서명 없이 사용하라고 했다."를 적용한다. Data Pond와 각종 이미지의 기본 배경은 투명이다.
+컨트롤러 상주·설치의 Windows 범위는 관리자 권한의 WinGet 패키지 추가, MSIX 앱 활성화의 기존 프로세스 재사용·콘솔 열기와 사용자 로그인 자동 시작이다. 사용자 교시 "winget 설치를 관리자 권한에서 실시한다. 사용자에게 보안 데스크톱을 띄워 스스로 권한을 높여도 된다."에 따라 설치 승격은 Windows 보안 데스크톱을 사용한다. 사용자 교시 "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다."에 따라 WinGet의 직접 무서명 MSIX 설치 경로가 없으면 무서명 Rust EXE 설치 파일을 공급하고 Windows 패키지 설치·제거와 앱 데이터 관리 체계를 유지한다. 트레이 메뉴는 영어 `Open`, `About`, `Stop` 순서로 구성하고 About 창도 영어로 작성한다. 공개 패키지 URL은 HTTP 307로 `/downloads/blobs/<sha256sum>.blob`에 연결하고 다운로드 파일명은 공개 URL의 파일명으로 유지한다. 동일한 공급 규칙을 각 OS 패키지에 적용한다.
+EXE 설치 파일은 별도 `wasm-direct-installer` crate에서 GUI 없이 빌드·실행한다. MSIX 파일 생성 코드는 Windows Store 제출용으로 유지한다.
+관리자 권한 승인 창은 최소화한다. 설치에 필요한 관리자 작업을 단일 승격 수명 안에서 처리하고 승격된 실행 환경을 재사용한다. 실행 중인 컨트롤러의 갱신은 자동 업데이트로 처리한다.
+컨트롤러 상주·설치의 우선 작업은 트레이 우클릭의 Windows 표준 메뉴 표시 복구다. 알림 이벤트, 메뉴 소유 스레드와 자동 업데이트의 트레이 코드 적용을 연결한다. 해당 모니터의 작업 영역과 트레이 아이콘 경계에 맞춰 메뉴 전체를 작업 표시줄 위에 배치한다.
+컨트롤러 상주·설치의 Windows 범위에서 WinGet·승격·패키지 활성화·보조 실행의 터미널 생성 경로를 제거한다. 사용자 교시 "어떤 또라이 새끼가 자꾸 화면에 터미널을 쳐 띄우지?"를 적용하여 각 프로세스의 창 생성과 부모 실행 경로를 확인한다.
+Windows 설치 완료는 상주 컨트롤러의 실행 수명을 유지한 채 WinGet에 성공을 반환한다. 설치 프로그램의 종료가 실행 중인 컨트롤러의 종료를 기다리는 경로를 제거한다.
+별도 Rust EXE 설치 crate는 패키지 추출·Windows 패키지 배포·컨트롤러 기동에 필요한 의존성만 사용한다.
+Windows 트레이 수정 패키지는 `/mnt/build`의 사본 프로젝트에서 빌드한다. 공유 `wasm-direct-core`의 next-solver 수정과 분리하여 작업한다. 메인 저장소 빌드가 복구되면 변경 내용을 통합하고 사본 프로젝트를 전부 제거한다.
 Windows 자동 업데이트용 컨트롤러 DLL은 Microsoft 앱 데이터 공간에서 최대 1개만 점유하며 데이터 공간 용량 제한에서 제외한다. 다운로드는 임시 디렉토리를 사용하고 완료 후 해당 디렉토리를 폐기한다. 상주 코드 적용과 연결 수명 관리에 이 제한을 적용한다.
 설치 패키지의 Windows 범위는 WinGet의 의존성 적용·공식 제거와 패키지 목록을 포함한 image volume 공급이다. macOS는 Windows 준비 후 Homebrew cask를 사용한다.
-The Windows VS Code extension has native sidebar navigation, English commands, an editor icon and compact VPN, desktop session and mount counts. Its own dashboard shares the controller's layout data. A Rust filesystem owner retains FS-over-WebSocket queues for editor operations; the desktop surface decodes the local controller's stream. Installation consent, persisted rejection, the single decline notice and the combined installation command use native VS Code UI and an elevated Rust MSIX helper. Public identity client registration and actual extension execution remain in progress. Windows screen input and window activation remain under user control.
+The Windows VS Code extension has native sidebar navigation, English commands, an editor icon and compact VPN, desktop session and mount counts. Its own dashboard shares the controller's layout data. A Rust filesystem owner retains FS-over-WebSocket queues for editor operations. Each remote desktop owns a separate VS Code panel. The installer reads the WinGet manifest and deploys its MSIX through an elevated Rust AllowUnsigned helper, then removes its temporary download directory. Installation consent, persisted rejection, the single decline notice and the combined installation command use native VS Code UI. Public identity client registration and actual extension execution remain in progress. Windows screen input and window activation remain under user control.
 Microsoft 앱 데이터 항목의 Windows 범위는 단일 사용자 컨트롤러의 `LocalCacheFolder` 선택, 해당 저장소의 JSON·로그 용량과 파일 수 제한, Windows 설정의 앱 데이터 크기와 초기화다.
 터미널 창 없는 실행의 Windows 범위는 컨트롤러·드라이버·화면 작업자·설치·갱신이며, 채널 보조 프로세스는 데몬셋 루프 이후에 진행한다.
 화면·파일·마운트 동시 실행의 Windows 범위는 화면 연결을 유지한 상태의 마운트·드라이브 읽기·쓰기·해제다.
-단일 컨트롤러 복구의 Windows 범위는 사용자 세션의 단일 프로세스가 소유한 트레이, 트레이 클릭의 콘솔 열기, FS-over-WebSocket 드라이브 읽기·쓰기·해제와 NVIDIA 원격 화면의 동시 실행이다.
+단일 컨트롤러 복구의 Windows 범위는 사용자 세션의 단일 프로세스가 소유한 트레이, Windows 표준 팝업 메뉴의 영어 Open·About·Stop 항목과 About 창, 트레이 클릭의 콘솔 열기, FS-over-WebSocket 드라이브 읽기·쓰기·해제와 NVIDIA 원격 화면의 동시 실행이다. 사용자 정의 트레이 메뉴 창은 제거한다.
 파일시스템 응답 복구에는 삭제 시 컨트롤러 데이터에 원본을 복사하는 경로의 제거를 포함한다.
 파일 미리보기·일반 다운로드는 FS-over-WebSocket 원본 읽기로 처리하며 컨트롤러 데이터에 파일 복사본을 생성하는 경로를 제거한다.
 바이트코드 오프로딩의 실행가능 범위는 gzip/DEFLATE·Zstandard 두 사례의 Windows 컨트롤러 PolyASM·브라우저 Wasm 실행이다.
 추가 코덱과 인공지능 연산·플러그인은 추가 교시 전까지 진행하지 않는다.
 Windows·macOS의 단일 기기 실행과 두 기기 간 상호작용 실행을 구분한다. 두 기기 간 클립보드·파일 동기화, 기능 변경 반영 및 VPN 화면 연결은 Linux 단계에서 Linux 실기기 또는 가상머신과 실행하며 운영체제가 다른 기기 간 상호통신을 포함한다.
+릴레이 연결 방식은 기존 `/relay` 서비스를 선택하고 ICE/TURN/STUN 대안의 코드·설정·배포 자산은 제거한다. 프로덕션의 릴레이 대역폭 제한을 전제로 리소스 데이터는 직접 연결·VPN 홀펀칭 경로로 전달한다.
 modec·채널·응답체계는 데몬셋 루프를 마친 뒤 진행한다.

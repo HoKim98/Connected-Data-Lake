@@ -21,7 +21,7 @@ marker::<Accelerator, arch::Npu, _>(serving::decode_attention)(words.as_ptr());
 
 ## 지연 상주
 
-`--polytime-lazy=true`는 장치 출력과 장치가 쓴 mutable 입력을 guest 접근까지 카드에 둔다. Llama-3.1-8B-Instruct-v2026.3(goal 2, 카드 하나, 요청 4개)에서 호출마다 input loop은 25-76 µs, output은 27-33 µs다(끄면 prompt 8에서 88·245 µs, prompt 128에서 531·1251 µs). ITL은 prompt 8에서 15.70 ms(끄면 15.76), prompt 128에서 16.47 ms(끄면 18.75)다. 앞 요청의 KV cache는 다음 요청의 첫 token 안에서 돌아와 TTFT가 prompt 8에서 2.9 ms, prompt 128에서 2.0 ms 늘어난다.
+`--polytime-lazy=true`는 장치 출력과 장치가 쓴 mutable 입력을 guest 접근까지 카드에 둔다. Llama-3.1-8B-Instruct-v2026.3(goal 2, 카드 하나, 요청 4개)에서 호출마다 input loop은 25-76 µs, output은 27-33 µs다(끄면 prompt 8에서 88·245 µs, prompt 128에서 531·1251 µs). ITL은 prompt 8에서 15.70 ms(끄면 15.76), prompt 128에서 16.47 ms(끄면 18.75)다. 앞 요청 뒤의 첫 token마다 TTFT가 prompt 8에서 3-4 ms, prompt 128에서 2-4 ms 늘어난다(첫 요청은 그대로다). 작업 응답 때 장치 byte를 모두 내려받아도, 봉인한 입력을 응답 때 모두 열어도 그 비용은 그대로이고, prefill 호출은 0.2 ms 길다: 비용은 장치 호출과 장치 보유 byte 밖, 요청 사이의 host 상태에 있다.
 
 ## 호출
 

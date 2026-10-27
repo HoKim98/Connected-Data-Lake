@@ -5,7 +5,7 @@
 
 use alloc::string::String;
 
-use ::wasm_direct_core::primitive::U64Primitive;
+use ::wasm_direct_core::{clap, primitive::U64Primitive};
 
 use crate::class::CostClass;
 use crate::consts::{
@@ -17,7 +17,7 @@ use crate::consts::{
 };
 
 /// Every price one body is charged, and the budget it is charged against.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::Args)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::Args)]
 #[command(next_help_heading = "PolyASM cost")]
 pub(crate) struct CostOptions {
     /// The price of entering one body, charged once per record.
@@ -138,11 +138,11 @@ pub(crate) struct CostOptions {
         long = "cost-unmetered",
         env = "POLYTIME_COST_UNMETERED",
         default_value_t = DEFAULT_UNMETERED,
-        action = ::clap::ArgAction::Set,
+        action = clap::ArgAction::Set,
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
-        value_parser = ::clap::builder::BoolishValueParser::new(),
+        value_parser = clap::builder::BoolishValueParser::new(),
     )]
     pub(crate) unmetered: bool,
 }

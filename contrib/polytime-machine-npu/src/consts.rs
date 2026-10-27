@@ -1342,6 +1342,11 @@ pub(crate) mod compiler {
                 /// (`rows::panel_product`).
                 pub(crate) const PANEL_STEPS: usize = 16;
 
+                /// Keys of the one-query kept `Attend` a posted first panel
+                /// rides past (`rows::kept_attend`): the kept softmax pass
+                /// takes at most 64 flits of 16 keys.
+                pub(crate) const PASSED_ATTEND_KEYS: u64 = 1024;
+
                 /// An empty DMA_W slot.
                 pub(crate) const EMPTY_DMA: u64 = 0xffff_ffff;
 
@@ -1360,6 +1365,13 @@ pub(crate) mod compiler {
                 pub(crate) const OPCODE_LOAD: u32 = 4;
 
                 pub(crate) const OPCODE_EXEC: u32 = 16;
+
+                /// The TUC opcode of WAIT and its DMA kind: a posted first
+                /// panel stands right before the poster's first WAIT of that
+                /// kind (`rows::compile`).
+                pub(crate) const OPCODE_WAIT: u32 = 17;
+
+                pub(crate) const WAIT_DMA: u32 = 1;
 
                 /// Stage text bytes one PE task program holds beside its entry
                 /// services: the task program spans at most 1
@@ -3714,8 +3726,10 @@ pub(crate) mod compiler {
 
         /// The probability rows a softmax pass keeps in slice SRAM for the
         /// `P·V` product past it (`schedule::softmax` with `keep`): past
-        /// that product's input rows, ahead of the transposition's areas.
-        pub(crate) const KEPT: u32 = 0x3_0000;
+        /// that product's input rows and the upper weight buffer's slot
+        /// (`RING_HIGH`, where a later product's first panel lands while
+        /// the Attend runs), ahead of the transposition's areas.
+        pub(crate) const KEPT: u32 = 0x3_8000;
 
         /// The added run's rows a kept softmax pass adds (`schedule::softmax`
         /// with `keep`): past the transposition's areas, apart from the
@@ -5111,13 +5125,17 @@ pub(crate) mod runtime {
 
         pub(crate) const UFFD_API: u64 = 0xaa;
 
-        pub(crate) const UFFD_USER_MODE_ONLY: polytime_core::linux_abi::c_int = 1;
+        pub(crate) const UFFD_USER_MODE_ONLY: polytime_core::linux_abi::c_int =
+            1;
 
-        pub(crate) const UFFDIO_API: polytime_core::linux_abi::c_ulong = 0xc018_aa3f;
+        pub(crate) const UFFDIO_API: polytime_core::linux_abi::c_ulong =
+            0xc018_aa3f;
 
-        pub(crate) const UFFDIO_REGISTER: polytime_core::linux_abi::c_ulong = 0xc020_aa00;
+        pub(crate) const UFFDIO_REGISTER: polytime_core::linux_abi::c_ulong =
+            0xc020_aa00;
 
-        pub(crate) const UFFDIO_WRITEPROTECT: polytime_core::linux_abi::c_ulong = 0xc018_aa06;
+        pub(crate) const UFFDIO_WRITEPROTECT:
+            polytime_core::linux_abi::c_ulong = 0xc018_aa06;
 
         pub(crate) const UFFDIO_REGISTER_MODE_WP: u64 = 1 << 1;
 
@@ -5133,7 +5151,8 @@ pub(crate) mod runtime {
 
         pub(crate) const UFFD_FEATURE_EVENT_UNMAP: u64 = 1 << 6;
 
-        pub(crate) const UFFDIO_WAKE: polytime_core::linux_abi::c_ulong = 0x8010_aa02;
+        pub(crate) const UFFDIO_WAKE: polytime_core::linux_abi::c_ulong =
+            0x8010_aa02;
 
         pub(crate) const UFFD_EVENT_PAGEFAULT: u8 = 0x12;
 
@@ -5168,7 +5187,8 @@ pub(crate) mod runtime {
         /// every range on it compares its bytes there at each call.
         pub(crate) const HOT_FAULTS: u32 = 4;
 
-        pub(crate) const PAGEMAP_SCAN: polytime_core::linux_abi::c_ulong = 0xc060_6610;
+        pub(crate) const PAGEMAP_SCAN: polytime_core::linux_abi::c_ulong =
+            0xc060_6610;
 
         pub(crate) const PM_SCAN_WP_MATCHING: u64 = 1 << 0;
 

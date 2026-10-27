@@ -21,9 +21,11 @@ default = []
 std = []
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 # `clap` links `std`, which owns `panic_impl` and the global allocator in every
 # configuration of this crate, so `foreign-lang-items` hands both over here.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+wasm-direct-core = { workspace = true, features = [
+    "clap-derive",
+    "foreign-lang-items",
+] }

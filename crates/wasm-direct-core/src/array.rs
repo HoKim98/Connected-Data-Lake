@@ -1,24 +1,27 @@
 use core::{marker::Destruct, mem, ops};
 
+/// The number of bitmap bytes of an `Array` with `N` slots.
+const BITMAP_LEN<const N: usize>: usize = N.div_ceil(8);
+
 /// A generic fixed-size array.
 pub struct Array<const N: usize, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     array: [mem::MaybeUninit<T>; N],
-    bitmap: [u8; N.div_ceil(8)],
+    bitmap: [u8; ::core::gca!(BITMAP_LEN::<N>)],
     filled: usize,
 }
 
 const impl<const N: usize, T> Default for Array<N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     #[inline]
     fn default() -> Self {
         Self {
             array: [const { mem::MaybeUninit::uninit() }; N],
-            bitmap: [0; N.div_ceil(8)],
+            bitmap: [0; ::core::gca!(BITMAP_LEN::<N>)],
             filled: 0,
         }
     }
@@ -26,7 +29,7 @@ where
 
 impl<const N: usize, T> Array<N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     /// Returns the total number of elements the array can hold without
     /// reallocating.
@@ -177,7 +180,7 @@ where
 
 impl<const N: usize, T> Drop for Array<N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     fn drop(&mut self) {
         // Drop elements
@@ -195,11 +198,11 @@ where
 /// A generic fixed-size mutable array slice.
 pub struct ArraySliceMut<'a, const N: usize, T>(&'a mut Array<N, T>)
 where
-    [(); N.div_ceil(8)]:;
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:;
 
 const impl<const N: usize, T> ops::Deref for ArraySliceMut<'_, N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     type Target = [T; N];
 
@@ -216,7 +219,7 @@ where
 
 const impl<const N: usize, T> ops::DerefMut for ArraySliceMut<'_, N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
@@ -231,7 +234,7 @@ where
 
 impl<const N: usize, T> Drop for ArraySliceMut<'_, N, T>
 where
-    [(); N.div_ceil(8)]:,
+    [(); ::core::gca!(BITMAP_LEN::<N>)]:,
 {
     #[inline]
     fn drop(&mut self) {

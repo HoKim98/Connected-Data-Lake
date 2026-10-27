@@ -1,11 +1,5 @@
 //! Filters the lines of the standard input that match a pattern into the
 //! standard output, natively or through the Wasm build of the pipeline.
-#![expect(
-    incomplete_features,
-    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
-the element arrays of the epipe builtins use it"
-)]
-#![feature(generic_const_exprs)]
 
 use std::ptr;
 

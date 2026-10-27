@@ -129,6 +129,13 @@ builtins-tests = []
 
 # Clap
 clap = ["dep:clap", "openark-core?/clap", "std"]
+clap-derive = ["clap/derive", "clap/env", "clap/std", "dep:clap"]
+clap-help = [
+    "clap-derive",
+    "clap/error-context",
+    "clap/help",
+    "clap/usage",
+]
 
 # Compatibility
 anyhow = ["alloc", "dep:anyhow"]

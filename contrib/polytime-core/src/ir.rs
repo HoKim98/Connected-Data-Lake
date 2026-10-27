@@ -59,6 +59,7 @@ use ::core::ops::Range;
 use ::polyasm_format::{
     Header,
     error::{Error, ErrorKind},
+    executable::AbiParam,
     ir::{Attributes, Program, Record, Request, Site},
     operands::OpCode,
     result::Result as WireResult,
@@ -321,6 +322,16 @@ impl Program for Image {
     #[inline]
     fn record_name(&self, ordinal: u32) -> &str {
         self.program.record_name(ordinal)
+    }
+
+    #[inline]
+    fn parameters(&self, record: u32) -> Option<&[AbiParam]> {
+        self.program.parameters(record)
+    }
+
+    #[inline]
+    fn returns(&self, record: u32) -> Option<&[AbiParam]> {
+        self.program.returns(record)
     }
 
     /// Answers what one record claims of itself.

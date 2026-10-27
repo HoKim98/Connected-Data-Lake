@@ -5,7 +5,6 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
-use wasm_direct_fs::Filesystem;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 async fn token(config: &Config, body: &[u8]) -> Result<Value> {
@@ -230,25 +229,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이
     // 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
     if matches!(method.as_str(), "GET" | "HEAD") && path.starts_with("/downloads/") {
-        let filename = path
-            .strip_prefix("/downloads/")
-            .ok_or(ErrorKind::InvalidInput)?;
-        if !wasm_direct_console::config::safe_component(filename) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let bytes = Filesystem::new(&config.assets.releases)
-            .read(&format!("downloads/{filename}"))
-            .await?;
-        let mut response = handle.ok().await?;
-        response.append_header("Content-Type", super::assets::kind(filename));
-        response.append_header("X-Content-Type-Options", "nosniff");
-        response.append_header("Access-Control-Allow-Origin", "*");
-        response.append_header("Cache-Control", "no-cache");
-        response.set_content_length(bytes.len() as u64);
-        if method == "HEAD" {
-            return response.send().await;
-        }
-        return response.body(bytes).await;
+        return super::downloads::respond(handle, config, &path, method == "HEAD").await;
     }
     let answer = async {
         if method == "GET" && path == "/healthz" { return Ok(serde_json::to_vec(&json!({"ok":true,"guest":if cfg!(target_abi="polyasm") {"polyasm32"} else {"native-validation"}}))?); }

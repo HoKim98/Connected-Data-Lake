@@ -3,11 +3,10 @@
 mod consts;
 
 use alloc::{string::String, vec::Vec};
-use core::{ffi::c_void, ptr::null_mut, time::Duration};
+use core::{ffi::c_void, fmt, ptr::null_mut, time::Duration};
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
-    result::Result,
 };
 use windows_sys::core::GUID;
 
@@ -30,6 +29,49 @@ unsafe extern "system" {
 }
 
 type Object = *mut c_void;
+
+// 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+// Preserve Windows deployment codes before crossing the core error boundary.
+pub enum Failure {
+    Core(Error),
+    Windows(i32),
+}
+
+impl Failure {
+    pub fn into_core(self) -> Error {
+        match self {
+            Self::Core(error) => error,
+            Self::Windows(code) => Error::from_raw_os_error(code),
+        }
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Core(error)
+    }
+}
+
+impl From<ErrorKind> for Failure {
+    fn from(kind: ErrorKind) -> Self {
+        Self::Core(kind.into())
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(error) => error.fmt(output),
+            Self::Windows(code) => write!(
+                output,
+                "Windows package deployment: 0x{:08X}",
+                *code as u32
+            ),
+        }
+    }
+}
+
+type Result<T> = core::result::Result<T, Failure>;
 
 #[repr(C)]
 struct Inspectable {
@@ -174,24 +216,34 @@ fn check(status: i32) -> Result<()> {
         return Err(ErrorKind::ResourceBusy.into());
     }
     if status < 0 {
-        return Err(Error::from_raw_os_error(status));
+        return Err(Failure::Windows(status));
     }
     Ok(())
 }
 
-pub async fn install(path: &str, allow_unsigned: bool) -> Result<()> {
-    deploy(path, allow_unsigned, false).await
+pub async fn install(
+    path: &str,
+    allow_unsigned: bool,
+) -> wasm_direct_core::result::Result<()> {
+    deploy(path, allow_unsigned, false)
+        .await
+        .map_err(Failure::into_core)
 }
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
 // Windows stages the package and registers it at the next activation. The
 // resident retains its PID, tray, sockets and mounted device owners.
-pub async fn update(path: &str, allow_unsigned: bool) -> Result<()> {
-    deploy(path, allow_unsigned, true).await
+pub async fn update(
+    path: &str,
+    allow_unsigned: bool,
+) -> wasm_direct_core::result::Result<()> {
+    deploy(path, allow_unsigned, true)
+        .await
+        .map_err(Failure::into_core)
 }
 
-async fn deploy(
+pub async fn deploy(
     path: &str,
     allow_unsigned: bool,
     defer_registration: bool,

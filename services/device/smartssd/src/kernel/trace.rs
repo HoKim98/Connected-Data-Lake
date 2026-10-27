@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use alloc::{format, vec};
+use alloc::vec;
 use super::attach;
 use crate::subring::{Event, Frame, Instrument};
-use polytime_machine_sigbpf::{Options, SigBpfImage};
 use std::{
     collections::VecDeque,
     io,
@@ -34,15 +33,15 @@ pub struct Observer {
 impl Observer {
     pub fn attach(
         device: Arc<attach::Device>,
-        image: &SigBpfImage,
+        image: &[u8],
+        circuit: &[u8],
+        declarations: &[u8],
         member: u32,
         channel: u32,
         capacity: usize,
     ) -> io::Result<(Self, Arc<Mutex<Trace>>)> {
-        let circuit = image.circuit(Options::default())
-            .map_err(|outcome| io::Error::new(io::ErrorKind::InvalidInput, format!("signal circuit status {}", outcome.status)))?;
         let mut log = vec![0; 65536];
-        let descriptor = attach::attach_circuit(&device, image.bytes(), &circuit, member, channel, image.rules(), &mut log)?;
+        let descriptor = attach::attach_circuit(&device, image, circuit, member, channel, declarations, &mut log)?;
         let trace = Arc::new(Mutex::new(Trace::default()));
         Ok((Self { device, descriptor, member, channel, capacity, trace: trace.clone() }, trace))
     }

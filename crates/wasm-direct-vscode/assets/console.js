@@ -1,7 +1,7 @@
 // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
 const vscode = acquireVsCodeApi();
 const content = document.querySelector("#content"), title = document.querySelector("#title"), actions = document.querySelector("#actions");
-let state, draft, desktop;
+let state, draft;
 const send = message => vscode.postMessage(message);
 const escape = value => String(value ?? "").replace(/[&<>"']/g, value => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[value]));
 const bytes = value => { const scale = Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, value)) / 10))); return `${(value / 1024 ** scale).toLocaleString("en", {maximumFractionDigits: 1})} ${["B","KiB","MiB","GiB","TiB"][scale]}`; };
@@ -12,7 +12,6 @@ const deviceName = value => value.label || value.info.name;
 
 function render() {
   if (!state) return;
-  if (desktop) return;
   const {snapshot, page, signedIn} = state;
   actions.innerHTML = "";
   if (!signedIn) {
@@ -92,14 +91,6 @@ function render() {
 window.addEventListener("message", event => {
   const message = event.data;
   if (message.type === "state") { state = message; if (!draft) render(); }
-  if (message.type === "desktop-open") {
-    title.textContent = message.name || "Remote Desktop";
-    actions.innerHTML = button("Disconnect", "desktop-close");
-    content.innerHTML = '<canvas id="desktop" tabindex="0" aria-label="Remote desktop"></canvas>';
-    desktop = new DataPondDesktop(document.querySelector("#desktop"), value => send({type: "desktop-input", value}));
-  }
-  if (message.type === "desktop-frame") desktop?.receive(message.text, message.data);
-  if (message.type === "desktop-ended") { desktop?.close(); desktop = undefined; render(); }
 });
 document.addEventListener("click", event => {
   const target = event.target.closest("[data-action]");

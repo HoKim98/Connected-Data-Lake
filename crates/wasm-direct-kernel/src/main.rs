@@ -17,7 +17,9 @@
 #![cfg_attr(target_os = "uefi", allow(incomplete_features))]
 #![cfg_attr(target_os = "uefi", feature(const_convert))]
 #![cfg_attr(target_os = "uefi", feature(const_option_ops))]
-#![cfg_attr(target_os = "uefi", feature(generic_const_exprs))]
+#![cfg_attr(target_os = "uefi", feature(gca_const_items))]
+#![cfg_attr(target_os = "uefi", feature(gca_min_const_items))]
+#![cfg_attr(target_os = "uefi", feature(generic_const_items))]
 #![feature(const_trait_impl)]
 
 #[cfg(feature = "alloc")]

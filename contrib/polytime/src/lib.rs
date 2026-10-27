@@ -184,11 +184,6 @@ pub use ::polytime_core::warm::ObserverFactory;
 
 use ::alloc::vec::Vec;
 
-#[cfg(any(
-    feature = "backend-aot",
-    feature = "backend-jit",
-    feature = "runtime-interpreter"
-))]
 use ::polyasm_format::ir::Program;
 use ::polyasm_format::plugin::Role as PluginRole;
 #[cfg(feature = "runtime-portable")]
@@ -480,32 +475,35 @@ where
     pub fn translate(&self, source: &[u8]) -> Result<F::Output> {
         self.frontend.translate(source)
     }
+}
 
+impl<F, G, B, L> Runtime<F, G, B, L>
+where
+    F: Frontend,
+{
     /// Checks and rewrites one program in place, before any of it is lowered.
     ///
     /// An `Err` stops the whole compilation; a stop at one site inside a
     /// body is [`::polytime_core::plugin::Stop`] and reaches the caller from
     /// the walk.
     #[inline]
-    pub fn transform(
+    pub fn transform<P>(
         &self,
-        program: &mut F::Output,
+        program: &mut P,
         capabilities: &Capabilities,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        P: Program + ?Sized,
+        G: Plugin<P>,
+        B: Backend<P>,
+        L: Placement<P>,
+    {
         self.plugin.transform(Transforming {
             capabilities,
             ir: program,
         })
     }
-}
 
-impl<F, G, B, L> Runtime<F, G, B, L>
-where
-    F: Frontend,
-    G: Plugin<F::Output>,
-    B: Backend<F::Output, Placement = L>,
-    L: Placement<F::Output>,
-{
     /// Shapes the whole program once and directs it at the backend's
     /// machines under this runtime's placement.
     ///
@@ -518,12 +516,18 @@ where
         level = "debug",
         skip_all
     )]
-    pub fn compile(
+    pub fn compile<P>(
         &self,
-        program: &F::Output,
+        program: &P,
         machines: &mut B::Machines,
-    ) -> Result<B::Artifact> {
-        for index in 0..<B::Machines as Machines<F::Output>>::COUNT {
+    ) -> Result<B::Artifact>
+    where
+        P: Program + ?Sized,
+        G: Plugin<P>,
+        B: Backend<P, Placement = L>,
+        L: Placement<P>,
+    {
+        for index in 0..<B::Machines as Machines<P>>::COUNT {
             if let Some(capabilities) = machines.capabilities(index) {
                 self.require(&capabilities)?;
             }

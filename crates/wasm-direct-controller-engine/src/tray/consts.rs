@@ -6,8 +6,25 @@ pub(super) const URL_PROGRAM: &str = "rundll32.exe";
 pub(super) const URL_ARGUMENT: &str = "url.dll,FileProtocolHandler";
 pub(super) const PROCESS_RUNNING: i32 = -1;
 pub(super) const POLL_MILLISECONDS: u64 = 50;
-// 교시: "트레이 아이콘 우클릭 menu"
+// 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+// 순서대로 두어야 한다. About 창 등 트레이 일체를 영어로 작성한다."
 pub(super) const MENU_OPEN: usize = 1;
 pub(super) const MENU_STOP: usize = 2;
-pub(super) const MENU_OPEN_LABEL: &str = "콘솔 열기";
-pub(super) const MENU_STOP_LABEL: &str = "종료";
+pub(super) const MENU_ABOUT: usize = 3;
+pub(super) const MENU_OPEN_LABEL: &str = "Open";
+pub(super) const MENU_ABOUT_LABEL: &str = "About";
+pub(super) const MENU_STOP_LABEL: &str = "Stop";
+
+// 교시: "트레이 메뉴창은 씨발 어디다 쳐 팔아먹었지?"
+pub(super) const CLASS: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.NotificationArea");
+pub(super) const CALLBACK: u32 =
+    windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+pub(super) const SUBCLASS: usize = 1;
+pub(super) const ICON_ID: u32 = 1;
+pub(crate) const HANDLER: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.Tray.Handler");
+pub(crate) const REQUESTS: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.Tray.Requests");
+pub(crate) const MENU_ERROR: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.Tray.MenuError");

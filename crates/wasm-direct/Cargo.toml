@@ -83,6 +83,7 @@ machine-targets = [
     "polytime/plugin-cost",
     "polytime/plugin-fuel",
     "polytime/plugin-loops",
+    "polytime/plugin-signal",
 ]
 npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
 polyverse = ["dep:polyverse", "machine-targets", "polyverse/window"]

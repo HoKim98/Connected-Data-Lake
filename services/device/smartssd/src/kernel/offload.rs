@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::attach;
 use alloc::{format, vec, vec::Vec};
-use polytime_machine_sigbpf::{Options, SigBpfImage};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -175,7 +174,7 @@ impl Endpoint {
 
     fn place(
         &self,
-        image: &SigBpfImage,
+        image: &[u8],
         member: u32,
         memory: bool,
     ) -> io::Result<RemoteProgram> {
@@ -207,7 +206,7 @@ impl Endpoint {
         })?;
         let mut bytes = (if memory { b"SIGM" } else { b"SIGB" }).to_vec();
         bytes.extend_from_slice(&member.to_le_bytes());
-        bytes.extend_from_slice(image.bytes());
+        bytes.extend_from_slice(image);
         let length = u32::try_from(bytes.len()).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "program image length")
         })?;
@@ -290,7 +289,7 @@ pub struct Placement {
 
 impl Placement {
     pub fn automatic(
-        image: &SigBpfImage,
+        image: &[u8],
         member: u32,
         endpoints: &[Endpoint],
         kernel: &Path,
@@ -299,7 +298,7 @@ impl Placement {
     }
 
     pub fn automatic_rows(
-        image: &SigBpfImage,
+        image: &[u8],
         member: u32,
         endpoints: &[Endpoint],
         kernel: &Path,
@@ -308,7 +307,7 @@ impl Placement {
     }
 
     fn place(
-        image: &SigBpfImage,
+        image: &[u8],
         member: u32,
         endpoints: &[Endpoint],
         kernel: &Path,
@@ -334,23 +333,9 @@ impl Placement {
             }
         }
         let device = attach::Device::open(kernel)?;
-        let circuit = image.circuit(Options::default()).map_err(|outcome| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("signal circuit status {}", outcome.status),
-            )
-        })?;
         let mut log = vec![0; 65536];
         for channel in 1..=65535 {
-            match attach::attach_circuit(
-                &device,
-                image.bytes(),
-                &circuit,
-                member,
-                channel,
-                image.rules(),
-                &mut log,
-            ) {
+            match attach::attach(image, member, channel, &mut log) {
                 Ok(descriptor) => {
                     return Ok(Self {
                         program: Program::Local(LocalProgram {
@@ -524,7 +509,7 @@ impl Work<'_> {
     }
 
     pub fn invoke(&mut self, count: u32, stride: u32) -> io::Result<u64> {
-        if polytime_machine_sigbpf::memory_span(count, stride)
+        if super::memory_span(count, stride)
             != Some(self.rows.len())
         {
             return Err(io::Error::new(

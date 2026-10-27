@@ -2,9 +2,17 @@
 #![cfg_attr(
     all(
         feature = "alloc",
+        any(
+            all(
+                not(feature = "foreign-lang-items"),
+                any(feature = "std", not(target_os = "none")),
+            ),
+            all(
         feature = "foreign-lang-items",
         not(feature = "std"),
         target_os = "unknown",
+            ),
+        ),
     ),
     feature(try_trait_v2)
 )]
@@ -19,9 +27,9 @@
 #![cfg_attr(target_arch = "nvptx64", feature(stdarch_nvptx))]
 #![expect(
     incomplete_features,
-    reason = "`adt_const_params`, `generic_const_exprs` and `specialization` carry \
-the compiler's unfinished mark; typed rings and specialized tensor access \
-use these features"
+    reason = "`adt_const_params` and `specialization` carry the compiler's \
+    unfinished mark; typed rings and specialized tensor access use these \
+    features"
 )]
 #![expect(
     internal_features,
@@ -48,7 +56,10 @@ use these features"
 #![feature(const_try)]
 #![feature(decl_macro)]
 #![feature(derive_const)]
-#![feature(generic_const_exprs)]
+#![feature(gca_const_items)]
+#![feature(gca_min_const_items)]
+#![feature(generic_const_items)]
+#![feature(inherent_associated_types)]
 #![feature(macro_attr)]
 #![feature(pin_coerce_unsized_trait)]
 #![feature(specialization)]
@@ -61,6 +72,8 @@ use these features"
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(any(feature = "clap", feature = "clap-derive"))]
+pub extern crate clap;
 pub extern crate futures;
 pub extern crate pin_project;
 pub extern crate zerocopy;

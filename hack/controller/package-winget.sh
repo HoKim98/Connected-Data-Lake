@@ -1,0 +1,62 @@
+#!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+set -eu
+umask 077
+
+CDL_BOOTSTRAP=
+CDL_PACKAGE=
+CDL_RELEASE=
+CDL_VERSION=
+CDL_OUTPUT=
+CDL_PUBLISHER=
+CDL_ORIGIN=https://get.mobilex.kr
+CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || { printf 'Missing value: %s\n' "$1" >&2; exit 2; }
+    case "$1" in
+        --bootstrap) CDL_BOOTSTRAP=$2 ;;
+        --package) CDL_PACKAGE=$2 ;;
+        --release) CDL_RELEASE=$2 ;;
+        --version) CDL_VERSION=$2 ;;
+        --output) CDL_OUTPUT=$2 ;;
+        --publisher) CDL_PUBLISHER=$2 ;;
+        --origin) CDL_ORIGIN=$2 ;;
+        *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+
+[ -s "$CDL_BOOTSTRAP" ] && [ -s "$CDL_PACKAGE" ] && [ -s "$CDL_RELEASE" ] \
+    && [ -n "$CDL_VERSION" ] && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] \
+    || { printf 'Required: --bootstrap --package --release --version --output --publisher\n' >&2; exit 2; }
+[ "$(basename -- "$CDL_OUTPUT")" = wasm-direct-installer-windows-11-x86_64.exe ] \
+    || { printf 'Use the canonical Windows EXE file name.\n' >&2; exit 2; }
+
+CDL_FULL_NAME=$(jq -er '.fullName' "$CDL_RELEASE")
+CDL_FAMILY=${CDL_FULL_NAME%%_*}_${CDL_FULL_NAME##*_}
+CDL_BYTES=$(wc -c < "$CDL_PACKAGE" | tr -d ' ')
+CDL_METADATA=$(jq -cn --argjson bytes "$CDL_BYTES" --arg fullName "$CDL_FULL_NAME" \
+    '{bytes:$bytes,fullName:$fullName}')
+mkdir -p "$(dirname -- "$CDL_OUTPUT")"
+cat "$CDL_BOOTSTRAP" "$CDL_PACKAGE" > "$CDL_OUTPUT"
+printf '%s%016x%s' "$CDL_METADATA" "${#CDL_METADATA}" 'DataPondPackage!' >> "$CDL_OUTPUT"
+CDL_SHA=$(sha256sum "$CDL_OUTPUT")
+CDL_SHA=${CDL_SHA%% *}
+
+yaml_replacement() {
+    printf '%s' "$1" | jq -Rs . | sed -e 's/[\\&|]/\\&/g'
+}
+CDL_WINGET=${CDL_OUTPUT%.exe}.winget
+sed \
+    -e "s|@VERSION@|$(yaml_replacement "$CDL_VERSION")|g" \
+    -e "s|@PUBLISHER@|$(yaml_replacement "$CDL_PUBLISHER")|g" \
+    -e "s|@FAMILY@|$(yaml_replacement "$CDL_FAMILY")|g" \
+    -e 's|@ARCHITECTURE@|x64|g' \
+    -e "s|@URL@|$(yaml_replacement "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")|g" \
+    -e "s|@SHA256@|$CDL_SHA|g" \
+    "$CDL_DIRECTORY/../../deploy/controller/windows/winget.yaml" > "$CDL_WINGET"
+printf 'Prepared WinGet installer: %s\n' "$CDL_OUTPUT"
+printf 'Prepared WinGet manifest: %s\n' "$CDL_WINGET"

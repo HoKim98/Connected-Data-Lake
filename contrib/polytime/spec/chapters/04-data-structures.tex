@@ -502,6 +502,12 @@ Called Records & The record each direct call step enters.
 \tabularnewline\cline{1-2}
 Counters & The program counter the image gave each step.
 \tabularnewline\cline{1-2}
+External Callable Names & The byte name of each bodyless callable supplied by the environment.
+Its parameter and return lists carry the ordinary call ABI.
+\tabularnewline\cline{1-2}
+External Object Names & The byte name addressed by each unresolved Data Address step.
+The Target Offset of the step selects a byte within that object.
+\tabularnewline\cline{1-2}
 Linked Addresses & The address the link places into each address step.
 \tabularnewline\cline{1-2}
 Constant Data & The linked data bytes the program addresses.
@@ -509,6 +515,15 @@ Constant Data & The linked data bytes the program addresses.
 Encoded Bytes & The container bytes of the program as written, or zero bytes.
 \tabularnewline\cline{1-2}
 \end{spectable}
+
+An external name identifies a symbol within the caller's retained environment.
+The source supplies names and ABI declarations; the caller supplies object contents and callable meaning.
+The caller retains that meaning through analysis and through execution of the corresponding binding.
+The object declaration names an immutable readable byte range and its alignment.
+An effect-free callable declaration supplies its ABI and a constant, an argument, or an object address as its result.
+An open declaration keeps the corresponding analysis outcome open.
+Lowering resolves each external name to a target binding or ends at that name.
+These program accessors preserve the existing container encoding.
 
 A Plugin rewrites a program step by step.
 A replacement writes a step over the step at a given index and keeps the count of steps.

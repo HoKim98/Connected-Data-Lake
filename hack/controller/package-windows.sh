@@ -53,6 +53,14 @@ CDL_IDENTITY=${CDL_IDENTITY:-${WASM_DIRECT_MSIX_IDENTITY:-}}
 CDL_PUBLISHER=${CDL_PUBLISHER:-${WASM_DIRECT_MSIX_PUBLISHER:-}}
 CDL_PUBLISHER_NAME=${CDL_PUBLISHER_NAME:-${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}}
 
+# Windows reserves this publisher namespace for unsigned executable packages.
+CDL_UNSIGNED_NAMESPACE=OID.2.25.311729368913984317654407730594956997722=1
+case "$CDL_PUBLISHER" in
+    *"$CDL_UNSIGNED_NAMESPACE"*) ;;
+    ?*) CDL_PUBLISHER="$CDL_PUBLISHER, $CDL_UNSIGNED_NAMESPACE" ;;
+    *) fail 'The Windows package publisher is required.' ;;
+esac
+
 [ -n "$CDL_SOURCE" ] && [ -n "$CDL_STAGING" ] && [ -n "$CDL_OUTPUT" ] \
     && [ -n "$CDL_MAKEAPPX" ] && [ -n "$CDL_RUNTIME" ] \
     && [ -n "$CDL_CRT" ] && [ -n "$CDL_IDENTITY" ] \
@@ -171,27 +179,10 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     CDL_PACKAGE_SHA=$(sha256sum "$CDL_OUTPUT")
     CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
     CDL_CATALOG=$(dirname -- "$CDL_OUTPUT")/installers.tsv
-    CDL_WINGET=${CDL_OUTPUT%.msix}.winget
-    yaml_replacement() {
-        printf '%s' "$1" | jq -Rs . | sed -e 's/[\\&|]/\\&/g'
-    }
-    sed \
-        -e "s|@VERSION@|$(yaml_replacement "$CDL_VERSION")|g" \
-        -e "s|@PUBLISHER@|$(yaml_replacement "$CDL_PUBLISHER_NAME")|g" \
-        -e "s|@ARCHITECTURE@|$CDL_PACKAGE_ARCH|g" \
-        -e "s|@URL@|$(yaml_replacement "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")|g" \
-        -e "s|@SHA256@|$CDL_PACKAGE_SHA|g" \
-        "$CDL_ASSETS/../winget.yaml" > "$CDL_WINGET"
-    CDL_WINGET_SHA=$(sha256sum "$CDL_WINGET")
-    CDL_WINGET_SHA=${CDL_WINGET_SHA%% *}
     printf 'windows\twindows\t11\t%s\tmsix\t%s\t%s\n' \
         "$CDL_ARCH" "$CDL_PACKAGE_SHA" "$(basename -- "$CDL_OUTPUT")" \
         > "$CDL_CATALOG"
-    printf 'windows\twindows\t11\t%s\twinget\t%s\t%s\n' \
-        "$CDL_ARCH" "$CDL_WINGET_SHA" "$(basename -- "$CDL_WINGET")" \
-        >> "$CDL_CATALOG"
     printf 'Prepared MSIX: %s\n' "$CDL_OUTPUT"
-    printf 'Prepared WinGet manifest: %s\n' "$CDL_WINGET"
     printf 'Prepared package catalog: %s\n' "$CDL_CATALOG"
 else
     CDL_STATUS=$?

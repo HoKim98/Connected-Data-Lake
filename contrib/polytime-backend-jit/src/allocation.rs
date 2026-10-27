@@ -224,6 +224,7 @@ pub fn allocate<P: Program + ?Sized>(
         entry: Some(entry),
         data: source.data(),
     });
+    output.carry_declarations(&source);
     let mut records = Vec::new();
     let mut relocated_calls = Vec::new();
     for (ordinal, body) in source.bodies().iter().enumerate() {

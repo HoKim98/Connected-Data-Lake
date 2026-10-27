@@ -82,11 +82,12 @@ publish() {
     [ "${#2}" -le 128 ] || fail 'Published file name exceeds 128 bytes.'
     CDL_FILE_SHA=$(digest "$1")
     CDL_FILE_SHA=${CDL_FILE_SHA%% *}
-    if [ -e "$CDL_DOWNLOADS/$2" ] && [ "$CDL_PLATFORM" != windows ]; then
-        cmp -s "$1" "$CDL_DOWNLOADS/$2" || fail "Immutable file differs: $2"
-    fi
     cp "$1" "$CDL_DOWNLOADS/$2"
     chmod 644 "$CDL_DOWNLOADS/$2"
+    "$CDL_IMPORTER" store-import \
+        --root "$CDL_OUT/public/releases" \
+        --source "$1" \
+        --name "downloads/blobs/$CDL_FILE_SHA.blob"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$CDL_PLATFORM" "$CDL_DISTRIBUTION" "$CDL_RELEASE" \
         "$CDL_ARCH" "$CDL_FORMAT" "$CDL_FILE_SHA" "$2" \
@@ -126,6 +127,7 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         linux:apk) CDL_EXTENSION=.apk; CDL_MAGIC=1f8b ;;
         macos:pkg) CDL_EXTENSION=.pkg; CDL_MAGIC=78617221 ;;
         windows:msix) CDL_EXTENSION=.msix; CDL_MAGIC=504b0304 ;;
+        windows:exe) CDL_EXTENSION=.exe; CDL_MAGIC=4d5a ;;
         windows:winget) CDL_EXTENSION=.winget; CDL_MAGIC= ;;
         *) fail "Invalid native package target: $CDL_GROUP" ;;
     esac
@@ -141,16 +143,11 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
     fi
     CDL_PACKAGE_SHA=$(digest "$CDL_PACKAGE")
     CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
-    CDL_FILENAME=data-pond-$CDL_PACKAGE_SHA$CDL_EXTENSION
+    CDL_FILENAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
     if [ "$CDL_PLATFORM" = windows ]; then
         CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
     fi
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
-    CDL_PUBLIC_NAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
-    if [ "$CDL_PLATFORM" = windows ]; then
-        CDL_PUBLIC_NAME=$CDL_FILENAME
-    fi
-    install -m 644 "$CDL_PACKAGE" "$CDL_DOWNLOADS/$CDL_PUBLIC_NAME"
 done
 
 ###########################################################

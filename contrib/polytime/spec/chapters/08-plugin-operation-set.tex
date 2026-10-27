@@ -90,6 +90,12 @@ The work of every other role resides in the component of that role.
 A Plugin names zero Machines, and the Machine spells every instruction of the target.
 Emission belongs to the Backend and to the Machine, and a Plugin emits zero instructions.
 Every caller reaches a Plugin through the implementation, the Plugin role, and the Runtime.
+The caller supplies retained external declarations through the settings of the implementation.
+An external name in the program selects that declaration and carries zero authority by itself.
+The Plugin checks the ordinary call ABI against the caller's callable declaration.
+The Plugin reads an immutable object within the declared extent and stops a write into it.
+An open environment effect keeps the analysis open and stops admission.
+Target binding remains the work of the target path.
 
 Figure~\ref{fig:pos-flow} shows a ladder diagram of the guard operations for a single body.
 The Backend issues the Admit Record operation ahead of the first step of the body.

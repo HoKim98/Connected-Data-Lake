@@ -54,8 +54,12 @@
 //! by step. The method is the whole of the escape hatch, and it is an `Option`
 //! because holding zero bytes is an ordinary state rather than a failure.
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use crate::{
     error::{Error, ErrorKind},
+    executable::AbiParam,
     operands::OpCode,
     result::Result,
 };
@@ -531,6 +535,32 @@ pub struct Record {
     pub answers: Option<u32>,
 }
 
+/// The caller's retained declaration of one external symbol.
+///
+/// The loader owns the symbol's lifetime and meaning through the use of the
+/// analyzed program. A source names a symbol; the caller supplies its meaning.
+#[derive(Clone, Debug)]
+pub enum External {
+    /// A readable immutable object retained by the caller.
+    ReadOnly { alignment: u32, bytes: Vec<u8> },
+    /// An effect-free callable with the declared ABI and result expression.
+    Pure {
+        parameters: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        answer: ExternalReturn,
+    },
+    /// The environment's effects remain open to analysis.
+    Open,
+}
+
+/// A result expression for an effect-free external callable.
+#[derive(Clone, Debug)]
+pub enum ExternalReturn {
+    Constant(u64),
+    Argument(u32),
+    Address { symbol: Vec<u8>, offset: u32 },
+}
+
 /// One PolyASM program, in whatever shape the stage that made it holds it.
 ///
 /// Dyn-compatible throughout: zero generic methods, zero associated types,
@@ -559,6 +589,39 @@ pub trait Program {
     /// implementor that kept zero names answers the empty string, which is a
     /// name every image leaves ungiven.
     fn record_name(&self, ordinal: u32) -> &str;
+
+    /// Answers the callable's declared argument slots.
+    ///
+    /// `Some(&[])` declares zero arguments. `None` leaves the declaration
+    /// open. These ABI values describe the source's call boundary; a Plugin
+    /// derives the properties of each value from the body and its inputs.
+    #[inline]
+    fn parameters(&self, _record: u32) -> Option<&[AbiParam]> {
+        None
+    }
+
+    /// Answers the callable's declared result slots.
+    ///
+    /// `Some(&[])` declares zero results. `None` leaves the declaration open.
+    #[inline]
+    fn returns(&self, _record: u32) -> Option<&[AbiParam]> {
+        None
+    }
+
+    /// Answers the unresolved external name of a bodyless callable.
+    /// Its argument and result declarations use `parameters` and `returns`.
+    #[inline]
+    fn external(&self, _record: u32) -> Option<&[u8]> {
+        None
+    }
+
+    /// Answers the unresolved object name of a `DataAddress` step.
+    /// The step's target offset remains the byte displacement in that object.
+    /// A consumer resolves the name or stops at that step.
+    #[inline]
+    fn reference(&self, _site: Site) -> Option<&[u8]> {
+        None
+    }
 
     /// Answers what one record claims of itself.
     ///

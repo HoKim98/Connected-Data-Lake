@@ -1,14 +1,19 @@
-use clap::{Args, Parser, Subcommand};
-use polytime_machine_sigbpf::{CircuitImage, Options, Rule, SigBpfImage};
+use polytime_core::machine::{Bounding, Emitter, Finishing, Machine};
+use polytime_machine_sigbpf::SigBpfMachine;
 use std::{
     fs,
-    path::PathBuf,
-    process::ExitCode,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
 };
+use wasm_direct_core::clap::{self, Args, Parser, Subcommand};
 
 /// Signal relations over a raw eBPF image.
 #[derive(Debug, Parser)]
 struct Arguments {
+    /// Loader owning the Linux signal admission.
+    #[arg(long, global = true, default_value = "sigbpf-load")]
+    loader: PathBuf,
     #[command(subcommand)]
     relation: Relation,
 }
@@ -24,7 +29,6 @@ enum Relation {
     QueueHold(QueueImages),
     /// Emit an SQ/CQ circuit for paired-related eBPF instruments.
     QueuePaired(QueueImages),
-
 }
 
 /// A raw eBPF image and the adapted scalar image it writes.
@@ -48,19 +52,19 @@ struct QueueImages {
 }
 
 fn main() -> ExitCode {
-    let Arguments { relation } = Arguments::parse();
+    let Arguments { relation, loader } = Arguments::parse();
     match relation {
-        Relation::Hold(image) => scalar(Rule::hold(), image),
-        Relation::Paired(image) => scalar(Rule::paired(), image),
-        Relation::QueueHold(images) => queue(Rule::hold(), images),
-        Relation::QueuePaired(images) => queue(Rule::paired(), images),
-
+        Relation::Hold(image) => scalar("hold", &loader, image),
+        Relation::Paired(image) => scalar("paired", &loader, image),
+        Relation::QueueHold(images) => queue("hold", &loader, images),
+        Relation::QueuePaired(images) => queue("paired", &loader, images),
     }
 }
 
-fn queue(rule: Rule, arguments: QueueImages) -> ExitCode {
-    let mut circuits = Vec::new();
-    for path in &arguments.images {
+fn queue(relation: &str, loader: &Path, arguments: QueueImages) -> ExitCode {
+    let mut images = Vec::new();
+    let mut members = Vec::new();
+    for (index, path) in arguments.images.iter().enumerate() {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -68,20 +72,25 @@ fn queue(rule: Rule, arguments: QueueImages) -> ExitCode {
                 return ExitCode::from(64);
             }
         };
-        match SigBpfImage::new(bytes, vec![rule], Options::default())
-            .and_then(|image| image.circuit(Options::default()))
-        {
-            Ok(circuit) => circuits.push(circuit),
-            Err(outcome) => return report(outcome),
+        let staged = match stage(&bytes, index) {
+            Ok(staged) => staged,
+            Err(error) => return failure(error),
+        };
+        if let Err(status) = admission(loader, relation, &staged.0) {
+            return status;
         }
+        members.push(bytes.len());
+        images.extend_from_slice(&bytes);
     }
-    let references: Vec<_> = circuits.iter().collect();
-    let design = match CircuitImage::queue_verilog(&references) {
+    let design = match render("verilog", &images, false, &members) {
         Ok(design) => design,
-        Err(outcome) => return report(outcome),
+        Err(error) => return failure(error),
     };
     match fs::write(arguments.output, design) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            println!("status=0");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("{error}");
             ExitCode::from(64)
@@ -89,7 +98,7 @@ fn queue(rule: Rule, arguments: QueueImages) -> ExitCode {
     }
 }
 
-fn scalar(rule: Rule, arguments: Image) -> ExitCode {
+fn scalar(relation: &str, loader: &Path, arguments: Image) -> ExitCode {
     let image = match fs::read(&arguments.image) {
         Ok(image) => image,
         Err(error) => {
@@ -97,47 +106,127 @@ fn scalar(rule: Rule, arguments: Image) -> ExitCode {
             return ExitCode::from(64);
         }
     };
-    let admitted = if arguments.output.is_some() {
-        SigBpfImage::from_scalar_body(&image, vec![rule], Options::default())
-    } else {
-        SigBpfImage::new(image, vec![rule], Options::default())
+    let bytes = match render("bpf", &image, arguments.output.is_some(), &[]) {
+        Ok(bytes) => bytes,
+        Err(error) => return failure(error),
     };
-    let outcome = match admitted {
-        Ok(image) => {
-            if let Some(output) = &arguments.verilog {
-                let design = match image.verilog(Options::default()) {
-                    Ok(design) => design,
-                    Err(outcome) => return report(outcome),
-                };
-                if let Err(error) = fs::write(output, design) {
-                    eprintln!("{error}");
-                    return ExitCode::from(64);
-                }
-            }
-            if let Some(output) = &arguments.output {
-                if let Err(error) = fs::write(output, image.bytes()) {
-                    eprintln!("{error}");
-                    return ExitCode::from(64);
-                }
-            }
-            image.outcome()
+    let staged = match stage(&bytes, 0) {
+        Ok(staged) => staged,
+        Err(error) => return failure(error),
+    };
+    if let Err(status) = admission(loader, relation, &staged.0) {
+        return status;
+    }
+    if let Some(output) = &arguments.verilog {
+        let design = match render("verilog", &bytes, false, &[]) {
+            Ok(design) => design,
+            Err(error) => return failure(error),
+        };
+        if let Err(error) = fs::write(output, design) {
+            return failure(error);
         }
-        Err(outcome) => outcome,
-    };
-    report(outcome)
+    }
+    if let Some(output) = &arguments.output {
+        if let Err(error) = fs::write(output, &bytes) {
+            return failure(error);
+        }
+    }
+    println!("status=0");
+    ExitCode::SUCCESS
 }
 
-fn report(outcome: polytime_machine_sigbpf::Outcome) -> ExitCode {
-    println!(
-        "status={} instruction={} rule={} nodes={} paths={} steps={} arguments={:?} output={}",
-        outcome.status,
-        outcome.instruction,
-        outcome.rule,
-        outcome.nodes,
-        outcome.paths,
-        outcome.steps,
-        outcome.arguments,
-        outcome.output
-    );
-    ExitCode::from(u8::try_from(outcome.status).unwrap_or(64))
+struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn stage(bytes: &[u8], member: usize) -> io::Result<Staged> {
+    let path = std::env::temp_dir().join(format!(
+        "sigbpf-{}-{member}-callback.bpf",
+        std::process::id()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let staged = Staged(path);
+    file.write_all(bytes)?;
+    Ok(staged)
+}
+
+fn admission(
+    loader: &Path,
+    relation: &str,
+    image: &Path,
+) -> Result<(), ExitCode> {
+    let output = Command::new(loader)
+        .arg(relation)
+        .arg(image)
+        .args(["--", "/bin/true"])
+        .output()
+        .map_err(failure)?;
+    io::stdout().write_all(&output.stdout).map_err(failure)?;
+    io::stderr().write_all(&output.stderr).map_err(failure)?;
+    if output.status.success()
+        && output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == b"admitted=1 attached=1")
+    {
+        Ok(())
+    } else {
+        println!("status=2");
+        Err(ExitCode::from(2))
+    }
+}
+
+fn render(
+    format: &str,
+    emits: &[u8],
+    scalar: bool,
+    members: &[usize],
+) -> Result<Vec<u8>, String> {
+    let mut arguments = vec![
+        "sigbpf".to_owned(),
+        "--sigbpf-format".to_owned(),
+        format.to_owned(),
+    ];
+    if scalar {
+        arguments.push("--sigbpf-scalar-units".to_owned());
+    }
+    if !members.is_empty() {
+        arguments.extend([
+            "--sigbpf-member-bytes".to_owned(),
+            members
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ]);
+    }
+    let machine = SigBpfMachine::try_parse_from(arguments)
+        .map_err(|error| error.to_string())?;
+    let mut bytes = vec![
+        0;
+        machine.upper_bound(Bounding {
+            program: &(),
+            record: 0
+        })
+    ];
+    let length = machine
+        .finish(Finishing {
+            emits,
+            into: &mut bytes,
+        })
+        .map_err(|error| error.to_string())?;
+    bytes.truncate(length);
+    Ok(bytes)
+}
+
+fn failure(error: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{error}");
+    ExitCode::from(64)
 }

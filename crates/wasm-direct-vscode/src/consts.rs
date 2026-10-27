@@ -26,6 +26,7 @@ pub const CONSOLE_OPTIONS: &str = r#"{
   "rows": 48,
   "sessionKey": "dataPond.session",
   "panelType": "dataPond.dashboard",
+  "desktopType": "dataPond.desktop",
   "fileScheme": "data-pond",
   "navigate": "dataPond.navigate",
   "signIn": "dataPond.signIn",

@@ -19,7 +19,10 @@ use wasm_direct_http::wire::{HttpRequest, ResponseDecoder, encode};
 
 use self::meter::Meter;
 use crate::{
-    consts::client::{HALT_SLICE, PLAIN_PORT, PLAIN_READ, PORT},
+    consts::client::{
+        DOWNLOAD_METHODS, HALT_SLICE, LOCATION, PLAIN_PORT, PLAIN_READ, PORT,
+        TEMPORARY_REDIRECT,
+    },
     handshake::{self, Session},
     record,
 };
@@ -452,6 +455,56 @@ pub(crate) fn split_target(url: &str) -> Result<(bool, &str, u16, &str)> {
 /// `limit` ends the read once the decoded body grows past it, and the
 /// answer carries the head with an empty body.
 async fn exchange(
+    request: Request<'_>,
+    credentials: Option<&Credentials<'_>>,
+    halt: &dyn Halt,
+    limit: Option<usize>,
+) -> Result<Option<Response>> {
+    // 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob
+    // 를 실제로 다운로드하게 하고"
+    // The package origin resolves its public name to one immutable blob.
+    let response = exchange_once(
+        Request {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+        },
+        credentials,
+        halt,
+        limit,
+    )
+    .await?;
+    if let Some(response) = &response
+        && response.status == TEMPORARY_REDIRECT
+        && DOWNLOAD_METHODS.contains(&request.method)
+        && let Some((_, location)) = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(LOCATION))
+    {
+        let (secure, host, port, _) = split_target(request.url)?;
+        let (next_secure, next_host, next_port, _) = split_target(location)?;
+        if secure == next_secure
+            && host.eq_ignore_ascii_case(next_host)
+            && port == next_port
+        {
+            return exchange_once(
+                Request {
+                    url: location,
+                    ..request
+                },
+                credentials,
+                halt,
+                limit,
+            )
+            .await;
+        }
+    }
+    Ok(response)
+}
+
+async fn exchange_once(
     request: Request<'_>,
     credentials: Option<&Credentials<'_>>,
     halt: &dyn Halt,

@@ -12,13 +12,14 @@ mod assets;
 mod config;
 mod consts;
 mod controllers;
+mod downloads;
 mod stream;
 
 use wasm_direct_core::{export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 #[offload(
-    route = r"^/(?:api/[^?]*|assets/[^/?]+|install/[^/?]+|downloads/[^/?]+|(?:dashboards|resources|topology|devices|filesystems|channels|response-system)(?:/[^?]*)?|(?:settings|desktop)/?|auth/callback|healthz)?$",
+    route = r"^/(?:api/[^?]*|assets/[^/?]+|install/[^/?]+|downloads/(?:blobs/)?[^/?]+|(?:dashboards|resources|topology|devices|filesystems|channels|response-system)(?:/[^?]*)?|(?:settings|desktop)/?|auth/callback|healthz)?$",
     arch = "CPU",
     protocol = "L7/http"
 )]

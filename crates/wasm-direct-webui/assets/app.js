@@ -729,16 +729,17 @@ function introduction() {
   const platform=installationPlatform || browserPlatform(),download=config.downloads?.[platform];
   const origin=new URL(config.releaseManifest).origin;
   const distributions={ubuntu:"Ubuntu",debian:"Debian",fedora:"Fedora",rhel:"Red Hat Enterprise Linux",rocky:"Rocky Linux",almalinux:"AlmaLinux",suse:"SUSE",opensuse:"openSUSE",arch:"Arch Linux",alpine:"Alpine Linux",windows:"Windows",macos:"macOS"};
-  const packages=installationPackages.filter(item=>item.platform===platform);
-  // 교시: "MSIX 파일을 통한 설치는 그대로 진행하고, winget 패키지 설치가 추가되었다."
-  // 교시: "winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
-  const native=platform!=="linux" && download && !packages.length?`<a class="button primary" href="${escape(download)}">${icon("download")}${platform==="windows"?"Download MSIX":"Download package"}</a>`:"";
+  // 교시: "설치 안내 페이지에는 Windows 의 MSIX 를 사용자에게 노출하지 마라. 언급도 하지 마라."
+  // 교시: "curl | sh 대신 winget 설치 명령어를 노출하며, winget 다운로드 링크도 제거한다."
+  const packages=installationPackages.filter(item=>platform!=="windows" && item.platform===platform);
+  const native=platform==="macos" && download && !packages.length?`<a class="button primary" href="${escape(download)}">${icon("download")}Download package</a>`:"";
   // 교시: "curl | bash 의 1줄짜리 설치 스크립트를 보여야 한다. 모든 주요 OS 를 지원해야 한다."
-  const shell=`<div class="installation-command"><code><span class="command-program">curl</span> <span class="command-option">-fsSL</span> <span class="command-url">${escape(origin)}</span> <span class="command-pipe">|</span> <span class="command-program">sh</span></code><button class="button" data-action="installation-copy" aria-label="Copy installation command">${icon("copy")}</button></div>`;
-  const downloads=packages.map(item=>`<a class="button ${item.format==="msix"?"primary":""}" href="${escape(item.url)}">${icon("download")}<span>${platform==="windows"?(item.format==="winget"?"WinGet package":"MSIX installer"):`${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`}`} ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format==="winget"?"WinGet":item.format.toUpperCase())}</small></a>`).join("");
+  const command=platform==="windows"?`<span class="command-program">winget</span> install <span class="command-option">--id</span> <span class="command-url">HoKim.DataPond</span> <span class="command-option">--exact</span>`:`<span class="command-program">curl</span> <span class="command-option">-fsSL</span> <span class="command-url">${escape(origin)}</span> <span class="command-pipe">|</span> <span class="command-program">sh</span>`;
+  const shell=`<div class="installation-command"><code>${command}</code><button class="button" data-action="installation-copy" aria-label="Copy installation command">${icon("copy")}</button></div>`;
+  const downloads=packages.map(item=>`<a class="button" href="${escape(item.url)}">${icon("download")}<span>${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`} ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format.toUpperCase())}</small></a>`).join("");
   // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
-  const availability=!downloads && !native?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"Loading packages.":installationCatalog==="failed"?"Connecting to the package server.":"Preparing packages for this operating system."}</p>`:"";
-  const guidance=platform==="linux"?"Choose a package for your distribution or run the installation command.":platform==="windows"?"Open the MSIX installer. VS Code and Windows shell installations use the WinGet package.":"Use the installation command for your operating system.";
+  const availability=platform!=="windows" && !downloads && !native?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"Loading packages.":installationCatalog==="failed"?"Connecting to the package server.":"Preparing packages for this operating system."}</p>`:"";
+  const guidance=platform==="linux"?"Choose a package for your distribution or run the installation command.":platform==="windows"?"Install Data Pond with Windows Package Manager.":"Use the installation command for your operating system.";
   const features=[
     ["folder","Files and drives","Browse files and mount them as drives."],
     ["server","Resource discovery","Find computing, storage and network resources automatically."],
@@ -1987,8 +1988,9 @@ async function action(name,id) {
   if(name==="controller-install")return navigate("installation","");
   if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}
   if(name==="installation-copy"){
-    await navigator.clipboard.writeText(`curl -fsSL ${new URL(config.releaseManifest).origin} | sh`);
-    notice("설치 명령을 복사했습니다.");return;
+    // 교시: "curl | sh 대신 winget 설치 명령어를 노출하며, winget 다운로드 링크도 제거한다."
+    await navigator.clipboard.writeText($(".installation-command code").textContent);
+    notice("Installation command copied.");return;
   }
   if(["files","topology","desktop"].includes(name))return navigate(name,"");
   if(name==="notifications")return notificationPanel();

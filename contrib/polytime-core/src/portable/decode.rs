@@ -1340,6 +1340,16 @@ impl IrProgram for Program {
             .map_or("", |function| function.name.as_str())
     }
 
+    #[inline]
+    fn parameters(&self, record: u32) -> Option<&[AbiParam]> {
+        Some(&self.function_by_record(record)?.params)
+    }
+
+    #[inline]
+    fn returns(&self, record: u32) -> Option<&[AbiParam]> {
+        Some(&self.function_by_record(record)?.returns)
+    }
+
     /// Answers what one record claims of itself, as the image wrote it.
     ///
     /// The claims half of a guest's offload request: the compiler checked the

@@ -18,14 +18,13 @@ required-features = ["kernel"]
 [features]
 default = []
 std = ["wasm-direct-core/foreign-lang-items"]
-kernel = ["dep:libc", "dep:polytime-machine-sigbpf", "std"]
+kernel = ["dep:libc", "std"]
 qemu = ["kernel"]
 subring-api = ["wasm-direct-core/epipe"]
-subring = ["subring-api", "dep:io-uring", "dep:libc", "std"]
+subring = ["subring-api", "dep:io-uring", "dep:libc", "std", "wasm-direct-core/std"]
 rdma = ["subring"]
 
 [dependencies]
 io-uring = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
-polytime-machine-sigbpf = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

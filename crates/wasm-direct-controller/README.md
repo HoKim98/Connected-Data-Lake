@@ -78,7 +78,7 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 
 | 항목 | 값 |
 | --- | --- |
-| 형식 | MSIX 직접 설치와 같은 MSIX를 참조하는 WinGet 패키지 |
+| 형식 | 별도 `wasm-direct-installer` crate의 GUI 없는 무서명 Rust EXE와 WinGet 매니페스트 |
 | 제품 표시 이름 | Data Pond |
 | 대상 장치군 | `Windows.Desktop` |
 | 프로세서 | `x64` |
@@ -91,11 +91,13 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | 상주 프로세스 | `wasm-direct-controller.exe` 하나가 트레이·HTTP·리소스·로그를 소유 |
 | 제한된 기능 | `runFullTrust` — 아래 인증 참고사항에 사용 사유 기재 |
 | 설정·로그 위치 | Microsoft가 관리하는 사용자별 `LocalCacheFolder` |
-| 패키지 파일명 | `wasm-direct-installer-windows-11-x86_64.msix` |
+| 설치 파일명 | `wasm-direct-installer-windows-11-x86_64.exe` |
+| WinGet 설치 파일 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.exe` |
 | MSIX 설치 파일 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` |
 | WinGet 패키지 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget` |
 | WinGet 식별자 | `HoKim.DataPond` |
-| WinGet 설치 형식 | `msix` |
+| WinGet 설치 형식 | `exe`, `ElevationRequirement: elevationRequired`, `--silent` |
+| Package download | HTTP 307 from the public filename to `/downloads/blobs/<sha256sum>.blob`; the blob response retains the public filename through `Content-Disposition` |
 | 배포 서명 | 사용자 교시까지 unsigned |
 | 설치 후 갱신 요구 | 자동 업데이트. 컨트롤러·보조 실행 파일·드라이버·앱 로컬 런타임을 함께 갱신 |
 | `Identity.Name` | 비공개 `.env`의 `WASM_DIRECT_MSIX_IDENTITY` |
@@ -105,9 +107,9 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | Store Product ID·PFN | Partner Center 발급값. 이름·UUID로 추측하지 않음 |
 | Store URL | 실제 Product ID 발급 후 `https://apps.microsoft.com/detail/<ProductId>` |
 
-패키지 식별값은 `.env` 또는 CI의 환경변수에서 공급한다. 설치된 로컬 패키지와 갱신 패키지는 같은 identity와 publisher를 사용한다. MSIX 직접 설치를 유지하고 WinGet 패키지를 VS Code 등의 자동 설치에 추가한다. WinGet 매니페스트는 같은 MSIX의 URL·버전·체크섬을 담으며 설치 형식은 `msix`다. 배포 경로는 `get.mobilex.kr`이며 Store 심사와 독립적으로 제공한다. Store 제출용 식별자와 게시 링크는 Partner Center 발급값을 사용한다. [WinGet 매니페스트](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest), [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+패키지 식별값은 `.env` 또는 CI의 환경변수에서 공급한다. 설치된 로컬 패키지와 갱신 패키지는 같은 identity와 publisher를 사용한다. WinGet 매니페스트는 Rust EXE의 URL·버전·체크섬을 담으며 설치 형식은 `exe`다. 설치 파일은 포함된 MSIX를 임시 디렉터리에 풀고 관리자 권한의 `AddPackageOptions.AllowUnsigned`로 배포한 뒤 임시 파일을 제거한다. Windows가 앱 등록·제거·사용자 데이터를 관리한다. 설치 중 화면 사용은 Windows의 승격 절차에 한정한다. MSIX 생성 코드는 Store 제출용으로 유지한다. 배포 경로는 `get.mobilex.kr`이며 Store 심사와 독립적으로 제공한다. Store 제출용 식별자와 게시 링크는 Partner Center 발급값을 사용한다. [WinGet 매니페스트](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest), [무서명 패키지 배포](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package)
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고 같은 출력 디렉터리에 WinGet 매니페스트와 두 파일의 `installers.tsv` 행을 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [MSIX 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고, [WinGet 패키징](../../hack/controller/package-winget.sh)이 Rust 설치 실행파일에 패키지를 담아 EXE와 WinGet 매니페스트를 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 패키지 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
@@ -336,7 +338,8 @@ Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설
 전체를 image volume으로 공급한다. 카탈로그의 7개 열은
 `platform`, `distribution`, `release`, `arch`, `format`, `sha256`, `file`이다.
 Windows의 `msix` 행은 직접 설치 파일이며 `winget` 행은 같은 MSIX를 참조하는
-단일 YAML 매니페스트다. 콘솔은 MSIX와 WinGet 다운로드를 함께 표시한다.
+단일 YAML 매니페스트다. Windows 설치 안내는 가운데 정렬된 WinGet 설치 명령과
+복사 버튼만 표시한다. MSIX 언급과 Windows 패키지 다운로드 링크는 제거한다.
 VS Code 등의 자동 설치와 Windows 계열 shell은 WinGet 패키지를 사용한다.
 WinGet 매니페스트와 payload는 unsigned로 배포한다. `--force`는 WinGet의 일반
 실행 조건에 적용되며 Windows 패키지 서명 검사를 바꾸는 옵션과 구분한다.

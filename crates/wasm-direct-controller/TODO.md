@@ -1,11 +1,15 @@
-- [ ] Windows MSIX 직접 설치와 함께 WinGet 설치를 제공하고 `.winget` 배포 파일·설치 안내·README·Windows 설치 스크립트를 연결한다. WinGet의 설치 형식은 `msix`로 지정하고 VS Code 등의 자동 설치에 사용한다. 패키지 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성한다. Windows 자동 업데이트 컨트롤러 DLL의 Microsoft 앱 데이터 공간 점유를 최대 1개로 유지하고 용량 제한에서 제외한다. 다운로드는 임시 디렉토리에서 수행하고 완료 후 폐기한다. Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 WinGet 설치·앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
-- [ ] 단일 컨트롤러의 트레이 우클릭 메뉴와 콘솔 열기·종료를 복구한다.
+- [ ] WinGet의 GUI 없는 무서명 EXE 설치와 `.winget` 배포 파일·설치 안내·README·Windows 설치 스크립트를 연결한다. 공개 패키지 URL을 HTTP 307로 `/downloads/blobs/<sha256sum>.blob`에 연결하고 다운로드 파일명은 공개 URL의 파일명으로 유지한다. WinGet의 설치 형식은 `exe`로 지정한다. 패키지 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성한다. Windows 자동 업데이트 컨트롤러 DLL의 Microsoft 앱 데이터 공간 점유를 최대 1개로 유지하고 용량 제한에서 제외한다. 다운로드는 임시 디렉토리에서 수행하고 완료 후 폐기한다. Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 WinGet 설치·앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
+- [ ] WinGet 공급원을 연결하고 관리자 권한의 WinGet 설치 완료를 실제 콘솔에서 확인한다. Windows 패키지 설치·제거와 앱 데이터 관리 체계의 실행을 완성한다. 설치 승격은 Windows 보안 데스크톱을 사용한다.
+- [ ] Windows 설치의 관리자 작업을 단일 승격 수명으로 묶고 승격된 실행 환경을 재사용하여 관리자 권한 승인 창을 최소화한다.
+- [ ] Windows 설치·승격·WinGet·패키지 활성화·보조 실행에서 터미널을 생성하는 호출을 제거하고 Chrome headless 콘솔의 화면과 로그로 실행 결과를 확인한다.
+- [ ] Windows 설치 프로그램이 상주 컨트롤러를 기동한 뒤 WinGet에 성공을 반환하도록 프로세스 핸들 수명을 정리한다.
+- [ ] 트레이 우클릭의 Windows 표준 메뉴 표시를 복구한다. 해당 모니터의 작업 영역과 트레이 아이콘 경계에 맞춰 메뉴 전체를 작업 표시줄 위에 배치한다. 알림 이벤트, 메뉴 소유 스레드와 자동 업데이트의 트레이 코드 적용을 연결하고 영어 `Open`, `About`, `Stop` 순서를 유지한다. 영어 About 창, 콘솔 열기, 종료와 메뉴 소유 수명을 실제 콘솔 화면·로그로 확인한다.
 - [ ] 파일 삭제가 컨트롤러 데이터에 원본 복사본을 남기는 경로를 제거하고 실제 콘솔에서 삭제·용량 결과를 확인한다.
 - [ ] 파일 미리보기·일반 다운로드가 FS-over-WebSocket에서 원본을 직접 읽도록 바꾸고 컨트롤러 데이터 복사본 없이 실제 콘솔에서 실행한다.
 - [ ] 화면 열기의 모니터·인코더 정보 조회, 원격 데스크톱 설정 표시·적용과 파일시스템을 포함한 모든 컨트롤러 기능과 모든 클릭 행위가 브라우저의 클릭·입력부터 실제 사용 가능한 상태까지 0.1초 이내로 동작하도록 구현하고 Chrome headless의 실제 콘솔 조작으로 확인한다.
 - [ ] Windows 설정의 Data Pond 초기화를 통한 사용자 `LocalCacheFolder`의 설정·로그 삭제 결과를 Chrome headless의 실제 콘솔 조작으로 확인한다.
 - [ ] Data Pond와 컨트롤러·단축·앱 아이콘을 포함한 각종 이미지의 투명 배경을 적용하고 Chrome headless 화면에서 확인한다. Windows Data Pond의 패널 아이콘을 상시 표시한다.
-- [ ] 별도 `wasm-direct-console-relay` Deployment와 Ingress `/relay` 경로를 구현한다. 단일 `/relay/session` WS가 살아있는 동안만 머신 UUID별 컨트롤러를 보유하고 `/relay/<uuid>/v1`로 전체 API를 전달한다. 사용자 검증은 로컬 컨트롤러에서 수행하고 로컬 계정 연결을 보존한다.
+- [ ] 별도 `wasm-direct-console-relay` Deployment와 Ingress `/relay` 경로를 구현한다. 단일 `/relay/session` WS가 살아있는 동안만 머신 UUID별 컨트롤러를 보유하고 `/relay/<uuid>/v1`로 전체 API를 전달한다. 사용자 검증은 로컬 컨트롤러에서 수행하고 로컬 계정 연결을 보존한다. 선택하지 않은 ICE/TURN/STUN 대안의 코드·설정·배포 자산을 제거하고, 프로덕션 릴레이 대역폭 제한에 맞춰 실시간 데이터는 직접 연결·VPN 홀펀칭 경로로 전달한다.
 - [ ] 콘솔은 로컬 컨트롤러를 우선하고, 없으면 `GET /relay`의 현재 사용자 컨트롤러를 자동 선택한다. 살아있는 연결이 없을 때만 설치 안내로 이동한다. VPN 홀펀칭도 릴레이 세션으로 연결한다.
 - [ ] Windows Chrome headless에서 ho.kim으로 console.mobilex.kr의 각 기능을 직접 조작하고, 화면·브라우저 로그·컨트롤러 로그로 실행 결과를 대조한다.
 - [ ] 자동 업데이트 중 마운트·VPN·원격 접속과 진행 중인 입출력을 유지하고 Chrome headless에서 실제 연결 연속성을 확인한다. 설치 동의를 자동 업데이트 동의로 적용하며 사용자 창을 띄우지 않는다. 수동 업데이트는 컨트롤러 종료 등 무중단 업데이트가 불가능한 경우에만 수행한다.
@@ -16,7 +20,7 @@
 - [ ] WinGet의 최초 설치와 프로그램 추가/제거의 종료·삭제를 공식 패키지 절차로 실행한다. 커널 드라이버를 포함한 모든 의존성을 패키지에 포함한다. 설치 이후의 패키지 갱신은 자동 업데이트로 실행한다.
 - [ ] Windows 준비 후 macOS 설치·수동 업데이트·삭제를 Homebrew cask로 제공한다.
 - [ ] 설치용 shell script를 `https://get.mobilex.kr` 하나로 통합하고 주요 Linux 배포판·BusyBox·macOS의 Bourne shell과 호환되는 `curl | sh`를 제공한다. 내부에서 Linux·macOS와 Linux 배포판을 구분하고, macOS는 Homebrew cask를 사용한다. MinGW 등 Windows 환경에서는 WinGet을 사용한다. WSL은 별도 분기 없이 Linux로 처리한다.
-- [ ] 사용자 설정·응답체계·원격 데스크톱 등 목록 화면이 가용 너비 전체를 점유하고 왼쪽부터 Flex 정렬하도록 적용한 뒤 Chrome headless 이미지로 확인한다.
+- [ ] 사용자 설정·응답체계·원격 데스크톱 등 목록 화면이 가용 너비 전체를 점유하고 왼쪽부터 Flex 정렬하도록 적용한다. 설치 안내 페이지는 예외로 Flex 항목을 가운데 정렬하고 Chrome headless 이미지로 확인한다.
 - [ ] Windows 준비 후 Linux 배포판별 deb·rpm·Arch 패키지와 다운로드 버튼, 배포판을 감지해 패키지와 의존성을 설치하는 `curl | sh` 명령을 제공한다. 수동 업데이트·삭제는 패키지 관리자를 사용하며 명령은 Monokai·Fira Code로 표시한다.
 - [ ] Linux 단계에서 최신 Ubuntu LTS 기반 컨트롤러 이미지가 컨트롤러 패키지를 설치해 의존성까지 받아 구성되도록 한다. 배포판 공식 패키지 저장소에 등록할 수 있는 패키지 구조를 사용한다.
 - [ ] VPN 장치를 포함해 아이콘이 있는 모든 대상에 드라이브와 동일한 Data Pond 표식을 적용하고 실제 화면에서 확인한다.
@@ -44,4 +48,5 @@
 - [ ] 전화·문자·카카오톡·Discord·이메일의 네이티브 채널과 응답 시험·자기개선 경로를 컨트롤러에서 실행한다.
 - [ ] 각 담당 기능의 lock·mutex·rwlock·semaphore와 공유 상태를 단일 소유 수명과 요청 전달 구조로 정리하고 Windows Chrome 콘솔에서 실제 동작을 실행한다.
 - [ ] 각 서브시스템을 cfg feature와 Clap 선택으로 분리하고, 무선택 상태의 무한 대기·Clap 전용 입력·모듈별 consts.rs를 현재 담당 Windows 기능에 적용한다.
-- [ ] Register the Windows VS Code public identity client and complete actual extension login, shared dashboard editing, filesystem editor operations and desktop playback. Run the English commands, sidebar, status bar, editor icon, installation consent, elevated unsigned MSIX deployment, persisted rejection, single decline notice and combined installation command. Confirm the required response target through Chrome headless console execution while preserving the user's Windows screen and active controller connections.
+- [ ] Register the Windows VS Code public identity client and complete actual extension login, shared dashboard editing, filesystem editor operations and independent desktop panel playback. Run the English commands, sidebar, status bar, editor icon, installation consent, WinGet manifest selection, elevated unsigned MSIX deployment, temporary download removal, persisted rejection, single decline notice and combined installation command. Confirm the required response target through Chrome headless console execution while preserving the user's Windows screen and active controller connections.
+- [ ] `/mnt/build`의 사본 프로젝트에서 Windows 트레이 수정 패키지를 빌드하고 공급한다. 메인 저장소의 빌드 복구 후 변경 내용을 통합하고 사본 프로젝트를 전부 제거한다.

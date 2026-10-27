@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
 use polyasm_format::{
-    executable::Opcode,
+    executable::{
+        AbiParam, AtomicOperation, INTEGER_ARGUMENT_REGISTERS, Opcode, ScalarType,
+    },
     frame,
-    ir::{Program, Site},
+    ir::{External, ExternalReturn, Program, Site},
     operands::OpCode,
     register::Register,
     saved,
@@ -64,6 +66,7 @@ struct Call {
     resume: Site,
     frame: usize,
     registers: [Value; Register::WIDTH],
+    answers: usize,
 }
 
 #[derive(Clone)]
@@ -73,7 +76,10 @@ struct State {
     registers: [Value; Register::WIDTH],
     frame: usize,
     held: Vec<u32>,
+    read_only: BTreeSet<usize>,
+    objects: BTreeMap<Vec<u8>, usize>,
     memory: BTreeMap<(usize, i64), Byte>,
+    slots: BTreeMap<(usize, u16), Value>,
     calls: Vec<Call>,
 }
 
@@ -201,7 +207,6 @@ enum Flow {
 pub(crate) struct Analyzed {
     pub(crate) outcome: Outcome,
     pub(crate) site: Site,
-    pub(crate) records: Vec<u32>,
 }
 
 fn index(register: Register) -> usize {
@@ -212,6 +217,22 @@ fn stack_register() -> Option<usize> {
     frame::frames_cell(Opcode::PushFrame).map(index)
 }
 
+fn scalar_slots<Ir: Program + ?Sized>(
+    ir: &Ir,
+    record: u32,
+) -> Option<(usize, usize)> {
+    let parameters = ir.parameters(record)?;
+    let returns = ir.returns(record)?;
+    let word = AbiParam::normal(ScalarType::I64);
+    (parameters.len() <= INTEGER_ARGUMENT_REGISTERS
+        && returns.len() <= Register::WIDTH
+        && parameters
+            .iter()
+            .chain(returns)
+            .all(|parameter| *parameter == word))
+    .then_some((parameters.len(), returns.len()))
+}
+
 fn arithmetic<M: Memory + ?Sized>(
     engine: &mut Engine<'_, M>,
     path: u32,
@@ -220,6 +241,17 @@ fn arithmetic<M: Memory + ?Sized>(
     width: usize,
     operation: Arithmetic,
 ) -> Option<Value> {
+    if let (Some(left), Some(right)) = (left.address, right.address) {
+        if width == 64 && left.frame == right.frame {
+            let equal = left.offset == right.offset;
+            return match operation {
+                Arithmetic::Equal => Some(Value::literal(u64::from(equal))),
+                Arithmetic::Different => Some(Value::literal(u64::from(!equal))),
+                _ => None,
+            };
+        }
+        return None;
+    }
     if let Some(mut address) = left.address {
         let by = right.scalar()?.constant(width)?;
         if matches!(operation, Arithmetic::Add | Arithmetic::Subtract) {
@@ -454,6 +486,9 @@ fn store(
     value: Value,
 ) -> Option<()> {
     let at = address(state, base, displacement, bytes)?;
+    if state.read_only.contains(&at.frame) {
+        return None;
+    }
     if big && value.address.is_some() {
         return None;
     }
@@ -567,11 +602,145 @@ fn frame_move<Ir: Program + ?Sized>(
     Some(())
 }
 
+fn atomic<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    ir: &Ir,
+    state: &mut State,
+    base: Register,
+    displacement: i32,
+    into: Register,
+    operand: Register,
+    operation: AtomicOperation,
+    bytes: usize,
+    big: bool,
+) -> Option<Flow> {
+    let base = state.registers[index(base)];
+    let at = address(state, base, i64::from(displacement), bytes)?;
+    if state.read_only.contains(&at.frame) {
+        return None;
+    }
+    // An invocation owns these frames. A call lends its parent's frame
+    // synchronously, so each indivisible operation sees this exact state.
+    let previous = load(
+        ir, state, base, i64::from(displacement), bytes, false, big, 64,
+    )?;
+    let value = state.registers[index(operand)];
+    let width = bytes * 8;
+    let next = match operation {
+        AtomicOperation::CompareAndSwap => {
+            let expected = state.registers[index(into)].scalar()?;
+            let held = previous.scalar()?;
+            let proposed = value.scalar()?;
+            let equal = engine.equal(&held, &expected, width);
+            Value {
+                word: engine.select(equal, &proposed, &held, width),
+                address: None,
+            }
+        }
+        AtomicOperation::Exchange => {
+            previous.scalar()?;
+            unary(engine, value, width, Unary::ZeroExtend)?
+        }
+        other => {
+            let operation = match other {
+                AtomicOperation::Add => Arithmetic::Add,
+                AtomicOperation::Sub => Arithmetic::Subtract,
+                AtomicOperation::And | AtomicOperation::Nand => Arithmetic::And,
+                AtomicOperation::Or => Arithmetic::Or,
+                AtomicOperation::Xor => Arithmetic::Xor,
+                AtomicOperation::SignedMin => Arithmetic::MinSigned,
+                AtomicOperation::SignedMax => Arithmetic::MaxSigned,
+                AtomicOperation::UnsignedMin => Arithmetic::Min,
+                AtomicOperation::UnsignedMax => Arithmetic::Max,
+                _ => return None,
+            };
+            let value = arithmetic(
+                engine, state.path, previous, value, width, operation,
+            )?;
+            if other == AtomicOperation::Nand {
+                unary(engine, value, width, Unary::Not)?
+            } else {
+                value
+            }
+        }
+    };
+    store(state, base, i64::from(displacement), bytes, big, next)?;
+    state.registers[index(into)] = previous;
+    Some(Flow::Next)
+}
+
+fn object(
+    state: &mut State,
+    externals: &BTreeMap<Vec<u8>, External>,
+    symbol: &[u8],
+    offset: u32,
+) -> Option<Value> {
+    let External::ReadOnly { alignment, bytes } = externals.get(symbol)? else {
+        return None;
+    };
+    let length = u32::try_from(bytes.len()).ok()?;
+    if !alignment.is_power_of_two() || offset > length { return None; }
+    let frame = if let Some(&frame) = state.objects.get(symbol) {
+        frame
+    } else {
+        let frame = state.held.len();
+        state.held.try_reserve(1).ok()?;
+        state.held.push(length);
+        state.objects.insert(symbol.to_vec(), frame);
+        state.read_only.insert(frame);
+        for (index, byte) in bytes.iter().enumerate() {
+            let word = Word::literal(u64::from(*byte));
+            let mut bits = [0; 8];
+            bits.copy_from_slice(&word.bits[..8]);
+            state.memory.insert((frame, index as i64 - i64::from(length)),
+                Byte { bits, value: None });
+        }
+        frame
+    };
+    Some(Value::pointer(Address { frame, offset: i64::from(offset) - i64::from(length) }))
+}
+
+fn external_call<Ir: Program + ?Sized>(
+    ir: &Ir,
+    state: &mut State,
+    externals: &BTreeMap<Vec<u8>, External>,
+    target: u32,
+    explicit: &[Value],
+) -> Option<()> {
+    let symbol = ir.external(target)?;
+    let External::Pure { parameters, returns, answer } = externals.get(symbol)? else {
+        return None;
+    };
+    let (arguments, answers) = scalar_slots(ir, target)?;
+    if ir.parameters(target)? != parameters || ir.returns(target)? != returns
+        || answers != 1 || explicit.len() > arguments
+    { return None; }
+    let mut inputs = state.registers;
+    for (index, value) in explicit.iter().copied().enumerate() { inputs[index] = value; }
+    if inputs[..arguments].iter().any(|value| value.word.kind == 0) { return None; }
+    let value = match answer {
+        ExternalReturn::Constant(value) => Value::literal(*value),
+        ExternalReturn::Argument(index) => *inputs.get(usize::try_from(*index).ok()?)
+            .filter(|_| usize::try_from(*index).ok().is_some_and(|index| index < arguments))?,
+        ExternalReturn::Address { symbol, offset } => object(state, externals, symbol, *offset)?,
+    };
+    let preserved = saved::banked(saved::every())?;
+    let sp = stack_register()?;
+    for register in 1..Register::WIDTH {
+        if register != sp && !preserved.contains(Register::named(register as u8)?) {
+            state.registers[register] = Value::empty();
+        }
+    }
+    state.registers[0] = value;
+    Some(())
+}
+
 fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
     engine: &mut Engine<'_, M>,
     ir: &Ir,
     state: &mut State,
     op: OpCode<'_>,
+    externals: &BTreeMap<Vec<u8>, External>,
 ) -> Option<Flow> {
     macro_rules! unary {
         ($o:ident, $width:expr, $operation:ident) => {{
@@ -670,9 +839,226 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             Some(Flow::Call { target: $o.record, arguments: alloc::vec![$(state.registers[index($o.$argument.register)]),*] })
         }};
     }
+    macro_rules! atomic {
+        ($o:ident, $bytes:expr, $big:expr) => {{
+            atomic(
+                engine, ir, state, $o.base.register, $o.displacement,
+                $o.into.register, $o.operand.register,
+                AtomicOperation::from_opcode(op.opcode())?, $bytes, $big,
+            )
+        }};
+    }
     match op {
         OpCode::Nop(_) => Some(Flow::Next),
+        OpCode::DataAddress(op) => {
+            state.registers[index(op.into.register)] =
+                object(state, externals, ir.reference(state.site)?, op.target_offset)?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicFence(_) => Some(Flow::Next),
+        OpCode::AtomicLoadI8(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 1, false, false, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI16Little(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 2, false, false, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI16Big(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 2, false, true, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI32Little(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 4, false, false, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI32Big(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 4, false, true, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI64Little(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 8, false, false, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicLoadI64Big(o) => {
+            state.registers[index(o.into.register)] = load(
+                ir, state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 8, false, true, 64,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI8(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 1, false,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI16Little(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 2, false,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI16Big(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 2, true,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI32Little(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 4, false,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI32Big(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 4, true,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI64Little(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 8, false,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicStoreI64Big(o) => {
+            store(
+                state, state.registers[index(o.base.register)],
+                i64::from(o.displacement), 8, true,
+                state.registers[index(o.operand.register)],
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::AtomicCompareAndSwapI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicCompareAndSwapI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicCompareAndSwapI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicCompareAndSwapI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicCompareAndSwapI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicCompareAndSwapI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicCompareAndSwapI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicAddI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicAddI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicAddI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicAddI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicAddI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicAddI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicAddI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicSubI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicSubI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicSubI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicSubI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicSubI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicSubI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicSubI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicAndI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicAndI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicAndI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicAndI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicAndI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicAndI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicAndI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicNandI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicNandI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicNandI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicNandI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicNandI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicNandI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicNandI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicOrI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicOrI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicOrI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicOrI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicOrI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicOrI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicOrI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicXorI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicXorI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicXorI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicXorI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicXorI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicXorI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicXorI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicExchangeI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicExchangeI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicExchangeI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicExchangeI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicExchangeI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicExchangeI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicExchangeI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicSignedMinI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicSignedMinI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicSignedMinI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicSignedMinI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicSignedMinI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicSignedMinI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicSignedMinI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicSignedMaxI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicSignedMaxI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicSignedMaxI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicSignedMaxI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicSignedMaxI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicSignedMaxI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicSignedMaxI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicUnsignedMinI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicUnsignedMinI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicUnsignedMinI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicUnsignedMinI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicUnsignedMinI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicUnsignedMinI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicUnsignedMinI64Big(o) => atomic!(o, 8, true),
+        OpCode::AtomicUnsignedMaxI8(o) => atomic!(o, 1, false),
+        OpCode::AtomicUnsignedMaxI16Little(o) => atomic!(o, 2, false),
+        OpCode::AtomicUnsignedMaxI16Big(o) => atomic!(o, 2, true),
+        OpCode::AtomicUnsignedMaxI32Little(o) => atomic!(o, 4, false),
+        OpCode::AtomicUnsignedMaxI32Big(o) => atomic!(o, 4, true),
+        OpCode::AtomicUnsignedMaxI64Little(o) => atomic!(o, 8, false),
+        OpCode::AtomicUnsignedMaxI64Big(o) => atomic!(o, 8, true),
         OpCode::Ret(_) => Some(Flow::Return),
+        OpCode::XSpill64(o) => {
+            let value = state.registers[index(o.value.register)];
+            if value.word.kind == 0 {
+                return None;
+            }
+            state.slots.insert((state.frame, o.slot.index), value);
+            Some(Flow::Next)
+        }
+        OpCode::XRestore64(o) => {
+            state.registers[index(o.answer.register)] =
+                *state.slots.get(&(state.frame, o.slot.index))?;
+            Some(Flow::Next)
+        }
         OpCode::Call(o) => call!(o),
         OpCode::Call1(o) => call!(o, argument0),
         OpCode::Call2(o) => call!(o, argument0, argument1),
@@ -1391,7 +1777,8 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     root: u32,
     rules: &[Rule],
     site: &mut Site,
-    records: &mut Vec<u32>,
+    memory_input: bool,
+    externals: &BTreeMap<Vec<u8>, External>,
 ) {
     let Some(sp) = stack_register() else {
         engine.fail(2);
@@ -1409,6 +1796,17 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         engine.fail(4);
         return;
     }
+    let Some((arguments, answers)) = scalar_slots(ir, root) else {
+        engine.fail(2);
+        return;
+    };
+    if arguments > engine.arguments.len()
+        || answers != 1
+        || (memory_input && arguments != 1)
+    {
+        engine.fail(2);
+        return;
+    }
     let mut state = State {
         site: Site {
             record: root,
@@ -1418,17 +1816,40 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         registers: [Value::empty(); Register::WIDTH],
         frame: 0,
         held: alloc::vec![0],
+        read_only: BTreeSet::new(),
+        objects: BTreeMap::new(),
         memory: BTreeMap::new(),
+        slots: BTreeMap::new(),
         calls: Vec::new(),
     };
-    for argument in 0..5 {
-        state.registers[argument].word = engine.arguments[argument];
+    if memory_input {
+        let bytes = (engine.arguments.len() * 8) as u32;
+        state.held = alloc::vec![bytes, 0];
+        state.read_only.insert(0);
+        state.frame = 1;
+        state.registers[0] = Value::pointer(Address {
+            frame: 0,
+            offset: -i64::from(bytes),
+        });
+        for (word, argument) in engine.arguments.iter().enumerate() {
+            for byte in 0..8 {
+                let mut bits = [0; 8];
+                bits.copy_from_slice(&argument.bits[byte * 8..byte * 8 + 8]);
+                state.memory.insert(
+                    (0, (word * 8 + byte) as i64 - i64::from(bytes)),
+                    Byte { bits, value: None },
+                );
+            }
+        }
+    } else {
+        for argument in 0..arguments {
+            state.registers[argument].word = engine.arguments[argument];
+        }
     }
     state.registers[sp] = Value::pointer(Address {
-        frame: 0,
+        frame: state.frame,
         offset: 0,
     });
-    records.push(root);
     engine.result.paths = 1;
     let mut pending = alloc::vec![state];
     while let Some(mut state) = pending.pop() {
@@ -1447,7 +1868,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 engine.fail(2);
                 break;
             };
-            let Some(flow) = execute(engine, ir, &mut state, op) else {
+            let Some(flow) = execute(engine, ir, &mut state, op, externals) else {
                 engine.fail(2);
                 break;
             };
@@ -1544,7 +1965,22 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                     }
                 }
                 Flow::Call { target, arguments } => {
+                    if ir.external(target).is_some() {
+                        if ir.record(target).is_none_or(|record| record.ordinal != target || record.steps != 0)
+                            || ir.length(target) != 0
+                            || external_call(ir, &mut state, externals, target, &arguments).is_none()
+                        {
+                            engine.fail(2);
+                            break;
+                        }
+                        state.site.index = state.site.index.saturating_add(1);
+                        continue;
+                    }
                     let Some(record) = ir.record(target) else {
+                        engine.fail(2);
+                        break;
+                    };
+                    let Some((_, answers)) = scalar_slots(ir, target) else {
                         engine.fail(2);
                         break;
                     };
@@ -1554,7 +1990,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         || record.steps == 0
                         || record
                             .answers
-                            .is_some_and(|count| wide(count) > Register::WIDTH)
+                            .is_some_and(|count| wide(count) != answers)
                     {
                         engine.fail(2);
                         break;
@@ -1573,6 +2009,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         resume,
                         frame: state.frame,
                         registers: state.registers,
+                        answers,
                     });
                     state.frame = state.held.len();
                     state.held.push(0);
@@ -1587,9 +2024,6 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         record: target,
                         index: 0,
                     };
-                    if !records.contains(&target) {
-                        records.push(target);
-                    }
                 }
                 Flow::Return => {
                     if state.held[state.frame] != 0
@@ -1603,11 +2037,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         break;
                     }
                     if let Some(call) = state.calls.pop() {
-                        let answers = ir
-                            .record(state.site.record)
-                            .and_then(|record| record.answers)
-                            .map(wide)
-                            .unwrap_or(Register::WIDTH);
+                        let answers = call.answers;
                         let expired = state.frame;
                         if state.registers[..answers].iter().any(|value| {
                             value
@@ -1649,6 +2079,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         state.registers[sp] = call.registers[sp];
                         state.held[expired] = 0;
                         state.memory.retain(|&(frame, _), _| frame != expired);
+                        state.slots.retain(|&(frame, _), _| frame != expired);
                         state.frame = call.frame;
                         state.site = call.resume;
                     } else {
@@ -1677,11 +2108,12 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
     rules: &[Rule],
     options: Options,
     memory: &M,
+    memory_input: bool,
+    externals: &BTreeMap<Vec<u8>, External>,
 ) -> Analyzed {
     let mut result = Analyzed {
         outcome: Outcome::default(),
         site: Site { record, index: 0 },
-        records: Vec::new(),
     };
     if !crate::engine::parameters(rules, options) {
         result.outcome.status = 4;
@@ -1702,7 +2134,8 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 record,
                 rules,
                 &mut result.site,
-                &mut result.records,
+                memory_input,
+                externals,
             );
         }
         engine.result.nodes = engine.used;

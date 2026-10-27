@@ -1,0 +1,40 @@
+# 교시: "exe 파일은 별도 crate 여야 한다"
+[package]
+name = "wasm-direct-installer"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-console = { workspace = true, features = ["std"] }
+wasm-direct-controller = { path = "../wasm-direct-controller", features = ["lifecycle"] }
+wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", features = ["lifecycle"] }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-full",
+    "builtins-process",
+    "clap",
+    "edma-windows",
+    "epipe-filesink",
+    "epipe-filesrc",
+    "epipe-runtime",
+    "std",
+] }
+wasm-direct-fs = { workspace = true, features = ["std"] }

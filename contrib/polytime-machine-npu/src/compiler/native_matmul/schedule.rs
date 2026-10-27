@@ -6144,7 +6144,8 @@ pub(crate) fn softmax(
 /// transposition's rows at `TRANSPOSE_OUT` of slice 0 (`2·transposed`
 /// bytes apart), or `None` where `rows` score rows of `run` scores over a
 /// product of `columns` columns, `transposed` value rows of `values`
-/// values and the `P·V` input rows below `KEPT` leave those areas.
+/// values and the `P·V` input rows below the upper weight buffer
+/// (`RING_HIGH`) leave those areas.
 pub(crate) fn kept_rows(
     rows: u64,
     run: u64,
@@ -6164,8 +6165,7 @@ pub(crate) fn kept_rows(
         && transposed.is_multiple_of(4)
         && (2 * values).is_multiple_of(32)
         && transposed * 2 * values <= soft::TRANSPOSE_BYTES
-        && rows * 2 * transposed
-            <= u64::from(soft::KEPT) - u64::from(stationary::INPUT);
+        && rows * 2 * transposed <= RING_HIGH - u64::from(stationary::INPUT);
     fits.then(|| {
         [
             Matrix::of(

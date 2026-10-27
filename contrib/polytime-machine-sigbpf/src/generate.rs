@@ -1402,4 +1402,3 @@ pub(crate) fn synthesize_with<M: Memory + ?Sized>(
     }
     result
 }
-

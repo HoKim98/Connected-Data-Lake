@@ -38,9 +38,10 @@ use crate::consts::compiler::lower::rngd::rows::{
     ENTRY_FRAME, FIRST_STEPS, GATE, GROUP_BLOCK, GROUP_FAR, GROUP_GLOBAL,
     GROUP_LINEAR, GROUP_VALUE, GROUP_WORD, GROUP_ZERO, JUMP, LOAD_RUN,
     LOAD_TAG, MAIN_END, MAIN_SFR, MAIN_SHIFT, MARK, OPCODE_EXEC, OPCODE_LOAD,
-    OPCODE_SET, PANEL_STEPS, POLL_LIMIT, SEGMENTED_TEXT_LIMIT, SETTLED,
-    SIGNATURE_REGISTERS, SKIP, STALL_RECORD, STALLED, TABLE_STEPS, UNPATCHED,
-    WINDOW_AT, WINDOW_BYTES, WINDOW_LIMIT,
+    OPCODE_SET, OPCODE_WAIT, PANEL_STEPS, PASSED_ATTEND_KEYS, POLL_LIMIT,
+    SEGMENTED_TEXT_LIMIT, SETTLED, SIGNATURE_REGISTERS, SKIP, STALL_RECORD,
+    STALLED, TABLE_STEPS, UNPATCHED, WAIT_DMA, WINDOW_AT, WINDOW_BYTES,
+    WINDOW_LIMIT,
 };
 pub(crate) use crate::consts::compiler::lower::rngd::rows::{
     BASE_ALIGN, EMPTY_DMA, HBM_WRITE_BACK_ALIAS, TEXT_BYTES, TRAPPED,
@@ -1121,14 +1122,29 @@ fn first_product(
         .then(|| (at, next.clone()))
 }
 
+/// Whether the `Attend` row `row` runs the kept path of one query over at
+/// most [`PASSED_ATTEND_KEYS`] keys, whose slice SRAM areas leave the upper
+/// weight buffer's slot (`RING_HIGH`) to a panel posted past it.
+fn kept_attend(row: &Form) -> bool {
+    let (Some(q), Some(k)) = (row.operand(0), row.operand(1)) else {
+        return false;
+    };
+    q.rank >= 3
+        && k.rank >= 3
+        && q.extents[q.rank - 3] == 1
+        && k.extents[k.rank - 3] <= PASSED_ATTEND_KEYS
+}
+
 /// The step of the BF16 `Gemm` whose first panel the row at `index` posts
 /// behind its own commands into the upper weight buffer, and its form: the
-/// next row of a `Gemm` or `Attend` within [`PANEL_STEPS`] steps, a `Gemm`
-/// of BF16 factors at fixed addresses with B at unit stride along K, past
-/// barriers and rows of other kinds alone, each of whose operands spans at
-/// most [`EARLY_ROW_BYTES`] (their runs and regions stay below the upper
-/// buffer), and a form whose K-group walk takes the posted panel
-/// (`dpe::panel_post`); with `far`, every panel from the far buffers.
+/// next `Gemm` row within [`PANEL_STEPS`] steps (with `far`, the next row
+/// of a `Gemm` or `Attend`), a `Gemm` of BF16 factors at fixed addresses
+/// with B at unit stride along K, past barriers, `Attend` rows (their kept
+/// rows sit past the upper buffer's slot, `KEPT`) and rows of other kinds
+/// alone, each of whose operands spans at most [`EARLY_ROW_BYTES`] (their
+/// runs and regions stay below the upper buffer), and a form whose K-group
+/// walk takes the posted panel (`dpe::panel_post`); with `far`, every
+/// panel from the far buffers.
 fn panel_product(
     steps: &[Step],
     index: usize,
@@ -1143,7 +1159,9 @@ fn panel_product(
             match &steps[at] {
                 Step::Barrier => false,
                 Step::Row(row) => {
-                    row.row == Opcode::Gemm || row.row == Opcode::Attend
+                    row.row == Opcode::Gemm
+                        || (row.row == Opcode::Attend
+                            && (far || !kept_attend(row)))
                 }
                 _ => true,
             }
@@ -1153,6 +1171,7 @@ fn panel_product(
     };
     let between = steps[index + 1..at].iter().all(|step| match step {
         Step::Barrier => true,
+        Step::Row(row) if row.row == Opcode::Attend => !far && kept_attend(row),
         Step::Row(row) => row.operands.iter().flatten().all(|view| {
             view.span()
                 .is_some_and(|(_, bytes)| bytes <= EARLY_ROW_BYTES)
@@ -2582,11 +2601,13 @@ pub(crate) fn compile_kept(
                 .as_ref()
                 .map(|(at, _, rows)| (*at, !rows.is_empty()))
         });
-        // The row ahead of a BF16 product past barriers and small rows alone
-        // posts that product's first panel behind its own commands. An
-        // `Attend` row posts none: its kept probability rows sit at the
-        // upper weight buffer (`KEPT` = `RING_HIGH`) while its last Mains
-        // and its `P·V` read them.
+        // The row nearest a BF16 product past barriers and small rows alone
+        // (barriers alone between its chained rows and the product) posts
+        // that product's first panel right before its own first DMA WAIT,
+        // past its input transfers, so the panel lands while the row
+        // computes. An `Attend` row posts none: its commands post rows into
+        // slice SRAM through its whole run, and a panel ahead of them in
+        // its engines' order holds them back.
         if compiled.posted.is_none()
             && compiled.panel.is_none()
             && compiled.far.is_none()
@@ -2594,10 +2615,14 @@ pub(crate) fn compile_kept(
             && !unit.staged
             && !matches!(step, Step::Row(form) if form.row == Opcode::Attend)
             && let Some((at, product)) = panel_product(steps, index, pes, false)
+            && steps.get(index + 1 + chained..at).is_some_and(|between| {
+                between.iter().all(|step| matches!(step, Step::Barrier))
+            })
         {
             // A product whose pass with the products right past it rings
             // over their panels takes the pass's first ring panel.
             let mark = unit.pool.len();
+            let own = unit.commands.len();
             let pass = pass_rows(steps, at, pes).filter(|rows| {
                 super::dpe::pass_post(&product, rows, &mut unit).is_ok()
             });
@@ -2612,6 +2637,18 @@ pub(crate) fn compile_kept(
                 } else {
                     unit.pool.truncate(mark);
                 }
+            }
+            if compiled.panel == Some(at) {
+                let posted = unit.commands.split_off(own);
+                let wait = unit
+                    .commands
+                    .iter()
+                    .position(|command| {
+                        command.word >> 25 == OPCODE_WAIT
+                            && command.word >> 16 & 0xff == WAIT_DMA
+                    })
+                    .unwrap_or(own);
+                unit.commands.splice(wait..wait, posted);
             }
         }
         compiled.step_blocks.push(compiled.blocks.len());

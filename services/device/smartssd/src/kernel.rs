@@ -33,6 +33,19 @@ pub mod offload;
 #[cfg(feature = "subring")]
 pub mod trace;
 
+const MEMORY_ROW_BYTES: usize = 48;
+
+fn memory_span(count: u32, stride: u32) -> Option<usize> {
+    if count == 0 || count > 4096 || stride < 48 || stride & 7 != 0 {
+        return None;
+    }
+    let length = usize::try_from(count - 1)
+        .ok()?
+        .checked_mul(usize::try_from(stride).ok()?)?
+        .checked_add(MEMORY_ROW_BYTES)?;
+    (length <= 1048576).then_some(length)
+}
+
 pub struct KernelProgram {
     descriptor: OwnedFd,
     channel: u32,
@@ -66,8 +79,7 @@ impl Kernel {
         memory[8..12].copy_from_slice(b"SIGM");
         memory[12] = 5;
         memory[13] = 1;
-        memory[14] =
-            u8::from_usize_or_max(polytime_machine_sigbpf::MEMORY_ROW_BYTES);
+        memory[14] = u8::from_usize_or_max(MEMORY_ROW_BYTES);
         memory[15] = 3;
         Ok(Self {
             device: Arc::new(device),
@@ -192,8 +204,7 @@ impl Runtime for Kernel {
             }
             let count = parameters[1].low_half();
             let stride = parameters[1].high_half();
-            let length = polytime_machine_sigbpf::memory_span(count, stride)
-                .ok_or(Status::FIELD)?;
+            let length = memory_span(count, stride).ok_or(Status::FIELD)?;
             // CPARAM1 selects a range within an already admitted range set.
             // Its bounds are program parameters, distinct from the SQE RSID.
             let rows = memory

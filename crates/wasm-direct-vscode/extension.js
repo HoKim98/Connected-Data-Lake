@@ -12,7 +12,10 @@ function activate(context) {
   const filesChanged = new vscode.EventEmitter();
   const output = vscode.window.createOutputChannel(app.title);
   let session, connection, snapshot, panel, page = {view: "dashboard"};
-  let introduction, installation, signingIn, refreshing, renewal, liveDesktop, filesystem, disposed = false, polling, failure = "";
+  let introduction, installation, signingIn, refreshing, renewal, filesystem, disposed = false, polling, failure = "";
+  const desktops = new Map();
+  // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
+  const credentials = context.secrets.get(ui.sessionKey).then(value => { if (value) session = JSON.parse(value); });
   const report = error => { output.appendLine(error.message); void vscode.window.showErrorMessage(error.message); };
   const publish = () => {
     changes.fire();
@@ -25,7 +28,7 @@ function activate(context) {
   // 교시: "설치와 재설치는 별개가 아닌 하나의 명령이다"
   const install = () => installation ??= vscode.window.withProgress(
     {location: vscode.ProgressLocation.Notification, title: app.installProgress},
-    () => native.installController(context.globalStorageUri.fsPath, vscode.Uri.joinPath(context.extensionUri, app.installer).fsPath),
+    () => native.installController(vscode.Uri.joinPath(context.extensionUri, app.installer).fsPath),
   ).then(() => { connection = undefined; return refresh(); }).catch(report)
     .finally(() => { installation = undefined; });
 
@@ -48,7 +51,8 @@ function activate(context) {
     await context.secrets.store(ui.sessionKey, JSON.stringify(session));
   };
   const access = async () => {
-    if (!session) return;
+    await credentials;
+    if (!session) return "";
     if (session.expiresAt < Date.now() + ui.renewBefore) {
       renewal ??= native.renewSession(session.refresh_token).then(value => remember(JSON.parse(value))).finally(() => { renewal = undefined; });
       await renewal;
@@ -71,7 +75,8 @@ function activate(context) {
   }
 
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-  function refresh() {
+  async function refresh() {
+    await credentials;
     if (!session || disposed) return Promise.resolve();
     return refreshing ??= (async () => {
       connection ??= JSON.parse(await native.discoverController());
@@ -161,6 +166,14 @@ function activate(context) {
     async delete(uri, options) { const entry = entryOf(uri); await fileCall(entry, "remove", {recursive: options.recursive}); changed(entry, vscode.FileChangeType.Deleted); },
     async copy(from, to, options) {
       const source = await provider.stat(from);
+      if (from.toString().toLowerCase() === to.toString().toLowerCase()) return;
+      let destination;
+      try { destination = await provider.stat(to); }
+      catch (error) { if (error.code !== "FileNotFound") throw error; }
+      if (destination) {
+        if (!options.overwrite) throw vscode.FileSystemError.FileExists(to);
+        await provider.delete(to, {recursive: true});
+      }
       if (source.type === vscode.FileType.Directory) {
         await provider.createDirectory(to);
         for (const [name] of await provider.readDirectory(from)) await provider.copy(vscode.Uri.joinPath(from, name), vscode.Uri.joinPath(to, name), options);
@@ -225,14 +238,12 @@ function activate(context) {
     const current = panel; current.iconPath = icon;
     current.onDidDispose(() => {
       if (panel === current) panel = undefined;
-      if (liveDesktop?.panel === current) liveDesktop.closed = true;
     }, undefined, context.subscriptions);
     current.webview.onDidReceiveMessage(message => { void action(message).catch(report); }, undefined, context.subscriptions);
     const template = await native.consoleAsset(asset("console.html").fsPath);
     if (panel !== current) return;
     current.webview.html = template.replaceAll("{{source}}", current.webview.cspSource)
       .replaceAll("{{style}}", current.webview.asWebviewUri(asset("console.css")).toString())
-      .replaceAll("{{desktop}}", current.webview.asWebviewUri(asset("desktop.js")).toString())
       .replaceAll("{{script}}", current.webview.asWebviewUri(asset("console.js")).toString());
   }
   async function action(message) {
@@ -240,8 +251,6 @@ function activate(context) {
     if (message.type === "navigate") return open(message.page);
     if (message.type === "signIn") return signIn();
     if (message.type === "desktop-open") return desktop(message.id);
-    if (message.type === "desktop-input") { liveDesktop?.commands.push(message.value); return; }
-    if (message.type === "desktop-close") { if (liveDesktop) liveDesktop.closed = true; return; }
     if (message.type === "dashboard-default" || message.type === "dashboard-pin" || message.type === "dashboard-layout") {
       const operation = message.type.slice("dashboard-".length);
       const body = {operation, id: message.id};
@@ -266,12 +275,32 @@ function activate(context) {
 
   // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도 없다."
   async function desktop(controller) {
-    if (liveDesktop) { liveDesktop.closed = true; await liveDesktop.finished; }
-    const current = panel;
+    if (desktops.has(controller)) { desktops.get(controller).panel.reveal(); return; }
+    // 교시: "vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고"
+    const name = snapshot.controllers.find(value => value.info.id === controller).info.name;
+    const current = vscode.window.createWebviewPanel(ui.desktopType, name, vscode.ViewColumn.Active, {
+      enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [asset("")],
+    });
+    current.iconPath = icon;
     const active = {controller, panel: current, commands: [], closed: false, ping: 0};
-    liveDesktop = active;
-    await current.webview.postMessage({type: "desktop-open", name: snapshot.controllers.find(value => value.info.id === controller)?.info.name});
-    active.finished = (async () => {
+    desktops.set(controller, active);
+    let ready;
+    const loaded = new Promise(resolve => { ready = resolve; });
+    current.onDidDispose(() => { active.closed = true; ready(); }, undefined, context.subscriptions);
+    current.webview.onDidReceiveMessage(message => {
+      if (message.type === "ready") ready();
+      if (message.type === "desktop-input") active.commands.push(message.value);
+      if (message.type === "desktop-close") current.dispose();
+    }, undefined, context.subscriptions);
+    try {
+      const template = await native.consoleAsset(asset("desktop.html").fsPath);
+      if (active.closed) return;
+      current.webview.html = template.replaceAll("{{source}}", current.webview.cspSource)
+        .replaceAll("{{style}}", current.webview.asWebviewUri(asset("console.css")).toString())
+        .replaceAll("{{script}}", current.webview.asWebviewUri(asset("desktop-view.js")).toString());
+      await loaded;
+      if (active.closed) return;
+      await current.webview.postMessage({type: "desktop-open", name});
       let opened;
       try {
         const capabilities = await remote(controller, "/v1/desktop", "GET");
@@ -288,13 +317,13 @@ function activate(context) {
           return JSON.stringify(active.commands.splice(0));
         });
       } finally {
-        if (liveDesktop === active) liveDesktop = undefined;
         void current.webview.postMessage({type: "desktop-ended"});
         if (opened) await request(`/v1/desktop/sessions/${opened.session}`, "DELETE", {controller});
         await refresh();
       }
-    })();
-    await active.finished;
+    } finally {
+      desktops.delete(controller); current.dispose();
+    }
   }
   const status = vscode.window.createStatusBarItem(app.command, vscode.StatusBarAlignment.Left);
   status.name = app.title; status.command = app.command; status.show(); publish();
@@ -313,7 +342,11 @@ function activate(context) {
     }),
     vscode.commands.registerCommand(app.installCommand, install),
     vscode.commands.registerCommand(app.focus, () => vscode.commands.executeCommand(`${app.view}.focus`)),
-    new vscode.Disposable(() => { disposed = true; clearTimeout(polling); panel?.dispose(); void filesystem?.then(owner => owner.close()); }),
+    new vscode.Disposable(() => {
+      disposed = true; clearTimeout(polling); panel?.dispose();
+      for (const desktop of desktops.values()) desktop.panel.dispose();
+      void filesystem?.then(owner => owner.close());
+    }),
   );
   async function poll() {
     try {
@@ -352,9 +385,7 @@ function activate(context) {
     }
     if (!disposed) polling = setTimeout(poll, ui.pollInterval);
   }
-  void context.secrets.get(ui.sessionKey).then(value => {
-    if (value) session = JSON.parse(value); publish(); return poll();
-  }).catch(report);
+  void credentials.then(() => { publish(); return poll(); }).catch(report);
   void connect();
 }
 

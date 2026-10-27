@@ -1,11 +1,5 @@
 //! The log filtering pipeline: `grep` and `interpolate` between a source
 //! and a sink.
-#![expect(
-    incomplete_features,
-    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
-the element arrays of the epipe builtins use it"
-)]
-#![feature(generic_const_exprs)]
 #![feature(more_qualified_paths)]
 #![feature(str_from_raw_parts)]
 #![feature(type_alias_impl_trait)]

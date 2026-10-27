@@ -160,11 +160,14 @@ fn main() -> Result<()> {
     // 없게 하라."
     #[cfg(windows)]
     let _host = platform::Host::open()?;
-    run(options)
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+    // 예외는 없다."
+    // Activation, configuration and the resident share one runtime lifetime.
+    options.runtime.clone().try_block_on(run(options))
 }
 
 #[cfg(feature = "host")]
-fn run(options: Options) -> Result<()> {
+async fn run(options: Options) -> Result<()> {
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
     // 환경에서는 트레이 아이콘을 가져야 한다."
     // Startup and app activation reach the resident before any log owner or
@@ -174,10 +177,7 @@ fn run(options: Options) -> Result<()> {
         options.command,
         None | Some(Command::Daemon | Command::Activate)
     ) {
-        options
-            .runtime
-            .clone()
-            .try_block_on(platform::activation::running(options.listen))?
+        platform::activation::running(options.listen).await?
     } else {
         false
     };
@@ -191,9 +191,7 @@ fn run(options: Options) -> Result<()> {
         allow_unsigned,
     }) = &options.command
     {
-        return options
-            .runtime
-            .try_block_on(platform::package::install(path, *allow_unsigned));
+        return platform::package::install(path, *allow_unsigned).await;
     }
     #[cfg(feature = "modec")]
     if let Some(Command::Modec {
@@ -202,15 +200,16 @@ fn run(options: Options) -> Result<()> {
         binding_file,
     }) = &options.command
     {
-        return options.runtime.try_block_on(modec::commands::run(
+        return modec::commands::run(
             work,
             session_file.as_deref().zip(binding_file.as_deref()),
-        ));
+        )
+        .await;
     }
     #[cfg(feature = "lifecycle")]
     if let Some(Command::StoreCollect { root }) = &options.command {
         let root = root.to_string_lossy().replace('\\', "/").leak();
-        return options.runtime.try_block_on(async {
+        return async {
             let fs = wasm_direct_fs::Filesystem::new(root);
             let result = fs.collect().await?;
             fs.flush().await?;
@@ -224,28 +223,27 @@ fn run(options: Options) -> Result<()> {
             )
             .await
             .map(|_| ())
-        });
+        }
+        .await;
     }
     #[cfg(feature = "lifecycle")]
     if let Some(Command::StoreImport { root, source, name }) = &options.command
     {
         let root = root.to_string_lossy().replace('\\', "/").leak();
-        return options.runtime.try_block_on(async {
+        return async {
             let fs = wasm_direct_fs::Filesystem::new(root);
             fs.import(&source.to_string_lossy(), name, &[], false)
                 .await?;
             fs.flush().await
-        });
+        }
+        .await;
     }
     let state = match options.state {
         Some(state) => state,
         None => default_state(&options.environment)?,
     };
     let config = options.config.unwrap_or_else(|| state.join(consts::CONFIG));
-    let loaded = options
-        .runtime
-        .clone()
-        .try_block_on(configuration::load(&platform::native_path(&config)?))?;
+    let loaded = configuration::load(&platform::native_path(&config)?).await?;
     let settings = Settings {
         #[cfg(all(windows, feature = "inventory"))]
         probes: None,
@@ -282,10 +280,7 @@ fn run(options: Options) -> Result<()> {
     // uses Daemon, so signing in keeps the desktop quiet.
     #[cfg(all(windows, feature = "lifecycle"))]
     let command = if matches!(command, Command::Activate) {
-        options.runtime.clone().try_block_on(platform::open(
-            &settings,
-            &settings.config.console_origin,
-        ))?;
+        platform::open(&settings, &settings.config.console_origin).await?;
         if active {
             return Ok(());
         }
@@ -294,15 +289,14 @@ fn run(options: Options) -> Result<()> {
         command
     };
     match command {
-        Command::Login => options.runtime.try_block_on(platform::open(
-            &settings,
-            &settings.config.console_origin,
-        )),
+        Command::Login => {
+            platform::open(&settings, &settings.config.console_origin).await
+        }
         Command::Hook {
             operation,
             body,
             token,
-        } => options.runtime.try_block_on(async {
+        } => {
             let mut client =
                 wasm_direct_http::HttpClient::connect(settings.listen).await?;
             let path = format!("/v1/{operation}");
@@ -328,7 +322,7 @@ fn run(options: Options) -> Result<()> {
             )
             .await?;
             Ok(())
-        }),
+        }
         Command::Daemon => {
             // 교시: "컨트롤러도 마찬가지로 내 화면에 터미널 따위를 띄우는
             // 일이 없게 하라."
@@ -336,7 +330,7 @@ fn run(options: Options) -> Result<()> {
             platform::logs(&settings.state.to_string_lossy())?;
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
             // 환경에서는 트레이 아이콘을 가져야 한다."
-            wasm_direct_controller::run(options.runtime, settings)
+            wasm_direct_controller::serve(options.runtime, settings).await
         }
         #[cfg(feature = "modec")]
         Command::Modec { .. } => unreachable!(),

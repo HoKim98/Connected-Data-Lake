@@ -44,11 +44,13 @@ extern crate std;
 mod consts;
 mod global;
 
-use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
 use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped};
 use ::std::string::String;
+use ::wasm_direct_core::clap::{
+    self, ArgAction, Parser, builder::BoolishValueParser,
+};
 use ::wasm_direct_core::error::bail;
 
 /// The turn a body is charged for.

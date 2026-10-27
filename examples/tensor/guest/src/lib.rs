@@ -10,8 +10,6 @@
 //! chooses.
 
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
-#![feature(generic_const_exprs)]
-#![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 #![no_std]
 
 extern crate alloc;

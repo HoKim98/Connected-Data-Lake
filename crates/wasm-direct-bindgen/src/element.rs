@@ -71,12 +71,12 @@ pub(super) fn expand(
                 // instantiate
                 let template = #crate_path::epipe::from_value(args)?;
                 let element = #element_name {
-                    future: None,
+                    future: #crate_path::edma::link::core::option::Option::None,
                     buf_srcs: ctx.get_source_buffer_pools_array()?,
                     buf_sinks: <#ident as #crate_path::epipe::StaticElement>::link_sinks::<U>(&template, ctx)?,
-                    srcs: Default::default(),
+                    srcs: #crate_path::edma::link::core::default::Default::default(),
                     srcs_overflow: false,
-                    instance: None,
+                    instance: #crate_path::edma::link::core::option::Option::None,
                     template,
                 };
 
@@ -124,10 +124,10 @@ pub(super) fn expand(
 
         #vis #struct_token #element_name {
             future: Option<#future_name>,
-            buf_srcs: [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS],
-            buf_sinks: [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SINKS],
+            buf_srcs: [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)],
+            buf_sinks: [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SINKS)],
             // double buffering
-            srcs: [[Option<#crate_path::epipe::EPipeBuf>; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS]; 2],
+            srcs: [[Option<#crate_path::epipe::EPipeBuf>; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)]; 2],
             srcs_overflow: bool,
             instance: Option<#ident>,
             template: <#ident as #crate_path::epipe::StaticElement>::Template,
@@ -190,9 +190,9 @@ pub(super) fn expand(
                 fn call(
                     template: &'static <#ident as #crate_path::epipe::StaticElement>::Template,
                     instance: &'static mut #crate_path::edma::link::core::option::Option<#ident>,
-                    buf_srcs: &'static [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS],
-                    buf_sinks: &'static mut [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SINKS],
-                    srcs: [#crate_path::edma::link::core::option::Option<#crate_path::epipe::EPipeBuf>; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS],
+                    buf_srcs: &'static [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)],
+                    buf_sinks: &'static mut [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SINKS)],
+                    srcs: [#crate_path::edma::link::core::option::Option<#crate_path::epipe::EPipeBuf>; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)],
                 ) -> #future_name {
                     async {
                         // initialize
@@ -224,8 +224,8 @@ pub(super) fn expand(
                         // SAFETY: the lifetime is bound to the future
                         let buf_srcs = unsafe {
                             #crate_path::edma::link::core::mem::transmute::<
-                                &[#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS],
-                                &'static [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS],
+                                &[#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)],
+                                &'static [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)],
                             >(&this.buf_srcs)
                         };
 
@@ -233,8 +233,8 @@ pub(super) fn expand(
                         // SAFETY: the lifetime is bound to the future
                         let buf_sinks = unsafe {
                             #crate_path::edma::link::core::mem::transmute::<
-                                &mut [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SINKS],
-                                &'static mut [#crate_path::epipe::EPipeBufQueue; <#ident as #crate_path::epipe::StaticElement>::NUM_SINKS],
+                                &mut [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SINKS)],
+                                &'static mut [#crate_path::epipe::EPipeBufQueue; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SINKS)],
                             >(&mut this.buf_sinks)
                         };
 
@@ -257,7 +257,7 @@ pub(super) fn expand(
                         };
 
                         // Read buffers
-                        let mut srcs = [#crate_path::edma::link::core::option::Option::None; <#ident as #crate_path::epipe::StaticElement>::NUM_SRCS];
+                        let mut srcs = [#crate_path::edma::link::core::option::Option::None; #crate_path::edma::link::core::gca!(<#ident as #crate_path::epipe::StaticElement>::NUM_SRCS)];
                         let [src0, src1] = &mut this.srcs;
                         #crate_path::edma::link::core::mem::swap(&mut srcs, src0);
                         #crate_path::edma::link::core::mem::swap(src0, src1);

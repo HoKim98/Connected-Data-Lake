@@ -11,6 +11,9 @@ use uefi_raw::{
 
 use super::info::{BootInfo, BootSerialsInfo, SerialPortBuilder};
 
+/// The number of UCS-2 code units of a NUL-terminated copy of `N` bytes.
+const CSTR16_LEN<const N: usize>: usize = N + 1;
+
 type Result<T> = ::core::result::Result<T, Status>;
 
 macro_rules! uefi_call {
@@ -39,11 +42,13 @@ const unsafe fn try_get<'a, T>(item: *mut T) -> Result<&'a mut T> {
 }
 
 #[inline]
-const fn to_cstr16<const N: usize>(bytes: &[u8; N]) -> [u16; N + 1]
+const fn to_cstr16<const N: usize>(
+    bytes: &[u8; N],
+) -> [u16; ::core::gca!(CSTR16_LEN::<N>)]
 where
-    [(); N + 1]:,
+    [(); ::core::gca!(CSTR16_LEN::<N>)]:,
 {
-    let mut out = [0; N + 1];
+    let mut out = [0; ::core::gca!(CSTR16_LEN::<N>)];
     let mut index = 0;
     while index < N {
         out[index] = bytes[index].into();

@@ -101,11 +101,14 @@ impl AnonymousNodeInstance {
 
     /// Consumes the given `srcs` nodes with `T`, yielding the node's output.
     #[inline]
-    pub fn call<T>(template: T::Template, srcs: [Self; T::NUM_SRCS]) -> Self
+    pub fn call<T>(
+        template: T::Template,
+        srcs: [Self; ::core::gca!(T::NUM_SRCS)],
+    ) -> Self
     where
         T: StaticElement + 'static,
-        [(); T::NUM_SRCS]:,
-        [(); T::NUM_SINKS]:,
+        [(); ::core::gca!(T::NUM_SRCS)]:,
+        [(); ::core::gca!(T::NUM_SINKS)]:,
     {
         // The step future is boxed: an inline `async fn` body would make the
         // unfold state self-referential over a `T::NUM_SRCS` array, which the
@@ -134,19 +137,19 @@ impl Stream for AnonymousNodeInstance {
 struct AnonymousNodeElement<T>
 where
     T: StaticElement,
-    [(); T::NUM_SRCS]:,
-    [(); T::NUM_SINKS]:,
+    [(); ::core::gca!(T::NUM_SRCS)]:,
+    [(); ::core::gca!(T::NUM_SINKS)]:,
 {
-    bufs: [EPipeBufQueue; T::NUM_SRCS],
+    bufs: [EPipeBufQueue; ::core::gca!(T::NUM_SRCS)],
     element: T,
-    sinks: [EPipeBufQueue; T::NUM_SINKS],
+    sinks: [EPipeBufQueue; ::core::gca!(T::NUM_SINKS)],
 }
 
 impl<T> AnonymousNodeElement<T>
 where
     T: StaticElement,
-    [(); T::NUM_SRCS]:,
-    [(); T::NUM_SINKS]:,
+    [(); ::core::gca!(T::NUM_SRCS)]:,
+    [(); ::core::gca!(T::NUM_SINKS)]:,
 {
     /// Creates a new [`NodeElement`] with the given `template`.
     async fn new(template: &T::Template) -> Result<Self> {
@@ -215,32 +218,32 @@ where
 struct AnonymousNodeState<T>
 where
     T: StaticElement,
-    [(); T::NUM_SRCS]:,
-    [(); T::NUM_SINKS]:,
+    [(); ::core::gca!(T::NUM_SRCS)]:,
+    [(); ::core::gca!(T::NUM_SINKS)]:,
 {
     inner: Option<AnonymousNodeElement<T>>,
-    is_eof: [bool; T::NUM_SRCS],
+    is_eof: [bool; ::core::gca!(T::NUM_SRCS)],
     is_fused: bool,
-    srcs: [AnonymousNodeInstance; T::NUM_SRCS],
+    srcs: [AnonymousNodeInstance; ::core::gca!(T::NUM_SRCS)],
     template: T::Template,
 }
 
 impl<T> AnonymousNodeState<T>
 where
     T: StaticElement,
-    [(); T::NUM_SRCS]:,
-    [(); T::NUM_SINKS]:,
+    [(); ::core::gca!(T::NUM_SRCS)]:,
+    [(); ::core::gca!(T::NUM_SINKS)]:,
 {
     /// Creates a new [`AnonymousNodeState`] with the given `template` and
     /// `srcs` nodes.
     #[inline]
     fn new(
         template: T::Template,
-        srcs: [AnonymousNodeInstance; T::NUM_SRCS],
+        srcs: [AnonymousNodeInstance; ::core::gca!(T::NUM_SRCS)],
     ) -> Self {
         Self {
             inner: None,
-            is_eof: [false; T::NUM_SRCS],
+            is_eof: [false; ::core::gca!(T::NUM_SRCS)],
             is_fused: false,
             srcs,
             template,
@@ -277,7 +280,7 @@ where
 
         loop {
             // feed the sources
-            let mut srcs = [const { None }; T::NUM_SRCS];
+            let mut srcs = [const { None }; ::core::gca!(T::NUM_SRCS)];
             for (index, src) in self.srcs.iter_mut().enumerate() {
                 if self.is_eof[index] {
                     continue;

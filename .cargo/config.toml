@@ -6,8 +6,7 @@ rustflags = [
     "--check-cfg=cfg(target_abi, values(\"polyasm\"))",
     "--check-cfg=cfg(target_pointer_width, values(\"128\"))",
     "-Zexport-executable-symbols",
-    "-Zhigher-ranked-assumptions",
-    "-Znext-solver=coherence",
+    "-Znext-solver=globally",
 ]
 target-dir = "/mnt/build/connected-data-lake/target"
 
@@ -22,7 +21,11 @@ runner = "./hack/qemu/run-qemu.sh"
 
 [target.armv7-unknown-linux-gnueabihf]
 linker = "arm-linux-gnueabihf-gcc"
-rustflags = ["-Ctarget-feature=+crt-static", "-Zexport-executable-symbols"]
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Zexport-executable-symbols",
+    "-Znext-solver=globally",
+]
 
 [target.bpfel-unknown-none]
 rustflags = [
@@ -30,15 +33,20 @@ rustflags = [
     "-Cdebuginfo=2",
     "-Clink-arg=--btf",
     "-Clink-arg=--log-level=error",
+    "-Znext-solver=globally",
     "-Cpanic=abort",
 ]
 
 [target.wasm32-unknown-unknown]
-rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128", "-Znext-solver=coherence"]
+rustflags = [
+    '--cfg=getrandom_backend="custom"',
+    "-Ctarget-feature=+simd128",
+    "-Znext-solver=globally",
+]
 
 [target.wasm32-wasip2]
 runner = "wasmtime"
-rustflags = ["--cfg=tokio_unstable"]
+rustflags = ["--cfg=tokio_unstable", "-Znext-solver=globally"]
 
 [target.x86_64-unknown-linux-musl]
-rustflags = ["-Ctarget-feature=-crt-static"]
+rustflags = ["-Ctarget-feature=-crt-static", "-Znext-solver=globally"]

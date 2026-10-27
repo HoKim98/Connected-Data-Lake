@@ -67,7 +67,7 @@ macro_rules! define_error_kind {
         }
 
         #[cfg(feature = "std")]
-        impl From<ErrorKind> for std::io::ErrorKind {
+        const impl From<ErrorKind> for std::io::ErrorKind {
             #[inline]
             fn from(kind: ErrorKind) -> Self {
                 match kind {
@@ -77,7 +77,7 @@ macro_rules! define_error_kind {
         }
 
         #[cfg(feature = "std")]
-        impl From<std::io::ErrorKind> for ErrorKind {
+        const impl From<std::io::ErrorKind> for ErrorKind {
             #[inline]
             fn from(kind: std::io::ErrorKind) -> Self {
                 match kind {

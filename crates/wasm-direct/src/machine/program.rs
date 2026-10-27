@@ -96,7 +96,7 @@ pub(super) struct Checks {
 
 impl Checks {
     /// Answers the fuel and cost checks as one chain.
-    fn chain(&self) -> ChainPlugin<FuelPlugin, CostPlugin> {
+    pub(super) fn chain(&self) -> ChainPlugin<FuelPlugin, CostPlugin> {
         ChainPlugin {
             first: self.fuel,
             second: self.cost.clone(),
@@ -135,7 +135,7 @@ pub(super) struct Program {
     /// The program shaped once, the shape every machine lays from.
     bodies: Bodies,
     /// The checks every build chains.
-    checks: Checks,
+    pub(super) checks: Checks,
     pub data_placements: Vec<DataPlacement>,
     pub entry: u32,
     /// The linked image, which a design reads its record table from, where
