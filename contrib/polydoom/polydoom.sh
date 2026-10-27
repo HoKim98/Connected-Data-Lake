@@ -2,7 +2,7 @@
 # polydoom commands: builds, the CPU run, ssh -Y play and its node staging, the GPU viewer.
 #
 #   ./polydoom.sh build                       guest .poly (play-build) + viewer (x86_64)
-#   ./polydoom.sh play-build                  guest .poly (polyasm-stage1, cranelift) = $PLAY_POLY = $POLY
+#   ./polydoom.sh play-build                  guest .poly (polyasm-stage1-llvm, llvm) = $PLAY_POLY = $POLY
 #   ./polydoom.sh runtime                     $WASM_DIRECT: wasm-direct with the polytime machine-host AOT lane
 #   ./polydoom.sh cpu [doom args...]          guest on wasm-direct alone, its final.frame to PNG
 #   ./polydoom.sh play [play.sh options...]   DOOM on your X11 screen (ssh -Y): wasm-direct run alone, see play.sh
@@ -55,10 +55,10 @@ cargo_release() {
         --manifest-path "$ROOT/Cargo.toml" --target-dir "$target_dir" --release "$@")
 }
 
-# polyasm32 guest with the polyasm-stage1 toolchain (cranelift, core/alloc rebuilt) into $PLAY_TARGET.
+# polyasm32 guest with the polyasm-stage1-llvm toolchain (llvm, core/alloc rebuilt) into $PLAY_TARGET.
 build_guest() {
-    (export CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift
-        cargo_release +polyasm-stage1 "$PLAY_TARGET" --lib -p polydoom-guest \
+    (export CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm
+        cargo_release +polyasm-stage1-llvm "$PLAY_TARGET" --lib -p polydoom-guest \
             --target polyasm32-unknown-unknown -Zbuild-std=core,alloc)
 }
 

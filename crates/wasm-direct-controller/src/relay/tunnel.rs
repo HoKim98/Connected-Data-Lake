@@ -21,7 +21,7 @@ use wasm_direct_core::{
 use wasm_direct_tls::websocket::Client;
 
 use super::Identity;
-use crate::{Settings, ledger::Owner};
+use crate::{Settings, ledger::Owner, platform::DiagnosticLevel};
 
 enum Command {
     Bind(User, String),
@@ -148,11 +148,9 @@ async fn connect(
         let registration = Registration {
             info,
             subject: user.sub.clone(),
-            token: if ticket.is_empty() {
-                token.into()
-            } else {
-                String::new()
-            },
+            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+            // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+            token: token.into(),
             ticket,
         };
         let (mut receiver, sender) = client.split();
@@ -192,8 +190,18 @@ async fn connect(
     }
 }
 
-async fn trace(message: impl core::fmt::Display) {
-    wasm_direct_core::tracing::warn!("console relay: {message}");
+// 교시: "로그 파일은 실행 시 1개가 자동 생성되며, 생애주기와 함께해야
+// 하며, plain 으로 저장해야 하고, 용량이 MiB 로 가는 일이 없어야 하며,
+// 오류 등 중요 진단 정보만 포함해야 한다."
+async fn trace(settings: &Settings, kind: &ErrorKind) {
+    if let Some(diagnostics) = &settings.diagnostics {
+        let _ = diagnostics
+            .write(
+                DiagnosticLevel::Error,
+                format_args!("console relay: {kind:?}"),
+            )
+            .await;
+    }
 }
 
 async fn resident(
@@ -219,34 +227,45 @@ async fn resident(
             };
             match result {
                 Ok(mut client) => {
-                    let session = match Session::open().await {
-                        Ok(session) => session,
-                        Err(_) => break,
-                    };
-                    let link = session.link();
-                    let done = {
-                        let running = session.run(
-                            &mut client,
-                            Some(wasm_direct_console_relay::session::Target {
-                                address: settings.listen,
-                                origin: settings.config.console_origin.clone(),
-                            }),
-                            async {},
-                        );
-                        futures::pin_mut!(running);
-                        match select(&mut running, &mut stop).await {
-                            Either::Left((result, _)) => {
-                                if let Err(error) = result {
-                                    trace(error).await;
+                    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의
+                    // 모든 제어가 즉각 가능하게 한다."
+                    let done = match Session::open().await {
+                        Ok(session) => {
+                            let link = session.link();
+                            let running = session.run(
+                                &mut client,
+                                Some(
+                                    wasm_direct_console_relay::session::Target {
+                                        address: settings.listen,
+                                        origin: settings
+                                            .config
+                                            .console_origin
+                                            .clone(),
+                                    },
+                                ),
+                                async {},
+                            );
+                            futures::pin_mut!(running);
+                            match select(&mut running, &mut stop).await {
+                                Either::Left((result, _)) => {
+                                    if let Err(error) = result {
+                                        trace(&settings, error.kind()).await;
+                                    }
+                                    false
                                 }
-                                false
+                                Either::Right((_, running)) => {
+                                    let _ = futures::future::join(
+                                        link.stop(),
+                                        running,
+                                    )
+                                    .await;
+                                    true
+                                }
                             }
-                            Either::Right((_, running)) => {
-                                let _ =
-                                    futures::future::join(link.stop(), running)
-                                        .await;
-                                true
-                            }
+                        }
+                        Err(error) => {
+                            trace(&settings, error.kind()).await;
+                            false
                         }
                     };
                     let _ = client.close().await;
@@ -255,7 +274,7 @@ async fn resident(
                     }
                 }
                 Err(error) => {
-                    trace(error).await;
+                    trace(&settings, error.kind()).await;
                 }
             }
             let retry = builtins::time::sleep(Duration::from_secs(

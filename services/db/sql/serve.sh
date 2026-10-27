@@ -23,8 +23,8 @@ trap 'exit 130' 2
 trap 'exit 143' 15
 
 cd "$repository"
-cargo +polyasm-stage1 \
-    --config 'target.polyasm32-unknown-unknown.rustflags=["-Zcodegen-backend=cranelift", "-Cdebuginfo=0"]' \
+cargo +polyasm-stage1-llvm \
+    --config 'target.polyasm32-unknown-unknown.rustflags=["-Zcodegen-backend=llvm", "-Cdebuginfo=0"]' \
     build --offline -p wasm-direct-service-db-sql \
     --no-default-features --features guest --profile nostd \
     --target polyasm32-unknown-unknown \

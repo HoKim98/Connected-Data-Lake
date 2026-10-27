@@ -1,3 +1,5 @@
+use core::marker::Destruct;
+
 use crate::property::{
     Always, Architecture, CompilerStaticClockCertificate, EBPF, NotAlways,
     Property, StaticCallable, StaticClock, StaticClockArchitecture, Verilog,
@@ -20,18 +22,21 @@ impl<F> ExactCallSiteRequired<F> {
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_always"
 )]
-pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
+pub const fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
 where
     P: Property,
     Arch: Architecture,
-    F: Always<P, Arch>,
+    F: Always<P, Arch> + [const] Destruct,
 {
 }
 
 #[inline(always)]
-pub fn sigbpf<F>(function: F) -> F
+pub const fn sigbpf<F>(function: F) -> F
 where
-    F: Copy + Always<EBPF, arch::Ebpf> + Always<Verilog, arch::Fpga>,
+    F: Copy
+        + Always<EBPF, arch::Ebpf>
+        + Always<Verilog, arch::Fpga>
+        + [const] Destruct,
 {
     __polyasm_compiler_require_always::<EBPF, arch::Ebpf, F>(function);
     __polyasm_compiler_require_always::<Verilog, arch::Fpga, F>(function);
@@ -45,11 +50,11 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_not_always"
 )]
-pub fn __polyasm_compiler_require_not_always<P, Arch, F>(_function: F)
+pub const fn __polyasm_compiler_require_not_always<P, Arch, F>(_function: F)
 where
     P: Property,
     Arch: Architecture,
-    F: NotAlways<P, Arch>,
+    F: NotAlways<P, Arch> + [const] Destruct,
 {
 }
 
@@ -59,7 +64,7 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_statement"
 )]
-pub fn __polyasm_compiler_require_statement<P, Arch, T>(value: T) -> T
+pub const fn __polyasm_compiler_require_statement<P, Arch, T>(value: T) -> T
 where
     P: Property,
     Arch: Architecture,
@@ -75,7 +80,7 @@ where
     rustc_diagnostic_item = "polyasm_bind_static_clock"
 )]
 #[inline(always)]
-pub fn __polyasm_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
+pub const fn __polyasm_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
     function: F,
 ) -> StaticCallable<F, Arch, CYCLES>
 where
@@ -88,7 +93,7 @@ where
 /// Compiler-only offload-request marker retained in authoritative rustc MIR.
 #[doc(hidden)]
 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_offload")]
-pub fn __polyasm_compiler_offload<P, Arch, F>(function: F) -> F
+pub const fn __polyasm_compiler_offload<P, Arch, F>(function: F) -> F
 where
     P: Property,
     Arch: Architecture,
@@ -106,7 +111,7 @@ where
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_request_offload"
 )]
-pub fn __polyasm_compiler_request_offload<P, Arch, F>(function: F) -> F
+pub const fn __polyasm_compiler_request_offload<P, Arch, F>(function: F) -> F
 where
     P: Property,
     Arch: Architecture,
@@ -121,7 +126,7 @@ where
 /// A false return means the named PC identifies another opcode or record.
 #[doc(hidden)]
 #[must_use]
-pub fn lower_marked_call_site<P, Arch>(
+pub const fn lower_marked_call_site<P, Arch>(
     image: &mut ::polyasm_format::executable::Image,
     caller: &str,
     call_pc: u32,
@@ -215,7 +220,7 @@ pub use __polyasm_compiler_request_offload as marker;
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_approximate_dot"
 )]
-pub fn __polyasm_compiler_approximate_dot<
+pub const fn __polyasm_compiler_approximate_dot<
     const GAMMA_EXPONENT: u8,
     Accumulator,
     F,

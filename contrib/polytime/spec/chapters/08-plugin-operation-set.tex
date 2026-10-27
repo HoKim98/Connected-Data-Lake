@@ -100,6 +100,10 @@ The Plugin tracks an exclusive acquisition by object identity and offset, admitt
 Each root return requires the release of its acquired exclusive cell, and a callable with zero returns leaves its answer registers undefined.
 The Plugin tracks owned instances across calls, clears an absent instance's obligation, and requires every present instance's consumption before the root returns.
 Consumption ends the instance's lifetime and makes all retained aliases undefined, including aliases in caller frames and spill slots.
+The Plugin retains the record identity of a Function Address through whole-word moves and private storage.
+A synchronous invocation enters that actual record with the declared arguments and requires its result within the retained return range.
+Invocation-address arguments belong to active caller frames and keep the extent of those frames.
+The caller may supply a Guard through the Plugin settings, and the analysis asks its Admit Depth operation at each actual body entry.
 Only the present branch supplies the instance's memory permissions.
 The Plugin reads an immutable object within the declared extent and stops a write into it.
 The Plugin bounds each shared region access by its retained extent and permissions.
@@ -114,8 +118,11 @@ The Plugin settles a relation over known selected bits while retaining an open o
 The Plugin bounds each borrowed range and meets all read and write permissions before applying the call's effects.
 The Plugin checks retained scalar argument requirements and inclusive size ranges before applying the callable's effects.
 Each declared write initializes its complete range while preserving the memory outside the declared ranges.
+For a variable length, the smallest extent initializes bytes and the largest extent bounds every possible effect; initialized bytes in the remaining extent become open.
 An open environment effect keeps the analysis open and stops admission.
 An unconstrained scalar result preserves a defined value through moves and whole-word storage.
+Scalar comparisons narrow each path's unsigned and signed ranges while preserving the identity of copied values across calls and private storage.
+Finite address choices consume the same path and work budgets as ordinary branches.
 An analysis that reaches its open bits keeps the corresponding outcome open.
 Target binding remains the work of the target path.
 
@@ -1668,7 +1675,7 @@ A step transferring to itself closes the tightest loop.
 The Loops Plugin establishes the Bounded Loops attribute for a record when both conditions hold:
 
 \begin{posletters}
-\item Every transfer of the record lands after the step naming the transfer.
+\item The transfer graph becomes acyclic after removing established bounded returns.
 \item The arm count of every jump table of the record stays within the Table Arm Limit.
 \end{posletters}
 
@@ -1682,13 +1689,13 @@ Zero landings & The step transfers zero times. & The walk goes on.
 Single landing & The landing follows the step. & The walk goes on.
 \tabularnewline\cline{1-3}
 
-Single landing & The landing stands at or before the step. & The attribute stays clear.
+Single landing & The landing stands at or before the step. & The walk reads the cycle and its induction.
 \tabularnewline\cline{1-3}
 
 Jump table & Every arm lands after the step. & The walk goes on.
 \tabularnewline\cline{1-3}
 
-Jump table & An arm lands at or before the step. & The attribute stays clear.
+Jump table & An arm lands at or before the step. & The walk reads the cycle.
 \tabularnewline\cline{1-3}
 
 Jump table & The arm count exceeds the Table Arm Limit. & The attribute stays clear.
@@ -1699,10 +1706,15 @@ Jump table & The arm count exceeds the Table Arm Limit. & The attribute stays cl
 The Loops Plugin reads every record in the Transform operation and keeps the answer for each record.
 The Plugin rewrites zero steps and reads zero capabilities.
 The loops of a record hold for every Machine, and a single answer thus serves every Machine.
-A record with a backward transfer and a record outside the walk receive the same answer.
+A record with an unsettled cycle and a record outside the walk receive the same answer.
 That answer holds zero attributes.
 A copy of the Loops Plugin holds zero answers, because each answer belongs to the program of the walk.
-The walk reads transfers alone and follows zero registers.
+The walk follows integer values through moves, constant arithmetic, and private spill slots.
+A counted interval has a single entry and a conditional return to that entry; its other edges progress or leave the interval.
+Every path returning to the entry retains the same odd modular stride at the comparison width and the same invariant bound.
+The comparison has a proper exit set for every retained bound, so the induction reaches an exit within the finite integer domain.
+An interval whose return condition is a constant false value leaves after its forward paths.
+Each remaining cycle keeps the attribute clear.
 A call leaves the record, and the Fuel Plugin holds the depth of calls.
 
 \begin{spectable}{Loops \textendash{} Settings}{|L{100bp}|L{80bp}|D{256.48bp}|}{\spechd{Setting} & \spechd{Default} & \spechd{Description}}\label{fig:pos-loops-settings}

@@ -11,7 +11,7 @@
 # opens a window "polydoom (wasm-direct run)" and reads the keyboard and the mouse from it.
 #
 # Runtime: wasm-direct-production = current tree, machine-host AOT lane (polydoom.sh runtime): the runtime emits the
-# guest into the shared object the AOT lane loads. The guest is the polyasm-stage1 (cranelift) build of guest/
+# guest into the shared object the AOT lane loads. The guest is the polyasm-stage1-llvm (llvm) build of guest/
 # (polydoom.sh play-build).
 # Host paths: next to this script when it sits in a staged directory with wasm-direct-production
 # and polydoom_guest.poly (polydoom.sh play-stage: the NPU node /mnt/build/polydoom), the workstation build tree otherwise.

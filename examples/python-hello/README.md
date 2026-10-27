@@ -16,5 +16,5 @@ RustPython 표준 라이브러리와 이 디렉터리를 wasm-direct-fs 저장�
 
 ```sh
 just example python --script path/to/program.py arg1 arg2
-just example python-hello --backend cranelift --toolchain polyasm-stage1
+just example python-hello --backend llvm --toolchain polyasm-stage1-llvm
 ```

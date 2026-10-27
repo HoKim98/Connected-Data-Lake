@@ -2,11 +2,9 @@
 //!
 //! A tool name resolves to an absolute path over the configured tool
 //! directories. [`run_all`] spawns a batch of runs, a bounded number at a
-//! time, each with its output under `<state>/proc`,
-//! polls `process::status` with `time::sleep` between polls, terminates a
-//! run past its deadline and reads both files back. Windows runs each batch
-//! in the selected controller DLL over the resident's windowless eDMA process
-//! owner. Volume and inventory observations use their own worker task.
+//! time. Each batch retains its selected controller DLL over the resident's
+//! windowless eDMA process owner and collects output after each child exits.
+//! Volume and inventory observations use their own worker task.
 
 use alloc::{
     format,

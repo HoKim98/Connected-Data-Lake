@@ -60,8 +60,9 @@ pub(crate) mod interchange {
         pub(crate) const FUNCTION_NAMESPACE: u32 = 0;
 
         /// The bit of a Cranelift source location that marks a MIR call
-        /// site, beside the MIR block number the low bits carry.
-        pub(crate) const MIR_CALL_LOCATION: u32 = 0x8000_0000;
+        /// site, beside the MIR block number the low bits carry. Cranelift
+        /// keeps source locations in 31 bits, so the mark takes bit 30.
+        pub(crate) const MIR_CALL_LOCATION: u32 = 0x4000_0000;
 
         /// The widest atomic access `polyasm-unknown-unknown` publishes, in
         /// bits.

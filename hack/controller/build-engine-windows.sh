@@ -36,7 +36,10 @@ CDL_IMPORTS=$CDL_TARGET/controller-engine
 } > "$CDL_IMPORTS/resident.def"
 "$CDL_DLLTOOL" -m i386:x86-64 -d "$CDL_IMPORTS/resident.def" \
     -l "$CDL_IMPORTS/resident.lib"
-"$CDL_CARGO" rustc --release --target x86_64-pc-windows-msvc \
+# 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, 예외는 없다."
+"$CDL_CARGO" rustc -Zbuild-std=std,panic_abort --release --locked \
+    --target x86_64-pc-windows-msvc \
     --target-dir "$CDL_TARGET" -p wasm-direct-controller-engine --lib \
-    --features guest,lifecycle,filesystem,desktop,inventory,process,vpn \
+    --features \
+    guest,lifecycle,filesystem,desktop,inventory,process,vpn,wasm-direct-core/ring \
     -- -C "link-arg=$CDL_IMPORTS/resident.lib"

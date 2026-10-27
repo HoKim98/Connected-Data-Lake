@@ -33,13 +33,32 @@ use crate::Result;
 )]
 pub(crate) fn merged(source: &[u8], link: &[PathBuf]) -> Result<Vec<u8>> {
     let context = Context::create();
-    let joined = parsed(&context, source, Path::new(env!("CARGO_PKG_NAME")))?;
+    let mut modules = vec![(
+        parsed(&context, source, Path::new(env!("CARGO_PKG_NAME")))?,
+        PathBuf::from(env!("CARGO_PKG_NAME")),
+    )];
     for path in link {
-        let next = parsed(&context, &read(path)?, path)?;
-        if let Err(error) = joined.link_in_module(next) {
-            bail!(InvalidData, "{} links with {error}", path.display());
-        }
+        modules.push((parsed(&context, &read(path)?, path)?, path.clone()));
     }
+
+    // Each link walks the whole destination module, so the modules join
+    // pairwise in rounds, each pair in its named order: every module takes
+    // part in a logarithmic number of links, where joining them one after
+    // another into one growing module takes a quadratic number of steps.
+    while modules.len() > 1 {
+        let mut joined = Vec::with_capacity(modules.len().div_ceil(2));
+        let mut pairs = modules.into_iter();
+        while let Some((left, name)) = pairs.next() {
+            if let Some((right, path)) = pairs.next()
+                && let Err(error) = left.link_in_module(right)
+            {
+                bail!(InvalidData, "{} links with {error}", path.display());
+            }
+            joined.push((left, name));
+        }
+        modules = joined;
+    }
+    let (joined, _) = modules.remove(0);
     Ok(joined.write_bitcode_to_memory().as_slice().to_vec())
 }
 

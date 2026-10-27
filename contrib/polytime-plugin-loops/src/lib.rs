@@ -29,21 +29,12 @@
 //!
 //! # What this walk proves, and where it stops
 //!
-//! A transfer whose target is at or before the step that names it closes a
-//! loop. This walk proves a record's loops end when it finds no such transfer:
-//! every loop in the record is bounded because the record holds no loop. That
-//! is the whole of what reading steps proves without a value analysis: to say
-//! that a *counted* loop ends, something has to follow the register the
-//! condition examines through every write that reaches it, and this walk
-//! follows no register. Widening the verdict takes that analysis; a bigger
-//! table here widens nothing.
-//!
-//! The verdict therefore errs in one direction alone. A record it declines
-//! stays home even when its loops end; a record it accepts has no backward
-//! transfer at all, which every later stage leaves standing. Recursion belongs
-//! to another check: a call leaves the record, and how deep calls nest is a
-//! ceiling a check enforces, so it stands with the checks here and stays out
-//! of a machine's capabilities.
+//! The walk follows the actual control-flow graph. A cyclic interval with a
+//! single entry and a conditional return to that entry receives a value walk:
+//! each path must preserve the same modular induction and invariant bound.
+//! An odd stride visits every value at the comparison width, so a proper exit
+//! set ends that interval. Removing those bounded returns leaves an acyclic
+//! graph for each accepted record. Calls retain their separate Fuel policy.
 //!
 //! # Why it is a [`Plugin`] as well as a [`Guard`]
 //!
@@ -65,13 +56,11 @@ extern crate std;
 
 mod consts;
 mod global;
+mod induction;
 
 use ::alloc::vec::Vec;
 use ::core::cell::RefCell;
-use ::polyasm_format::{
-    ir::{Attributes, Program, Site},
-    transfer::Landings,
-};
+use ::polyasm_format::ir::{Attributes, Program};
 use ::polytime_core::Result;
 use ::polytime_core::plugin::{Guard, Plugin, Transforming};
 use ::std::string::String;
@@ -167,47 +156,14 @@ impl LoopsPlugin {
         }
     }
 
-    /// Whether one step transfers backwards, closing a loop.
-    ///
-    /// At or before, the step itself included: a step that transfers to
-    /// itself is the tightest loop there is, and a walk that looked strictly
-    /// backwards would call it forward progress.
-    #[inline]
-    const fn closes_a_loop(target: u32, index: u32) -> bool {
-        target <= index
-    }
-
-    /// Whether one record's loops are shown to end by reading its transfers.
-    ///
-    /// Answers `false` the moment a backward transfer is found, and `false`
-    /// for a step whose jump table is wider than this policy reads: an unread
-    /// arm earns no forward verdict.
+    /// Establishes termination from the graph and its modular inductions.
     #[::wasm_direct_core::tracing::instrument(
         name = "loops_bounded",
         level = Level::INFO,
         fields(record = ?record),
     )]
     fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
-        for index in 0..ir.length(record) {
-            let Some(step) = ir.at(Site { record, index }) else {
-                return false;
-            };
-            let closes = match step.landings() {
-                Landings::None => false,
-                Landings::One(target) => Self::closes_a_loop(target, index),
-                Landings::Table(arms) => {
-                    arms.len() > self.max_table_arms
-                        || arms
-                            .iter()
-                            .flatten()
-                            .any(|&target| Self::closes_a_loop(target, index))
-                }
-            };
-            if closes {
-                return false;
-            }
-        }
-        true
+        induction::bounded(ir, record, self.max_table_arms).unwrap_or(false)
     }
 
     /// Answers whether this check stated anything about one record.
@@ -248,7 +204,7 @@ impl Guard for LoopsPlugin {
 }
 
 impl<Ir: Program + ?Sized> Plugin<Ir> for LoopsPlugin {
-    /// Reads every record and remembers which of them hold no loop.
+    /// Reads every record and remembers each established termination result.
     ///
     /// The IR stays as it is. This is the write half only because it is the
     /// method handed the whole program: a verdict about the shape of a record

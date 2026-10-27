@@ -105,7 +105,7 @@ restore는 `UndefinedPrivateSlot`을 반환하며 계산 결과를 버립니다.
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- gradient \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 cargo run -p wasm-direct -- bench --machine shader \
   --shader-invocations 16384 --machine-float r0=0.5 \
   --machine-expect-float r0=0.25 --sample-size 32 \

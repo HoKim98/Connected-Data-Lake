@@ -533,7 +533,7 @@ struct FrameHeader {
 impl FrameHeader {
     /// Reads the frame header standing at `start`, and answers an absent header
     /// where the bytes end inside it.
-    fn read(bytes: &[u8], start: usize) -> Option<Self> {
+    const fn read(bytes: &[u8], start: usize) -> Option<Self> {
         let header =
             bytes.get(start..start.checked_add(FRAME_HEADER_BYTES)?)?;
         let [
@@ -640,10 +640,10 @@ impl Function {
     /// Attach an untrusted target wish to a direct call at a record-local PC.
     /// The source compiler or post-link optimizer supplies the call location;
     /// the runtime still proves the callee before honoring this request.
-    pub fn request_call_site(
+    pub const fn request_call_site(
         &mut self,
         pc: u32,
-        requested: impl Into<Request>,
+        requested: impl [const] Into<Request>,
     ) -> bool {
         let requested = requested.into();
         let mut frame = 0_usize;
@@ -652,10 +652,14 @@ impl Function {
             if current_pc == pc {
                 if !Opcode::from_tag(header.tag)
                     .is_some_and(crate::transfer::calls_direct)
-                    || Request::from_requested_bytes(header.requested)
-                        .is_none_or(|existing| {
-                            !existing.is_none() && existing != requested
-                        })
+                    || match Request::from_requested_bytes(header.requested) {
+                        None => true,
+                        Some(existing) => {
+                            !existing.is_none()
+                                && existing.to_requested_bytes()
+                                    != requested.to_requested_bytes()
+                        }
+                    }
                 {
                     return false;
                 }
@@ -827,8 +831,8 @@ impl Function {
     }
 
     #[inline]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub const fn name(&self) -> &str {
+        self.name.as_str()
     }
 
     #[inline]
@@ -947,16 +951,21 @@ impl Image {
     /// Attach a call-site request using the caller's linked record name and
     /// its record-local instruction PC. This preserves one target wish per
     /// call, including callers that invoke the same callee for different work.
-    pub fn request_call_site(
+    pub const fn request_call_site(
         &mut self,
         caller: &str,
         pc: u32,
-        requested: impl Into<Request>,
+        requested: impl [const] Into<Request>,
     ) -> bool {
-        self.functions
-            .iter_mut()
-            .find(|function| function.name() == caller)
-            .is_some_and(|function| function.request_call_site(pc, requested))
+        let requested = requested.into();
+        let mut index = 0;
+        while index < self.functions.len() {
+            if self.functions[index].name() == caller {
+                return self.functions[index].request_call_site(pc, requested);
+            }
+            index += 1;
+        }
+        false
     }
 
     /// An executable image holding zero functions and zero data, with one entry

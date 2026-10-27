@@ -129,7 +129,7 @@ session. An independently rejected workspace session still requires login.
 
 ```sh
 hack/console/toolchain.sh --llvm-config /absolute/path/llvm-23/bin/llvm-config
-RUSTFLAGS="-Zcodegen-backend=llvm" cargo +polyasm-stage1 build --release -p wasm-direct-webui \
+RUSTFLAGS="-Zcodegen-backend=llvm" cargo +polyasm-stage1-llvm build --release -p wasm-direct-webui \
   --target polyasm32-unknown-unknown
 cargo build --release -p wasm-direct --no-default-features \
   --features dylib-polytime,runtime-interpreter

@@ -8,12 +8,12 @@ Rust 툴체인이 `.poly`를 만들고 `wasm-direct`가 실행·AOT 생성·측�
 
 ## 컴파일하고 실행하기
 
-저장소에 연결된 `polyasm-stage1-llvm` 툴체인은 LLVM을, `polyasm-stage1`은
+저장소에 연결된 `polyasm-stage1-llvm` 툴체인은 LLVM을, `polyasm-stage1-cranelift`은
 Cranelift를 사용합니다. 예제 컴파일 도구는 두 backend를 모두 받습니다.
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- gradient \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 cargo run -p wasm-direct -- run --gui \
   target/polyasm-examples/wasm_direct_example_polyverse_gradient_guest.poly
 ```

@@ -37,7 +37,7 @@ agent maps from the container's `workingDir`:
 | `lakehouse/result-return`  | `wasm-result-return`: Q6 over the completed materialization, again on every change                                | `lakehouse/`      |
 
 ```sh
-CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
+CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
 cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features works \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
 ```
@@ -105,7 +105,7 @@ a query leaves out drop their buffers.
 | `root`, `directory`, `width` (reads in flight, default 4), `evict` (drop the resident buffers first) | `revenue`, `files`, `resident`, `rows`, `bytes`, `micros`, `stat_micros`, `read_micros`, `scan_micros` |
 
 ```sh
-CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
+CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
 cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features gateway-fs \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
 cp wasm_direct_example_lakehouse_q6_guest.poly serve/ && wasm-direct gateway --edma-kind io-uring --watcher-dir serve \
@@ -151,7 +151,7 @@ it through the linear class
   (`E > 1`).
 
 ```sh
-CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
+CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
 cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features gateway-fs \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
 cargo build --release -p wasm-direct --no-default-features --features npu,runtime-jit
@@ -164,7 +164,7 @@ The measurements of every placement live in `benchmarks/q6-npu-arm-*`.
 ## Placement A/B (`benchmarks/q6-placement-*`)
 
 Arms A1–A5 serve `/q6-fs` from one gateway build on the NPU node VM (one
-RNGD card from a polylogy claim, `--max-local-threads 1`, Cranelift-lane
+RNGD card from a polylogy claim, `--max-local-threads 1`, LLVM-lane
 guest) over the 50-file set (6.0M rows, 168 MB of Q6 columns) and the same 50
 files at ten times the rows (60M rows, 1.68 GB), in alternating blocks of
 (cold, warm, warm) passes per size. Their script and results live in

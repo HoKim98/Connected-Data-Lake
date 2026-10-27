@@ -70,7 +70,7 @@ descriptor and answers the bytes it moved.
 ## Build and run
 
 The image builds with the LLVM lane of the PolyASM toolchain, `core` and
-`alloc` from source; `polyasm-stage1` with `-Zcodegen-backend=cranelift` is
+`alloc` from source; `polyasm-stage1-cranelift` is
 the Cranelift lane.
 
 ```sh

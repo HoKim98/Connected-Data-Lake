@@ -157,7 +157,7 @@ build-polyasm-guests LANE='llvm' WIDTH='32':
     #!/usr/bin/env bash
     set -u
     case '{{ LANE }}' in
-        cranelift) toolchain='polyasm-stage1' ;;
+        cranelift) toolchain='polyasm-stage1-cranelift' ;;
         llvm) toolchain='polyasm-stage1-llvm' ;;
         *) echo 'LANE names cranelift or llvm' >&2; exit 2 ;;
     esac
@@ -258,7 +258,7 @@ install-dev: install-dependencies
             "linux-tools-$(uname -r)" \
     )
 
-# Build both PolyASM toolchains from `3rd/rust` and install them: `polyasm-stage1` (Cranelift lane) and `polyasm-stage1-llvm` (LLVM lane).
+# Build both PolyASM toolchains from `3rd/rust` and install them: `polyasm-stage1-cranelift` (Cranelift lane) and `polyasm-stage1-llvm` (LLVM lane).
 install-polyasm-toolchains:
     @bash ./hack/polytime/install-toolchain.sh
 

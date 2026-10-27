@@ -17,6 +17,8 @@ This section defines the hint specific fields of the Compiler Hint Operation Set
 Those fields cover the arguments of each hint, the hint record, and the scope report.
 
 A compiler hint selects zero instructions.
+Thus, a constant function spells each compiler hint.
+A guest calls a compiler hint in a body or in a constant context.
 The marked body keeps the shape the guest gives the body.
 Every Machine runs that same body.
 The guest names the property of the body in the hint alone.
@@ -114,7 +116,7 @@ For each other pair of property and architecture, the property breaks on that ar
 \tabularnewline\cline{1-3}
 4 & eBPF Machine. & eBPF and Kernel Safe, with the static properties.
 \tabularnewline\cline{1-3}
-5 & Gate Array. & Static Memory, Static Memory Bound, and Verilog.
+5 & Gate Array. & Verilog, with the static properties.
 \tabularnewline\cline{1-3}
 11 & WebAssembly. & WebAssembly, with the static properties.
 \tabularnewline\cline{1-3}

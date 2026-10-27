@@ -11,7 +11,7 @@ mod memory;
 mod program;
 mod types;
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::{alloc::GlobalAlloc, cell::RefCell};
 use polyasm_format::{
     ir::{External, ExternalReturn, Program, Site},
@@ -22,6 +22,15 @@ use polytime_core::{
     plugin::{Guard, Plugin, Transforming},
 };
 use wasm_direct_core::{clap, error::bail};
+
+#[derive(Clone, Default)]
+struct Guarding(Option<Arc<dyn Guard + Send + Sync>>);
+
+impl core::fmt::Debug for Guarding {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_tuple("Guarding").field(&self.0.as_ref().map(|guard| guard.name())).finish()
+    }
+}
 
 /// Establishes declared signal relations by reading each selected record.
 ///
@@ -86,6 +95,9 @@ pub struct SignalPlugin {
     memory: memory::Memory,
 
     #[arg(skip)]
+    depth: Guarding,
+
+    #[arg(skip)]
     answers: RefCell<Vec<(u32, types::Outcome)>>,
 
     #[arg(skip)]
@@ -105,6 +117,7 @@ impl Default for SignalPlugin {
             externals: BTreeMap::new(),
             arguments: Vec::new(),
             memory: memory::Memory::default(),
+            depth: Guarding::default(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
         }
@@ -123,6 +136,7 @@ impl Clone for SignalPlugin {
             externals: self.externals.clone(),
             arguments: self.arguments.clone(),
             memory: self.memory.clone(),
+            depth: self.depth.clone(),
             answers: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
         }
@@ -154,6 +168,15 @@ impl From<(Self, BTreeMap<Vec<u8>, External>)> for SignalPlugin {
 impl From<(Self, Vec<ExternalReturn>)> for SignalPlugin {
     fn from((mut plugin, arguments): (Self, Vec<ExternalReturn>)) -> Self {
         plugin.arguments = arguments;
+        plugin.answers.get_mut().clear();
+        *plugin.failure.get_mut() = None;
+        plugin
+    }
+}
+
+impl From<(Self, Arc<dyn Guard + Send + Sync>)> for SignalPlugin {
+    fn from((mut plugin, guard): (Self, Arc<dyn Guard + Send + Sync>)) -> Self {
+        plugin.depth = Guarding(Some(guard));
         plugin.answers.get_mut().clear();
         *plugin.failure.get_mut() = None;
         plugin
@@ -296,6 +319,7 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for SignalPlugin {
                 self.memory_input,
                 &self.externals,
                 &self.arguments,
+                self.depth.0.as_deref().map(|guard| guard as &dyn Guard),
             );
             Self::observed(analyzed.site, analyzed.outcome);
             self.answers.borrow_mut().push((record, analyzed.outcome));

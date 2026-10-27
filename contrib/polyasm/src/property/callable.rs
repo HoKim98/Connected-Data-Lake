@@ -96,7 +96,7 @@ where
     /// agree. Both are constants, so the rebuilding happens where they are,
     /// at compile time: a board record with a zero clock stops the build that
     /// names it, before any caller holds it.
-    pub(super) fn from_compiler(function: F) -> Self {
+    pub(super) const fn from_compiler(function: F) -> Self {
         let schedule = const { registered(Arch::CLOCK_HZ, CYCLES) };
         // SAFETY: This constructor is private to the compiler-bound marker
         // whose lang-item obligations prove this exact callable and schedule.

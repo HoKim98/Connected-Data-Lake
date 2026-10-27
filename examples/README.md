@@ -30,7 +30,7 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제의 자동화는 Rust runner 명
 [WebSocket 블록 I/O와 요청 추적](web/block-websocket/README.md)은 브라우저·CLI의
 블록 읽기·쓰기·flush를 전용 파일 이미지에 연결하는 기능 예제입니다.
 
-새 PolyASM 예제는 짧은 `lib.rs` 하나로 한 가지 동작만 보여 줍니다. 먼저 평범한 Rust 함수로 결과를 확인하고, 같은 소스를 Cranelift 기반 PolyASM 툴체인으로 컴파일합니다.
+새 PolyASM 예제는 짧은 `lib.rs` 하나로 한 가지 동작만 보여 줍니다. 먼저 평범한 Rust 함수로 결과를 확인하고, 같은 소스를 LLVM 기반 PolyASM 툴체인으로 컴파일합니다.
 
 ## 전체 예제
 
@@ -107,18 +107,18 @@ just example polyasm-atomic
 
 ```sh
 env CARGO_TARGET_DIR=target/example-polyasm-xdp \
-  RUSTFLAGS=-Zcodegen-backend=cranelift \
-  cargo +polyasm-stage1 build --locked --offline --release --lib \
+  RUSTFLAGS=-Zcodegen-backend=llvm \
+  cargo +polyasm-stage1-llvm build --locked --offline --release --lib \
   --target polyasm64-unknown-unknown -p wasm-direct-example-polyasm-xdp-guest
 
 env CARGO_TARGET_DIR=target/example-polyasm-atomic \
-  RUSTFLAGS=-Zcodegen-backend=cranelift \
-  cargo +polyasm-stage1 build --locked --offline --release --lib \
+  RUSTFLAGS=-Zcodegen-backend=llvm \
+  cargo +polyasm-stage1-llvm build --locked --offline --release --lib \
   --target polyasm32-unknown-unknown -p wasm-direct-example-polyasm-atomic-guest
 
 env CARGO_TARGET_DIR=target/example-polyasm-checksum \
-  RUSTFLAGS=-Zcodegen-backend=cranelift \
-  cargo +polyasm-stage1 build --locked --offline --release --lib \
+  RUSTFLAGS=-Zcodegen-backend=llvm \
+  cargo +polyasm-stage1-llvm build --locked --offline --release --lib \
   --target polyasm32-unknown-unknown -p wasm-direct-example-polyasm-checksum-guest
 ```
 

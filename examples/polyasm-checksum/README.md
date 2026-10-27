@@ -40,7 +40,7 @@ pub fn polyasm_entry(bytes: &[u8]) -> u64 {
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- checksum \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 ```
 
 산출물은 `target/polyasm-examples/wasm_direct_example_polyasm_checksum_guest.poly`입니다. 반복과 바이트 읽기를 PolyASM 명령으로 바꾸는 일은 툴체인이 담당합니다.

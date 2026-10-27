@@ -40,7 +40,7 @@ pub fn polyasm_entry(counter: &AtomicU64) -> u64 {
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- atomic \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 ```
 
 산출물은 `target/polyasm-examples/wasm_direct_example_polyasm_atomic_guest.poly`입니다.

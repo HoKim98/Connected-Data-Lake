@@ -7,9 +7,13 @@
               mixed-site hygiene that keeps the names of their items at the \
               call site"
 )]
+#![feature(const_cmp)]
 #![feature(const_convert)]
 #![feature(const_index)]
+#![feature(const_option_ops)]
+#![feature(const_result_trait_fn)]
 #![feature(const_trait_impl)]
+#![feature(const_try)]
 #![feature(decl_macro)]
 #![feature(rustc_attrs)]
 #![no_std]

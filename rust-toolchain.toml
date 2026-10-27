@@ -1,5 +1,5 @@
 [toolchain]
-channel = "polyasm-stage1"
+channel = "polyasm-stage1-llvm"
 components = ["clippy", "rustfmt"]
 profile = "complete"
 targets = ["wasm32-unknown-unknown", "wasm32-wasip2"]

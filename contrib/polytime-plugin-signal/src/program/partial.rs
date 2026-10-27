@@ -13,6 +13,9 @@ fn formed(mut word: Word, open: u64, width: usize) -> Value {
         word,
         open,
         address: None,
+        function: None,
+        identity: 0,
+        range: None,
     }
 }
 

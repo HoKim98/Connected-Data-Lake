@@ -588,6 +588,19 @@ pub enum External {
         arguments: Vec<u32>,
         callable: Box<External>,
     },
+    /// A callable that borrows live invocation addresses in named arguments.
+    Local {
+        arguments: Vec<u32>,
+        nullable: bool,
+        callable: Box<External>,
+    },
+    /// A callable that receives a defined function with the retained call ABI.
+    Function {
+        argument: u32,
+        parameters: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        callable: Box<External>,
+    },
     /// A callable that acquires or releases an exclusive retained object cell.
     Exclusive {
         argument: u32,
@@ -600,6 +613,16 @@ pub enum External {
         argument: u32,
         objects: Vec<Vec<u8>>,
         callable: Box<External>,
+    },
+    /// A synchronous invocation of the function value supplied by an argument.
+    Invoke {
+        parameters: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        function: u32,
+        arguments: Vec<ExternalReturn>,
+        /// The inclusive result range required by the retained caller.
+        minimum: u64,
+        maximum: u64,
     },
     /// The environment's effects remain open to analysis.
     Open,

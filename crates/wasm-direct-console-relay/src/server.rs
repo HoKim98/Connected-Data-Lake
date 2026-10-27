@@ -223,47 +223,41 @@ async fn session(
     {
         return Err(ErrorKind::InvalidInput.into());
     }
-    // A signed local binding avoids keeping an account database in the relay.
-    // User API authorization still happens only at the controller.
-    let binding = if registration.ticket.is_empty() {
-        let user = match crate::session::deadline(
-            auth::authenticate(config, &registration.token),
-            consts::REGISTER_SECONDS,
-        )
-        .await
-        {
-            Ok(user) => user,
-            Err(error) => {
-                diagnostic("registration token", error.kind()).await;
-                return Err(error);
-            }
-        };
-        if user.sub != registration.subject {
-            diagnostic("registration subject", &ErrorKind::PermissionDenied)
-                .await;
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-        Claim {
-            subject: user.sub,
-            machine: machine.clone(),
-        }
-    } else {
-        let binding = match claim(key, &registration.ticket) {
-            Ok(binding) => binding,
-            Err(error) => {
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+    // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+    // Reconnect with the local ticket, or renew it with the login token.
+    let binding = match claim(key, &registration.ticket) {
+        Ok(binding) => binding,
+        Err(error) => {
+            if registration.token.is_empty() {
                 diagnostic("registration binding", error.kind()).await;
                 return Err(error);
             }
-        };
-        if binding.machine != *machine
-            || binding.subject != registration.subject
-        {
-            diagnostic("registration machine", &ErrorKind::PermissionDenied)
-                .await;
-            return Err(ErrorKind::PermissionDenied.into());
+            let user = match crate::session::deadline(
+                auth::authenticate(config, &registration.token),
+                consts::REGISTER_SECONDS,
+            )
+            .await
+            {
+                Ok(user) => user,
+                Err(error) => {
+                    diagnostic("registration token", error.kind()).await;
+                    return Err(error);
+                }
+            };
+            Claim {
+                subject: user.sub,
+                machine: machine.clone(),
+            }
         }
-        binding
     };
+    if binding.machine != *machine
+        || binding.subject != registration.subject
+    {
+        diagnostic("registration identity", &ErrorKind::PermissionDenied)
+            .await;
+        return Err(ErrorKind::PermissionDenied.into());
+    }
     let owner = Session::open().await?;
     let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
     registry

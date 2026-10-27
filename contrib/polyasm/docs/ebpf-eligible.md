@@ -39,8 +39,8 @@ require_always::<XDP, arch::Xdp, _>(filter);
 ## 컴파일과 실행 각각 확인하기
 
 ```sh
-CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
-  cargo +polyasm-stage1 build --release --lib \
+CARGO_TARGET_POLYASM64_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
+  cargo +polyasm-stage1-llvm build --release --lib \
   --target polyasm64-unknown-unknown -p wasm-direct-example-polyasm-xdp-guest
 ```
 

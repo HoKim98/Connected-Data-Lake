@@ -5,7 +5,7 @@
 
 # Builds the PolyASM compiler from `3rd/rust` and installs both lowering lanes
 # from that one tree: the rustup toolchain `polyasm-stage1-llvm` carries the
-# PolyASM target libraries the LLVM backend compiled, and `polyasm-stage1` the
+# PolyASM target libraries the LLVM backend compiled, and `polyasm-stage1-cranelift` the
 # ones the Cranelift backend compiled. A rerun rebuilds what changed since the
 # previous run and swaps each lane in whole, so a build that holds a lane keeps
 # reading one complete tree. Each lane installs on its own: a lane whose build
@@ -53,7 +53,7 @@ BACKENDS_llvm='rust.codegen-backends=["llvm"]'
 BACKENDS_cranelift='rust.codegen-backends=["llvm", "cranelift"]'
 # The rustup toolchain each lane installs as.
 TOOLCHAIN_llvm='polyasm-stage1-llvm'
-TOOLCHAIN_cranelift='polyasm-stage1'
+TOOLCHAIN_cranelift='polyasm-stage1-cranelift'
 RUSTUP_TOOLCHAINS="${RUSTUP_HOME:-$HOME/.rustup}/toolchains"
 
 # One install runs at a time: a lane takes the stage sysroot its own library

@@ -24,7 +24,7 @@ guest는 장치 이름 0개의 평범한 Rust이고, 네 진입점 호출이 도
 각 크레이트의 상수는 그 크레이트의 `src/consts.rs` 한 곳에 있고, 진단 출력은 `wasm_direct_core::tracing` 이벤트로 간다(`wasm-direct-core/tracing` 기능을 켠 빌드에서 기록된다).
 work의 결과(DOOM 콘솔, guest의 `polydoom-bench:` 결과 줄)는 stdout으로, 네이티브 도구의 결과 줄(`polydoom-bench`, 뷰어의 `snap`·요약 줄)은 info 이벤트로 간다.
 
-guest는 하나다: `./polydoom.sh play-build`가 polyasm-stage1 툴체인(cranelift, `-Zbuild-std=core,alloc`)으로 빌드한
+guest는 하나다: `./polydoom.sh play-build`가 polyasm-stage1-llvm 툴체인(llvm, `-Zbuild-std=core,alloc`)으로 빌드한
 `/mnt/build/polydoom/target-play/polyasm32-unknown-unknown/release/polydoom_guest.poly`를 런타임 `wasm-direct-production`(play, `cpu`, `viewer`)이 읽는다.
 
 ## 직접 플레이 (ssh -Y, wasm-direct run)
@@ -77,9 +77,9 @@ x86_64 도구(뷰어, `polydoom-bench`)와 런타임은 `/mnt/build/polydoom/tar
 # 저장소 루트에서. polydoom.sh의 릴리스 설정 (루트 [profile.release] 위에 얹는다)
 R=(CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
    CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=debuginfo)
-# guest: polyasm32 .poly (cranelift 백엔드, polyasm-stage1 툴체인, core/alloc 재빌드) = polydoom.sh play-build
-env "${R[@]}" CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-Zcodegen-backend=cranelift' \
-    cargo +polyasm-stage1 build --release --target-dir /mnt/build/polydoom/target-play --lib -p polydoom-guest \
+# guest: polyasm32 .poly (llvm 백엔드, polyasm-stage1-llvm 툴체인, core/alloc 재빌드) = polydoom.sh play-build
+env "${R[@]}" CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-Zcodegen-backend=llvm' \
+    cargo +polyasm-stage1-llvm build --release --target-dir /mnt/build/polydoom/target-play --lib -p polydoom-guest \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
 # 뷰어 (기본 nightly) = polydoom.sh build 의 둘째 단계
 env "${R[@]}" cargo build --release --target-dir /mnt/build/polydoom/target -p polydoom-viewer
@@ -88,7 +88,7 @@ cargo build --profile production --target-dir /mnt/build/polydoom/target -p wasm
     --features dylib-polytime,machine-targets,runtime-interpreter,runtime-jit
 ```
 
-polyasm-stage1 툴체인은 `3rd/rust/build/x86_64-unknown-linux-gnu/lane-cranelift`(Cranelift 레인)이다. sysroot를 다시 채우는 명령:
+polyasm-stage1-llvm 툴체인은 `3rd/rust/build/x86_64-unknown-linux-gnu/lane-llvm`(LLVM 레인)이다. sysroot를 다시 채우는 명령:
 
 ```sh
 cd 3rd/rust

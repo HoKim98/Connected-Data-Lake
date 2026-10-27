@@ -55,7 +55,7 @@ pub fn polyasm_entry(packet: &[u8]) -> Action {
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- xdp \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 ```
 
 산출물은 `target/polyasm-examples/wasm_direct_example_polyasm_xdp_guest.poly`입니다.

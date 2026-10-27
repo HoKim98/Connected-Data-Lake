@@ -19,7 +19,7 @@ present it through Polyverse:
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- gradient \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1-llvm --backend llvm
 cargo run -p wasm-direct -- run --gui \
   target/polyasm-examples/wasm_direct_example_polyverse_gradient_guest.poly
 ```
@@ -97,7 +97,7 @@ The PolyASM-only gateway runs the S3 services built for
 `polyasm-unknown-unknown`:
 
 ```bash
-cargo +polyasm-stage1 build --locked --profile production \
+cargo +polyasm-stage1-llvm build --locked --profile production \
     --target polyasm-unknown-unknown \
     --package 'wasm-direct-service-s3-*'
 
