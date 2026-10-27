@@ -1,16 +1,14 @@
 use crate::{
-    dylib::abi::CURRENT_GUEST,
-    edma::link::LinkOptions,
-    error::bail,
+    dylib::abi::CURRENT_GUEST, edma::link::LinkOptions, error::bail,
     result::Result,
 };
 
 impl crate::builtins::process::Process for super::Blocking {
+    const __RELEASE_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
     const __SPAWN_RAW_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
     const __STATUS_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
-    const __WAIT_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
     const __TERMINATE_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
-    const __RELEASE_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
+    const __WAIT_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
 
     #[inline]
     async unsafe fn spawn_raw(
@@ -64,7 +62,11 @@ impl crate::builtins::process::Process for super::Blocking {
 }
 
 #[inline]
-unsafe fn guest_bytes<'a>(ptr: *const u8, len: u64, max: u64) -> Result<&'a [u8]> {
+unsafe fn guest_bytes<'a>(
+    ptr: *const u8,
+    len: u64,
+    max: u64,
+) -> Result<&'a [u8]> {
     if len > max {
         bail!(InvalidInput, "process input exceeds its limit");
     }
@@ -120,18 +122,29 @@ pub(crate) unsafe fn spawn_raw(
 
 #[cfg(feature = "std")]
 mod host {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     use std::{
         collections::BTreeMap,
         fs::File,
         process::{Child, Command, ExitStatus, Stdio},
         str,
-        sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering}},
+        sync::{
+            Mutex, OnceLock,
+            atomic::{AtomicU64, Ordering},
+        },
         thread,
         time::{Duration, Instant},
         vec::Vec,
     };
 
-    use crate::{error::{ErrorKind, bail}, result::Result};
+    #[cfg(windows)]
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    use crate::{
+        error::{ErrorKind, bail},
+        result::Result,
+    };
 
     enum Entry {
         Running(Child),
@@ -150,7 +163,9 @@ mod host {
     }
 
     fn lock() -> Result<std::sync::MutexGuard<'static, BTreeMap<u64, Entry>>> {
-        processes().lock().map_err(|_| ErrorKind::InvalidData.into())
+        processes()
+            .lock()
+            .map_err(|_| ErrorKind::InvalidData.into())
     }
 
     pub(super) fn spawn_host(
@@ -164,7 +179,10 @@ mod host {
         if !argv.is_empty() {
             for arg in argv[..argv.len() - 1].split(|byte| *byte == 0) {
                 if args.len() >= 128 || arg.len() > 16_384 {
-                    bail!(InvalidInput, "process argument vector exceeds its limit");
+                    bail!(
+                        InvalidInput,
+                        "process argument vector exceeds its limit"
+                    );
                 }
                 args.push(str::from_utf8(arg)?);
             }
@@ -174,6 +192,8 @@ mod host {
             bail!(ResourceBusy, "process eDMA handle table is full");
         }
         let mut command = Command::new(program);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         command.args(args).current_dir(cwd).stdin(Stdio::null());
         if stdout.is_empty() {
             command.stdout(Stdio::null());
@@ -211,7 +231,8 @@ mod host {
         if timeout_ms > 120_000 {
             bail!(InvalidInput, "process wait deadline exceeds its limit");
         }
-        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let deadline =
+            Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         loop {
             let code = status(id)?;
             if code != -1 {

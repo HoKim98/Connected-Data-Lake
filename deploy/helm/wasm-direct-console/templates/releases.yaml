@@ -1,7 +1,8 @@
 {{/* 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다." */}}
 {{- $name := include "console.releases.name" . -}}
 {{- $config := dict "consoleOrigin" (required "console.origin must be supplied with --values" .Values.console.origin) "issuer" (required "keycloak.issuer must be supplied with --values" .Values.keycloak.issuer) "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "releaseManifest" (required "releases.manifest must be supplied with --values" .Values.releases.manifest) -}}
-{{- $_ := set $config "assets" (dict "root" .Values.public.mountPath "installation" .Values.public.installation "releases" (printf "%s%s" .Values.public.mountPath .Values.public.releases)) -}}
+{{/* 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다." */}}
+{{- $_ := set $config "assets" (dict "root" .Values.public.mountPath "installation" .Values.public.installation "releases" (printf "%s%s" .Values.public.mountPath .Values.public.releases) "winget" .Values.public.winget) -}}
 {{- if .Values.console.controllerInstallation -}}
 {{- $_ := set $config "controllerInstallation" .Values.console.controllerInstallation -}}
 {{- end -}}
@@ -198,7 +199,8 @@ spec:
                 name: {{ $name }}
                 port:
                   name: http
-          {{- range list "/downloads/" "/install/" }}
+          {{/* 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며" */}}
+          {{- range list "/downloads/" "/install/" "/winget/" }}
           - path: {{ . }}
             pathType: Prefix
             backend:

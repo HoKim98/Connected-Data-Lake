@@ -28,6 +28,8 @@ public:
   symbols: /assets/icons.svg
   dashboardTemplates: /assets/dashboard-templates.json
   releases: /releases
+  # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
+  winget: downloads/winget.json
   image:
     repository: ""
     tag: ""

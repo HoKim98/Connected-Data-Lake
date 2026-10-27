@@ -5,7 +5,7 @@ use polyasm_format::{
         AbiParam, AtomicOperation, INTEGER_ARGUMENT_REGISTERS, Opcode, ScalarType,
     },
     frame,
-    ir::{External, ExternalReturn, Program, Site},
+    ir::{External, ExternalAccess, ExternalLength, ExternalReturn, Program, Site},
     operands::OpCode,
     register::Register,
     saved,
@@ -16,6 +16,8 @@ use crate::{
     types::{Options, Outcome, Rule},
 };
 
+mod partial;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Address {
     frame: usize,
@@ -25,10 +27,18 @@ struct Address {
 #[derive(Clone, Copy)]
 struct Value {
     word: Word,
+    open: u64,
     address: Option<Address>,
 }
 
 impl Value {
+    fn unconstrained() -> Self {
+        let mut value = Self::literal(0);
+        value.word.kind = 4;
+        value.open = u64::MAX;
+        value
+    }
+
     fn empty() -> Self {
         let mut value = Self::literal(0);
         value.word.kind = 0;
@@ -38,6 +48,7 @@ impl Value {
     fn literal(value: u64) -> Self {
         Self {
             word: Word::literal(value),
+            open: 0,
             address: None,
         }
     }
@@ -45,6 +56,7 @@ impl Value {
     fn pointer(address: Address) -> Self {
         Self {
             word: Word::literal(0),
+            open: 0,
             address: Some(address),
         }
     }
@@ -53,11 +65,16 @@ impl Value {
         (self.address.is_none() && self.word.kind == SCALAR)
             .then_some(self.word)
     }
+
+    fn defined_scalar(self) -> bool {
+        self.address.is_none() && matches!(self.word.kind, SCALAR | 4)
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Byte {
     bits: [u32; 8],
+    open: u8,
     value: Option<Value>,
 }
 
@@ -77,6 +94,7 @@ struct State {
     frame: usize,
     held: Vec<u32>,
     read_only: BTreeSet<usize>,
+    regions: BTreeMap<usize, (bool, bool)>,
     objects: BTreeMap<Vec<u8>, usize>,
     memory: BTreeMap<(usize, i64), Byte>,
     slots: BTreeMap<(usize, u16), Value>,
@@ -132,6 +150,9 @@ fn unary<M: Memory + ?Sized>(
     width: usize,
     operation: Unary,
 ) -> Option<Value> {
+    if value.defined_scalar() && value.word.kind == 4 {
+        return partial::unary(engine, value, width, operation);
+    }
     let original = value.scalar()?;
     let mut word = original;
     match operation {
@@ -192,6 +213,7 @@ fn unary<M: Memory + ?Sized>(
     }
     (engine.result.status == 0).then_some(Value {
         word,
+        open: 0,
         address: None,
     })
 }
@@ -267,6 +289,11 @@ fn arithmetic<M: Memory + ?Sized>(
             };
             return Some(Value::pointer(address));
         }
+    }
+    if left.defined_scalar() && right.defined_scalar()
+        && (left.word.kind == 4 || right.word.kind == 4)
+    {
+        return partial::arithmetic(engine, path, left, right, width, operation);
     }
     let mut a = left.scalar()?;
     let b = right.scalar()?;
@@ -417,6 +444,7 @@ fn arithmetic<M: Memory + ?Sized>(
     a.bits[width..].fill(0);
     (engine.result.status == 0).then_some(Value {
         word: a,
+        open: 0,
         address: None,
     })
 }
@@ -447,22 +475,26 @@ fn load<Ir: Program + ?Sized>(
     let mut result = Value::literal(0);
     if base.address.is_some() {
         let at = address(state, base, displacement, bytes)?;
+        if let Some(&(readable, _)) = state.regions.get(&at.frame) {
+            return readable.then(Value::unconstrained);
+        }
         if bytes == 8 && at.offset.rem_euclid(8) == 0 {
             if let Some(value) = state.memory.get(&(at.frame, at.offset))?.value
             {
-                return (!big).then_some(value);
+                if value.address.is_some() {
+                    return (!big).then_some(value);
+                }
             }
         }
         for byte in 0..bytes {
             let offset = at.offset.checked_add(i64::try_from(byte).ok()?)?;
             let cell = state.memory.get(&(at.frame, offset))?;
-            if cell.value.is_some_and(|value| {
-                value.address.is_some() || value.word.kind != SCALAR
-            }) {
-                return None;
+            if let Some(value) = cell.value {
+                if !value.defined_scalar() { return None; }
             }
             let into = if big { bytes - byte - 1 } else { byte } * 8;
             result.word.bits[into..into + 8].copy_from_slice(&cell.bits);
+            result.open |= u64::from(cell.open) << into;
         }
     } else {
         // The Program view carries data bytes without their lifetime or
@@ -473,7 +505,11 @@ fn load<Ir: Program + ?Sized>(
         let bit = result.word.bits[bytes * 8 - 1];
         let answer = if bytes < 4 { 32 } else { 64 };
         result.word.bits[bytes * 8..answer].fill(bit);
+        if result.open & (1 << (bytes * 8 - 1)) != 0 {
+            for bit in bytes * 8..answer { result.open |= 1 << bit; }
+        }
     }
+    if result.open != 0 { result.word.kind = 4; }
     Some(result)
 }
 
@@ -486,13 +522,17 @@ fn store(
     value: Value,
 ) -> Option<()> {
     let at = address(state, base, displacement, bytes)?;
+    if let Some(&(_, writable)) = state.regions.get(&at.frame) {
+        return (writable && value.address.is_none() && value.word.kind != 0)
+            .then_some(());
+    }
     if state.read_only.contains(&at.frame) {
         return None;
     }
     if big && value.address.is_some() {
         return None;
     }
-    if (value.address.is_some() || value.word.kind != SCALAR)
+    if value.address.is_some()
         && (bytes != 8 || at.offset.rem_euclid(8) != 0)
     {
         return None;
@@ -504,7 +544,7 @@ fn store(
             .memory
             .get(&(at.frame, aligned))
             .and_then(|cell| cell.value)
-            .is_some()
+            .is_some_and(|value| value.address.is_some())
         {
             for erased in aligned..aligned + 8 {
                 state.memory.remove(&(at.frame, erased));
@@ -519,6 +559,7 @@ fn store(
             (at.frame, at.offset + i64::try_from(byte).ok()?),
             Byte {
                 bits,
+                open: ((value.open >> source) & 255) as u8,
                 value: if value.address.is_some() || value.word.kind != SCALAR {
                     Some(value)
                 } else {
@@ -616,6 +657,9 @@ fn atomic<Ir: Program + ?Sized, M: Memory + ?Sized>(
 ) -> Option<Flow> {
     let base = state.registers[index(base)];
     let at = address(state, base, i64::from(displacement), bytes)?;
+    if state.regions.contains_key(&at.frame) {
+        return None;
+    }
     if state.read_only.contains(&at.frame) {
         return None;
     }
@@ -634,6 +678,7 @@ fn atomic<Ir: Program + ?Sized, M: Memory + ?Sized>(
             let equal = engine.equal(&held, &expected, width);
             Value {
                 word: engine.select(equal, &proposed, &held, width),
+                open: 0,
                 address: None,
             }
         }
@@ -675,10 +720,12 @@ fn object(
     symbol: &[u8],
     offset: u32,
 ) -> Option<Value> {
-    let External::ReadOnly { alignment, bytes } = externals.get(symbol)? else {
-        return None;
+    let declaration = externals.get(symbol)?;
+    let (alignment, length) = match declaration {
+        External::ReadOnly { alignment, bytes } => (*alignment, u32::try_from(bytes.len()).ok()?),
+        External::Region { alignment, length, .. } => (*alignment, *length),
+        _ => return None,
     };
-    let length = u32::try_from(bytes.len()).ok()?;
     if !alignment.is_power_of_two() || offset > length { return None; }
     let frame = if let Some(&frame) = state.objects.get(symbol) {
         frame
@@ -687,20 +734,71 @@ fn object(
         state.held.try_reserve(1).ok()?;
         state.held.push(length);
         state.objects.insert(symbol.to_vec(), frame);
-        state.read_only.insert(frame);
-        for (index, byte) in bytes.iter().enumerate() {
-            let word = Word::literal(u64::from(*byte));
-            let mut bits = [0; 8];
-            bits.copy_from_slice(&word.bits[..8]);
-            state.memory.insert((frame, index as i64 - i64::from(length)),
-                Byte { bits, value: None });
+        match declaration {
+            External::ReadOnly { bytes, .. } => {
+                state.read_only.insert(frame);
+                for (index, byte) in bytes.iter().enumerate() {
+                    let word = Word::literal(u64::from(*byte));
+                    let mut bits = [0; 8];
+                    bits.copy_from_slice(&word.bits[..8]);
+                    state.memory.insert((frame, index as i64 - i64::from(length)),
+                        Byte { bits, open: 0, value: None });
+                }
+            }
+            External::Region { readable, writable, .. } => {
+                state.regions.insert(frame, (*readable, *writable));
+            }
+            _ => return None,
         }
         frame
     };
     Some(Value::pointer(Address { frame, offset: i64::from(offset) - i64::from(length) }))
 }
 
-fn external_call<Ir: Program + ?Sized>(
+fn borrowed<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    ir: &Ir,
+    state: &mut State,
+    inputs: &[Value],
+    accesses: &[ExternalAccess],
+) -> Option<()> {
+    let mut writes = Vec::new();
+    writes.try_reserve(accesses.len()).ok()?;
+    for access in accesses {
+        let base = *inputs.get(usize::try_from(access.argument).ok()?)?;
+        let length = match access.length {
+            ExternalLength::Bytes(bytes) => usize::try_from(bytes).ok()?,
+            ExternalLength::Argument(index) => usize::try_from(inputs
+                .get(usize::try_from(index).ok()?)?.scalar()?.constant(64)?).ok()?,
+        };
+        if length == 0 { continue; }
+        let at = address(state, base, 0, length)?;
+        if access.write {
+            if state.read_only.contains(&at.frame)
+                || state.regions.get(&at.frame).is_some_and(|&(_, write)| !write)
+            { return None; }
+            writes.push((base, length));
+        } else {
+            for offset in (0..length).step_by(8) {
+                if !engine.spend() { return None; }
+                let value = load(ir, state, base, i64::try_from(offset).ok()?,
+                    (length - offset).min(8), false, false, 64)?;
+                if !value.defined_scalar() { return None; }
+            }
+        }
+    }
+    for (base, length) in writes {
+        for offset in (0..length).step_by(8) {
+            if !engine.spend() { return None; }
+            store(state, base, i64::try_from(offset).ok()?, (length - offset).min(8),
+                false, Value::unconstrained())?;
+        }
+    }
+    Some(())
+}
+
+fn external_call<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
     ir: &Ir,
     state: &mut State,
     externals: &BTreeMap<Vec<u8>, External>,
@@ -708,8 +806,10 @@ fn external_call<Ir: Program + ?Sized>(
     explicit: &[Value],
 ) -> Option<()> {
     let symbol = ir.external(target)?;
-    let External::Pure { parameters, returns, answer } = externals.get(symbol)? else {
-        return None;
+    let (parameters, returns, answer, accesses) = match externals.get(symbol)? {
+        External::Pure { parameters, returns, answer } => (parameters, returns, answer, &[][..]),
+        External::Borrowed { parameters, returns, accesses, answer } => (parameters, returns, answer, accesses.as_slice()),
+        _ => return None,
     };
     let (arguments, answers) = scalar_slots(ir, target)?;
     if ir.parameters(target)? != parameters || ir.returns(target)? != returns
@@ -718,7 +818,9 @@ fn external_call<Ir: Program + ?Sized>(
     let mut inputs = state.registers;
     for (index, value) in explicit.iter().copied().enumerate() { inputs[index] = value; }
     if inputs[..arguments].iter().any(|value| value.word.kind == 0) { return None; }
+    borrowed(engine, ir, state, &inputs[..arguments], accesses)?;
     let value = match answer {
+        ExternalReturn::Unconstrained => Value::unconstrained(),
         ExternalReturn::Constant(value) => Value::literal(*value),
         ExternalReturn::Argument(index) => *inputs.get(usize::try_from(*index).ok()?)
             .filter(|_| usize::try_from(*index).ok().is_some_and(|index| index < arguments))?,
@@ -800,7 +902,7 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 Arithmetic::$operation,
             )?;
             Some(Flow::Branch {
-                condition: result.word.bits[0],
+                condition: result.scalar()?.bits[0],
                 target: $o.target,
             })
         }};
@@ -1071,19 +1173,24 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             target: o.target,
         }),
         OpCode::BrIf(o) => {
-            let value =
-                state.registers[index(o.condition.register)].scalar()?;
-            let zero = engine.equal(&value, &Word::literal(0), 64);
+            let value = state.registers[index(o.condition.register)];
+            let condition = arithmetic(
+                engine, state.path, value, Value::literal(0), 64,
+                Arithmetic::Different,
+            )?.scalar()?.bits[0];
             Some(Flow::Branch {
-                condition: engine.invert(zero),
+                condition,
                 target: o.target,
             })
         }
         OpCode::BrIfNot(o) => {
-            let value =
-                state.registers[index(o.condition.register)].scalar()?;
+            let value = state.registers[index(o.condition.register)];
+            let condition = arithmetic(
+                engine, state.path, value, Value::literal(0), 64,
+                Arithmetic::Equal,
+            )?.scalar()?.bits[0];
             Some(Flow::Branch {
-                condition: engine.equal(&value, &Word::literal(0), 64),
+                condition,
                 target: o.target,
             })
         }
@@ -1444,6 +1551,7 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             word.bits[32..].fill(0);
             state.registers[index(o.into.register)] = Value {
                 word,
+                open: 0,
                 address: None,
             };
             Some(Flow::Next)
@@ -1685,6 +1793,7 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             word.bits[64..].fill(0);
             state.registers[index(o.into.register)] = Value {
                 word,
+                open: 0,
                 address: None,
             };
             Some(Flow::Next)
@@ -1817,6 +1926,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         frame: 0,
         held: alloc::vec![0],
         read_only: BTreeSet::new(),
+        regions: BTreeMap::new(),
         objects: BTreeMap::new(),
         memory: BTreeMap::new(),
         slots: BTreeMap::new(),
@@ -1837,7 +1947,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 bits.copy_from_slice(&argument.bits[byte * 8..byte * 8 + 8]);
                 state.memory.insert(
                     (0, (word * 8 + byte) as i64 - i64::from(bytes)),
-                    Byte { bits, value: None },
+                    Byte { bits, open: 0, value: None },
                 );
             }
         }
@@ -1968,7 +2078,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                     if ir.external(target).is_some() {
                         if ir.record(target).is_none_or(|record| record.ordinal != target || record.steps != 0)
                             || ir.length(target) != 0
-                            || external_call(ir, &mut state, externals, target, &arguments).is_none()
+                            || external_call(engine, ir, &mut state, externals, target, &arguments).is_none()
                         {
                             engine.fail(2);
                             break;
@@ -2083,11 +2193,17 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         state.frame = call.frame;
                         state.site = call.resume;
                     } else {
-                        let Some(output) = state.registers[0].scalar() else {
+                        let output = state.registers[0];
+                        if let Some(output) = output.scalar() {
+                            engine.finish_word(&output, state.path, rules);
+                        } else if output.defined_scalar() && rules.iter().all(|rule| {
+                            rule.expected == 0 && rule.projections[..wide(rule.projection_count)]
+                                .iter().all(|projection| projection.mask == 0)
+                        }) {
+                            engine.covered = engine.apply(OR, engine.covered, state.path);
+                        } else {
                             engine.fail(2);
-                            break;
-                        };
-                        engine.finish_word(&output, state.path, rules);
+                        }
                         break;
                     }
                 }

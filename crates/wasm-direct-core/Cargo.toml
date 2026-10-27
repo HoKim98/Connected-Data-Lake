@@ -130,12 +130,7 @@ builtins-tests = []
 # Clap
 clap = ["dep:clap", "openark-core?/clap", "std"]
 clap-derive = ["clap/derive", "clap/env", "clap/std", "dep:clap"]
-clap-help = [
-    "clap-derive",
-    "clap/error-context",
-    "clap/help",
-    "clap/usage",
-]
+clap-help = ["clap-derive", "clap/error-context", "clap/help", "clap/usage"]
 
 # Compatibility
 anyhow = ["alloc", "dep:anyhow"]
@@ -238,7 +233,7 @@ epipe-grep = ["bytes", "epipe", "regex"]
 epipe-interpolate = ["epipe"]
 epipe-nvmecmd = ["epipe", "nvme"]
 epipe-nvmesrc = ["epipe", "nvme"]
-epipe-sha256sum = ["dep:ring", "dep:hex"]
+epipe-sha256sum = ["dep:hex", "ring"]
 
 # ePipe / Runtime
 epipe-parser = [
@@ -270,6 +265,9 @@ unwind-dwarf = ["dep:gimli", "gimli?/read", "unwind"]
 
 # PolyASM
 polyasm-portable-math = []
+
+# Security
+ring = ["dep:ring"]
 
 # Serde
 serde = [

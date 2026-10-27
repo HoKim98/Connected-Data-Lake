@@ -1,0 +1,58 @@
+{
+  "_instruction": "교시: Windows 설치의 경우, Winget 으로 패키징하라.",
+  "Information": {
+    "SourceIdentifier": "fd04b86b-8c25-52b7-83e4-213e8bdda03f",
+    "ServerSupportedVersions": ["1.10.0"]
+  },
+  "Manifest": {
+    "PackageIdentifier": "HoKim.DataPond",
+    "Versions": [{
+      "PackageVersion": @VERSION@,
+      "DefaultLocale": {
+        "PackageLocale": "en-US",
+        "Publisher": @PUBLISHER@,
+        "PackageName": "Data Pond",
+        "License": "GPL-3.0-or-later WITH Classpath-exception-2.0",
+        "ShortDescription": "Control your files, devices and remote desktops from Data Pond.",
+        "Moniker": "data-pond"
+      },
+      "Installers": [{
+        "Architecture": "x64",
+        "InstallerType": "exe",
+        "InstallerUrl": @URL@,
+        "InstallerSha256": "@SHA256@",
+        "Scope": "user",
+        "MinimumOSVersion": "10.0.22000.0",
+        "PackageFamilyName": @FAMILY@,
+        "ElevationRequirement": "elevationRequired",
+        "InstallModes": ["silent"],
+        "InstallerSwitches": {
+          "Silent": "--silent",
+          "SilentWithProgress": "--silent",
+          "Log": "--log \"<LOGPATH>\""
+        },
+        "UpgradeBehavior": "install",
+        "ExpectedReturnCodes": [{
+          "InstallerReturnCode": 3010,
+          "ReturnResponse": "rebootRequiredToFinish"
+        }]
+      }]
+    }]
+  },
+  "Search": {
+    "PackageIdentifier": "HoKim.DataPond",
+    "PackageName": "Data Pond",
+    "Publisher": @PUBLISHER@,
+    "Versions": [{
+      "PackageVersion": @VERSION@,
+      "PackageFamilyNames": [@FAMILY@]
+    }]
+  },
+  "Fields": {
+    "PackageIdentifier": ["HoKim.DataPond"],
+    "PackageName": ["Data Pond"],
+    "Moniker": ["data-pond"],
+    "PackageFamilyName": [@FAMILY@],
+    "HasInstallerType": ["exe"]
+  }
+}

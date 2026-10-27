@@ -94,7 +94,13 @@ The caller supplies retained external declarations through the settings of the i
 An external name in the program selects that declaration and carries zero authority by itself.
 The Plugin checks the ordinary call ABI against the caller's callable declaration.
 The Plugin reads an immutable object within the declared extent and stops a write into it.
+The Plugin bounds each shared region access by its retained extent and permissions.
+Each shared read carries an unconstrained scalar value, and a shared write retains zero constant contents for a later read.
+The Plugin bounds each borrowed range and meets all read and write permissions before applying the call's effects.
+Each declared write initializes its complete range while preserving the memory outside the declared ranges.
 An open environment effect keeps the analysis open and stops admission.
+An unconstrained scalar result preserves a defined value through moves and whole-word storage.
+An analysis that reaches its open bits keeps the corresponding outcome open.
 Target binding remains the work of the target path.
 
 Figure~\ref{fig:pos-flow} shows a ladder diagram of the guard operations for a single body.
@@ -1253,7 +1259,7 @@ Settle & The default answer for every Plugin. &\ref{sec:pos-settle}\tabularnewli
 
 Stop & The Bounds Plugin, the Cost Plugin, and the Fuel Plugin. &\ref{sec:pos-stop}\tabularnewline\cline{1-3}
 
-Transform & The Loops Plugin. &\ref{sec:pos-transform}\tabularnewline\cline{1-3}
+Transform & The Fuel Plugin and the Loops Plugin. &\ref{sec:pos-transform}\tabularnewline\cline{1-3}
 
 Visit & The default answer for every Plugin. &\ref{sec:pos-visit}\tabularnewline\cline{1-3}
 
@@ -1567,6 +1573,10 @@ Metered & `0' & A value of `1' charges each body for the turn of the body.
 Turn Depth Limit & Zero limits & The call depth ending a turn.
 \tabularnewline\cline{1-3}
 
+Static Depth Limit & Zero limits & The largest depth of defined bodies in the known called-record graph.
+The Transform operation checks this limit before lowering.
+\tabularnewline\cline{1-3}
+
 Turn Step Limit & Zero limits & The count of steps ending a turn.
 \tabularnewline\cline{1-3}
 
@@ -1599,6 +1609,11 @@ The Fuel Plugin performs these actions:
 \end{posbullets}
 
 With zero limits named, the Fuel Plugin admits every depth and every step.
+When the caller names a Static Depth Limit, the Transform operation walks the Called Records of the program.
+Each defined root counts as one frame, and each call of a defined body adds one frame.
+The operation ends at a cycle or at a path exceeding the limit, including paths across branches.
+Bodyless environment bindings contribute zero guest frames to this graph.
+Computed calls retain the ordinary depth guard of the running turn.
 
 \subsubsection{Operating Rules of a Charged Turn}\label{sec:pos-fuel-rules}
 

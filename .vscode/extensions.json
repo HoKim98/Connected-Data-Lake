@@ -1,9 +1,10 @@
 {
-  "recommendations": [
-    "aaron-bond.better-comments",
-    "bytecodealliance.wit-idl",
-    "rust-lang.rust-analyzer",
-    "tamasfe.even-better-toml",
-    "wayou.vscode-todo-highlight"
-  ]
+    "recommendations": [
+        "aaron-bond.better-comments",
+        "bytecodealliance.wit-idl",
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "ulagbulag.data-pond", // Connected Data Lake
+        "wayou.vscode-todo-highlight"
+    ]
 }

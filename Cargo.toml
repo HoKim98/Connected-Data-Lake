@@ -317,8 +317,8 @@ pulley-interpreter = { version = "=45.0", default-features = false }
 
 # for contribs :: polytime-frontend-cranelift and staging-mem2reg (the
 # Cranelift the compiler's Cranelift lane vendors)
-cranelift-codegen-rustc = { package = "cranelift-codegen", version = "=0.135", default-features = false }
-cranelift-module-rustc = { package = "cranelift-module", version = "=0.135", default-features = false }
+cranelift-codegen-rustc = { package = "cranelift-codegen", version = "=0.137", default-features = false }
+cranelift-module-rustc = { package = "cranelift-module", version = "=0.137", default-features = false }
 
 # for contribs :: polytime-frontend-cranelift (the module and object writer of
 # the Cranelift `3rd/wasmtime` serves, which carry PolyASM IR to a target)

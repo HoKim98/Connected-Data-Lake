@@ -520,7 +520,15 @@ An external name identifies a symbol within the caller's retained environment.
 The source supplies names and ABI declarations; the caller supplies object contents and callable meaning.
 The caller retains that meaning through analysis and through execution of the corresponding binding.
 The object declaration names an immutable readable byte range and its alignment.
+A shared region declaration names its extent, alignment, and read and write permissions.
+Each byte of that region starts initialized and remains open to concurrent environment updates.
+A borrowed-memory callable retains its ABI, result expression, and synchronous access ranges.
+Each range selects an argument address and a fixed extent or an argument supplying the extent.
+Read ranges consume initialized scalar bytes; write ranges initialize every addressed byte with an unconstrained value.
+Every access completes within the call, and the callable retains zero borrowed addresses after returning.
 An effect-free callable declaration supplies its ABI and a constant, an argument, or an object address as its result.
+An unconstrained scalar result carries a defined value with every bit left open by the retained environment.
+Copies retain that open value, and a use of its bits requires an analysis of those bits.
 An open declaration keeps the corresponding analysis outcome open.
 Lowering resolves each external name to a target binding or ends at that name.
 These program accessors preserve the existing container encoding.

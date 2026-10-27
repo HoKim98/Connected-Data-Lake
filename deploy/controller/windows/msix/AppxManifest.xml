@@ -8,8 +8,9 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap10 uap17 desktop rescap">
+  IgnorableNamespaces="uap uap10 uap17 desktop desktop6 rescap">
   <Identity
     Name="@IDENTITY@"
     Publisher="@PUBLISHER@"
@@ -19,11 +20,15 @@
     <DisplayName>Data Pond</DisplayName>
     <PublisherDisplayName>@PUBLISHER_NAME@</PublisherDisplayName>
     <Logo>Assets\Logo50.png</Logo>
+    <!-- 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다." -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
     <!-- 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다." -->
     <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
   </Properties>
   <Resources>
-    <Resource Language="ko-KR" />
+    <!-- 교시: "영어 사용을 원칙으로 한다." -->
+    <Resource Language="en-US" />
   </Resources>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
@@ -38,7 +43,7 @@
       uap10:Parameters="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay activate">
       <uap:VisualElements
         DisplayName="Data Pond"
-        Description="브라우저에서 파일, 장치, 원격 데스크톱을 관리합니다."
+        Description="Control your files, devices and remote desktops from the console."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Logo150.png"
         Square44x44Logo="Assets\Logo44.png" />
@@ -58,6 +63,9 @@
     </Application>
   </Applications>
   <Capabilities>
+    <!-- 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다." -->
+    <rescap:Capability Name="allowElevation" />
     <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>

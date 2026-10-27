@@ -673,17 +673,13 @@ pub(super) fn snprintf_btf(
             return Err(Failure::Errno(libc::EINVAL));
         }
         let types = owner.printing_types.as_ref().ok_or(Failure::Context)?;
-        let target = polytime_machine_sigbpf::linux::KernelType {
-            object: 0,
-            id: id as u32,
+        let length = match types.0(id as u32) {
+            Ok(length) => { entered = true; length }
+            Err((error, found)) => {
+                entered = found;
+                return Err(Failure::Errno(error));
+            }
         };
-        if types.declared_name(target).is_err() {
-            return Err(Failure::Errno(libc::ENOENT));
-        }
-        entered = true;
-        let length = types
-            .display_extent(target)
-            .map_err(|_| Failure::Errno(libc::EINVAL))?;
         if length > 1 << 20 {
             return Err(Failure::Context);
         }
@@ -705,13 +701,12 @@ pub(super) fn snprintf_btf(
         if size > i32::MAX as usize {
             return Err(Failure::Context);
         }
-        let output = types
-            .display(
-                target,
+        let output = (types.1)(
+                id as u32,
                 data,
                 arguments[4],
                 size.saturating_sub(1),
-                |value, raw| {
+                &mut |value, raw| {
                     let mut output = Output {
                         bytes: Vec::new(),
                         capacity: 32,
@@ -731,20 +726,26 @@ pub(super) fn snprintf_btf(
                     Some(output.bytes)
                 },
             )
-            .map_err(|_| Failure::Context)?;
+            .ok_or(Failure::Context)?;
+        if output.0.len() > size.saturating_sub(1)
+            || output.0.len() > output.1
+            || output.1 > i32::MAX as usize
+        {
+            return Err(Failure::Context);
+        }
         if size != 0 {
             let destination =
                 owner.address(arguments[0], size).ok_or(Failure::Address)?;
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    output.bytes.as_ptr(),
+                    output.0.as_ptr(),
                     destination,
-                    output.bytes.len(),
+                    output.0.len(),
                 );
-                *destination.add(output.bytes.len()) = 0;
+                *destination.add(output.0.len()) = 0;
             }
         }
-        Ok(output.length as u64)
+        Ok(output.1 as u64)
     };
     let value = match run() {
         Ok(value) => value,

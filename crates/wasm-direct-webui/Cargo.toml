@@ -28,6 +28,8 @@ std = [
     "wasm-direct-http/std",
     "wasm-direct-tls/std",
 ]
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+winget = ["wasm-direct-http/serde-urlencoded"]
 
 [dependencies]
 base64 = { workspace = true, features = ["alloc"] }

@@ -543,22 +543,53 @@ pub struct Record {
 pub enum External {
     /// A readable immutable object retained by the caller.
     ReadOnly { alignment: u32, bytes: Vec<u8> },
+    /// A retained shared object with initialized, concurrently mutable bytes.
+    Region {
+        alignment: u32,
+        length: u32,
+        readable: bool,
+        writable: bool,
+    },
     /// An effect-free callable with the declared ABI and result expression.
     Pure {
         parameters: Vec<AbiParam>,
         returns: Vec<AbiParam>,
         answer: ExternalReturn,
     },
+    /// A retained callable with synchronous borrowed-memory effects.
+    Borrowed {
+        parameters: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        accesses: Vec<ExternalAccess>,
+        answer: ExternalReturn,
+    },
     /// The environment's effects remain open to analysis.
     Open,
 }
 
-/// A result expression for an effect-free external callable.
+/// A result expression for a retained external callable.
 #[derive(Clone, Debug)]
 pub enum ExternalReturn {
+    /// A defined scalar whose bits the retained environment leaves unconstrained.
+    Unconstrained,
     Constant(u64),
     Argument(u32),
     Address { symbol: Vec<u8>, offset: u32 },
+}
+
+/// A synchronous borrowed range; a write initializes every byte in the range.
+#[derive(Clone, Debug)]
+pub struct ExternalAccess {
+    pub argument: u32,
+    pub length: ExternalLength,
+    pub write: bool,
+}
+
+/// The extent of a borrowed argument range.
+#[derive(Clone, Debug)]
+pub enum ExternalLength {
+    Bytes(u32),
+    Argument(u32),
 }
 
 /// One PolyASM program, in whatever shape the stage that made it holds it.

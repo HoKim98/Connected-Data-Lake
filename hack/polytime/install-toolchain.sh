@@ -27,6 +27,24 @@ LANES="${POLYASM_LANES:-llvm cranelift}"
 # The three PolyASM tuples are one architecture at three pointer widths, and
 # each tuple carries a sysroot of its own.
 POLYASM_TARGETS='polyasm-unknown-unknown polyasm32-unknown-unknown polyasm64-unknown-unknown'
+# The WebAssembly tuples the workspace builds guests for, each with a sysroot
+# of its own beside the native and PolyASM ones.
+WASM_TARGETS='wasm32-unknown-unknown wasm32-wasip1 wasm32-wasip2'
+# The WASI sysroot: `lib/<tuple>` holds the crt objects and the wasi-libc each
+# WASI tuple links. Without one given, the nightly toolchain's self-contained
+# copies fill it.
+WASI_ROOT="${POLYASM_WASI_ROOT:-$BUILD_ROOT/wasi-root}"
+# The tools every lane carries beside the compiler.
+TOOLS='cargo clippy rustfmt'
+TOOL_BINARIES='cargo cargo-clippy clippy-driver rustfmt cargo-fmt'
+# A compiler whose sources need a fix the beta stage0 lacks builds from a
+# stage0 that carries the fix: POLYASM_STAGE0_RUSTC names that compiler, a
+# local rebuild of the same version.
+STAGE0_SET=()
+if [ -n "${POLYASM_STAGE0_RUSTC:-}" ]; then
+    STAGE0_SET=(--set "build.rustc=$POLYASM_STAGE0_RUSTC" --set build.local-rebuild=true
+        --set "build.cargo=${POLYASM_STAGE0_CARGO:-$BUILD_ROOT/stage0/bin/cargo}")
+fi
 # The codegen backends each lane's stage carries, LLVM first: the compiler
 # links the LLVM backend for every lane, and LLVM as the first entry keeps the
 # compiler itself identical across lanes, so a lane switch rebuilds zero
@@ -48,9 +66,19 @@ flock 9
 # the stage's sysroot before it installs into it, so a second invocation would
 # take out what the first one put there.
 BUILD_TARGETS="$HOST"
-for TARGET in $POLYASM_TARGETS; do
+for TARGET in $POLYASM_TARGETS $WASM_TARGETS; do
     BUILD_TARGETS="$BUILD_TARGETS,$TARGET"
 done
+
+if [ -z "${POLYASM_WASI_ROOT:-}" ]; then
+    NIGHTLY_RUSTLIB="$(rustup run nightly rustc --print sysroot)/lib/rustlib"
+    for TARGET in wasm32-wasip1 wasm32-wasip2; do
+        mkdir -p "$WASI_ROOT/lib/$TARGET"
+        for OBJECT in crt1-command.o crt1-reactor.o libc.a; do
+            cp "$NIGHTLY_RUSTLIB/$TARGET/lib/self-contained/$OBJECT" "$WASI_ROOT/lib/$TARGET/$OBJECT"
+        done
+    done
+fi
 
 # x.py runs from its source root, so its build tree lands in `$RUST_ROOT/build`.
 cd "$RUST_ROOT"
@@ -79,7 +107,10 @@ for LANE in $LANES; do
     for TARGET in $POLYASM_TARGETS; do
         LANE_ENV+=("CARGO_TARGET_$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-Zcodegen-backend=$LANE")
     done
-    if ! env "${LANE_ENV[@]}" python3 "$RUST_ROOT/x.py" build --stage 1 --target "$BUILD_TARGETS" library -j "$JOBS" --set "$LANE_BACKENDS"; then
+    # The tools build for the host alone, in the same invocation as the
+    # libraries, so the sysroot it recreates keeps every target.
+    if ! env "${LANE_ENV[@]}" python3 "$RUST_ROOT/x.py" build --stage 1 --target "$BUILD_TARGETS" library $TOOLS -j "$JOBS" --set "$LANE_BACKENDS" \
+        --set "target.wasm32-wasip1.wasi-root=$WASI_ROOT" --set "target.wasm32-wasip2.wasi-root=$WASI_ROOT" "${STAGE0_SET[@]}"; then
         STOPPED="$STOPPED $LANE"
         continue
     fi
@@ -99,6 +130,12 @@ for LANE in $LANES; do
     fi
     rm -rf "${BUILD_ROOT:?}/$SLOT"
     cp -al "$STAGE_ROOT" "$BUILD_ROOT/$SLOT"
+    # The tools go beside the compiler, so the rustup toolchain runs them.
+    for TOOL in $TOOL_BINARIES; do
+        if [ ! -e "$BUILD_ROOT/$SLOT/bin/$TOOL" ]; then
+            cp "$BUILD_ROOT/stage1-tools-bin/$TOOL" "$BUILD_ROOT/$SLOT/bin/$TOOL"
+        fi
+    done
 
     # A lane root from before the slots is a whole directory; it moves to the
     # other slot name, where the next install replaces it.

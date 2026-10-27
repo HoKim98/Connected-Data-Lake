@@ -18,7 +18,7 @@ use windows_sys::Win32::{
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     },
     System::Threading::{
-        CreateProcessW, DeleteProcThreadAttributeList,
+        CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
         GetProcessId, InitializeProcThreadAttributeList,
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
@@ -288,7 +288,7 @@ fn spawn_host(
                 ptr::null(),
                 ptr::null(),
                 1,
-                EXTENDED_STARTUPINFO_PRESENT,
+                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
                 ptr::null(),
                 cwd.as_ptr(),
                 &startup.StartupInfo,

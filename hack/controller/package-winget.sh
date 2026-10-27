@@ -50,13 +50,18 @@ yaml_replacement() {
     printf '%s' "$1" | jq -Rs . | sed -e 's/[\\&|]/\\&/g'
 }
 CDL_WINGET=${CDL_OUTPUT%.exe}.winget
-sed \
-    -e "s|@VERSION@|$(yaml_replacement "$CDL_VERSION")|g" \
-    -e "s|@PUBLISHER@|$(yaml_replacement "$CDL_PUBLISHER")|g" \
-    -e "s|@FAMILY@|$(yaml_replacement "$CDL_FAMILY")|g" \
-    -e 's|@ARCHITECTURE@|x64|g' \
-    -e "s|@URL@|$(yaml_replacement "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")|g" \
-    -e "s|@SHA256@|$CDL_SHA|g" \
-    "$CDL_DIRECTORY/../../deploy/controller/windows/winget.yaml" > "$CDL_WINGET"
+manifest() {
+    sed \
+        -e "s|@VERSION@|$(yaml_replacement "$CDL_VERSION")|g" \
+        -e "s|@PUBLISHER@|$(yaml_replacement "$CDL_PUBLISHER")|g" \
+        -e "s|@FAMILY@|$(yaml_replacement "$CDL_FAMILY")|g" \
+        -e 's|@ARCHITECTURE@|x64|g' \
+        -e "s|@URL@|$(yaml_replacement "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")|g" \
+        -e "s|@SHA256@|$CDL_SHA|g" \
+        "$1"
+}
+manifest "$CDL_DIRECTORY/../../deploy/controller/windows/winget.yaml" > "$CDL_WINGET"
+manifest "$CDL_DIRECTORY/../../deploy/controller/windows/winget-rest.json" \
+    > "$(dirname -- "$CDL_OUTPUT")/winget.json"
 printf 'Prepared WinGet installer: %s\n' "$CDL_OUTPUT"
 printf 'Prepared WinGet manifest: %s\n' "$CDL_WINGET"

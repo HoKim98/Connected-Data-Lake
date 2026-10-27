@@ -133,7 +133,15 @@ MSIX 배포는 실행 중인 패키지의 등록 교체를 보류하고 상주 �
 
 `desktop:StartupTask`가 사용자 세션의 컨트롤러를 시작한다. 같은 프로세스의 eDMA 작업이 트레이·HTTP·파일시스템·데스크톱·VPN·진단 로그를 소유한다. API 명령 라이브러리의 자동 갱신은 진행 중인 호출이 참조하는 라이브러리를 유지한다. 전체 네이티브 기능의 연결 유지 갱신 상태는 `STATUS.md`에서 관리한다. [자동 시작 선언](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-desktop-startuptask)
 
-현재 컨트롤러의 WinFsp·WinSpd·VPN 커널 드라이버 의존성은 남아 있다. MSIX는 Windows 드라이버 설치를 지원하지 않는다. `winfsp.msi`·`winspd.msi`·`wireguard.dll`을 패키지에 포함해도 커널 드라이버가 설치되지는 않는다. 따라서 새 PC의 마운트·VPN과 Store 인증은 아직 완료로 표시하지 않는다. 별도 설치 창이나 외부 설치 도구를 실행해 이 제약을 우회하지 않는다. [MSIX 데스크톱 앱 제약](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
+The WinGet EXE installs bundled `winfsp.msi` and `winspd.msi` with `F.Main,F.User`, `/qn` and `/norestart` in the installer's elevated lifetime, then starts the controller. Windows Installer return codes reach WinGet, including `3010` for a required restart. An active controller retains its connections while Windows stages the package. Clean-machine execution is tracked in `STATUS.md`. The Store MSIX submission retains its kernel driver installation requirement. [Windows Installer options](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/msiexec), [MSIX desktop requirements](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
+
+교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+
+The package declares `allowElevation` for the controller's elevated execution and `unvirtualizedResources` for direct AppData and HKCU writes. Console resource operations address the same files and registry entries used by other applications. Controller configuration and logs use the package's Microsoft-managed `LocalCacheFolder`. The installer starts the controller with its existing elevated token; package declarations alone grant no additional token privileges. [Elevation capability](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations), [MSIX write virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)
+
+교시: "Windows 설치의 경우, Winget 으로 패키징하라."
+
+The `winget` feature of `wasm-direct-webui` serves the Data Pond REST source at `https://get.mobilex.kr/winget`. Package publication writes `winget.json` beside the release files; the source reads that catalog from the release image volume. Information, package search and installer manifests share the published EXE's version, URL and SHA-256. The installation command registers the source and installs `HoKim.DataPond` from `DataPond` in an administrator session. The Windows branch of the Bourne installer reuses an existing source and calls WinGet directly. [WinGet sources](https://learn.microsoft.com/en-us/windows/package-manager/winget/source), [REST source schema](https://github.com/microsoft/winget-cli-restsource/blob/main/documentation/WinGet-1.10.0.yaml)
 
 앱 데이터는 실행 계정에 맞는 Microsoft 관리 저장소를 사용한다.
 
@@ -337,8 +345,8 @@ Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설
 카탈로그는 같은 MSIX를 참조한다. 별도 SCRATCH 이미지가 `public/`
 전체를 image volume으로 공급한다. 카탈로그의 7개 열은
 `platform`, `distribution`, `release`, `arch`, `format`, `sha256`, `file`이다.
-Windows의 `msix` 행은 직접 설치 파일이며 `winget` 행은 같은 MSIX를 참조하는
-단일 YAML 매니페스트다. Windows 설치 안내는 가운데 정렬된 WinGet 설치 명령과
+Windows의 `msix` 행은 Store 제출용 패키지이며 `winget` 행은 해당 패키지를
+포함한 Rust EXE를 참조하는 단일 YAML 매니페스트다. Windows 설치 안내는 가운데 정렬된 WinGet 설치 명령과
 복사 버튼만 표시한다. MSIX 언급과 Windows 패키지 다운로드 링크는 제거한다.
 VS Code 등의 자동 설치와 Windows 계열 shell은 WinGet 패키지를 사용한다.
 WinGet 매니페스트와 payload는 unsigned로 배포한다. `--force`는 WinGet의 일반

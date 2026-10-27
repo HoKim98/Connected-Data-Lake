@@ -57,11 +57,13 @@ Windows 설치 안내는 WinGet 설치 명령만 표시하고 가운데 Flex 정
 컨트롤러 상주·설치의 Windows 범위는 관리자 권한의 WinGet 패키지 추가, MSIX 앱 활성화의 기존 프로세스 재사용·콘솔 열기와 사용자 로그인 자동 시작이다. 사용자 교시 "winget 설치를 관리자 권한에서 실시한다. 사용자에게 보안 데스크톱을 띄워 스스로 권한을 높여도 된다."에 따라 설치 승격은 Windows 보안 데스크톱을 사용한다. 사용자 교시 "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다."에 따라 WinGet의 직접 무서명 MSIX 설치 경로가 없으면 무서명 Rust EXE 설치 파일을 공급하고 Windows 패키지 설치·제거와 앱 데이터 관리 체계를 유지한다. 트레이 메뉴는 영어 `Open`, `About`, `Stop` 순서로 구성하고 About 창도 영어로 작성한다. 공개 패키지 URL은 HTTP 307로 `/downloads/blobs/<sha256sum>.blob`에 연결하고 다운로드 파일명은 공개 URL의 파일명으로 유지한다. 동일한 공급 규칙을 각 OS 패키지에 적용한다.
 EXE 설치 파일은 별도 `wasm-direct-installer` crate에서 GUI 없이 빌드·실행한다. MSIX 파일 생성 코드는 Windows Store 제출용으로 유지한다.
 관리자 권한 승인 창은 최소화한다. 설치에 필요한 관리자 작업을 단일 승격 수명 안에서 처리하고 승격된 실행 환경을 재사용한다. 실행 중인 컨트롤러의 갱신은 자동 업데이트로 처리한다.
-컨트롤러 상주·설치의 우선 작업은 트레이 우클릭의 Windows 표준 메뉴 표시 복구다. 알림 이벤트, 메뉴 소유 스레드와 자동 업데이트의 트레이 코드 적용을 연결한다. 해당 모니터의 작업 영역과 트레이 아이콘 경계에 맞춰 메뉴 전체를 작업 표시줄 위에 배치한다.
+Windows 패키지는 승격된 컨트롤러 실행과 실제 AppData 파일·HKCU 레지스트리 접근을 선언한다. 콘솔에서 관리하는 리소스의 쓰기는 다른 앱에서 같은 경로로 보이며 컨트롤러 설정·로그는 Microsoft 앱 데이터 저장소를 사용한다.
+컨트롤러 상주·설치의 우선 작업은 트레이 우클릭의 Windows 표준 메뉴 표시 복구다. 알림 이벤트, 메뉴 소유 스레드와 자동 업데이트의 트레이 코드 적용을 연결한다. 해당 모니터의 작업 영역과 트레이 아이콘 경계에 맞춰 메뉴 전체를 작업 표시줄 위에 배치하고 Windows의 메뉴 위치 보정에도 작업 영역 제한을 적용한다.
 컨트롤러 상주·설치의 Windows 범위에서 WinGet·승격·패키지 활성화·보조 실행의 터미널 생성 경로를 제거한다. 사용자 교시 "어떤 또라이 새끼가 자꾸 화면에 터미널을 쳐 띄우지?"를 적용하여 각 프로세스의 창 생성과 부모 실행 경로를 확인한다.
 Windows 설치 완료는 상주 컨트롤러의 실행 수명을 유지한 채 WinGet에 성공을 반환한다. 설치 프로그램의 종료가 실행 중인 컨트롤러의 종료를 기다리는 경로를 제거한다.
 별도 Rust EXE 설치 crate는 패키지 추출·Windows 패키지 배포·컨트롤러 기동에 필요한 의존성만 사용한다.
-Windows 트레이 수정 패키지는 `/mnt/build`의 사본 프로젝트에서 빌드한다. 공유 `wasm-direct-core`의 next-solver 수정과 분리하여 작업한다. 메인 저장소 빌드가 복구되면 변경 내용을 통합하고 사본 프로젝트를 전부 제거한다.
+Windows 설치 프로그램은 같은 관리자 권한 수명에서 포함된 WinFsp·WinSpd 패키지를 무인 설치한 뒤 컨트롤러를 기동한다. 실행 중인 컨트롤러의 갱신은 연결을 유지한다.
+컨트롤러 상주·설치의 WinGet 공급원은 get.mobilex.kr에서 Microsoft REST 명세의 정보·패키지 검색·설치 매니페스트를 제공한다. 공급 자료는 설치 패키지와 같은 image volume에서 읽고 설치 안내·설치 스크립트의 WinGet 명령을 연결한다.
 Windows 자동 업데이트용 컨트롤러 DLL은 Microsoft 앱 데이터 공간에서 최대 1개만 점유하며 데이터 공간 용량 제한에서 제외한다. 다운로드는 임시 디렉토리를 사용하고 완료 후 해당 디렉토리를 폐기한다. 상주 코드 적용과 연결 수명 관리에 이 제한을 적용한다.
 설치 패키지의 Windows 범위는 WinGet의 의존성 적용·공식 제거와 패키지 목록을 포함한 image volume 공급이다. macOS는 Windows 준비 후 Homebrew cask를 사용한다.
 The Windows VS Code extension has native sidebar navigation, English commands, an editor icon and compact VPN, desktop session and mount counts. Its own dashboard shares the controller's layout data. A Rust filesystem owner retains FS-over-WebSocket queues for editor operations. Each remote desktop owns a separate VS Code panel. The installer reads the WinGet manifest and deploys its MSIX through an elevated Rust AllowUnsigned helper, then removes its temporary download directory. Installation consent, persisted rejection, the single decline notice and the combined installation command use native VS Code UI. Public identity client registration and actual extension execution remain in progress. Windows screen input and window activation remain under user control.

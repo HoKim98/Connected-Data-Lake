@@ -226,13 +226,12 @@ impl Module for CraneliftFrontend {
                 let end = source_ranges
                     .partition_point(|location| location.start <= reloc.offset);
                 let location = source_ranges.get(end.checked_sub(1)?)?;
+                // A finalized buffer carries its source locations absolute.
+                let loc = location.loc.is_abs().then(|| location.loc.as_abs())?;
                 (reloc.offset < location.end
-                    && location.loc.bits() & MIR_CALL_LOCATION != 0
-                    && !location.loc.is_default())
-                .then_some((
-                    location.loc.bits() & !MIR_CALL_LOCATION,
-                    reloc.offset,
-                ))
+                    && loc.bits() & MIR_CALL_LOCATION != 0
+                    && !loc.is_default())
+                .then_some((loc.bits() & !MIR_CALL_LOCATION, reloc.offset))
             })
             .collect();
         // The settled seatings this lane's lowering attaches to every address
@@ -245,7 +244,7 @@ impl Module for CraneliftFrontend {
         // carry their opcode, their operands and the source advance every
         // pc-relative target is measured against.
         self.lowered.functions[index] = Some((
-            buffer.alignment,
+            buffer.min_alignment,
             buffer.data().to_vec(),
             relocs,
             source_call_offsets,

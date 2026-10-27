@@ -272,7 +272,50 @@ impl Options {
                 "sigBPF kernel transition completed"
             );
         }
+        if !elapsed.is_empty() && self.sigbpf_state_mask.is_none() {
+            if let Some(destination) = &self.sigbpf_verilog {
+                use polytime_core::machine::{
+                    Bounding, Emitter, Finishing, Machine,
+                };
+                let machine = SigBpfMachine::try_parse_from([
+                    "sigbpf",
+                    "--sigbpf-format",
+                    "verilog",
+                ])
+                .map_err(|error| {
+                    ::wasm_direct_core::error::error!(InvalidInput, "{error}")
+                })?;
+                let mut design = vec![
+                    0;
+                    machine.upper_bound(Bounding {
+                        program: &(),
+                        record: 0,
+                    })
+                ];
+                let length = machine.finish(Finishing {
+                    emits: bytes,
+                    into: &mut design,
+                })?;
+                std::fs::write(destination, &design[..length])?;
+            }
+        }
         Ok(elapsed)
+    }
+
+    pub(super) fn execute_raw(
+        &self,
+        bytes: &[u8],
+        registers: &[RegisterValue],
+        expected: &[RegisterValue],
+        samples: usize,
+    ) -> Result<Vec<f64>> {
+        if self.sigbpf_state_mask.is_some() || self.sigbpf_circuit.is_some() {
+            bail!(
+                InvalidInput,
+                "state-region and circuit settings require a PolyASM source"
+            )
+        }
+        self.execute(bytes, registers, expected, samples)
     }
 }
 

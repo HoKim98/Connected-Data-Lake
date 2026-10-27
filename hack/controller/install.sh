@@ -61,10 +61,14 @@ case "$(uname -s)" in
         CDL_FORMAT=pkg
         ;;
     MINGW*|MSYS*|CYGWIN*|Windows*)
-        CDL_PLATFORM=windows
-        CDL_DISTRIBUTIONS=windows
-        CDL_RELEASE=11
-        CDL_FORMAT=winget
+        if ! winget.exe source list --name DataPond >/dev/null 2>&1; then
+            winget.exe source add --name DataPond \
+                --arg "${CDL_INDEX%/downloads/*}/winget" --type Microsoft.Rest \
+                --accept-source-agreements --disable-interactivity
+        fi
+        exec winget.exe install --id HoKim.DataPond --exact --source DataPond \
+            --silent --accept-package-agreements --accept-source-agreements \
+            --disable-interactivity --force
         ;;
     *) fail 'No installer is published for this operating system.' ;;
 esac
@@ -148,15 +152,12 @@ esac
 case "$CDL_SHA" in *[!a-f0-9]*) fail 'Invalid installer SHA-256.' ;; esac
 [ "${#CDL_SHA}" = 64 ] || fail 'Invalid installer SHA-256.'
 case "$CDL_FORMAT:$CDL_FILE" in
-    deb:*.deb|rpm:*.rpm|pacman:*.pkg.tar.zst|apk:*.apk|pkg:*.pkg|winget:*.winget) ;;
+    deb:*.deb|rpm:*.rpm|pacman:*.pkg.tar.zst|apk:*.apk|pkg:*.pkg) ;;
     *) fail 'Invalid package format for this distribution.' ;;
 esac
 CDL_ATTEMPT=0
 while :; do
     CDL_PACKAGE=${TMPDIR:-/tmp}/data-pond-$$-$CDL_ATTEMPT-$CDL_FILE
-    if [ "$CDL_FORMAT" = winget ]; then
-        CDL_PACKAGE=$CDL_PACKAGE.yaml
-    fi
     if (set -C; : > "$CDL_PACKAGE") 2>/dev/null; then
         break
     fi
@@ -197,11 +198,5 @@ case "$CDL_FORMAT" in
         ;;
     pkg)
         /usr/bin/open -W -a Installer "$CDL_PACKAGE"
-        ;;
-    winget)
-        CDL_NATIVE_PACKAGE=$(cygpath -w "$CDL_PACKAGE")
-        winget.exe install --manifest "$CDL_NATIVE_PACKAGE" --silent \
-            --accept-package-agreements --accept-source-agreements \
-            --disable-interactivity --force
         ;;
 esac

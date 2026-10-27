@@ -1,9 +1,11 @@
-- [ ] WinGet의 GUI 없는 무서명 EXE 설치와 `.winget` 배포 파일·설치 안내·README·Windows 설치 스크립트를 연결한다. 공개 패키지 URL을 HTTP 307로 `/downloads/blobs/<sha256sum>.blob`에 연결하고 다운로드 파일명은 공개 URL의 파일명으로 유지한다. WinGet의 설치 형식은 `exe`로 지정한다. 패키지 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성한다. Windows 자동 업데이트 컨트롤러 DLL의 Microsoft 앱 데이터 공간 점유를 최대 1개로 유지하고 용량 제한에서 제외한다. 다운로드는 임시 디렉토리에서 수행하고 완료 후 폐기한다. Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 WinGet 설치·앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
-- [ ] WinGet 공급원을 연결하고 관리자 권한의 WinGet 설치 완료를 실제 콘솔에서 확인한다. Windows 패키지 설치·제거와 앱 데이터 관리 체계의 실행을 완성한다. 설치 승격은 Windows 보안 데스크톱을 사용한다.
+- [ ] 패키지 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성한다. Microsoft 앱 데이터 공간의 컨트롤러 DLL 최대 1개 점유와 용량 집계 제외를 실제 실행으로 확인한다. Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 WinGet 설치·앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
+- [ ] Chrome headless 콘솔에서 관리자 권한의 WinGet 공급원 등록·패키지 조회·설치 완료와 Windows 설치 스크립트의 실행을 확인한다. Windows 패키지 설치·제거와 앱 데이터 관리 체계의 실행을 완성한다. 설치 승격은 Windows 보안 데스크톱을 사용한다.
 - [ ] Windows 설치의 관리자 작업을 단일 승격 수명으로 묶고 승격된 실행 환경을 재사용하여 관리자 권한 승인 창을 최소화한다.
+- [ ] 새 Windows 패키지를 활성화한 컨트롤러에서 Chrome headless 콘솔의 AppData 파일·HKCU 레지스트리 쓰기와 승격 권한 재사용을 실행한다.
 - [ ] Windows 설치·승격·WinGet·패키지 활성화·보조 실행에서 터미널을 생성하는 호출을 제거하고 Chrome headless 콘솔의 화면과 로그로 실행 결과를 확인한다.
-- [ ] Windows 설치 프로그램이 상주 컨트롤러를 기동한 뒤 WinGet에 성공을 반환하도록 프로세스 핸들 수명을 정리한다.
-- [ ] 트레이 우클릭의 Windows 표준 메뉴 표시를 복구한다. 해당 모니터의 작업 영역과 트레이 아이콘 경계에 맞춰 메뉴 전체를 작업 표시줄 위에 배치한다. 알림 이벤트, 메뉴 소유 스레드와 자동 업데이트의 트레이 코드 적용을 연결하고 영어 `Open`, `About`, `Stop` 순서를 유지한다. 영어 About 창, 콘솔 열기, 종료와 메뉴 소유 수명을 실제 콘솔 화면·로그로 확인한다.
+- [ ] Chrome headless 콘솔에서 Windows 설치 프로그램의 컨트롤러 기동과 WinGet 성공 반환을 실행하고 상주 프로세스의 지속 실행을 확인한다.
+- [ ] Chrome headless 콘솔에서 Windows 최초 설치의 WinFsp·WinSpd 무인 설치, 단일 승격 수명, 컨트롤러 기동과 WinGet 종료 코드 전달을 실행한다.
+- [ ] Chrome headless 콘솔 화면·로그에서 Windows 표준 트레이 메뉴 전체가 해당 모니터의 작업 표시줄 위에 표시되는지 확인한다. 영어 `Open`, `About`, `Stop` 순서, 영어 About 창, 콘솔 열기, 종료와 메뉴 소유 수명을 실제 실행으로 확인한다.
 - [ ] 파일 삭제가 컨트롤러 데이터에 원본 복사본을 남기는 경로를 제거하고 실제 콘솔에서 삭제·용량 결과를 확인한다.
 - [ ] 파일 미리보기·일반 다운로드가 FS-over-WebSocket에서 원본을 직접 읽도록 바꾸고 컨트롤러 데이터 복사본 없이 실제 콘솔에서 실행한다.
 - [ ] 화면 열기의 모니터·인코더 정보 조회, 원격 데스크톱 설정 표시·적용과 파일시스템을 포함한 모든 컨트롤러 기능과 모든 클릭 행위가 브라우저의 클릭·입력부터 실제 사용 가능한 상태까지 0.1초 이내로 동작하도록 구현하고 Chrome headless의 실제 콘솔 조작으로 확인한다.
@@ -49,4 +51,3 @@
 - [ ] 각 담당 기능의 lock·mutex·rwlock·semaphore와 공유 상태를 단일 소유 수명과 요청 전달 구조로 정리하고 Windows Chrome 콘솔에서 실제 동작을 실행한다.
 - [ ] 각 서브시스템을 cfg feature와 Clap 선택으로 분리하고, 무선택 상태의 무한 대기·Clap 전용 입력·모듈별 consts.rs를 현재 담당 Windows 기능에 적용한다.
 - [ ] Register the Windows VS Code public identity client and complete actual extension login, shared dashboard editing, filesystem editor operations and independent desktop panel playback. Run the English commands, sidebar, status bar, editor icon, installation consent, WinGet manifest selection, elevated unsigned MSIX deployment, temporary download removal, persisted rejection, single decline notice and combined installation command. Confirm the required response target through Chrome headless console execution while preserving the user's Windows screen and active controller connections.
-- [ ] `/mnt/build`의 사본 프로젝트에서 Windows 트레이 수정 패키지를 빌드하고 공급한다. 메인 저장소의 빌드 복구 후 변경 내용을 통합하고 사본 프로젝트를 전부 제거한다.

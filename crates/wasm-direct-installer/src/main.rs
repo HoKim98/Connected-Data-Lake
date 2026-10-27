@@ -8,6 +8,7 @@
 //! 아닐 뿐이다. GUI 도 없다."
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(windows, feature(windows_process_exit_code_from))]
 
 #[cfg(windows)]
 mod consts;

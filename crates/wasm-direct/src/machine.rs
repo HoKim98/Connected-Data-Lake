@@ -667,7 +667,7 @@ impl Selection {
                 continue;
             }
             if target == Target::Sigbpf && raw_bpf(source) {
-                self.sigbpf.execute(
+                self.sigbpf.execute_raw(
                     &std::fs::read(source)?,
                     &self.machine_register,
                     &self.machine_expect,
@@ -997,7 +997,7 @@ impl Selection {
                 )
             } else if target == Target::Sigbpf && raw_bpf(source) {
                 (
-                    self.sigbpf.execute(
+                    self.sigbpf.execute_raw(
                         &std::fs::read(source)?,
                         &self.machine_register,
                         &self.machine_expect,

@@ -24,6 +24,10 @@ InstallerSwitches:
   SilentWithProgress: --silent
   Log: '--log "<LOGPATH>"'
 UpgradeBehavior: install
+# 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이 일절 없어야 한다."
+ExpectedReturnCodes:
+  - InstallerReturnCode: 3010
+    ReturnResponse: rebootRequiredToFinish
 Installers:
   - Architecture: @ARCHITECTURE@
     InstallerUrl: @URL@

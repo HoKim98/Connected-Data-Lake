@@ -5,16 +5,64 @@
 use super::consts;
 use clap::Parser;
 use serde::Deserialize;
-use std::process::ExitCode;
-use wasm_direct_controller::platform;
+use std::{os::windows::process::ExitCodeExt, process::ExitCode};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
-    error::ErrorKind,
+    error::{Error, ErrorKind},
     fd::AsRawFd,
     fs::{File, FileOptions},
     path::PathBuf,
     result::Result,
 };
+use windows_sys::Win32::{
+    Foundation::ERROR_SUCCESS,
+    Storage::Packaging::Appx::GetStagedPackagePathByFullName,
+    System::LibraryLoader::GetModuleFileNameW,
+    UI::WindowsAndMessaging::FindWindowW,
+};
+
+// 교시: "exe 파일은 별도 crate 여야 한다"
+// Package extraction uses this installer's executable and Windows identity.
+fn executable() -> Result<String> {
+    let mut buffer = [0; consts::PATH_UNITS];
+    let length = unsafe {
+        GetModuleFileNameW(
+            core::ptr::null_mut(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+        )
+    } as usize;
+    if length == 0 || length == buffer.len() {
+        return Err(Error::last_os_error());
+    }
+    String::from_utf16(&buffer[..length])
+        .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+// 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
+// 한다."
+fn staged(full_name: &str) -> Result<PathBuf> {
+    let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = [0; consts::PATH_UNITS];
+    let mut length = buffer.len() as u32;
+    let status = unsafe {
+        GetStagedPackagePathByFullName(
+            name.as_ptr(),
+            &mut length,
+            buffer.as_mut_ptr(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(Error::from_raw_os_error(status as i32));
+    }
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .ok_or(ErrorKind::InvalidData)?;
+    let path = String::from_utf16(&buffer[..length])
+        .map_err(|_| ErrorKind::InvalidData)?;
+    PathBuf::try_from(path.replace('\\', "/"))
+}
 
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
 #[derive(Parser)]
@@ -23,6 +71,8 @@ struct Options {
     runtime: RuntimeBuilder,
     #[arg(long, env = consts::TEMP_ENV, hide = true)]
     temporary: String,
+    #[arg(long, env = consts::SYSTEM_ROOT_ENV, hide = true)]
+    system_root: String,
     #[arg(long)]
     silent: bool,
     #[arg(long)]
@@ -53,7 +103,7 @@ async fn read(file: &File, offset: u64, length: usize) -> Result<Vec<u8>> {
 }
 
 async fn extract(path: &PathBuf) -> Result<Package> {
-    let executable = platform::executable().await?.replace('\\', "/");
+    let executable = executable()?.replace('\\', "/");
     let file = File::open(
         &PathBuf::try_from(executable)?,
         FileOptions::default().read_only(),
@@ -104,21 +154,72 @@ async fn extract(path: &PathBuf) -> Result<Package> {
     Ok(package)
 }
 
+// 교시: "가능하면 관리자 권한 승인 창을 띄우는 일이 없거나 최소화되도록
+// 하라." Bundled dependencies share the installer's elevated lifetime.
+// 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치
+// 과정이 일절 없어야 한다."
+async fn drivers(options: &Options, directory: &PathBuf) -> Result<u32> {
+    let program = PathBuf::try_from(options.system_root.replace('\\', "/"))?
+        .join(consts::MSI_EXECUTABLE)
+        .to_string();
+    let mut result = 0;
+    for name in consts::DRIVERS {
+        let package = directory.join(name).to_string();
+        let process = builtins::process::spawn(
+            &program,
+            &[
+                consts::MSI_INSTALL,
+                &package,
+                consts::MSI_QUIET,
+                consts::MSI_NO_RESTART,
+                consts::MSI_FEATURES,
+            ],
+            &directory.to_string(),
+            "",
+            "",
+        )
+        .await?;
+        let status = loop {
+            match builtins::process::wait(process, consts::PROCESS_WAIT_MS)
+                .await
+            {
+                Err(error) if *error.kind() == ErrorKind::TimedOut => {},
+                status => break status,
+            }
+        };
+        let released = builtins::process::release(process).await;
+        let status = status?;
+        released?;
+        match status {
+            0 => {},
+            consts::REBOOT_REQUIRED => result = status as u32,
+            _ => return Ok(status as u32),
+        }
+    }
+    Ok(result)
+}
+
 // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가
 // 끝나면 임시 디렉토리는 폐기되어야 함은 원칙이다."
-async fn install(options: &Options) -> Result<()> {
+async fn install(options: &Options) -> Result<u32> {
     let mut random = [0; consts::RANDOM_BYTES];
     builtins::clock::fill_random(&mut random).await?;
-    let directory =
-        PathBuf::try_from(options.temporary.replace('\\', "/"))?.join(
-            &format!("{}{}", consts::TEMP_PREFIX, wasm_direct_fs::hex(&random)),
-        );
+    let token = u128::from_le_bytes(random);
+    let directory = PathBuf::try_from(options.temporary.replace('\\', "/"))?
+        .join(&format!(
+            "{}{token:0width$x}",
+            consts::TEMP_PREFIX,
+            width = consts::TOKEN_DIGITS,
+        ));
     builtins::fs::mkdir(&directory, consts::TEMP_MODE, false).await?;
     let path = directory.join(consts::PACKAGE);
-    let installed: Result<()> = async {
+    let installed: Result<u32> = async {
         let package = extract(&path).await?;
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
         let running =
-            platform::activation::running(platform::default_listen()).await?;
+            !unsafe { FindWindowW(consts::TRAY_CLASS, core::ptr::null()) }
+                .is_null();
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
         // 연결이 끊기지 않게 하는 것을 포함한다."
         if let Err(error) = wasm_direct_controller_engine::package::deploy(
@@ -129,20 +230,30 @@ async fn install(options: &Options) -> Result<()> {
         .await
         {
             if let Some(log) = &options.log {
-                wasm_direct_console::io::write(
-                    log,
-                    format!("{error}\n").as_bytes(),
-                )
-                .await?;
+                let file =
+                    File::create(&PathBuf::try_from(log.as_str())?, true)
+                        .await?;
+                let written =
+                    file.write_to(0, format!("{error}\n").as_bytes()).await;
+                let closed = file.close().await;
+                written?;
+                closed?;
             }
             return Err(error.into_core());
         }
+        let mut result = 0;
         if !running {
-            let installed =
-                platform::package::Package::staged(&package.full_name)?;
+            let installed = staged(&package.full_name)?;
+            result = drivers(options, &installed).await?;
+            if result != 0 && result != consts::REBOOT_REQUIRED as u32 {
+                return Ok(result);
+            }
             // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
             // 예외는 없다."
-            let process = builtins::process::spawn(
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+            // The resident outlives this installer. Windows closes the
+            // installer's process handle when installation exits.
+            let _resident = builtins::process::spawn(
                 &installed.join(consts::EXECUTABLE).to_string(),
                 &consts::ARGUMENTS,
                 &installed.to_string(),
@@ -150,9 +261,8 @@ async fn install(options: &Options) -> Result<()> {
                 "",
             )
             .await?;
-            builtins::process::release(process).await?;
         }
-        Ok(())
+        Ok(result)
     }
     .await;
     let removed = match builtins::fs::unlink(&path).await {
@@ -160,7 +270,10 @@ async fn install(options: &Options) -> Result<()> {
         result => result,
     };
     let closed = builtins::fs::rmdir(&directory).await;
-    installed.and(removed).and(closed)
+    let result = installed?;
+    removed?;
+    closed?;
+    Ok(result)
 }
 
 pub(super) fn run() -> ExitCode {
@@ -170,7 +283,7 @@ pub(super) fn run() -> ExitCode {
     };
     let result = options.runtime.clone().try_block_on(install(&options));
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from_raw(code),
         Err(_) => ExitCode::FAILURE,
     }
 }

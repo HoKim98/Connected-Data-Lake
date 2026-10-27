@@ -29,8 +29,9 @@ use windows_sys::Win32::{
         PM_REMOVE, PeekMessageW, PostMessageW, SM_MENUDROPALIGNMENT,
         SetForegroundWindow, SetPropW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
         TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-        TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx, TranslateMessage,
-        WM_COMMAND, WM_CONTEXTMENU, WM_NULL, WM_QUIT, WM_UNINITMENUPOPUP,
+        TPM_VERTICAL, TPM_WORKAREA, TPMPARAMS, TrackPopupMenuEx,
+        TranslateMessage, WM_COMMAND, WM_CONTEXTMENU, WM_NULL, WM_QUIT,
+        WM_UNINITMENUPOPUP,
     },
 };
 
@@ -118,6 +119,9 @@ pub(crate) fn menu(window: usize, x: i32, y: i32) -> usize {
                     | alignment
                     | TPM_BOTTOMALIGN
                     | TPM_VERTICAL
+                    // 교시: "트레이 메뉴창이 하단바에 먹히는 좆같은 구현은
+                    // 누가 쳐 했지?" System placement uses the work area.
+                    | TPM_WORKAREA
                     | TPM_RETURNCMD
                     | TPM_NONOTIFY,
                 x,

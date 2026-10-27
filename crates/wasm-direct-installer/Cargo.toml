@@ -24,8 +24,6 @@ clap = { workspace = true, features = ["derive", "env", "std"] }
 clap = { workspace = true, features = ["derive", "env", "std"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
-wasm-direct-console = { workspace = true, features = ["std"] }
-wasm-direct-controller = { path = "../wasm-direct-controller", features = ["lifecycle"] }
 wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", features = ["lifecycle"] }
 wasm-direct-core = { workspace = true, features = [
     "builtins-full",
@@ -37,4 +35,4 @@ wasm-direct-core = { workspace = true, features = [
     "epipe-runtime",
     "std",
 ] }
-wasm-direct-fs = { workspace = true, features = ["std"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

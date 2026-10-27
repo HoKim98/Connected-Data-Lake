@@ -90,6 +90,8 @@ pub struct Assets {
     pub symbols: String,
     pub dashboard_templates: String,
     pub releases: String,
+    // 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다."
+    pub winget: String,
 }
 
 // 교시: "VPN 명세를 준수하라."

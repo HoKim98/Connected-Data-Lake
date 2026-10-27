@@ -48,6 +48,8 @@
     "github.copilot.enabled": false,
     "github.copilot.nextEditSuggestions.enabled": false,
     "files.exclude": {
+        "**/.claude": true,
+        "**/.codex": true,
         "**/.DS_Store": true,
         "**/.git": true,
         "**/.hg": true,

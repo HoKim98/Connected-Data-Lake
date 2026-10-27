@@ -24,9 +24,10 @@
 //! that keeps calling spends one turn forever.
 //!
 //! [`FuelPlugin`] is a [`Plugin`] over every IR, with the default
-//! [`Plugin::transform`]: the IR stays as the frontend wrote it, and a record
-//! ordinal, a call depth and a step count are numbers the asking site already
-//! holds. So the check is the `G` of a `polytime::Runtime` on its own, or one
+//! [`Plugin::transform`] setting. An optional static limit walks the known
+//! called-record graph and bounds the depth of defined bodies before lowering.
+//! The IR stays as the frontend wrote it. The check is the `G` of a
+//! `polytime::Runtime` on its own, or one
 //! link of a [`::polytime_core::plugin::ChainPlugin`] pair, and a runtime
 //! turns it on by naming it there rather than by asking with a `cfg` whether
 //! the check exists. A turn that bounds only how many steps a run takes is
@@ -44,10 +45,10 @@ extern crate std;
 mod consts;
 mod global;
 
-use ::polyasm_format::ir::Program;
+use ::polyasm_format::ir::{Program, Site};
 use ::polytime_core::Result;
-use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped};
-use ::std::string::String;
+use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped, Transforming};
+use ::std::{string::String, vec, vec::Vec};
 use ::wasm_direct_core::clap::{
     self, ArgAction, Parser, builder::BoolishValueParser,
 };
@@ -91,6 +92,17 @@ pub struct FuelPlugin {
         env = "POLYTIME_FUEL_TURN_DEPTH_LIMIT"
     )]
     turn_depth_limit: Option<u32>,
+
+    /// The largest depth of defined bodies in the known call graph.
+    ///
+    /// A root body counts as one frame. Cycles exceed every finite limit.
+    /// Bodyless environment bindings stay outside this guest frame count;
+    /// the ordinary depth guard also applies when a run enters a call.
+    #[arg(
+        long = "fuel-static-depth-limit",
+        env = "POLYTIME_FUEL_STATIC_DEPTH_LIMIT"
+    )]
+    static_depth_limit: Option<u32>,
 
     /// How many steps a run takes and still stays the one turn it is charged
     /// for.
@@ -177,6 +189,64 @@ impl Guard for FuelPlugin {
     }
 }
 
-/// The check rewrites nothing, so the IR reaches the backend as the
-/// frontend wrote it and this answers every question through [`Guard`].
-impl<Ir: Program + ?Sized> Plugin<Ir> for FuelPlugin {}
+/// Bounds the known called-record graph when the caller supplies a limit.
+impl<Ir: Program + ?Sized> Plugin<Ir> for FuelPlugin {
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        let Some(limit) = self.static_depth_limit else {
+            return Ok(());
+        };
+        let ir = transforming.ir;
+        let count = ir.records() as usize;
+        let mut parents = vec![Vec::new(); count];
+        let mut remaining = vec![0usize; count];
+        let mut depth = vec![0u32; count];
+        for ordinal in 0..ir.records() {
+            let Some(record) = ir.record(ordinal) else {
+                bail!(InvalidInput, "fuel call graph record {ordinal} is absent");
+            };
+            if record.ordinal != ordinal || record.steps != ir.length(ordinal) {
+                bail!(InvalidInput, "fuel call graph record {ordinal} has inconsistent extent");
+            }
+            if record.steps == 0 {
+                continue;
+            }
+            depth[ordinal as usize] = 1;
+            for index in 0..record.steps {
+                let Some(callee) = ir.callee(Site { record: ordinal, index }) else {
+                    continue;
+                };
+                let Some(target) = ir.record(callee) else {
+                    bail!(InvalidInput, "fuel call graph target {callee} is absent");
+                };
+                if callee >= ir.records() || target.ordinal != callee {
+                    bail!(InvalidInput, "fuel call graph target {callee} has inconsistent identity");
+                }
+                if target.steps > 0 {
+                    parents[callee as usize].push(ordinal);
+                    remaining[ordinal as usize] += 1;
+                }
+            }
+        }
+        let mut ready: Vec<usize> = remaining.iter().enumerate()
+            .filter_map(|(ordinal, &calls)| (calls == 0).then_some(ordinal)).collect();
+        let mut settled = 0usize;
+        while let Some(ordinal) = ready.pop() {
+            if depth[ordinal] > limit {
+                bail!(InvalidInput, "fuel static depth {} exceeds {limit} at record {ordinal}", depth[ordinal]);
+            }
+            settled += 1;
+            for &parent in &parents[ordinal] {
+                let parent = parent as usize;
+                depth[parent] = depth[parent].max(depth[ordinal].saturating_add(1));
+                remaining[parent] -= 1;
+                if remaining[parent] == 0 {
+                    ready.push(parent);
+                }
+            }
+        }
+        if settled != count {
+            bail!(InvalidInput, "fuel call graph contains a cycle under static depth limit {limit}");
+        }
+        Ok(())
+    }
+}

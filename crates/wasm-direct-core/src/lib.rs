@@ -156,6 +156,12 @@ cfg_select! {
 // Panicking & Unwinding
 pub mod panic;
 
+// Security
+pub mod digest {
+    // Re-exports
+    pub use ring::digest::*;
+}
+
 // Systems
 pub mod fd;
 pub mod fs;

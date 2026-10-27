@@ -128,6 +128,11 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             )
         );
     let config = super::config::load().await?;
+    // 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
+    #[cfg(feature = "winget")]
+    if path.starts_with(super::winget::consts::PREFIX) {
+        return super::winget::respond(handle, config).await;
+    }
     // 교시: "https://get.mobilex.kr/ 설치 스크립트 담당자 뭐하지?"
     if matches!(method.as_str(), "GET" | "HEAD")
         && path == "/"

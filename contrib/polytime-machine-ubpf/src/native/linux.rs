@@ -86,6 +86,17 @@ impl UserRegion {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+type PrintExtent = dyn Fn(u32) -> Result<usize, (i32, bool)>;
+#[cfg(target_arch = "x86_64")]
+type PrintValue = dyn Fn(
+    u32,
+    &[u8],
+    u64,
+    usize,
+    &mut dyn FnMut(u64, bool) -> Option<Vec<u8>>,
+) -> Option<(Vec<u8>, usize)>;
+
 /// Explicit storage backing kernel-address operands in a native invocation.
 #[cfg(target_arch = "x86_64")]
 pub struct MemoryContext {
@@ -118,7 +129,7 @@ pub struct MemoryContext {
     ticks: Option<u64>,
     trace: Vec<Vec<u8>>,
     printing: Option<PrintContext>,
-    printing_types: Option<Arc<polytime_machine_sigbpf::linux::KernelTypes>>,
+    printing_types: Option<(Arc<PrintExtent>, Arc<PrintValue>)>,
     formatted_outputs: Option<Vec<(u64, Vec<u8>)>>,
 }
 
@@ -205,11 +216,19 @@ impl MemoryContext {
         self.formatted_outputs.as_deref()
     }
 
-    pub fn set_print_types(
-        &mut self,
-        types: Arc<polytime_machine_sigbpf::linux::KernelTypes>,
-    ) {
-        self.printing_types = Some(types);
+    pub fn set_print_types<E, F>(&mut self, extent: E, display: F)
+    where
+        E: Fn(u32) -> Result<usize, (i32, bool)> + 'static,
+        F: Fn(
+                u32,
+                &[u8],
+                u64,
+                usize,
+                &mut dyn FnMut(u64, bool) -> Option<Vec<u8>>,
+            ) -> Option<(Vec<u8>, usize)>
+            + 'static,
+    {
+        self.printing_types = Some((Arc::new(extent), Arc::new(display)));
     }
 
     pub fn set_kernel_holes(

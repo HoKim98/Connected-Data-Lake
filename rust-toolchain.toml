@@ -1,5 +1,5 @@
 [toolchain]
-channel = "nightly"
+channel = "polyasm-stage1"
 components = ["clippy", "rustfmt"]
 profile = "complete"
 targets = ["wasm32-unknown-unknown", "wasm32-wasip2"]
