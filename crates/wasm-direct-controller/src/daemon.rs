@@ -350,6 +350,25 @@ impl State {
     ) -> Result<Settings> {
         // 교시: "모든 기능이 바로 수행되고"
         let mut settings = self.settings.clone();
+        // 교시: "Windows 에서 자동 업데이트를 위한 dll 파일은 최대 1개까지
+        // 데이터 공간 점유를 허가한며" "즉 컨트롤러 dll"
+        // The release owner publishes the installed package and its driver
+        // catalog together, so native libraries stay inside that package.
+        #[cfg(all(windows, feature = "lifecycle"))]
+        if let Some(updates) = &self.updates {
+            let release = updates.read().await?;
+            settings.config.drivers = release.drivers;
+            if let (Some(package), Some(installation)) = (
+                release.package_version,
+                settings.config.controller_installation.as_mut(),
+            ) {
+                installation.bin =
+                    crate::platform::package::Package::staged(&package)?
+                        .to_string();
+            }
+            settings.config.validate()?;
+            return Ok(settings);
+        }
         settings.config.drivers = self.catalog.read().await?.drivers;
         // 교시: "필요 시 드라이버를 자동으로 다운로드 및 업데이트한다."
         if refresh || settings.config.drivers.is_empty() {

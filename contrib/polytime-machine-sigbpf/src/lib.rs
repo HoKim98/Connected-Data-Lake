@@ -5,8 +5,6 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-#[cfg(feature = "std")]
-pub mod rtl;
 
 use alloc::{
     alloc::{Layout, alloc, dealloc},

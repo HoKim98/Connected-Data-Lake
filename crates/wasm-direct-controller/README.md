@@ -78,7 +78,7 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 
 | 항목 | 값 |
 | --- | --- |
-| 형식 | MSIX |
+| 형식 | MSIX 직접 설치와 같은 MSIX를 참조하는 WinGet 패키지 |
 | 제품 표시 이름 | Data Pond |
 | 대상 장치군 | `Windows.Desktop` |
 | 프로세서 | `x64` |
@@ -92,7 +92,11 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | 제한된 기능 | `runFullTrust` — 아래 인증 참고사항에 사용 사유 기재 |
 | 설정·로그 위치 | Microsoft가 관리하는 사용자별 `LocalCacheFolder` |
 | 패키지 파일명 | `wasm-direct-installer-windows-11-x86_64.msix` |
-| MSIX 제출 파일 경로 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` — 자체 서명 없는 Store 제출 패키지 |
+| MSIX 설치 파일 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` |
+| WinGet 패키지 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget` |
+| WinGet 식별자 | `HoKim.DataPond` |
+| WinGet 설치 형식 | `msix` |
+| 배포 서명 | 사용자 교시까지 unsigned |
 | 설치 후 갱신 요구 | 자동 업데이트. 컨트롤러·보조 실행 파일·드라이버·앱 로컬 런타임을 함께 갱신 |
 | `Identity.Name` | 비공개 `.env`의 `WASM_DIRECT_MSIX_IDENTITY` |
 | `Identity.Publisher` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER` |
@@ -101,9 +105,9 @@ IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따
 | Store Product ID·PFN | Partner Center 발급값. 이름·UUID로 추측하지 않음 |
 | Store URL | 실제 Product ID 발급 후 `https://apps.microsoft.com/detail/<ProductId>` |
 
-위 세 패키지 식별값은 Partner Center 발급값을 사용한다. 실제 값은 저장소와 컨테이너 빌드 문맥에서 제외되는 `.env` 또는 CI의 비공개 환경변수에만 설정한다. 공개 문서와 빌드 스크립트에는 기본값을 두지 않는다. 생성된 MSIX에는 Windows가 요구하는 식별 메타데이터가 포함된다. 자체 서명 없이 Partner Center에 제출하고, Store 인증 후 배포되는 패키지는 Microsoft Store가 서명한다. Store Product ID와 게시 링크는 발급값을 사용하며, 사용자 설치 버튼은 제품 게시 후 실제 Store 링크로 교체한다. [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements), [패키지 서명 개요](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)
+패키지 식별값은 `.env` 또는 CI의 환경변수에서 공급한다. 설치된 로컬 패키지와 갱신 패키지는 같은 identity와 publisher를 사용한다. MSIX 직접 설치를 유지하고 WinGet 패키지를 VS Code 등의 자동 설치에 추가한다. WinGet 매니페스트는 같은 MSIX의 URL·버전·체크섬을 담으며 설치 형식은 `msix`다. 배포 경로는 `get.mobilex.kr`이며 Store 심사와 독립적으로 제공한다. Store 제출용 식별자와 게시 링크는 Partner Center 발급값을 사용한다. [WinGet 매니페스트](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest), [Store 패키지 요구사항](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 설치된 Windows SDK의 MakeAppx를 직접 실행하고 같은 출력 디렉터리에 해당 MSIX의 `installers.tsv` 행을 생성한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [POSIX 셸 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고 같은 출력 디렉터리에 WinGet 매니페스트와 두 파일의 `installers.tsv` 행을 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 MSIX 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
@@ -277,7 +281,9 @@ Use the web console for everyday control. Windows manages installation and remov
 `get.mobilex.kr`의 `installers.tsv`에서 패키지 경로를 읽는다. 배포 메타데이터는
 메모리에 유지하며 임시 저장소에는 다운로드 패키지 파일 하나를 만든다.
 Linux는 네이티브 패키지 관리자가 의존성 설치를 담당한다. macOS는 다운로드한
-패키지를 Installer로 연다. Windows 계열 셸에는 MSIX 설치 안내를 표시한다.
+패키지를 Installer로 연다. Windows 계열 셸은 `.winget` 매니페스트를 다운로드하고
+`winget install --manifest`로 같은 MSIX를 설치한다. WinGet이 읽을 임시 파일명은
+`.yaml`이며 설치 스크립트가 종료할 때 제거한다.
 WSL은 해당 Linux 배포판의 경로를 사용한다.
 
 | 배포 대상 | 패키지 빌드 입력 | 설치·부팅·제거 |
@@ -287,7 +293,7 @@ WSL은 해당 Linux 배포판의 경로를 사용한다.
 | Arch Linux | `--format pacman` | ALPM 의존성 해결, systemd 서비스, pacman 제거 |
 | Alpine Linux | `--format apk` | APK 의존성 해결, OpenRC 서비스, apk 제거 |
 | macOS | `--format pkg` | Installer 소개·라이선스·완료 화면, LaunchDaemon, 패키지에 포함된 로컬 제거 마법사 |
-| Windows | MSIX | Windows 패키지 배포 및 사용자 세션의 자동 시작 |
+| Windows | MSIX와 WinGet 매니페스트 | MSIX 직접 설치, WinGet 자동 설치, Windows 패키지 제거 및 사용자 세션의 자동 시작 |
 
 [Linux 패키지 조립](../../hack/controller/package-linux.sh)은 `--distribution`,
 `--release`, `--format`, `--dependencies`를 받는다. `--dependencies`는 해당
@@ -329,10 +335,12 @@ Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설
 카탈로그는 같은 MSIX를 참조한다. 별도 SCRATCH 이미지가 `public/`
 전체를 image volume으로 공급한다. 카탈로그의 7개 열은
 `platform`, `distribution`, `release`, `arch`, `format`, `sha256`, `file`이다.
-Windows의 `msix` 행은 Microsoft 서명본의 설치 경로이며 `msix-submission`
-행은 unsigned Store 제출본의 다운로드 경로다. 설치 카탈로그에 넣을 MSIX에는
-패키지 서명이 필요하고, 실제 신뢰 및 설치 판정은 Windows가 수행한다.
-제출본 링크와 사용자 설치 링크는 콘솔에서 별도로 표시한다.
+Windows의 `msix` 행은 직접 설치 파일이며 `winget` 행은 같은 MSIX를 참조하는
+단일 YAML 매니페스트다. 콘솔은 MSIX와 WinGet 다운로드를 함께 표시한다.
+VS Code 등의 자동 설치와 Windows 계열 shell은 WinGet 패키지를 사용한다.
+WinGet 매니페스트와 payload는 unsigned로 배포한다. `--force`는 WinGet의 일반
+실행 조건에 적용되며 Windows 패키지 서명 검사를 바꾸는 옵션과 구분한다.
+[WinGet 설치 옵션](https://learn.microsoft.com/en-us/windows/package-manager/winget/install)
 
 ## Native controller
 

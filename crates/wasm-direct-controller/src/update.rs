@@ -409,6 +409,15 @@ impl State {
             } else {
                 settings
             };
+            // 교시: "데이터 공간에는 최대 1개까지의 dll 이 존재할 수 있고"
+            // Stage the package before loading its library so updates add no
+            // generation directories to the app data store.
+            #[cfg(windows)]
+            let package = if discover {
+                package::prepare(&settings, package, &active).await?
+            } else {
+                package
+            };
             let release = settings
                 .config
                 .drivers
@@ -418,29 +427,21 @@ impl State {
             let process = if release.sha256.eq_ignore_ascii_case(&current) {
                 None
             } else {
+                #[cfg(windows)]
+                let source = package::engine(
+                    package.as_deref().ok_or(ErrorKind::NotFound)?,
+                    &release.sha256,
+                )
+                .await?;
+                #[cfg(not(windows))]
                 let source = if discover {
                     driver::ensure(&settings, KIND).await?
                 } else {
                     driver::bundled(&settings, KIND).await?
-                };
-                Some(
-                    Generation::open(
-                        &source.to_string_lossy(),
-                        &release.sha256,
-                    )
-                    .await?,
-                )
-            };
-            #[cfg(windows)]
-            let package = if discover {
-                package::prepare(
-                    &settings,
-                    package,
-                    process.as_ref().unwrap_or(active.as_ref()),
-                )
-                .await?
-            } else {
-                package
+                }
+                .to_string_lossy()
+                .into_owned();
+                Some(Generation::open(&source, &release.sha256).await?)
             };
             Ok(Prepared {
                 process,

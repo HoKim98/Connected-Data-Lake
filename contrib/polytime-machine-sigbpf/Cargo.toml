@@ -4,7 +4,13 @@ name = "polytime-machine-sigbpf"
 authors = { workspace = true }
 description = "Signal relations over Polytime eBPF images and Linux admission"
 edition = { workspace = true }
-include = ["Cargo.toml", "kernel/*", "signal.c", "signal.h", "src/**/*.rs"]
+include = [
+    "Cargo.toml",
+    "kernel/*.rs",
+    "kernel/Kconfig",
+    "kernel/Makefile",
+    "src/**/*.rs",
+]
 license = "GPL-2.0-or-later"
 version = { workspace = true }
 
@@ -18,7 +24,7 @@ required-features = ["std"]
 
 [features]
 default = []
-std = ["dep:clap", "dep:libc", "dep:serde-json"]
+std = ["dep:clap"]
 polytime = ["dep:polytime-machine-ebpf"]
 
 [dependencies]
@@ -31,10 +37,7 @@ clap = { workspace = true, optional = true, features = [
     "usage",
 ] }
 polytime-machine-ebpf = { workspace = true, optional = true }
-serde-json = { workspace = true, optional = true }
 sha2 = { workspace = true }
 # `std` owns `panic_impl` and the global allocator wherever this crate links it.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }

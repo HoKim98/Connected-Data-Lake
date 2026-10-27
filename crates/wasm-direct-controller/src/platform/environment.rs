@@ -17,6 +17,10 @@ pub struct Environment {
     pub config_home: Option<String>,
     #[arg(long = "host-path", env = consts::ENV_PATH, hide = true)]
     pub path: Option<String>,
+    // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고"
+    #[cfg(all(windows, feature = "lifecycle"))]
+    #[arg(long = "host-temp", env = consts::ENV_TEMP, hide = true)]
+    pub temporary: Option<String>,
     #[arg(long = "host-session", env = consts::ENV_SESSION, hide = true)]
     pub session: Option<String>,
     #[arg(long = "host-display", env = consts::ENV_DISPLAY, hide = true)]

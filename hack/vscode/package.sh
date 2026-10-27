@@ -34,9 +34,9 @@ CDL_ENGINE=$(jq -er '.engines.vscode' "$CDL_SOURCE/package.json")
 CDL_OUTPUT=$(CDPATH= cd -- "$(dirname -- "$CDL_OUTPUT")" && pwd)/$(basename -- "$CDL_OUTPUT")
 cp "$CDL_NATIVE" "$CDL_STAGING/extension/data-pond.node"
 cp "$CDL_INSTALLER" "$CDL_STAGING/extension/data-pond-install.exe"
-cp "$CDL_SOURCE/package.json" "$CDL_SOURCE/extension.js" "$CDL_SOURCE/README.md" "$CDL_STAGING/extension/"
+cp "$CDL_SOURCE/package.json" "$CDL_SOURCE/extension.js" "$CDL_SOURCE/identity.json" "$CDL_SOURCE/README.md" "$CDL_STAGING/extension/"
 cp "$CDL_ROOT/LICENSE" "$CDL_STAGING/extension/LICENSE"
-cp "$CDL_SOURCE/assets/data-pond.png" "$CDL_STAGING/extension/assets/"
+cp "$CDL_SOURCE/assets/"* "$CDL_STAGING/extension/assets/"
 cp "$CDL_SOURCE/content-types.xml" "$CDL_STAGING/[Content_Types].xml"
 sed -e "s/@VERSION@/$CDL_VERSION/g" -e "s/@ENGINE@/$CDL_ENGINE/g" \
     "$CDL_SOURCE/extension.vsixmanifest" > "$CDL_STAGING/extension.vsixmanifest"
@@ -45,4 +45,5 @@ chmod -R u=rwX,go=rX "$CDL_STAGING"
     cd -- "$CDL_STAGING"
     zip -q -r "$CDL_OUTPUT" extension extension.vsixmanifest '[Content_Types].xml'
 )
+chmod 0644 "$CDL_OUTPUT"
 printf '%s\n' "$CDL_OUTPUT"

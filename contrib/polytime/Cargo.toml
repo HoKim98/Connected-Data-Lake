@@ -44,6 +44,7 @@ plugin-bounds = ["dep:polytime-plugin-bounds"]
 plugin-cost = ["dep:polytime-plugin-cost"]
 plugin-fuel = ["dep:polytime-plugin-fuel"]
 plugin-loops = ["dep:polytime-plugin-loops"]
+plugin-signal = ["dep:polytime-plugin-signal"]
 
 # Placement: `Placement`, the policies of `polylogy-graph`.
 placement = ["dep:polylogy-graph"]
@@ -122,6 +123,7 @@ std = [
     "polytime-plugin-cost?/std",
     "polytime-plugin-fuel?/std",
     "polytime-plugin-loops?/std",
+    "polytime-plugin-signal?/std",
     "wasm-direct-core/std",
 ]
 
@@ -156,4 +158,5 @@ polytime-plugin-bounds = { workspace = true, optional = true }
 polytime-plugin-cost = { workspace = true, optional = true }
 polytime-plugin-fuel = { workspace = true, optional = true }
 polytime-plugin-loops = { workspace = true, optional = true }
+polytime-plugin-signal = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

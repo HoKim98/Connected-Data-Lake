@@ -5,11 +5,23 @@
     feature(const_default, const_trait_impl, thread_local)
 )]
 
+extern crate alloc;
+
+#[cfg(all(windows, feature = "console"))]
+mod connection;
 mod consts;
+#[cfg(all(windows, feature = "filesystem"))]
+mod filesystem;
 #[cfg(all(windows, feature = "installer"))]
 mod installer;
 
 use napi_derive::napi;
+
+#[cfg(feature = "console")]
+#[napi]
+pub fn console_options() -> String {
+    consts::CONSOLE_OPTIONS.into()
+}
 
 // 교시: "VS Code 에 당장 에이전트를 붙여라."
 #[napi(object)]
@@ -18,9 +30,6 @@ pub struct Console {
     pub command: String,
     pub focus: String,
     pub view: String,
-    pub browser: String,
-    pub url: String,
-    pub urls: String,
     pub label: String,
     pub tooltip: String,
     pub install_question: String,
@@ -40,9 +49,6 @@ pub fn console() -> Console {
         command: consts::COMMAND.into(),
         focus: consts::FOCUS.into(),
         view: consts::VIEW.into(),
-        browser: consts::BROWSER.into(),
-        url: consts::URL.into(),
-        urls: consts::URLS.into(),
         label: consts::LABEL.into(),
         tooltip: consts::TOOLTIP.into(),
         install_question: consts::INSTALL_QUESTION.into(),

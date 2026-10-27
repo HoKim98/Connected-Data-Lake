@@ -38,4 +38,31 @@ mod global;
 mod options;
 mod plugin;
 
-pub use self::plugin::CostPlugin;
+use core::cell::Cell;
+
+use self::{options::CostOptions, plugin::CostCause};
+
+/// The check that prices what one body does.
+///
+/// Every price is a setting, a field read through the `clap` derive (each
+/// with a long flag, an environment variable and a default) or through
+/// [`Default`]; the ledger beside the prices starts empty in both.
+#[derive(Clone, Debug, Default, ::clap::Parser)]
+#[command(name = "polytime-plugin-cost")]
+pub struct CostPlugin {
+    /// Every price one body is charged, and the budget it is charged against.
+    #[command(flatten)]
+    options: CostOptions,
+
+    /// The record being priced.
+    #[arg(skip)]
+    record: Cell<u32>,
+
+    /// The first thing the body being priced went wrong on.
+    #[arg(skip)]
+    cause: Cell<Option<CostCause>>,
+
+    /// What the body being priced has spent so far.
+    #[arg(skip)]
+    spent: Cell<u64>,
+}

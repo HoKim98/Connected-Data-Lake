@@ -56,6 +56,9 @@ pub enum Role {
     /// Named, so a chain that prints its links shows the
     /// identity instead of showing a gap, and so a name stays total.
     Noop,
+
+    /// Establishes the declared signal relations of a body.
+    Signal,
 }
 
 impl Role {
@@ -71,6 +74,7 @@ impl Role {
             Self::Fuel => "fuel",
             Self::Loops => "loops",
             Self::Noop => "noop",
+            Self::Signal => "signal",
         }
     }
 }

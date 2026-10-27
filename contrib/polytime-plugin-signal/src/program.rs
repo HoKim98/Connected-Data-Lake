@@ -1,0 +1,1711 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use alloc::{collections::BTreeMap, vec::Vec};
+use polyasm_format::{
+    executable::Opcode,
+    frame,
+    ir::{Program, Site},
+    operands::OpCode,
+    register::Register,
+    saved,
+};
+
+use crate::{
+    engine::{AND, Engine, Memory, OR, SCALAR, Word, XOR, narrow, wide},
+    types::{Options, Outcome, Rule},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Address {
+    frame: usize,
+    offset: i64,
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    word: Word,
+    address: Option<Address>,
+}
+
+impl Value {
+    fn empty() -> Self {
+        let mut value = Self::literal(0);
+        value.word.kind = 0;
+        value
+    }
+
+    fn literal(value: u64) -> Self {
+        Self {
+            word: Word::literal(value),
+            address: None,
+        }
+    }
+
+    fn pointer(address: Address) -> Self {
+        Self {
+            word: Word::literal(0),
+            address: Some(address),
+        }
+    }
+
+    fn scalar(self) -> Option<Word> {
+        (self.address.is_none() && self.word.kind == SCALAR)
+            .then_some(self.word)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Byte {
+    bits: [u32; 8],
+    value: Option<Value>,
+}
+
+#[derive(Clone)]
+struct Call {
+    resume: Site,
+    frame: usize,
+    registers: [Value; Register::WIDTH],
+}
+
+#[derive(Clone)]
+struct State {
+    site: Site,
+    path: u32,
+    registers: [Value; Register::WIDTH],
+    frame: usize,
+    held: Vec<u32>,
+    memory: BTreeMap<(usize, i64), Byte>,
+    calls: Vec<Call>,
+}
+
+#[derive(Clone, Copy)]
+enum Arithmetic {
+    Add,
+    Subtract,
+    Multiply,
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+    ShiftSigned,
+    RotateLeft,
+    RotateRight,
+    Equal,
+    Different,
+    Less,
+    LessEqual,
+    LessSigned,
+    LessEqualSigned,
+    Divide,
+    DivideSigned,
+    Remainder,
+    RemainderSigned,
+    Min,
+    Max,
+    MinSigned,
+    MaxSigned,
+}
+
+#[derive(Clone, Copy)]
+enum Unary {
+    ZeroExtend,
+    SignExtend,
+    Negate,
+    Not,
+    Absolute,
+    Swap,
+    Leading,
+    Trailing,
+    Population,
+    Mask,
+}
+
+fn unary<M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    value: Value,
+    width: usize,
+    operation: Unary,
+) -> Option<Value> {
+    let original = value.scalar()?;
+    let mut word = original;
+    match operation {
+        Unary::ZeroExtend => word.bits[width..].fill(0),
+        Unary::SignExtend => word.bits[width..].fill(original.bits[width - 1]),
+        Unary::Negate => {
+            word = Word::literal(0);
+            engine.add(&mut word, &original, width, true);
+            word.bits[width..].fill(0);
+        }
+        Unary::Not => {
+            for bit in 0..width {
+                word.bits[bit] = engine.invert(original.bits[bit]);
+            }
+            word.bits[width..].fill(0);
+        }
+        Unary::Absolute => {
+            word = engine.negate_if(&original, original.bits[width - 1], width);
+            word.bits[width..].fill(0);
+        }
+        Unary::Swap => {
+            for bit in 0..width {
+                word.bits[bit] =
+                    original.bits[(width / 8 - bit / 8 - 1) * 8 + bit % 8];
+            }
+            word.bits[width..].fill(0);
+        }
+        Unary::Population => {
+            word = Word::literal(0);
+            for bit in 0..width {
+                let mut one = Word::literal(0);
+                one.bits[0] = original.bits[bit];
+                engine.add(&mut word, &one, width, false);
+            }
+        }
+        Unary::Leading | Unary::Trailing => {
+            word = Word::literal(u64::try_from(width).ok()?);
+            for distance in (0..width).rev() {
+                let bit = if matches!(operation, Unary::Leading) {
+                    width - distance - 1
+                } else {
+                    distance
+                };
+                word = engine.select(
+                    original.bits[bit],
+                    &Word::literal(u64::try_from(distance).ok()?),
+                    &word,
+                    width,
+                );
+            }
+        }
+        Unary::Mask => {
+            let zero = engine.equal(&original, &Word::literal(0), width);
+            let present = engine.invert(zero);
+            word = Word::literal(0);
+            word.bits[..width].fill(present);
+        }
+    }
+    (engine.result.status == 0).then_some(Value {
+        word,
+        address: None,
+    })
+}
+
+enum Flow {
+    Next,
+    Branch { condition: u32, target: u32 },
+    Table { value: Word, arms: Vec<Option<u32>> },
+    Call { target: u32, arguments: Vec<Value> },
+    Return,
+}
+
+pub(crate) struct Analyzed {
+    pub(crate) outcome: Outcome,
+    pub(crate) site: Site,
+    pub(crate) records: Vec<u32>,
+}
+
+fn index(register: Register) -> usize {
+    usize::from(register.number())
+}
+
+fn stack_register() -> Option<usize> {
+    frame::frames_cell(Opcode::PushFrame).map(index)
+}
+
+fn arithmetic<M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    path: u32,
+    left: Value,
+    right: Value,
+    width: usize,
+    operation: Arithmetic,
+) -> Option<Value> {
+    if let Some(mut address) = left.address {
+        let by = right.scalar()?.constant(width)?;
+        if matches!(operation, Arithmetic::Add | Arithmetic::Subtract) {
+            let by = if width == 32 {
+                i64::from((by as u32).cast_signed())
+            } else {
+                by.cast_signed()
+            };
+            address.offset = if matches!(operation, Arithmetic::Subtract) {
+                address.offset.checked_sub(by)?
+            } else {
+                address.offset.checked_add(by)?
+            };
+            return Some(Value::pointer(address));
+        }
+    }
+    let mut a = left.scalar()?;
+    let b = right.scalar()?;
+    match operation {
+        Arithmetic::Add | Arithmetic::Subtract => engine.add(
+            &mut a,
+            &b,
+            width,
+            matches!(operation, Arithmetic::Subtract),
+        ),
+        Arithmetic::Multiply => {
+            let original = a;
+            a = Word::literal(0);
+            for shift in 0..width {
+                let mut row = Word::literal(0);
+                for bit in shift..width {
+                    row.bits[bit] = engine.apply(
+                        AND,
+                        original.bits[bit - shift],
+                        b.bits[shift],
+                    );
+                }
+                engine.add(&mut a, &row, width, false);
+                if engine.result.status != 0 {
+                    return None;
+                }
+            }
+        }
+        Arithmetic::And | Arithmetic::Or | Arithmetic::Xor => {
+            let operation = match operation {
+                Arithmetic::And => AND,
+                Arithmetic::Or => OR,
+                _ => XOR,
+            };
+            for bit in 0..width {
+                a.bits[bit] = engine.apply(operation, a.bits[bit], b.bits[bit]);
+            }
+        }
+        Arithmetic::ShiftLeft
+        | Arithmetic::ShiftRight
+        | Arithmetic::ShiftSigned
+        | Arithmetic::RotateLeft
+        | Arithmetic::RotateRight => {
+            for shift in 0..if width == 64 { 6 } else { 5 } {
+                let distance = 1 << shift;
+                let mut moved = Word::literal(0);
+                for bit in 0..width {
+                    moved.bits[bit] = match operation {
+                        Arithmetic::ShiftLeft => {
+                            if bit >= distance {
+                                a.bits[bit - distance]
+                            } else {
+                                0
+                            }
+                        }
+                        Arithmetic::ShiftRight => {
+                            if bit + distance < width {
+                                a.bits[bit + distance]
+                            } else {
+                                0
+                            }
+                        }
+                        Arithmetic::ShiftSigned => {
+                            a.bits[(bit + distance).min(width - 1)]
+                        }
+                        Arithmetic::RotateLeft => {
+                            a.bits[(bit + width - distance) % width]
+                        }
+                        _ => a.bits[(bit + distance) % width],
+                    };
+                }
+                a = engine.select(b.bits[shift], &moved, &a, width);
+            }
+        }
+        Arithmetic::Equal | Arithmetic::Different => {
+            let mut condition = engine.equal(&a, &b, width);
+            if matches!(operation, Arithmetic::Different) {
+                condition = engine.invert(condition);
+            }
+            a = Word::literal(0);
+            a.bits[0] = condition;
+        }
+        Arithmetic::Less
+        | Arithmetic::LessEqual
+        | Arithmetic::LessSigned
+        | Arithmetic::LessEqualSigned => {
+            let signed = matches!(
+                operation,
+                Arithmetic::LessSigned | Arithmetic::LessEqualSigned
+            );
+            let condition = if matches!(
+                operation,
+                Arithmetic::LessEqual | Arithmetic::LessEqualSigned
+            ) {
+                let greater = engine.less(&b, &a, width, signed);
+                engine.invert(greater)
+            } else {
+                engine.less(&a, &b, width, signed)
+            };
+            a = Word::literal(0);
+            a.bits[0] = condition;
+        }
+        Arithmetic::Divide
+        | Arithmetic::DivideSigned
+        | Arithmetic::Remainder
+        | Arithmetic::RemainderSigned => {
+            let signed = matches!(
+                operation,
+                Arithmetic::DivideSigned | Arithmetic::RemainderSigned
+            );
+            let remainder = matches!(
+                operation,
+                Arithmetic::Remainder | Arithmetic::RemainderSigned
+            );
+            let zero = engine.equal(&b, &Word::literal(0), width);
+            if engine.apply(AND, path, zero) != 0 {
+                return None;
+            }
+            if signed && !remainder {
+                let minimum =
+                    engine.equal(&a, &Word::literal(1 << (width - 1)), width);
+                let minus_one =
+                    engine.equal(&b, &Word::literal(u64::MAX), width);
+                let overflow = engine.apply(AND, minimum, minus_one);
+                if engine.apply(AND, path, overflow) != 0 {
+                    return None;
+                }
+            }
+            a = engine.divide(&a, &b, width, signed, remainder);
+        }
+        Arithmetic::Min
+        | Arithmetic::Max
+        | Arithmetic::MinSigned
+        | Arithmetic::MaxSigned => {
+            let signed = matches!(
+                operation,
+                Arithmetic::MinSigned | Arithmetic::MaxSigned
+            );
+            let condition = engine.less(&a, &b, width, signed);
+            a = if matches!(operation, Arithmetic::Min | Arithmetic::MinSigned)
+            {
+                engine.select(condition, &a, &b, width)
+            } else {
+                engine.select(condition, &b, &a, width)
+            };
+        }
+    }
+    a.bits[width..].fill(0);
+    (engine.result.status == 0).then_some(Value {
+        word: a,
+        address: None,
+    })
+}
+
+fn address(
+    state: &State,
+    base: Value,
+    displacement: i64,
+    bytes: usize,
+) -> Option<Address> {
+    let mut address = base.address?;
+    address.offset = address.offset.checked_add(displacement)?;
+    let held = *state.held.get(address.frame)?;
+    let end = address.offset.checked_add(i64::try_from(bytes).ok()?)?;
+    (address.offset >= -i64::from(held) && end <= 0).then_some(address)
+}
+
+fn load<Ir: Program + ?Sized>(
+    _ir: &Ir,
+    state: &State,
+    base: Value,
+    displacement: i64,
+    bytes: usize,
+    signed: bool,
+    big: bool,
+    _address_bits: usize,
+) -> Option<Value> {
+    let mut result = Value::literal(0);
+    if base.address.is_some() {
+        let at = address(state, base, displacement, bytes)?;
+        if bytes == 8 && at.offset.rem_euclid(8) == 0 {
+            if let Some(value) = state.memory.get(&(at.frame, at.offset))?.value
+            {
+                return (!big).then_some(value);
+            }
+        }
+        for byte in 0..bytes {
+            let offset = at.offset.checked_add(i64::try_from(byte).ok()?)?;
+            let cell = state.memory.get(&(at.frame, offset))?;
+            if cell.value.is_some_and(|value| {
+                value.address.is_some() || value.word.kind != SCALAR
+            }) {
+                return None;
+            }
+            let into = if big { bytes - byte - 1 } else { byte } * 8;
+            result.word.bits[into..into + 8].copy_from_slice(&cell.bits);
+        }
+    } else {
+        // The Program view carries data bytes without their lifetime or
+        // mutability ranges. Stack ownership supplies the readable region.
+        return None;
+    }
+    if signed {
+        let bit = result.word.bits[bytes * 8 - 1];
+        let answer = if bytes < 4 { 32 } else { 64 };
+        result.word.bits[bytes * 8..answer].fill(bit);
+    }
+    Some(result)
+}
+
+fn store(
+    state: &mut State,
+    base: Value,
+    displacement: i64,
+    bytes: usize,
+    big: bool,
+    value: Value,
+) -> Option<()> {
+    let at = address(state, base, displacement, bytes)?;
+    if big && value.address.is_some() {
+        return None;
+    }
+    if (value.address.is_some() || value.word.kind != SCALAR)
+        && (bytes != 8 || at.offset.rem_euclid(8) != 0)
+    {
+        return None;
+    }
+    for byte in 0..bytes {
+        let offset = at.offset + i64::try_from(byte).ok()?;
+        let aligned = offset - offset.rem_euclid(8);
+        if state
+            .memory
+            .get(&(at.frame, aligned))
+            .and_then(|cell| cell.value)
+            .is_some()
+        {
+            for erased in aligned..aligned + 8 {
+                state.memory.remove(&(at.frame, erased));
+            }
+        }
+    }
+    for byte in 0..bytes {
+        let source = if big { bytes - byte - 1 } else { byte } * 8;
+        let mut bits = [0; 8];
+        bits.copy_from_slice(&value.word.bits[source..source + 8]);
+        state.memory.insert(
+            (at.frame, at.offset + i64::try_from(byte).ok()?),
+            Byte {
+                bits,
+                value: if value.address.is_some() || value.word.kind != SCALAR {
+                    Some(value)
+                } else {
+                    None
+                },
+            },
+        );
+    }
+    Some(())
+}
+
+fn frame_move<Ir: Program + ?Sized>(
+    ir: &Ir,
+    state: &mut State,
+    bytes: u32,
+    mask: Option<u32>,
+    reserve: bool,
+) -> Option<()> {
+    let sp = stack_register()?;
+    let held = *state.held.get(state.frame)?;
+    let expected = Address {
+        frame: state.frame,
+        offset: -i64::from(held),
+    };
+    if state.registers[sp].address != Some(expected) {
+        return None;
+    }
+    let movement = frame::Move { bytes, held };
+    let next = if reserve {
+        frame::reserved(movement)?
+    } else {
+        frame::released(movement)?
+    };
+    let saved = match mask {
+        Some(mask) => Some(saved::banked(mask)?),
+        None => None,
+    };
+    if reserve {
+        state.held[state.frame] = next;
+        if let Some(registers) = saved {
+            for (ordinal, register) in registers.iter().enumerate() {
+                let value = state.registers[index(register)];
+                store(
+                    state,
+                    state.registers[sp],
+                    saved::slot(narrow(ordinal))?,
+                    8,
+                    false,
+                    value,
+                )?;
+            }
+        }
+    } else if let Some(registers) = saved {
+        let base = Value::pointer(Address {
+            frame: state.frame,
+            offset: -i64::from(next),
+        });
+        for (ordinal, register) in registers.iter().enumerate() {
+            state.registers[index(register)] = load(
+                ir,
+                state,
+                base,
+                saved::slot(narrow(ordinal))?,
+                8,
+                false,
+                false,
+                64,
+            )?;
+        }
+    }
+    state.held[state.frame] = next;
+    state.registers[sp] = Value::pointer(Address {
+        frame: state.frame,
+        offset: -i64::from(next),
+    });
+    if !reserve {
+        state.memory.retain(|&(frame, offset), _| {
+            frame != state.frame || offset >= -i64::from(next)
+        });
+    }
+    Some(())
+}
+
+fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    ir: &Ir,
+    state: &mut State,
+    op: OpCode<'_>,
+) -> Option<Flow> {
+    macro_rules! unary {
+        ($o:ident, $width:expr, $operation:ident) => {{
+            state.registers[index($o.into.register)] = unary(
+                engine,
+                state.registers[index($o.from.register)],
+                $width,
+                Unary::$operation,
+            )?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! binary {
+        ($o:ident, $width:expr, $operation:ident) => {{
+            let lhs = state.registers[index($o.lhs.register)];
+            let rhs = state.registers[index($o.rhs.register)];
+            state.registers[index($o.into.register)] = arithmetic(
+                engine,
+                state.path,
+                lhs,
+                rhs,
+                $width,
+                Arithmetic::$operation,
+            )?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! immediate {
+        ($o:ident, $width:expr, $operation:ident, $value:expr) => {{
+            let lhs = state.registers[index($o.from.register)];
+            state.registers[index($o.into.register)] = arithmetic(
+                engine,
+                state.path,
+                lhs,
+                Value::literal($value),
+                $width,
+                Arithmetic::$operation,
+            )?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! branch {
+        ($o:ident, $width:expr, $operation:ident, $rhs:expr, $reverse:expr) => {{
+            let left = state.registers[index($o.lhs.register)];
+            let right = $rhs;
+            let (left, right) = if $reverse {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let result = arithmetic(
+                engine,
+                state.path,
+                left,
+                right,
+                $width,
+                Arithmetic::$operation,
+            )?;
+            Some(Flow::Branch {
+                condition: result.word.bits[0],
+                target: $o.target,
+            })
+        }};
+    }
+    macro_rules! read {
+        ($o:ident, $bytes:expr, $signed:expr, $big:expr) => {{
+            state.registers[index($o.value.register)] = load(
+                ir,
+                state,
+                state.registers[index($o.base.register)],
+                i64::from($o.displacement),
+                $bytes,
+                $signed,
+                $big,
+                usize::from(op.opcode().access()?.address_bytes) * 8,
+            )?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! write {
+        ($o:ident, $bytes:expr, $big:expr) => {{
+            store(
+                state,
+                state.registers[index($o.base.register)],
+                i64::from($o.displacement),
+                $bytes,
+                $big,
+                state.registers[index($o.value.register)],
+            )?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! call {
+        ($o:ident $(, $argument:ident)*) => {{
+            if ir.callee(state.site)? != $o.record { return None; }
+            Some(Flow::Call { target: $o.record, arguments: alloc::vec![$(state.registers[index($o.$argument.register)]),*] })
+        }};
+    }
+    match op {
+        OpCode::Nop(_) => Some(Flow::Next),
+        OpCode::Ret(_) => Some(Flow::Return),
+        OpCode::Call(o) => call!(o),
+        OpCode::Call1(o) => call!(o, argument0),
+        OpCode::Call2(o) => call!(o, argument0, argument1),
+        OpCode::Call3(o) => call!(o, argument0, argument1, argument2),
+        OpCode::Call4(o) => {
+            call!(o, argument0, argument1, argument2, argument3)
+        }
+        OpCode::Jump(o) => Some(Flow::Branch {
+            condition: 1,
+            target: o.target,
+        }),
+        OpCode::BrIf(o) => {
+            let value =
+                state.registers[index(o.condition.register)].scalar()?;
+            let zero = engine.equal(&value, &Word::literal(0), 64);
+            Some(Flow::Branch {
+                condition: engine.invert(zero),
+                target: o.target,
+            })
+        }
+        OpCode::BrIfNot(o) => {
+            let value =
+                state.registers[index(o.condition.register)].scalar()?;
+            Some(Flow::Branch {
+                condition: engine.equal(&value, &Word::literal(0), 64),
+                target: o.target,
+            })
+        }
+        OpCode::BrTable32(o) => Some(Flow::Table {
+            value: state.registers[index(o.index.register)].scalar()?,
+            arms: o.arms.to_vec(),
+        }),
+        OpCode::Xmov(o) => {
+            let value = state.registers[index(o.from.register)];
+            if value.word.kind == 0 {
+                return None;
+            }
+            state.registers[index(o.into.register)] = value;
+            Some(Flow::Next)
+        }
+        OpCode::Xzero(o) => {
+            state.registers[index(o.into.register)] = Value::literal(0);
+            Some(Flow::Next)
+        }
+        OpCode::Xone(o) => {
+            state.registers[index(o.into.register)] = Value::literal(1);
+            Some(Flow::Next)
+        }
+        OpCode::Xconst8(o) => {
+            state.registers[index(o.into.register)] =
+                Value::literal(i64::from(o.immediate).cast_unsigned());
+            Some(Flow::Next)
+        }
+        OpCode::Xconst16(o) => {
+            state.registers[index(o.into.register)] =
+                Value::literal(i64::from(o.immediate).cast_unsigned());
+            Some(Flow::Next)
+        }
+        OpCode::Xconst32(o) => {
+            state.registers[index(o.into.register)] =
+                Value::literal(i64::from(o.immediate).cast_unsigned());
+            Some(Flow::Next)
+        }
+        OpCode::Xconst64(o) => {
+            state.registers[index(o.into.register)] =
+                Value::literal(o.immediate.cast_unsigned());
+            Some(Flow::Next)
+        }
+        OpCode::PushFrame(_) => {
+            frame_move(ir, state, 0, None, true)?;
+            Some(Flow::Next)
+        }
+        OpCode::PopFrame(_) => {
+            frame_move(ir, state, 0, None, false)?;
+            Some(Flow::Next)
+        }
+        OpCode::PushFrameSave(o) => {
+            frame_move(
+                ir,
+                state,
+                o.extent.map_or(0, |value| value.get()),
+                Some(o.preserved),
+                true,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::PopFrameRestore(o) => {
+            frame_move(
+                ir,
+                state,
+                o.extent.map_or(0, |value| value.get()),
+                Some(o.preserved),
+                false,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::StackAlloc32(o) => {
+            frame_move(ir, state, o.word, None, true)?;
+            Some(Flow::Next)
+        }
+        OpCode::StackFree32(o) => {
+            frame_move(ir, state, o.word, None, false)?;
+            Some(Flow::Next)
+        }
+        OpCode::XmovFp(o) => {
+            state.registers[index(o.into.register)] =
+                state.registers[stack_register()?];
+            Some(Flow::Next)
+        }
+        OpCode::Xadd32(o) => binary!(o, 32, Add),
+        OpCode::Xadd64(o) => binary!(o, 64, Add),
+        OpCode::Xsub32(o) => binary!(o, 32, Subtract),
+        OpCode::Xsub64(o) => binary!(o, 64, Subtract),
+        OpCode::XMul32(o) => binary!(o, 32, Multiply),
+        OpCode::XMul64(o) => binary!(o, 64, Multiply),
+        OpCode::XBand32(o) => binary!(o, 32, And),
+        OpCode::XBand64(o) => binary!(o, 64, And),
+        OpCode::XBor32(o) => binary!(o, 32, Or),
+        OpCode::XBor64(o) => binary!(o, 64, Or),
+        OpCode::XBxor32(o) => binary!(o, 32, Xor),
+        OpCode::XBxor64(o) => binary!(o, 64, Xor),
+        OpCode::Xshl32(o) => binary!(o, 32, ShiftLeft),
+        OpCode::Xshl64(o) => binary!(o, 64, ShiftLeft),
+        OpCode::Xshr32U(o) => binary!(o, 32, ShiftRight),
+        OpCode::Xshr64U(o) => binary!(o, 64, ShiftRight),
+        OpCode::Xshr32S(o) => binary!(o, 32, ShiftSigned),
+        OpCode::Xshr64S(o) => binary!(o, 64, ShiftSigned),
+        OpCode::Xrotl32(o) => binary!(o, 32, RotateLeft),
+        OpCode::Xrotl64(o) => binary!(o, 64, RotateLeft),
+        OpCode::Xrotr32(o) => binary!(o, 32, RotateRight),
+        OpCode::Xrotr64(o) => binary!(o, 64, RotateRight),
+        OpCode::Xeq32(o) => binary!(o, 32, Equal),
+        OpCode::Xeq64(o) => binary!(o, 64, Equal),
+        OpCode::Xneq32(o) => binary!(o, 32, Different),
+        OpCode::Xneq64(o) => binary!(o, 64, Different),
+        OpCode::Xslt32(o) => binary!(o, 32, LessSigned),
+        OpCode::Xslt64(o) => binary!(o, 64, LessSigned),
+        OpCode::Xslteq32(o) => binary!(o, 32, LessEqualSigned),
+        OpCode::Xslteq64(o) => binary!(o, 64, LessEqualSigned),
+        OpCode::Xult32(o) => binary!(o, 32, Less),
+        OpCode::Xult64(o) => binary!(o, 64, Less),
+        OpCode::Xulteq32(o) => binary!(o, 32, LessEqual),
+        OpCode::Xulteq64(o) => binary!(o, 64, LessEqual),
+        OpCode::XDiv32S(o) => binary!(o, 32, DivideSigned),
+        OpCode::XDiv64S(o) => binary!(o, 64, DivideSigned),
+        OpCode::XDiv32U(o) => binary!(o, 32, Divide),
+        OpCode::XDiv64U(o) => binary!(o, 64, Divide),
+        OpCode::XRem32S(o) => binary!(o, 32, RemainderSigned),
+        OpCode::XRem64S(o) => binary!(o, 64, RemainderSigned),
+        OpCode::XRem32U(o) => binary!(o, 32, Remainder),
+        OpCode::XRem64U(o) => binary!(o, 64, Remainder),
+        OpCode::Xmin32U(o) => binary!(o, 32, Min),
+        OpCode::Xmin64U(o) => binary!(o, 64, Min),
+        OpCode::Xmax32U(o) => binary!(o, 32, Max),
+        OpCode::Xmax64U(o) => binary!(o, 64, Max),
+        OpCode::Xmin32S(o) => binary!(o, 32, MinSigned),
+        OpCode::Xmin64S(o) => binary!(o, 64, MinSigned),
+        OpCode::Xmax32S(o) => binary!(o, 32, MaxSigned),
+        OpCode::Xmax64S(o) => binary!(o, 64, MaxSigned),
+        OpCode::Xadd32U8(o) => immediate!(o, 32, Add, u64::from(o.immediate)),
+        OpCode::Xadd32U32(o) => immediate!(o, 32, Add, u64::from(o.immediate)),
+        OpCode::Xsub32U8(o) => {
+            immediate!(o, 32, Subtract, u64::from(o.immediate))
+        }
+        OpCode::Xsub32U32(o) => {
+            immediate!(o, 32, Subtract, u64::from(o.immediate))
+        }
+        OpCode::Xmul32S8(o) => {
+            immediate!(o, 32, Multiply, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xmul32S32(o) => immediate!(
+            o,
+            32,
+            Multiply,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xband32S8(o) => {
+            immediate!(o, 32, And, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xband32S32(o) => immediate!(
+            o,
+            32,
+            And,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xbor32S8(o) => {
+            immediate!(o, 32, Or, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xbor32S32(o) => immediate!(
+            o,
+            32,
+            Or,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xbxor32S8(o) => {
+            immediate!(o, 32, Xor, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xbxor32S32(o) => immediate!(
+            o,
+            32,
+            Xor,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xshl32U6(o) => immediate!(o, 32, ShiftLeft, u64::from(o.by)),
+        OpCode::Xshr32UU6(o) => immediate!(o, 32, ShiftRight, u64::from(o.by)),
+        OpCode::Xshr32SU6(o) => immediate!(o, 32, ShiftSigned, u64::from(o.by)),
+        OpCode::Xneg32(o) => unary!(o, 32, Negate),
+        OpCode::XBnot32(o) => unary!(o, 32, Not),
+        OpCode::XAbs32(o) => unary!(o, 32, Absolute),
+        OpCode::Bswap32(o) => unary!(o, 32, Swap),
+        OpCode::Xclz32(o) => unary!(o, 32, Leading),
+        OpCode::Xctz32(o) => unary!(o, 32, Trailing),
+        OpCode::Xpopcnt32(o) => unary!(o, 32, Population),
+        OpCode::Xbmask32(o) => unary!(o, 32, Mask),
+        OpCode::BrIfXeq32(o) => {
+            branch!(o, 32, Equal, state.registers[index(o.rhs.register)], false)
+        }
+        OpCode::BrIfXneq32(o) => branch!(
+            o,
+            32,
+            Different,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXslt32(o) => branch!(
+            o,
+            32,
+            LessSigned,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXslteq32(o) => branch!(
+            o,
+            32,
+            LessEqualSigned,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXult32(o) => {
+            branch!(o, 32, Less, state.registers[index(o.rhs.register)], false)
+        }
+        OpCode::BrIfXulteq32(o) => branch!(
+            o,
+            32,
+            LessEqual,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXeq32I8(o) => branch!(
+            o,
+            32,
+            Equal,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXeq32I32(o) => branch!(
+            o,
+            32,
+            Equal,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXneq32I8(o) => branch!(
+            o,
+            32,
+            Different,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXneq32I32(o) => branch!(
+            o,
+            32,
+            Different,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslt32I8(o) => branch!(
+            o,
+            32,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslt32I32(o) => branch!(
+            o,
+            32,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslteq32I8(o) => branch!(
+            o,
+            32,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslteq32I32(o) => branch!(
+            o,
+            32,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXsgt32I8(o) => branch!(
+            o,
+            32,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgt32I32(o) => branch!(
+            o,
+            32,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgteq32I8(o) => branch!(
+            o,
+            32,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgteq32I32(o) => branch!(
+            o,
+            32,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXult32U8(o) => {
+            branch!(o, 32, Less, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXult32U32(o) => {
+            branch!(o, 32, Less, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXulteq32U8(o) => {
+            branch!(o, 32, LessEqual, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXulteq32U32(o) => {
+            branch!(o, 32, LessEqual, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXugt32U8(o) => {
+            branch!(o, 32, Less, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugt32U32(o) => {
+            branch!(o, 32, Less, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugteq32U8(o) => {
+            branch!(o, 32, LessEqual, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugteq32U32(o) => {
+            branch!(o, 32, LessEqual, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::Xmadd32(o) => {
+            let product = arithmetic(
+                engine,
+                state.path,
+                state.registers[index(o.lhs.register)],
+                state.registers[index(o.rhs.register)],
+                32,
+                Arithmetic::Multiply,
+            )?;
+            state.registers[index(o.into.register)] = arithmetic(
+                engine,
+                state.path,
+                product,
+                state.registers[index(o.addend.register)],
+                32,
+                Arithmetic::Add,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::XSelect32(o) => {
+            let condition =
+                state.registers[index(o.condition.register)].scalar()?;
+            let zero = engine.equal(&condition, &Word::literal(0), 32);
+            let yes = state.registers[index(o.if_true.register)].scalar()?;
+            let no = state.registers[index(o.if_false.register)].scalar()?;
+            let mut word = engine.select(zero, &no, &yes, 32);
+            word.bits[32..].fill(0);
+            state.registers[index(o.into.register)] = Value {
+                word,
+                address: None,
+            };
+            Some(Flow::Next)
+        }
+        OpCode::Xand32U32(o) => {
+            state.registers[index(o.lhs.register)] = arithmetic(
+                engine,
+                state.path,
+                state.registers[index(o.lhs.register)],
+                Value::literal(u64::from(o.rhs)),
+                32,
+                Arithmetic::And,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::Xadd64U8(o) => immediate!(o, 64, Add, u64::from(o.immediate)),
+        OpCode::Xadd64U32(o) => immediate!(o, 64, Add, u64::from(o.immediate)),
+        OpCode::Xsub64U8(o) => {
+            immediate!(o, 64, Subtract, u64::from(o.immediate))
+        }
+        OpCode::Xsub64U32(o) => {
+            immediate!(o, 64, Subtract, u64::from(o.immediate))
+        }
+        OpCode::Xmul64S8(o) => {
+            immediate!(o, 64, Multiply, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xmul64S32(o) => immediate!(
+            o,
+            64,
+            Multiply,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xband64S8(o) => {
+            immediate!(o, 64, And, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xband64S32(o) => immediate!(
+            o,
+            64,
+            And,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xbor64S8(o) => {
+            immediate!(o, 64, Or, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xbor64S32(o) => immediate!(
+            o,
+            64,
+            Or,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xbxor64S8(o) => {
+            immediate!(o, 64, Xor, i64::from(o.immediate).cast_unsigned())
+        }
+        OpCode::Xbxor64S32(o) => immediate!(
+            o,
+            64,
+            Xor,
+            i64::from(o.immediate.cast_signed()).cast_unsigned()
+        ),
+        OpCode::Xshl64U6(o) => immediate!(o, 64, ShiftLeft, u64::from(o.by)),
+        OpCode::Xshr64UU6(o) => immediate!(o, 64, ShiftRight, u64::from(o.by)),
+        OpCode::Xshr64SU6(o) => immediate!(o, 64, ShiftSigned, u64::from(o.by)),
+        OpCode::Xneg64(o) => unary!(o, 64, Negate),
+        OpCode::XBnot64(o) => unary!(o, 64, Not),
+        OpCode::XAbs64(o) => unary!(o, 64, Absolute),
+        OpCode::Bswap64(o) => unary!(o, 64, Swap),
+        OpCode::Xclz64(o) => unary!(o, 64, Leading),
+        OpCode::Xctz64(o) => unary!(o, 64, Trailing),
+        OpCode::Xpopcnt64(o) => unary!(o, 64, Population),
+        OpCode::Xbmask64(o) => unary!(o, 64, Mask),
+        OpCode::BrIfXeq64(o) => {
+            branch!(o, 64, Equal, state.registers[index(o.rhs.register)], false)
+        }
+        OpCode::BrIfXneq64(o) => branch!(
+            o,
+            64,
+            Different,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXslt64(o) => branch!(
+            o,
+            64,
+            LessSigned,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXslteq64(o) => branch!(
+            o,
+            64,
+            LessEqualSigned,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXult64(o) => {
+            branch!(o, 64, Less, state.registers[index(o.rhs.register)], false)
+        }
+        OpCode::BrIfXulteq64(o) => branch!(
+            o,
+            64,
+            LessEqual,
+            state.registers[index(o.rhs.register)],
+            false
+        ),
+        OpCode::BrIfXeq64I8(o) => branch!(
+            o,
+            64,
+            Equal,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXeq64I32(o) => branch!(
+            o,
+            64,
+            Equal,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXneq64I8(o) => branch!(
+            o,
+            64,
+            Different,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXneq64I32(o) => branch!(
+            o,
+            64,
+            Different,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslt64I8(o) => branch!(
+            o,
+            64,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslt64I32(o) => branch!(
+            o,
+            64,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslteq64I8(o) => branch!(
+            o,
+            64,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXslteq64I32(o) => branch!(
+            o,
+            64,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            false
+        ),
+        OpCode::BrIfXsgt64I8(o) => branch!(
+            o,
+            64,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgt64I32(o) => branch!(
+            o,
+            64,
+            LessSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgteq64I8(o) => branch!(
+            o,
+            64,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXsgteq64I32(o) => branch!(
+            o,
+            64,
+            LessEqualSigned,
+            Value::literal(i64::from(o.rhs.cast_signed()).cast_unsigned()),
+            true
+        ),
+        OpCode::BrIfXult64U8(o) => {
+            branch!(o, 64, Less, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXult64U32(o) => {
+            branch!(o, 64, Less, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXulteq64U8(o) => {
+            branch!(o, 64, LessEqual, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXulteq64U32(o) => {
+            branch!(o, 64, LessEqual, Value::literal(u64::from(o.rhs)), false)
+        }
+        OpCode::BrIfXugt64U8(o) => {
+            branch!(o, 64, Less, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugt64U32(o) => {
+            branch!(o, 64, Less, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugteq64U8(o) => {
+            branch!(o, 64, LessEqual, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::BrIfXugteq64U32(o) => {
+            branch!(o, 64, LessEqual, Value::literal(u64::from(o.rhs)), true)
+        }
+        OpCode::Xmadd64(o) => {
+            let product = arithmetic(
+                engine,
+                state.path,
+                state.registers[index(o.lhs.register)],
+                state.registers[index(o.rhs.register)],
+                64,
+                Arithmetic::Multiply,
+            )?;
+            state.registers[index(o.into.register)] = arithmetic(
+                engine,
+                state.path,
+                product,
+                state.registers[index(o.addend.register)],
+                64,
+                Arithmetic::Add,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::XSelect64(o) => {
+            let condition =
+                state.registers[index(o.condition.register)].scalar()?;
+            let zero = engine.equal(&condition, &Word::literal(0), 64);
+            let yes = state.registers[index(o.if_true.register)].scalar()?;
+            let no = state.registers[index(o.if_false.register)].scalar()?;
+            let mut word = engine.select(zero, &no, &yes, 64);
+            word.bits[64..].fill(0);
+            state.registers[index(o.into.register)] = Value {
+                word,
+                address: None,
+            };
+            Some(Flow::Next)
+        }
+        OpCode::Xand64U32(o) => {
+            state.registers[index(o.lhs.register)] = arithmetic(
+                engine,
+                state.path,
+                state.registers[index(o.lhs.register)],
+                Value::literal(u64::from(o.rhs)),
+                64,
+                Arithmetic::And,
+            )?;
+            Some(Flow::Next)
+        }
+        OpCode::Zext8(o) => unary!(o, 8, ZeroExtend),
+        OpCode::Sext8(o) => unary!(o, 8, SignExtend),
+        OpCode::Zext16(o) => unary!(o, 16, ZeroExtend),
+        OpCode::Sext16(o) => unary!(o, 16, SignExtend),
+        OpCode::Zext32(o) => unary!(o, 32, ZeroExtend),
+        OpCode::Sext32(o) => unary!(o, 32, SignExtend),
+        OpCode::XLoad8U32O32(o) => read!(o, 1, false, false),
+        OpCode::XLoad8S32O32(o) => read!(o, 1, true, false),
+        OpCode::XLoad16LeU32O32(o) => read!(o, 2, false, false),
+        OpCode::XLoad16LeS32O32(o) => read!(o, 2, true, false),
+        OpCode::XLoad32LeO32(o) => read!(o, 4, false, false),
+        OpCode::XLoad64LeO32(o) => read!(o, 8, false, false),
+        OpCode::XStore8O32(o) => write!(o, 1, false),
+        OpCode::XStore16LeO32(o) => write!(o, 2, false),
+        OpCode::XStore32LeO32(o) => write!(o, 4, false),
+        OpCode::XStore64LeO32(o) => write!(o, 8, false),
+        OpCode::XLoad16BeU32O32(o) => read!(o, 2, false, true),
+        OpCode::XLoad16BeS32O32(o) => read!(o, 2, true, true),
+        OpCode::XLoad32BeO32(o) => read!(o, 4, false, true),
+        OpCode::XLoad64BeO32(o) => read!(o, 8, false, true),
+        OpCode::XStore16BeO32(o) => write!(o, 2, true),
+        OpCode::XStore32BeO32(o) => write!(o, 4, true),
+        OpCode::XStore64BeO32(o) => write!(o, 8, true),
+        OpCode::XLoad8U32O64(o) => read!(o, 1, false, false),
+        OpCode::XLoad8S32O64(o) => read!(o, 1, true, false),
+        OpCode::XLoad16LeU32O64(o) => read!(o, 2, false, false),
+        OpCode::XLoad16LeS32O64(o) => read!(o, 2, true, false),
+        OpCode::XLoad32LeO64(o) => read!(o, 4, false, false),
+        OpCode::XLoad64LeO64(o) => read!(o, 8, false, false),
+        OpCode::XStore8O64(o) => write!(o, 1, false),
+        OpCode::XStore16LeO64(o) => write!(o, 2, false),
+        OpCode::XStore32LeO64(o) => write!(o, 4, false),
+        OpCode::XStore64LeO64(o) => write!(o, 8, false),
+        OpCode::XLoad32LeS64O32(o) => read!(o, 4, true, false),
+        OpCode::XLoad32LeS64O64(o) => read!(o, 4, true, false),
+        OpCode::XLoad32BeS64O32(o) => read!(o, 4, true, true),
+
+        _ => None,
+    }
+}
+
+fn landing<Ir: Program + ?Sized>(ir: &Ir, site: Site) -> bool {
+    site.record < ir.records()
+        && site.index < ir.length(site.record)
+        && ir.at(site).is_some()
+}
+
+fn push<M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    pending: &mut Vec<State>,
+    state: &State,
+    path: u32,
+    target: u32,
+) -> bool {
+    if path == 0 {
+        return true;
+    }
+    if pending.len().saturating_add(1) >= wide(engine.options.paths)
+        || pending.try_reserve(1).is_err()
+    {
+        engine.fail(3);
+        return false;
+    }
+    let mut fork = state.clone();
+    fork.path = path;
+    fork.site.index = target;
+    pending.push(fork);
+    engine.result.paths = engine.result.paths.saturating_add(1);
+    true
+}
+
+fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>,
+    ir: &Ir,
+    root: u32,
+    rules: &[Rule],
+    site: &mut Site,
+    records: &mut Vec<u32>,
+) {
+    let Some(sp) = stack_register() else {
+        engine.fail(2);
+        return;
+    };
+    let Some(record) = ir.record(root) else {
+        engine.fail(4);
+        return;
+    };
+    if root >= ir.records()
+        || record.ordinal != root
+        || record.steps != ir.length(root)
+        || record.answers.is_some_and(|count| count != 1)
+    {
+        engine.fail(4);
+        return;
+    }
+    let mut state = State {
+        site: Site {
+            record: root,
+            index: 0,
+        },
+        path: 1,
+        registers: [Value::empty(); Register::WIDTH],
+        frame: 0,
+        held: alloc::vec![0],
+        memory: BTreeMap::new(),
+        calls: Vec::new(),
+    };
+    for argument in 0..5 {
+        state.registers[argument].word = engine.arguments[argument];
+    }
+    state.registers[sp] = Value::pointer(Address {
+        frame: 0,
+        offset: 0,
+    });
+    records.push(root);
+    engine.result.paths = 1;
+    let mut pending = alloc::vec![state];
+    while let Some(mut state) = pending.pop() {
+        while state.path != 0 && engine.result.status == 0 {
+            *site = state.site;
+            engine.result.instruction =
+                ir.counter(state.site).unwrap_or(state.site.index);
+            engine.result.steps = engine.result.steps.saturating_add(1);
+            if engine.result.steps > engine.options.steps || !engine.spend() {
+                engine.fail(3);
+                break;
+            }
+            let Some(op) =
+                ir.at(state.site).filter(|_| landing(ir, state.site))
+            else {
+                engine.fail(2);
+                break;
+            };
+            let Some(flow) = execute(engine, ir, &mut state, op) else {
+                engine.fail(2);
+                break;
+            };
+            if engine.result.status != 0 {
+                break;
+            }
+            match flow {
+                Flow::Next => {
+                    state.site.index = state.site.index.saturating_add(1)
+                }
+                Flow::Branch { condition, target } => {
+                    if !landing(
+                        ir,
+                        Site {
+                            record: state.site.record,
+                            index: target,
+                        },
+                    ) {
+                        engine.fail(2);
+                        break;
+                    }
+                    let taken = engine.apply(AND, state.path, condition);
+                    let other = engine.invert(condition);
+                    let rest = engine.apply(AND, state.path, other);
+                    if taken != 0 && rest != 0 {
+                        if !push(engine, &mut pending, &state, taken, target) {
+                            break;
+                        }
+                    } else if taken != 0 {
+                        state.site.index = target;
+                        state.path = taken;
+                        continue;
+                    }
+                    state.path = rest;
+                    state.site.index = state.site.index.saturating_add(1);
+                }
+                Flow::Table { value, arms } => {
+                    if arms.is_empty() {
+                        engine.fail(2);
+                        break;
+                    }
+                    let last = arms.len() - 1;
+                    let mut remainder = state.path;
+                    let mut selected = None;
+                    for (ordinal, arm) in arms.iter().enumerate() {
+                        let Some(target) = *arm else {
+                            engine.fail(2);
+                            break;
+                        };
+                        if !landing(
+                            ir,
+                            Site {
+                                record: state.site.record,
+                                index: target,
+                            },
+                        ) {
+                            engine.fail(2);
+                            break;
+                        }
+                        let path = if ordinal == last {
+                            remainder
+                        } else {
+                            let equal = engine.equal(
+                                &value,
+                                &Word::literal(
+                                    u64::try_from(ordinal).unwrap_or(u64::MAX),
+                                ),
+                                32,
+                            );
+                            let path = engine.apply(AND, remainder, equal);
+                            let other = engine.invert(equal);
+                            remainder = engine.apply(AND, remainder, other);
+                            path
+                        };
+                        if path != 0 {
+                            if selected.is_none() {
+                                selected = Some((path, target));
+                            } else if !push(
+                                engine,
+                                &mut pending,
+                                &state,
+                                path,
+                                target,
+                            ) {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((path, target)) = selected {
+                        state.path = path;
+                        state.site.index = target;
+                    } else {
+                        state.path = 0;
+                    }
+                }
+                Flow::Call { target, arguments } => {
+                    let Some(record) = ir.record(target) else {
+                        engine.fail(2);
+                        break;
+                    };
+                    if target >= ir.records()
+                        || record.ordinal != target
+                        || record.steps != ir.length(target)
+                        || record.steps == 0
+                        || record
+                            .answers
+                            .is_some_and(|count| wide(count) > Register::WIDTH)
+                    {
+                        engine.fail(2);
+                        break;
+                    }
+                    if state.calls.try_reserve(1).is_err()
+                        || state.held.try_reserve(1).is_err()
+                    {
+                        engine.fail(3);
+                        break;
+                    }
+                    let resume = Site {
+                        record: state.site.record,
+                        index: state.site.index.saturating_add(1),
+                    };
+                    state.calls.push(Call {
+                        resume,
+                        frame: state.frame,
+                        registers: state.registers,
+                    });
+                    state.frame = state.held.len();
+                    state.held.push(0);
+                    for (argument, value) in arguments.into_iter().enumerate() {
+                        state.registers[argument] = value;
+                    }
+                    state.registers[sp] = Value::pointer(Address {
+                        frame: state.frame,
+                        offset: 0,
+                    });
+                    state.site = Site {
+                        record: target,
+                        index: 0,
+                    };
+                    if !records.contains(&target) {
+                        records.push(target);
+                    }
+                }
+                Flow::Return => {
+                    if state.held[state.frame] != 0
+                        || state.registers[sp].address
+                            != Some(Address {
+                                frame: state.frame,
+                                offset: 0,
+                            })
+                    {
+                        engine.fail(2);
+                        break;
+                    }
+                    if let Some(call) = state.calls.pop() {
+                        let answers = ir
+                            .record(state.site.record)
+                            .and_then(|record| record.answers)
+                            .map(wide)
+                            .unwrap_or(Register::WIDTH);
+                        let expired = state.frame;
+                        if state.registers[..answers].iter().any(|value| {
+                            value
+                                .address
+                                .is_some_and(|address| address.frame == expired)
+                        }) || state.memory.iter().any(
+                            |(&(frame, _), byte)| {
+                                frame != expired
+                                    && byte.value.is_some_and(|value| {
+                                        value.address.is_some_and(|address| {
+                                            address.frame == expired
+                                        })
+                                    })
+                            },
+                        ) {
+                            engine.fail(2);
+                            break;
+                        }
+                        let preserved = saved::banked(saved::every())
+                            .expect("format saved register set");
+                        for register in preserved.iter() {
+                            state.registers[index(register)] =
+                                call.registers[index(register)];
+                        }
+                        for register in 0..Register::WIDTH {
+                            if register >= answers
+                                && register != sp
+                                && !preserved.contains(
+                                    Register::named(
+                                        u8::try_from(register)
+                                            .unwrap_or(u8::MAX),
+                                    )
+                                    .expect("format register ordinal"),
+                                )
+                            {
+                                state.registers[register] = Value::empty();
+                            }
+                        }
+                        state.registers[sp] = call.registers[sp];
+                        state.held[expired] = 0;
+                        state.memory.retain(|&(frame, _), _| frame != expired);
+                        state.frame = call.frame;
+                        state.site = call.resume;
+                    } else {
+                        let Some(output) = state.registers[0].scalar() else {
+                            engine.fail(2);
+                            break;
+                        };
+                        engine.finish_word(&output, state.path, rules);
+                        break;
+                    }
+                }
+            }
+        }
+        if engine.result.status != 0 {
+            break;
+        }
+    }
+    if engine.result.status == 0 && engine.covered != 1 {
+        engine.fail(2);
+    }
+}
+
+pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    ir: &Ir,
+    record: u32,
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+) -> Analyzed {
+    let mut result = Analyzed {
+        outcome: Outcome::default(),
+        site: Site { record, index: 0 },
+        records: Vec::new(),
+    };
+    if !crate::engine::parameters(rules, options) {
+        result.outcome.status = 4;
+        return result;
+    }
+    {
+        let Some(mut engine) =
+            Engine::new(memory, &mut result.outcome, options, 1, false)
+        else {
+            result.outcome.status = 3;
+            return result;
+        };
+        engine.inputs();
+        if engine.result.status == 0 {
+            walk(
+                &mut engine,
+                ir,
+                record,
+                rules,
+                &mut result.site,
+                &mut result.records,
+            );
+        }
+        engine.result.nodes = engine.used;
+    }
+    result
+}

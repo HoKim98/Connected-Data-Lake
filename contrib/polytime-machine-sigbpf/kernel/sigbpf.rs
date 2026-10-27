@@ -26,7 +26,7 @@ use kernel::{
 mod abi;
 mod circuit;
 mod memory;
-#[path = "../src/signal.rs"]
+#[path = "../../polytime-plugin-signal/src/engine.rs"]
 #[allow(unreachable_pub)]
 mod signal;
 #[path = "../src/types.rs"]

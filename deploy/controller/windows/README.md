@@ -1,8 +1,8 @@
-# Windows MSIX 패키지
+# Windows MSIX and WinGet packages
 
-교시: "Windows 설치 마법사의 경우, MSIX 로 빌드하라."
+교시: "MSIX 파일을 통한 설치는 그대로 진행하고, winget 패키지 설치가 추가되었다. winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
 
-Windows 설치·삭제는 Microsoft의 MSIX 절차를 사용합니다. 패키지는 컨트롤러를 직접 실행합니다. EXE 설치 마법사, 자체 제거 작업, PowerShell·배치·VBS 설치 스크립트를 실행하지 않습니다.
+Windows installs and removes Data Pond through the Microsoft MSIX package lifecycle. Direct MSIX installation remains available. The WinGet package references the same MSIX for automatic installation in VS Code and Windows shell environments. Both downloads come from `get.mobilex.kr`.
 
 ## 패키지 작성
 

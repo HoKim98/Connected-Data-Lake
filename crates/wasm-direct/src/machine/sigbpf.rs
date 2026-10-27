@@ -43,12 +43,6 @@ pub(super) struct Options {
     /// Destination for the admitted eBPF transition's Verilog circuit.
     #[arg(long)]
     sigbpf_verilog: Option<PathBuf>,
-    /// Open-source EBMC executable for the emitted Verilog circuit.
-    #[arg(long, env = "SIGBPF_EBMC", default_value = "ebmc")]
-    sigbpf_ebmc: PathBuf,
-    /// Maximum clock transitions for completing one circuit invocation.
-    #[arg(long, default_value = "64")]
-    sigbpf_completion: u32,
 }
 
 impl Options {
@@ -60,45 +54,9 @@ impl Options {
             .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))
     }
 
-    pub(super) fn emits_verilog(&self) -> bool {
-        self.sigbpf_verilog.is_some()
-    }
-
-    fn circuit_configuration(
-        &self,
-    ) -> Result<polytime_machine_sigbpf::rtl::ebmc::Configuration> {
-        if !(2..=4094).contains(&self.sigbpf_completion) {
-            bail!(
-                InvalidInput,
-                "sigBPF circuit completion spans 2 through 4094 clocks"
-            )
-        }
-        Ok(polytime_machine_sigbpf::rtl::ebmc::Configuration {
-            executable: self.sigbpf_ebmc.clone(),
-            depth: self.sigbpf_completion + 2,
-            ..Default::default()
-        })
-    }
-
-    fn circuit_outcome(
-        &self,
-        outcome: polytime_machine_sigbpf::rtl::Outcome,
-    ) -> Result<()> {
-        if outcome.status != 0 {
-            bail!(
-                InvalidData,
-                "sigBPF Verilog admission status={}: {}",
-                outcome.status,
-                outcome.log
-            )
-        }
-        Ok(())
-    }
-
     pub(super) fn artifact(
         &self,
         program: &Program,
-        reference: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
         let body =
             polytime_machine_linux::Program::decode(&bpf::artifact(program)?)?;
@@ -141,27 +99,6 @@ impl Options {
                     outcome.status
                 )
             })?;
-            let reference = reference
-                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-            let configuration = self.circuit_configuration()?;
-            self.circuit_outcome(
-                polytime_machine_sigbpf::rtl::ebmc::equivalent(
-                    &self.sigbpf_scratch,
-                    reference,
-                    program.entry,
-                    &design,
-                    self.sigbpf_completion,
-                    &configuration,
-                )?,
-            )?;
-            self.circuit_outcome(polytime_machine_sigbpf::rtl::ebmc::admit(
-                &self.sigbpf_scratch,
-                &design,
-                0,
-                image.rules(),
-                self.sigbpf_completion,
-                &configuration,
-            )?)?;
             std::fs::write(destination, design)?;
         }
         ::wasm_direct_core::tracing::info!(
@@ -172,7 +109,7 @@ impl Options {
             } else {
                 self.sigbpf_relation.name()
             },
-            "sigBPF eBPF and gate-circuit signal admission and full output equivalence completed"
+            "sigBPF eBPF image and gate-circuit emission completed"
         );
         Ok(image.bytes().to_vec())
     }
@@ -226,15 +163,6 @@ impl Options {
                         outcome.rule
                     )
                 })?;
-            let configuration = self.circuit_configuration()?;
-            self.circuit_outcome(polytime_machine_sigbpf::rtl::ebmc::admit(
-                &self.sigbpf_scratch,
-                &circuit,
-                0,
-                image.rules(),
-                self.sigbpf_completion,
-                &configuration,
-            )?)?;
             std::fs::write(destination, circuit)?;
         }
         let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;

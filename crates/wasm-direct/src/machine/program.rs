@@ -22,7 +22,7 @@ use polytime::{
     core::{
         ir::Image,
         machine::Emitter,
-        plugin::{ChainPlugin, Plugin},
+        plugin::{ChainPlugin, Plugin, Transforming},
         portable::link::DataPlacement,
     },
     frontend_polyasm::PolyasmFrontend,
@@ -452,9 +452,24 @@ impl Program {
     /// Lays through the combination that chains `plugin`.
     fn lay<G, M>(&self, plugin: G, laying: Laying<'_, '_, M>) -> Result<Laid>
     where
-        G: Plugin<Image>,
+        G: Plugin<Image> + Plugin<Bodies>,
         M: Emitter,
     {
-        polyasm(None).with_plugin(plugin).lay(laying)
+        let Laying {
+            bodies,
+            entry,
+            machine,
+        } = laying;
+        let mut bodies = bodies.clone();
+        let runtime = polyasm(None).with_plugin(plugin);
+        runtime.plugin().transform(Transforming {
+            ir: &mut bodies,
+            capabilities: &machine.capabilities(),
+        })?;
+        runtime.lay(Laying {
+            bodies: &bodies,
+            entry,
+            machine,
+        })
     }
 }

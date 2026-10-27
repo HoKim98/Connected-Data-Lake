@@ -1,4 +1,4 @@
-- [ ] 자동 업데이트로 준비한 MSIX의 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성하고, Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
+- [ ] Windows MSIX 직접 설치와 함께 WinGet 설치를 제공하고 `.winget` 배포 파일·설치 안내·README·Windows 설치 스크립트를 연결한다. WinGet의 설치 형식은 `msix`로 지정하고 VS Code 등의 자동 설치에 사용한다. 패키지 활성 등록과 앱 활성화 코드 적용을 기존 컨트롤러·마운트·원격 화면의 연결 유지 조건으로 완성한다. Windows 자동 업데이트 컨트롤러 DLL의 Microsoft 앱 데이터 공간 점유를 최대 1개로 유지하고 용량 제한에서 제외한다. 다운로드는 임시 디렉토리에서 수행하고 완료 후 폐기한다. Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 WinGet 설치·앱 아이콘의 콘솔 열기·기존 PID 재사용·조용한 로그인 자동 시작을 실행한다.
 - [ ] 단일 컨트롤러의 트레이 우클릭 메뉴와 콘솔 열기·종료를 복구한다.
 - [ ] 파일 삭제가 컨트롤러 데이터에 원본 복사본을 남기는 경로를 제거하고 실제 콘솔에서 삭제·용량 결과를 확인한다.
 - [ ] 파일 미리보기·일반 다운로드가 FS-over-WebSocket에서 원본을 직접 읽도록 바꾸고 컨트롤러 데이터 복사본 없이 실제 콘솔에서 실행한다.
@@ -13,9 +13,10 @@
 - [ ] MSIX의 드라이버 설치·승격·제거 수명과 Store 배포 경로를 실제 요구 동작에 맞게 완성한다. Partner Center 발급 식별자·게시자 정보·IARC 등급·심사 계정을 제출 양식에 반영하고 게시자 법적 정보·지역별 고지를 개인정보 처리방침에 반영한다.
 - [ ] get Deployment의 릴리스 manifest를 기본 30분, 개발 환경에서는 Clap 설정으로 30초마다 확인한다. 버전별 마이그레이션이나 통신 호환성 분기를 추가하지 않는다.
 - [ ] 교체되는 명령 엔진뿐 아니라 실제 컨트롤러 구현을 교체하면서 마운트·VPN·원격 접속의 소유 수명과 진행 중 입출력을 유지한다. 트레이 전용 core 작업자와 엔진 구독 경로를 실행 중인 상주 프로세스에 활성화하고 트레이 클릭과 엔진 교체를 실제 콘솔에서 실행한다.
-- [ ] Windows MSIX의 최초 설치와 프로그램 추가/제거의 종료·삭제를 공식 패키지 절차로 실행한다. 커널 드라이버를 포함한 모든 의존성이 새 PC에서도 오프라인 최초 설치에 함께 적용되도록 완성한다. 설치 이후의 패키지 갱신은 자동 업데이트로 실행한다.
-- [ ] Windows 준비 후 macOS 설치·수동 업데이트·삭제 마법사를 구현한다. brew 설치는 추가 교시 전까지 구현하지 않는다.
-- [ ] 설치용 shell script를 `https://get.mobilex.kr` 하나로 통합하고 주요 Linux 배포판·BusyBox·macOS의 Bourne shell과 호환되는 `curl | sh`를 제공한다. 내부에서 Linux·macOS와 Linux 배포판을 구분하고, macOS는 설치 마법사를 제공한다. MinGW 등 Windows 환경에서는 Windows 설치 마법사 안내 후 오류로 종료한다. WSL은 별도 분기 없이 Linux로 처리한다.
+- [ ] WinGet의 최초 설치와 프로그램 추가/제거의 종료·삭제를 공식 패키지 절차로 실행한다. 커널 드라이버를 포함한 모든 의존성을 패키지에 포함한다. 설치 이후의 패키지 갱신은 자동 업데이트로 실행한다.
+- [ ] Windows 준비 후 macOS 설치·수동 업데이트·삭제를 Homebrew cask로 제공한다.
+- [ ] 설치용 shell script를 `https://get.mobilex.kr` 하나로 통합하고 주요 Linux 배포판·BusyBox·macOS의 Bourne shell과 호환되는 `curl | sh`를 제공한다. 내부에서 Linux·macOS와 Linux 배포판을 구분하고, macOS는 Homebrew cask를 사용한다. MinGW 등 Windows 환경에서는 WinGet을 사용한다. WSL은 별도 분기 없이 Linux로 처리한다.
+- [ ] 사용자 설정·응답체계·원격 데스크톱 등 목록 화면이 가용 너비 전체를 점유하고 왼쪽부터 Flex 정렬하도록 적용한 뒤 Chrome headless 이미지로 확인한다.
 - [ ] Windows 준비 후 Linux 배포판별 deb·rpm·Arch 패키지와 다운로드 버튼, 배포판을 감지해 패키지와 의존성을 설치하는 `curl | sh` 명령을 제공한다. 수동 업데이트·삭제는 패키지 관리자를 사용하며 명령은 Monokai·Fira Code로 표시한다.
 - [ ] Linux 단계에서 최신 Ubuntu LTS 기반 컨트롤러 이미지가 컨트롤러 패키지를 설치해 의존성까지 받아 구성되도록 한다. 배포판 공식 패키지 저장소에 등록할 수 있는 패키지 구조를 사용한다.
 - [ ] VPN 장치를 포함해 아이콘이 있는 모든 대상에 드라이브와 동일한 Data Pond 표식을 적용하고 실제 화면에서 확인한다.
@@ -43,4 +44,4 @@
 - [ ] 전화·문자·카카오톡·Discord·이메일의 네이티브 채널과 응답 시험·자기개선 경로를 컨트롤러에서 실행한다.
 - [ ] 각 담당 기능의 lock·mutex·rwlock·semaphore와 공유 상태를 단일 소유 수명과 요청 전달 구조로 정리하고 Windows Chrome 콘솔에서 실제 동작을 실행한다.
 - [ ] 각 서브시스템을 cfg feature와 Clap 선택으로 분리하고, 무선택 상태의 무한 대기·Clap 전용 입력·모듈별 consts.rs를 현재 담당 Windows 기능에 적용한다.
-- [ ] Complete actual Windows VS Code console sign-in and controller access. Run the English commands, sidebar, status bar and editor icon. Complete execution of installation consent, elevated unsigned package deployment, persisted rejection, the single decline notice and the combined installation command while preserving active controller connections.
+- [ ] Register the Windows VS Code public identity client and complete actual extension login, shared dashboard editing, filesystem editor operations and desktop playback. Run the English commands, sidebar, status bar, editor icon, installation consent, elevated unsigned MSIX deployment, persisted rejection, single decline notice and combined installation command. Confirm the required response target through Chrome headless console execution while preserving the user's Windows screen and active controller connections.

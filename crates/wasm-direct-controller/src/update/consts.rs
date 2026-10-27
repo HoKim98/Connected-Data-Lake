@@ -12,3 +12,11 @@ pub(super) const RETIRE_MILLISECONDS: u64 = 100;
 pub(super) const PACKAGE_MANIFEST: &str = "controller-windows.json";
 #[cfg(windows)]
 pub(super) const PACKAGE_DOWNLOAD: &str = "update.msix";
+#[cfg(windows)]
+pub(super) const PACKAGE_TEMP_PREFIX: &str = "data-pond-update-";
+#[cfg(windows)]
+pub(super) const PACKAGE_TEMP_ID_BYTES: usize = 16;
+#[cfg(windows)]
+pub(super) const PACKAGE_TEMP_MODE: u32 = 0o700;
+#[cfg(windows)]
+pub(super) const ENGINE_LIBRARY: &str = "wasm-direct-controller-engine.dll";

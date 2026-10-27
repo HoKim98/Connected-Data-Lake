@@ -12,7 +12,7 @@
 | 컨트롤러 상주·설치                   | ☐ 구현중   | ☐ 부재 | ☐ 부재 |
 | 연결을 유지하는 자동 업데이트        | ☐ 부재     | ☐ 부재 | ☐ 부재 |
 | WS 세션 기반 콘솔 릴레이            | ☐ 부재     | ☐ 부재 | ☐ 부재 |
-| 최초 설치 마법사·배포판 패키지         | ☐ 부재     | ☐ 부재 | ☐ 부재 |
+| WinGet·배포판·Homebrew 설치 패키지    | ☐ 부재     | ☐ 부재 | ☐ 부재 |
 | VS Code extension                    | ☐ 구현중   | ☐ 부재 | ☐ 부재 |
 | 단일 JSON·생애주기 로그·메모리 상태    | ☐ 부재     | ☐ 부재 | ☐ 부재 |
 | Microsoft 앱 데이터·사용량·초기화    | ☐ 부재     | — | — |
@@ -53,10 +53,11 @@
 각 담당자는 자신의 항목을 Chrome headless의 console.mobilex.kr에서 ho.kim 계정으로 실행한다. Linux와 macOS의 설치·부팅·제거는 Windows 준비를 마친 뒤 VM에서 실행한다.
 사용 중인 Windows 화면에 입력을 보내거나 창을 활성화하는 검증은 제외한다. Chrome headless의 콘솔 화면과 로그로 작업하며 설치에 필요한 화면만 사용한다.
 
-Windows MSIX 파일명은 `wasm-direct-installer-windows-11-x86_64.msix`로 유지한다. 로그와 JSON 설정은 Microsoft 공식 앱 데이터 경로 및 Windows 설정의 사용량·초기화 동작과 연결한다. Data Pond와 각종 이미지의 기본 배경은 투명이다.
-컨트롤러 상주·설치의 Windows 범위는 MSIX 앱 활성화의 기존 프로세스 재사용·콘솔 열기와 사용자 로그인 자동 시작이다.
-최초 설치 마법사·배포판 패키지의 Windows 범위는 MSIX의 오프라인 의존성 적용·공식 제거와 패키지 목록을 포함한 image volume 공급이다.
-The Windows VS Code extension provides English commands, a status bar item, sidebar and editor icon. Its console view uses the integrated browser at `console.mobilex.kr` with the existing Windows controller. Native installation consent precedes unsigned MSIX deployment. A declined invitation persists and receives one notice about the combined installation command. Console sign-in, command execution and installation decisions remain pending actual execution. Windows screen input and window activation remain under user control.
+Windows는 MSIX 직접 설치와 WinGet 패키지 설치를 함께 제공한다. 공개 링크는 `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix`와 `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget`이다. WinGet 매니페스트의 설치 형식은 `msix`이며 VS Code 등의 자동 설치와 Windows 설치 스크립트에서 사용한다. 서명 없이 배포하며 Microsoft 패키지 설치·제거와 앱 데이터 사용량·초기화를 연결한다. Data Pond와 각종 이미지의 기본 배경은 투명이다.
+컨트롤러 상주·설치의 Windows 범위는 WinGet 패키지 추가, MSIX 앱 활성화의 기존 프로세스 재사용·콘솔 열기와 사용자 로그인 자동 시작이다.
+Windows 자동 업데이트용 컨트롤러 DLL은 Microsoft 앱 데이터 공간에서 최대 1개만 점유하며 데이터 공간 용량 제한에서 제외한다. 다운로드는 임시 디렉토리를 사용하고 완료 후 해당 디렉토리를 폐기한다. 상주 코드 적용과 연결 수명 관리에 이 제한을 적용한다.
+설치 패키지의 Windows 범위는 WinGet의 의존성 적용·공식 제거와 패키지 목록을 포함한 image volume 공급이다. macOS는 Windows 준비 후 Homebrew cask를 사용한다.
+The Windows VS Code extension has native sidebar navigation, English commands, an editor icon and compact VPN, desktop session and mount counts. Its own dashboard shares the controller's layout data. A Rust filesystem owner retains FS-over-WebSocket queues for editor operations; the desktop surface decodes the local controller's stream. Installation consent, persisted rejection, the single decline notice and the combined installation command use native VS Code UI and an elevated Rust MSIX helper. Public identity client registration and actual extension execution remain in progress. Windows screen input and window activation remain under user control.
 Microsoft 앱 데이터 항목의 Windows 범위는 단일 사용자 컨트롤러의 `LocalCacheFolder` 선택, 해당 저장소의 JSON·로그 용량과 파일 수 제한, Windows 설정의 앱 데이터 크기와 초기화다.
 터미널 창 없는 실행의 Windows 범위는 컨트롤러·드라이버·화면 작업자·설치·갱신이며, 채널 보조 프로세스는 데몬셋 루프 이후에 진행한다.
 화면·파일·마운트 동시 실행의 Windows 범위는 화면 연결을 유지한 상태의 마운트·드라이브 읽기·쓰기·해제다.

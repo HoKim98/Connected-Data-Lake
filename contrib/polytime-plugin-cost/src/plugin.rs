@@ -1,10 +1,10 @@
 //! The check that prices one body and stops the one that costs too much.
 //!
 //! Pricing is a running total, and every [`Guard`] method answers from
-//! `&self`, so the total lives in a [`Cell`]: the trait is a predicate over
-//! one site, and a price is what those sites add up to. One check prices
-//! one body at a time; [`Guard::admits_record`] is what starts a body, and
-//! it is what clears the ledger the body before it left behind.
+//! `&self`, so the total lives in a [`core::cell::Cell`]: the trait is a
+//! predicate over one site, and a price is what those sites add up to. One
+//! check prices one body at a time; [`Guard::admits_record`] is what starts
+//! a body, and it is what clears the ledger the body before it left behind.
 //!
 //! The cause of a stop is remembered at the site that earns it, so
 //! [`Guard::stopped`] names the first thing that went wrong.
@@ -14,8 +14,6 @@
 //! frontend wrote it, so [`CostPlugin`] is a [`Plugin`] with the default
 //! [`Plugin::transform`].
 
-use core::cell::Cell;
-
 use ::polyasm_format::{ir::Program, limits::MAX_EXECUTABLE_FUNCTIONS};
 use ::polytime_core::{
     Result,
@@ -23,7 +21,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-use crate::{class::CostClass, options::CostOptions};
+use crate::{CostPlugin, class::CostClass};
 
 /// Why one body is stopped at its price.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -33,31 +31,6 @@ pub(crate) enum CostCause {
 
     /// A price past the budget the body is priced under.
     Budget(u64),
-}
-
-/// The check that prices what one body does.
-///
-/// Every price is a setting, a field read through the `clap` derive (each
-/// with a long flag, an environment variable and a default) or through
-/// [`Default`]; the ledger beside the prices starts empty in both.
-#[derive(Clone, Debug, Default, ::clap::Parser)]
-#[command(name = "polytime-plugin-cost")]
-pub struct CostPlugin {
-    /// Every price one body is charged, and the budget it is charged against.
-    #[command(flatten)]
-    options: CostOptions,
-
-    /// The record being priced.
-    #[arg(skip)]
-    record: Cell<u32>,
-
-    /// The first thing the body being priced went wrong on.
-    #[arg(skip)]
-    cause: Cell<Option<CostCause>>,
-
-    /// What the body being priced has spent so far.
-    #[arg(skip)]
-    spent: Cell<u64>,
 }
 
 impl CostPlugin {

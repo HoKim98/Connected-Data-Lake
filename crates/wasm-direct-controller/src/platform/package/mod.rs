@@ -10,7 +10,7 @@ mod user;
 #[cfg(feature = "lifecycle")]
 pub use wasm_direct_controller_engine::package::install;
 
-use alloc::{string::String, vec};
+use alloc::{string::String, vec, vec::Vec};
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_SUCCESS},
     Storage::Packaging::Appx::{
         GetCurrentPackageFamilyName, GetCurrentPackageFullName,
-        GetCurrentPackagePath,
+        GetCurrentPackagePath, GetStagedPackagePathByFullName,
     },
 };
 
@@ -41,6 +41,26 @@ fn string(buffer: &[u16]) -> Result<String> {
 }
 
 impl Package {
+    // 교시: "자동 업데이트를 위한 dll 파일은 최대 1개까지 데이터 공간
+    // 점유를 허가한며"
+    // Windows owns staged package files independently of the app data store.
+    pub(crate) fn staged(full_name: &str) -> Result<PathBuf> {
+        let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+        let mut buffer = vec![0; consts::PATH_UNITS];
+        let mut length = buffer.len() as u32;
+        let status = unsafe {
+            GetStagedPackagePathByFullName(
+                name.as_ptr(),
+                &mut length,
+                buffer.as_mut_ptr(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(Error::from_raw_os_error(status as i32));
+        }
+        PathBuf::try_from(string(&buffer)?.replace('\\', "/"))
+    }
+
     pub fn current() -> Result<Option<Self>> {
         let mut buffer = vec![0; consts::PATH_UNITS];
         let mut length = buffer.len() as u32;

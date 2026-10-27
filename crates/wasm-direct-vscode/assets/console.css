@@ -1,0 +1,36 @@
+/* 교시: "최소한의 깔끔하고 우아하고 정렬된 디자인으로 구현한다." */
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: var(--vscode-font-size)/1.5 var(--vscode-font-family); }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
+h1 { font-size: 24px; font-weight: 500; margin: 4px 0 0; }
+h2 { font-size: 13px; font-weight: 500; margin: 0 0 16px; color: var(--vscode-descriptionForeground); }
+.eyebrow { font-size: 10px; letter-spacing: .16em; color: var(--vscode-descriptionForeground); }
+button { font: inherit; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; border-radius: 3px; padding: 6px 12px; cursor: pointer; }
+button:hover { background: var(--vscode-button-hoverBackground); }
+button:focus-visible, a:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+#actions, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; grid-auto-rows: 38px; }
+.card { padding: 16px; border: 1px solid var(--vscode-panel-border); border-radius: 5px; min-width: 0; overflow: auto; background: var(--vscode-sideBar-background); }
+.value { font-size: clamp(20px, 3vw, 34px); line-height: 1.2; font-weight: 500; font-variant-numeric: tabular-nums; }
+.muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
+.metric { display: flex; flex-direction: column; gap: 10px; justify-content: center; height: 100%; }
+meter { width: 100%; height: 5px; accent-color: var(--vscode-progressBar-background); }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.row:last-child { border-bottom: 0; }
+.row strong { display: block; font-weight: 500; }
+.summary { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: flex-start; }
+.summary strong { display: block; font-size: 24px; font-weight: 500; }
+.empty { display: grid; justify-items: center; align-content: center; gap: 16px; min-height: 220px; text-align: center; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fit,minmax(230px,1fr)); gap: 12px; }
+.gallery button { text-align: left; min-height: 100px; background: var(--vscode-sideBar-background); color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th { font-size: 11px; font-weight: 500; color: var(--vscode-descriptionForeground); }
+td, th { padding: 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+td:first-child, th:first-child { padding-left: 0; }
+input { font: inherit; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); padding: 5px; }
+.layout-tools { display: flex; gap: 6px; margin-bottom: 10px; }
+.layout-tools input { width: 44px; }
+#desktop { display: block; width: 100%; height: calc(100vh - 150px); object-fit: contain; outline: 0; }
+@media (max-width: 640px) { body { padding: 16px; } .grid { display: flex; flex-direction: column; } .card { min-height: 150px; } header { align-items: flex-start; flex-direction: column; } }

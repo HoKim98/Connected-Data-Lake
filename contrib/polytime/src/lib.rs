@@ -172,6 +172,8 @@ pub use ::polytime_plugin_cost as plugin_cost;
 pub use ::polytime_plugin_fuel as plugin_fuel;
 #[cfg(feature = "plugin-loops")]
 pub use ::polytime_plugin_loops as plugin_loops;
+#[cfg(feature = "plugin-signal")]
+pub use ::polytime_plugin_signal as plugin_signal;
 
 #[cfg(all(feature = "runtime-interpreter", feature = "std"))]
 pub use self::global::observe;

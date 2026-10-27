@@ -967,6 +967,7 @@ impl Capabilities {
                 Role::Fuel => Attributes::NONE,
                 Role::Loops => Attributes::BOUNDED_LOOPS,
                 Role::Noop => Attributes::NONE,
+                Role::Signal => Attributes::NONE,
             });
             rest = tail;
         }

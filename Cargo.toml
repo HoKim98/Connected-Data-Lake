@@ -62,6 +62,7 @@ members = [
     "contrib/polytime-plugin-cost",
     "contrib/polytime-plugin-fuel",
     "contrib/polytime-plugin-loops",
+    "contrib/polytime-plugin-signal",
     "contrib/polyverse",
     "contrib/polyverse-render",
     "contrib/polyverse-window",
@@ -155,6 +156,7 @@ polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }
 polytime-plugin-loops = { path = "contrib/polytime-plugin-loops" }
+polytime-plugin-signal = { path = "contrib/polytime-plugin-signal" }
 polyverse = { path = "contrib/polyverse" }
 polyverse-render = { path = "contrib/polyverse-render" }
 polyverse-window = { path = "contrib/polyverse-window" }

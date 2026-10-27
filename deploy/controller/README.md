@@ -51,7 +51,7 @@ belong under `target/`. Package file lists select the required runtime files.
 
 The public catalog uses seven tab-separated columns: platform, distribution,
 release, architecture, format, content checksum and package file name.
-Windows uses `msix` for the Microsoft-signed installation package and
-`msix-submission` for its unsigned Store submission download. Each catalog entry
+Windows uses `msix` for direct installation and `winget` for the single-file
+WinGet manifest that points to the same unsigned MSIX. Each catalog entry
 requires a completed package in
 `installers/<platform>/<distribution>/<release>/<arch>/<format>/`.

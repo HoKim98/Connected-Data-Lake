@@ -19,6 +19,10 @@ marker::<Accelerator, arch::Npu, _>(serving::decode_attention)(words.as_ptr());
 
 `offload.rs::open`이 힌트 호출 위치마다 binding을 만들고 `lane.rs`가 AOT에 넘긴다. warm-up 호출은 관측 단계를 거쳐 CPU 본문을 실행하고, 힌트 호출을 거친 첫 work 응답이 배치 thread를 연다: `StagePlan::derive` → `cache::prepare_stages` → `deploy::deploy`(가장 작은 EDF의 chip·cluster shape로 plan·deploy, [DEVICE_CLAIM](DEVICE_CLAIM.md)) → PE bootstrap·`start_pe` → `ResidentProgram::load` → `admission::admit`([GATEWAY_ADMISSION.md](GATEWAY_ADMISSION.md)) → 서빙. 로그 `Polytime NPU deployment serves N buckets`가 서빙 시작이다.
 
+## 지연 상주
+
+`--polytime-lazy=true`는 장치 출력과 장치가 쓴 mutable 입력을 guest 접근까지 카드에 둔다. Llama-3.1-8B-Instruct-v2026.3(goal 2, 카드 하나, 요청 4개)에서 호출마다 input loop은 25-76 µs, output은 27-33 µs다(끄면 prompt 8에서 88·245 µs, prompt 128에서 531·1251 µs). ITL은 prompt 8에서 15.70 ms(끄면 15.76), prompt 128에서 16.47 ms(끄면 18.75)다. 앞 요청의 KV cache는 다음 요청의 첫 token 안에서 돌아와 TTFT가 prompt 8에서 2.9 ms, prompt 128에서 2.0 ms 늘어난다.
+
 ## 호출
 
 AOT entry `entry(file,memory,context)`의 `file[0]`은 guest word 배열 주소다([LLVM_ABI.md](LLVM_ABI.md)). `execute`는 즉시값 word의 key와 runtime word의 class로 plan과 stage를 고른다([RUNTIME_WORDS.md](RUNTIME_WORDS.md)). 표 밖의 호출은 `Outcome::Declined`로 CPU 본문을 실행한다. 단일 chip에서 task 하나인 장치 호출은 padding clear와 함께 `RngdSession::queue_task`의 줄에 들어가고, PE가 idle 상태이면 줄 전체가 RUN_BATCH 요청 하나로 나간다. 응답 work마다 `place_programs`가 많이 실행된 program을 PE cache에 둔다([PE_FRAME_CACHE.md](PE_FRAME_CACHE.md)). 16 KiB 이상 D2H는 staging page를 거친다([PDMA_HOST_STAGING.md](PDMA_HOST_STAGING.md)).

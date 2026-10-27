@@ -1,0 +1,467 @@
+//! VS Code editors submit native filesystem commands to FS-over-WebSocket.
+
+mod consts;
+
+use alloc::collections::BTreeMap;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use napi::{
+    Env, Status, Task,
+    bindgen_prelude::{AsyncTask, Buffer},
+    threadsafe_function::ThreadsafeFunction,
+};
+use napi_derive::napi;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use wasm_direct_core::{
+    RuntimeBuilder, builtins,
+    default::TryDefault,
+    error::{Error, ErrorKind},
+    fd::RawFd,
+    future::spawn_local,
+    futures::{FutureExt, StreamExt, stream::FuturesUnordered},
+    pipe::{TypedRx, TypedTx},
+    result::Result,
+};
+use wasm_direct_fs_driver::{filesystem::WriteOptions, remote::Filesystem};
+use wasm_direct_fs_websocket::{
+    Parameters,
+    host::{Connection, Session},
+};
+
+// 교시: "파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서
+// 통신하는 것을 원칙으로 한다."
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase")]
+enum Operation {
+    Stat {
+        path: String,
+    },
+    List {
+        path: String,
+    },
+    Read {
+        path: String,
+    },
+    Write {
+        path: String,
+        create: bool,
+        overwrite: bool,
+    },
+    Mkdir {
+        path: String,
+    },
+    Remove {
+        path: String,
+        recursive: bool,
+    },
+    Rename {
+        path: String,
+        destination: String,
+        overwrite: bool,
+    },
+}
+
+#[napi(object)]
+pub struct FileResult {
+    pub metadata: String,
+    pub contents: Buffer,
+}
+
+pub struct FileTask {
+    requests: TypedTx<Option<Request>, RawFd>,
+    base: String,
+    token: String,
+    controller: String,
+    location: String,
+    operation: String,
+    contents: Vec<u8>,
+}
+
+struct Request {
+    base: String,
+    token: String,
+    controller: String,
+    location: String,
+    operation: Operation,
+    contents: Vec<u8>,
+    reply: TypedTx<Result<(String, Vec<u8>)>>,
+}
+
+impl Task for FileTask {
+    type JsValue = FileResult;
+    type Output = (String, Vec<u8>);
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        wasm_direct_core::try_block_on(async {
+            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+            let sent = self
+                .requests
+                .send(Some(Request {
+                    base: self.base.clone(),
+                    token: self.token.clone(),
+                    controller: self.controller.clone(),
+                    location: self.location.clone(),
+                    operation: serde_json::from_str(&self.operation)?,
+                    contents: core::mem::take(&mut self.contents),
+                    reply: reply.tx,
+                }))
+                .await;
+            let result = match sent {
+                Ok(()) => reply.rx.next().await?,
+                Err(error) => Err(error),
+            };
+            let closed = reply.rx.close().await;
+            let value = result?;
+            closed?;
+            Ok(value)
+        })
+        .map_err(js_error)
+    }
+
+    fn resolve(
+        &mut self,
+        _: Env,
+        (metadata, contents): Self::Output,
+    ) -> napi::Result<FileResult> {
+        Ok(FileResult {
+            metadata,
+            contents: contents.into(),
+        })
+    }
+}
+
+#[napi]
+pub struct FileService {
+    requests: TypedTx<Option<Request>, RawFd>,
+}
+
+#[napi]
+impl FileService {
+    #[napi]
+    pub fn execute(
+        &self,
+        base: String,
+        token: String,
+        controller: String,
+        location: String,
+        operation: String,
+        contents: Buffer,
+    ) -> AsyncTask<FileTask> {
+        AsyncTask::new(FileTask {
+            requests: self.requests.detach(),
+            base,
+            token,
+            controller,
+            location,
+            operation,
+            contents: contents.to_vec(),
+        })
+    }
+
+    #[napi]
+    pub fn close(&self) -> AsyncTask<Close> {
+        AsyncTask::new(Close {
+            requests: self.requests.detach(),
+        })
+    }
+}
+
+pub struct Close {
+    requests: TypedTx<Option<Request>, RawFd>,
+}
+
+impl Task for Close {
+    type JsValue = ();
+    type Output = ();
+
+    fn compute(&mut self) -> napi::Result<()> {
+        wasm_direct_core::try_block_on(self.requests.send(None))
+            .map_err(js_error)
+    }
+
+    fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
+        Ok(())
+    }
+}
+
+type Ready = ThreadsafeFunction<FileService, (), FileService, Status, false>;
+
+pub struct Owner {
+    ready: Ready,
+}
+
+impl Task for Owner {
+    type JsValue = ();
+    type Output = ();
+
+    fn compute(&mut self) -> napi::Result<()> {
+        let runtime = RuntimeBuilder::try_default().map_err(js_error)?;
+        let worker = runtime.clone();
+        runtime
+            .try_block_on(async {
+                let requests = builtins::pipe::pipe2(consts::REQUESTS).await?;
+                self.ready
+                    .call_async_catch(FileService {
+                        requests: requests.tx.detach(),
+                    })
+                    .await
+                    .map_err(|_| ErrorKind::ConnectionAborted)?;
+                let result = spawn_local(run(worker, requests.rx)).await;
+                let closed = requests.tx.close().await;
+                result.and(closed)
+            })
+            .map_err(js_error)
+    }
+
+    fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
+        Ok(())
+    }
+}
+
+#[napi]
+pub fn filesystem(ready: Ready) -> AsyncTask<Owner> {
+    AsyncTask::new(Owner { ready })
+}
+
+impl Request {
+    async fn open(&self, runtime: RuntimeBuilder) -> Result<Session> {
+        let session = crate::connection::request(
+            &format!("{}{}", self.base, consts::SESSION),
+            consts::POST,
+            &self.token,
+            consts::JSON,
+            &serde_json::to_vec(&json!({
+                "controller": self.controller,
+                "location": self.location,
+                "queues": consts::QUEUE,
+                "depth": consts::DEPTH,
+                "bytes": consts::BYTES,
+            }))?,
+        )
+        .await?;
+        let text =
+            |key: &str| session[key].as_str().ok_or(ErrorKind::InvalidData);
+        // 교시: "wasm-direct-core task spawn + pipe2 로"
+        // The existing filesystem host owns its SQ, CQ and socket workers.
+        Session::open(
+            runtime,
+            vec![Connection {
+                url: text("url")?.into(),
+                authentication: json!({
+                    "role": "viewer",
+                    "session": text("session")?,
+                    "queue": consts::QUEUE,
+                    "token": self.token,
+                }),
+                parameters: Parameters {
+                    id: consts::QUEUE,
+                    depth: consts::DEPTH,
+                    bytes: consts::BYTES,
+                },
+                namespace: None,
+            }],
+        )
+        .await
+    }
+}
+
+// 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+// 서브시스템이기도 하다."
+async fn run(
+    runtime: RuntimeBuilder,
+    requests: TypedRx<Option<Request>>,
+) -> Result<()> {
+    let mut sessions =
+        BTreeMap::<(String, String, String, String), Session>::new();
+    let mut active = FuturesUnordered::new();
+    let mut result = async {
+        loop {
+        let request = {
+            let incoming = requests.next().fuse();
+            let completed = async {
+                if active.is_empty() {
+                    core::future::pending().await
+                } else {
+                    active.next().await
+                }
+            }
+            .fuse();
+            wasm_direct_core::futures::pin_mut!(incoming, completed);
+            wasm_direct_core::futures::select! {
+                value = incoming => value?,
+                result = completed => { if let Some(result) = result { result?; } continue; },
+            }
+        };
+        let Some(request) = request else {
+            break;
+        };
+        let claims = request
+            .token
+            .split('.')
+            .nth(1)
+            .ok_or(ErrorKind::InvalidData)?;
+        let claims: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(claims)
+                .map_err(|_| ErrorKind::InvalidData)?,
+        )?;
+        let account = claims["sub"].as_str().ok_or(ErrorKind::InvalidData)?;
+        let key = (
+            request.base.clone(),
+            account.into(),
+            request.controller.clone(),
+            request.location.clone(),
+        );
+        if !sessions.contains_key(&key) {
+            match request.open(runtime.clone()).await {
+                Ok(session) => {
+                    sessions.insert(key.clone(), session);
+                }
+                Err(error) => {
+                    request.reply.send(Err(error)).await?;
+                    request.reply.close().await?;
+                    continue;
+                }
+            }
+        }
+        let filesystem = Filesystem::new(sessions[&key].remote());
+        active.push(async move {
+            let result =
+                execute(&filesystem, request.operation, &request.contents)
+                    .await
+                    .map(|(metadata, contents)| {
+                        (metadata.to_string(), contents)
+                    });
+            let sent = request.reply.send(result).await;
+            let closed = request.reply.close().await;
+            sent.and(closed)
+        });
+        }
+        Ok(())
+    }
+    .await;
+    while let Some(completed) = active.next().await {
+        result = result.and(completed);
+    }
+    for (_, session) in sessions {
+        result = result.and(session.close().await);
+    }
+    result.and(requests.close().await)
+}
+
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+// 파일밖에 없어야 한다."
+async fn execute(
+    filesystem: &Filesystem,
+    operation: Operation,
+    contents: &[u8],
+) -> Result<(Value, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    let metadata = match operation {
+        Operation::Stat { path } => {
+            serde_json::to_value(filesystem.metadata(&path).await?)?
+        }
+        Operation::List { path } => {
+            serde_json::to_value(filesystem.read_directory(&path).await?)?
+        }
+        Operation::Read { path } => {
+            let metadata = filesystem.metadata(&path).await?;
+            bytes = filesystem.read(&path, 0, metadata.size).await?;
+            serde_json::to_value(metadata)?
+        }
+        Operation::Write {
+            path,
+            create,
+            overwrite,
+        } => {
+            match filesystem.metadata(&path).await {
+                Ok(_) if !overwrite => {
+                    return Err(ErrorKind::AlreadyExists.into());
+                }
+                Ok(_) => {}
+                Err(error)
+                    if *error.kind() == ErrorKind::NotFound && create =>
+                {
+                    filesystem.create(&path).await?
+                }
+                Err(error) => return Err(error),
+            }
+            let result = filesystem
+                .replace(
+                    &path,
+                    WriteOptions::default(),
+                    contents,
+                    Some(contents.len() as u64),
+                )
+                .await?;
+            filesystem.flush().await?;
+            serde_json::to_value(result.metadata)?
+        }
+        Operation::Mkdir { path } => {
+            filesystem.mkdir(&path).await?;
+            Value::Null
+        }
+        Operation::Remove { path, recursive } => {
+            remove(filesystem, path, recursive).await?;
+            Value::Null
+        }
+        Operation::Rename {
+            path,
+            destination,
+            overwrite,
+        } => {
+            if path == destination {
+                return Ok((Value::Null, bytes));
+            }
+            if !path.eq_ignore_ascii_case(&destination) {
+                match filesystem.metadata(&destination).await {
+                    Ok(_) if !overwrite => {
+                        return Err(ErrorKind::AlreadyExists.into());
+                    }
+                    Ok(_) => {
+                        remove(filesystem, destination.clone(), true).await?
+                    }
+                    Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            filesystem.rename(&path, &destination).await?;
+            Value::Null
+        }
+    };
+    Ok((metadata, bytes))
+}
+
+async fn remove(
+    filesystem: &Filesystem,
+    path: String,
+    recursive: bool,
+) -> Result<()> {
+    let mut entries = vec![(path, false)];
+    while let Some((path, visited)) = entries.pop() {
+        let metadata = filesystem.metadata(&path).await?;
+        if recursive
+            && !visited
+            && metadata.directory
+            && metadata.reparse_tag.is_none()
+        {
+            entries.push((path.clone(), true));
+            for (name, _) in filesystem.read_directory(&path).await? {
+                entries.push((format!("{path}/{name}"), false));
+            }
+        } else {
+            filesystem.remove(&path, metadata.directory).await?;
+        }
+    }
+    Ok(())
+}
+
+fn js_error(error: Error) -> napi::Error {
+    napi::Error::from_reason(
+        json!({
+            "kind": format!("{:?}", error.kind()),
+            "message": error.to_string(),
+        })
+        .to_string(),
+    )
+}

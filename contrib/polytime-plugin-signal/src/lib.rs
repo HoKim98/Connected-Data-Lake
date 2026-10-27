@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Signal relations over the operations of a PolyASM program.
+
+#![no_std]
+
+extern crate alloc;
+extern crate std;
+
+mod engine;
+mod program;
+mod types;
+
+use alloc::{
+    alloc::{alloc, dealloc},
+    string::String,
+    vec::Vec,
+};
+use core::{alloc::Layout, cell::RefCell, ptr::NonNull};
+use polyasm_format::{
+    ir::{Program, Site},
+    plugin::Role,
+};
+use polytime_core::{
+    Result,
+    plugin::{Guard, Plugin, Transforming},
+};
+use wasm_direct_core::error::bail;
+
+/// Establishes declared signal relations by reading each selected record.
+///
+/// The selected callable receives five scalar signal words in integer
+/// registers 0 through 4 and returns its signal word in integer register 0.
+/// Calls and memory accesses retain the semantics of the PolyASM operations.
+#[derive(Debug, ::clap::Parser)]
+#[command(next_help_heading = "PolyASM signals")]
+pub struct SignalPlugin {
+    /// Record ordinals; an empty selection reads the entry record.
+    #[arg(
+        long = "signal-record",
+        env = "POLYTIME_SIGNAL_RECORDS",
+        value_delimiter = ','
+    )]
+    records: Vec<u32>,
+
+    /// Signal declarations: hold, paired, or 176 little-endian bytes in hex.
+    #[arg(
+        long = "signal-rule",
+        env = "POLYTIME_SIGNAL_RULES",
+        value_delimiter = ',',
+        default_value = "hold"
+    )]
+    rules: Vec<String>,
+
+    /// Decision node capacity of each record analysis.
+    #[arg(
+        long = "signal-nodes",
+        env = "POLYTIME_SIGNAL_NODES",
+        default_value_t = 262144
+    )]
+    nodes: u32,
+
+    /// Simultaneously retained paths of each record analysis.
+    #[arg(
+        long = "signal-paths",
+        env = "POLYTIME_SIGNAL_PATHS",
+        default_value_t = 128
+    )]
+    paths: u32,
+
+    /// Instruction and Boolean work capacity of each record analysis.
+    #[arg(
+        long = "signal-steps",
+        env = "POLYTIME_SIGNAL_STEPS",
+        default_value_t = 1000000
+    )]
+    steps: u32,
+
+    #[arg(skip)]
+    answers: RefCell<Vec<(u32, types::Outcome)>>,
+
+    #[arg(skip)]
+    failure: RefCell<Option<(Site, types::Outcome)>>,
+}
+
+struct Heap;
+
+// SAFETY: The global allocator supplies exclusive aligned allocations, and
+// each release uses the original pointer and layout.
+unsafe impl engine::Memory for Heap {
+    fn allocate(&self, layout: Layout) -> Option<NonNull<u8>> {
+        // SAFETY: Engine buffers request positive, well-formed layouts.
+        NonNull::new(unsafe { alloc(layout) })
+    }
+
+    unsafe fn release(&self, allocation: NonNull<u8>, layout: Layout) {
+        // SAFETY: The engine relinquishes this original allocation once.
+        unsafe { dealloc(allocation.as_ptr(), layout) }
+    }
+}
+
+impl Default for SignalPlugin {
+    fn default() -> Self {
+        let options = types::Options::default();
+        Self {
+            records: Vec::new(),
+            rules: alloc::vec![String::from("hold")],
+            nodes: options.nodes,
+            paths: options.paths,
+            steps: options.steps,
+            answers: RefCell::new(Vec::new()),
+            failure: RefCell::new(None),
+        }
+    }
+}
+
+impl Clone for SignalPlugin {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            rules: self.rules.clone(),
+            nodes: self.nodes,
+            paths: self.paths,
+            steps: self.steps,
+            answers: RefCell::new(Vec::new()),
+            failure: RefCell::new(None),
+        }
+    }
+}
+
+impl SignalPlugin {
+    fn declarations(&self) -> Option<Vec<types::Rule>> {
+        self.rules
+            .iter()
+            .map(|rule| match rule.as_str() {
+                "hold" => Some(types::Rule::hold()),
+                "paired" => Some(types::Rule::paired()),
+                hex => {
+                    if hex.len() != types::Rule::ENCODED_BYTES * 2 {
+                        return None;
+                    }
+                    let mut bytes = [0; types::Rule::ENCODED_BYTES];
+                    for (byte, pair) in
+                        bytes.iter_mut().zip(hex.as_bytes().chunks_exact(2))
+                    {
+                        let high = char::from(pair[0]).to_digit(16)?;
+                        let low = char::from(pair[1]).to_digit(16)?;
+                        *byte = u8::try_from(high * 16 + low).ok()?;
+                    }
+                    types::Rule::from_le_bytes(&bytes)
+                }
+            })
+            .collect()
+    }
+
+    fn report(site: Site, outcome: types::Outcome) -> Result<()> {
+        bail!(
+            InvalidInput,
+            "signal status {} at record {} instruction {} counter {} rule {} inputs {:?} output {}",
+            outcome.status,
+            site.record,
+            site.index,
+            outcome.instruction,
+            outcome.rule,
+            outcome.arguments,
+            outcome.output,
+        )
+    }
+}
+
+impl Guard for SignalPlugin {
+    fn name(&self) -> Role {
+        Role::Signal
+    }
+
+    fn admits_record(&self, record: u32) -> bool {
+        self.failure.borrow().is_none()
+            && self.answers.borrow().iter().any(|(ordinal, outcome)| {
+                *ordinal == record && outcome.status == 0
+            })
+    }
+
+    fn settled(&self, _record: u32) -> Result<()> {
+        match *self.failure.borrow() {
+            Some((site, outcome)) => Self::report(site, outcome),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<Ir: Program + ?Sized> Plugin<Ir> for SignalPlugin {
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        self.answers.borrow_mut().clear();
+        *self.failure.borrow_mut() = None;
+        let ir = &*transforming.ir;
+        let options = types::Options {
+            nodes: self.nodes,
+            paths: self.paths,
+            steps: self.steps,
+            reserved: 0,
+        };
+        let Some(rules) = self
+            .declarations()
+            .filter(|rules| engine::parameters(rules, options))
+        else {
+            let outcome = types::Outcome {
+                status: 4,
+                ..types::Outcome::default()
+            };
+            let site = Site {
+                record: ir.entry().unwrap_or(0),
+                index: 0,
+            };
+            *self.failure.borrow_mut() = Some((site, outcome));
+            return Self::report(site, outcome);
+        };
+        let records = if self.records.is_empty() {
+            ir.entry().into_iter().collect::<Vec<_>>()
+        } else {
+            self.records.clone()
+        };
+        if records.is_empty() {
+            let outcome = types::Outcome {
+                status: 4,
+                ..types::Outcome::default()
+            };
+            let site = Site {
+                record: 0,
+                index: 0,
+            };
+            *self.failure.borrow_mut() = Some((site, outcome));
+            return Self::report(site, outcome);
+        }
+        for record in records {
+            let analyzed = program::analyze(ir, record, &rules, options, &Heap);
+            self.answers.borrow_mut().extend(
+                analyzed
+                    .records
+                    .into_iter()
+                    .map(|record| (record, analyzed.outcome)),
+            );
+            if analyzed.outcome.status != 0 {
+                *self.failure.borrow_mut() =
+                    Some((analyzed.site, analyzed.outcome));
+                return Self::report(analyzed.site, analyzed.outcome);
+            }
+        }
+        Ok(())
+    }
+}

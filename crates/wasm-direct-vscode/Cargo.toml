@@ -23,11 +23,25 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "data-pond-install"
 path = "src/installer/main.rs"
-required-features = ["installer"]
+required-features = ["installer-helper"]
 
 [features]
-default = ["console", "installer"]
-console = []
+default = ["console", "filesystem", "installer"]
+console = [
+    "dep:base64",
+    "dep:serde",
+    "dep:serde-json",
+    "dep:serde-urlencoded",
+    "dep:sha2",
+    "dep:wasm-direct-core",
+    "dep:wasm-direct-http",
+    "dep:wasm-direct-tls",
+]
+filesystem = [
+    "console",
+    "dep:wasm-direct-fs-driver",
+    "dep:wasm-direct-fs-websocket",
+]
 installer = [
     "dep:clap",
     "dep:serde",
@@ -38,15 +52,21 @@ installer = [
     "dep:wasm-direct-tls",
     "dep:windows-sys",
 ]
+installer-helper = ["installer"]
 
 [dependencies]
+base64 = { workspace = true, optional = true, features = ["std"] }
 clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 napi = { version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
 napi-derive = { version = "3.5", default-features = false }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
+serde-urlencoded = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", optional = true, features = ["lifecycle"] }
-wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "edma-windows", "macros", "std"] }
+wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "builtins-process", "edma-windows", "macros", "std"] }
+wasm-direct-fs-driver = { path = "../wasm-direct-fs-driver", default-features = false, optional = true }
+wasm-direct-fs-websocket = { workspace = true, optional = true, features = ["host"] }
 wasm-direct-http = { workspace = true, optional = true, features = ["runtime", "std"] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 

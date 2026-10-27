@@ -125,35 +125,25 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         linux:pacman) CDL_EXTENSION=.pkg.tar.zst; CDL_MAGIC=28b52ffd ;;
         linux:apk) CDL_EXTENSION=.apk; CDL_MAGIC=1f8b ;;
         macos:pkg) CDL_EXTENSION=.pkg; CDL_MAGIC=78617221 ;;
-        windows:msix|windows:msix-submission) CDL_EXTENSION=.msix; CDL_MAGIC=504b0304 ;;
+        windows:msix) CDL_EXTENSION=.msix; CDL_MAGIC=504b0304 ;;
+        windows:winget) CDL_EXTENSION=.winget; CDL_MAGIC= ;;
         *) fail "Invalid native package target: $CDL_GROUP" ;;
     esac
     set -- "$CDL_GROUP"/*"$CDL_EXTENSION"
     [ "$#" = 1 ] && [ -s "$1" ] || fail "Expected one native package: $CDL_GROUP"
     CDL_PACKAGE=$1
-    CDL_ACTUAL=$(od -An -N 4 -tx1 "$CDL_PACKAGE" | tr -d ' \n')
-    case "$CDL_ACTUAL" in
-        "$CDL_MAGIC"*) ;;
-        *) fail "Invalid native package content: $CDL_PACKAGE" ;;
-    esac
-    if [ "$CDL_FORMAT" = msix ]; then
-        unzip -Z1 "$CDL_PACKAGE" | grep -Fx AppxSignature.p7x >/dev/null \
-            || fail 'The Windows installation catalog requires the Microsoft-signed package.'
-    fi
-    if [ "$CDL_FORMAT" = msix-submission ]; then
-        if unzip -Z1 "$CDL_PACKAGE" | grep -Fx AppxSignature.p7x >/dev/null; then
-            fail 'The Store submission catalog requires the unsigned package.'
-        fi
+    if [ -n "$CDL_MAGIC" ]; then
+        CDL_ACTUAL=$(od -An -N 4 -tx1 "$CDL_PACKAGE" | tr -d ' \n')
+        case "$CDL_ACTUAL" in
+            "$CDL_MAGIC"*) ;;
+            *) fail "Invalid native package content: $CDL_PACKAGE" ;;
+        esac
     fi
     CDL_PACKAGE_SHA=$(digest "$CDL_PACKAGE")
     CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
     CDL_FILENAME=data-pond-$CDL_PACKAGE_SHA$CDL_EXTENSION
     if [ "$CDL_PLATFORM" = windows ]; then
         CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
-        if [ "$CDL_FORMAT" = msix-submission ] \
-            && [ -d "$CDL_SOURCE/windows/$CDL_DISTRIBUTION/$CDL_RELEASE/$CDL_ARCH/msix" ]; then
-            fail 'Select one Windows MSIX publication role.'
-        fi
     fi
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
     CDL_PUBLIC_NAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION

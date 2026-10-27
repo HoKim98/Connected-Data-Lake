@@ -34,8 +34,9 @@ fn main() -> io::Result<()> {
     let output = fs::canonicalize(&arguments[4])?;
     fs::create_dir(output.join("kernel"))?;
     fs::create_dir(output.join("src"))?;
+    fs::create_dir(output.join("plugin"))?;
+    fs::create_dir(output.join("plugin/engine"))?;
     for name in [
-        "sigbpf.rs",
         "circuit.rs",
         "memory.rs",
         "abi.rs",
@@ -47,10 +48,28 @@ fn main() -> io::Result<()> {
             output.join("kernel").join(name),
         )?;
     }
-    for name in ["types.rs", "signal.rs"] {
+    let source = fs::read_to_string(component.join("kernel/sigbpf.rs"))?;
+    fs::write(
+        output.join("kernel/sigbpf.rs"),
+        source.replace(
+            "../../polytime-plugin-signal/src/engine.rs",
+            "../plugin/engine.rs",
+        ),
+    )?;
+    fs::copy(component.join("src/types.rs"), output.join("src/types.rs"))?;
+    let plugin = component
+        .parent()
+        .ok_or_else(|| io::Error::other("component parent"))?
+        .join("polytime-plugin-signal/src");
+    for name in [
+        "engine.rs",
+        "engine/boolean.rs",
+        "engine/bpf.rs",
+        "engine/judgment.rs",
+    ] {
         fs::copy(
-            component.join("src").join(name),
-            output.join("src").join(name),
+            plugin.join(name),
+            output.join("plugin").join(name),
         )?;
     }
     let make = |target: &str| {

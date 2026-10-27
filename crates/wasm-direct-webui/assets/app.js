@@ -730,22 +730,21 @@ function introduction() {
   const origin=new URL(config.releaseManifest).origin;
   const distributions={ubuntu:"Ubuntu",debian:"Debian",fedora:"Fedora",rhel:"Red Hat Enterprise Linux",rocky:"Rocky Linux",almalinux:"AlmaLinux",suse:"SUSE",opensuse:"openSUSE",arch:"Arch Linux",alpine:"Alpine Linux",windows:"Windows",macos:"macOS"};
   const packages=installationPackages.filter(item=>item.platform===platform);
-  const installable=packages.filter(item=>item.format!=="msix-submission"),submissions=packages.filter(item=>item.format==="msix-submission");
-  const native=platform!=="linux" && download && !installable.length?`<a class="button primary" href="${escape(download)}">${icon("download")}${platform==="windows"?"Microsoft Store · MSIX":"macOS 설치 프로그램"}</a>`:"";
-  const shell=platform==="linux"?`<div class="installation-command"><code><span class="command-program">curl</span> <span class="command-option">-fsSL</span> <span class="command-url">${escape(origin)}</span> <span class="command-pipe">|</span> <span class="command-program">sh</span></code><button class="button" data-action="installation-copy" aria-label="설치 명령 복사">${icon("copy")}</button></div>`:"";
-  const downloads=installable.map(item=>`<a class="button ${platform==="linux"?"":"primary"}" href="${escape(item.url)}">${icon("download")}<span>${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`} · ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format.toUpperCase())}</small></a>`).join("");
-  const submissionURL=platform==="windows"?config.downloads?.["windows-submission"]:undefined;
-  const submissionLinks=submissions.map(item=>`<a class="button" href="${escape(item.url)}">${icon("download")}Microsoft Store 제출용 MSIX · ${escape(item.arch)}</a>`).join("") || (submissionURL?`<a class="button" href="${escape(submissionURL)}">${icon("download")}Microsoft Store 제출용 MSIX</a>`:"");
+  // 교시: "MSIX 파일을 통한 설치는 그대로 진행하고, winget 패키지 설치가 추가되었다."
+  // 교시: "winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
+  const native=platform!=="linux" && download && !packages.length?`<a class="button primary" href="${escape(download)}">${icon("download")}${platform==="windows"?"Download MSIX":"Download package"}</a>`:"";
+  // 교시: "curl | bash 의 1줄짜리 설치 스크립트를 보여야 한다. 모든 주요 OS 를 지원해야 한다."
+  const shell=`<div class="installation-command"><code><span class="command-program">curl</span> <span class="command-option">-fsSL</span> <span class="command-url">${escape(origin)}</span> <span class="command-pipe">|</span> <span class="command-program">sh</span></code><button class="button" data-action="installation-copy" aria-label="Copy installation command">${icon("copy")}</button></div>`;
+  const downloads=packages.map(item=>`<a class="button ${item.format==="msix"?"primary":""}" href="${escape(item.url)}">${icon("download")}<span>${platform==="windows"?(item.format==="winget"?"WinGet package":"MSIX installer"):`${escape(distributions[item.distribution] || platformName(item.platform))}${item.release==="any"?"":` ${escape(item.release)}`}`} ${escape(item.arch)}</span><small>${escape(item.format==="pacman"?"pkg.tar.zst":item.format==="winget"?"WinGet":item.format.toUpperCase())}</small></a>`).join("");
   // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
-  const availability=!downloads && !native && !submissionLinks?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"설치 파일 목록을 불러오고 있습니다.":installationCatalog==="failed"?"설치 파일 서버에 연결하는 중입니다.":platform==="windows"?"Microsoft Store 서명 패키지를 준비하고 있습니다.":"이 운영체제의 설치 패키지를 준비하고 있습니다."}</p>`:"";
-  const submission=submissionLinks?`<div class="installation-submission"><p>Microsoft Store 게시자용 제출 패키지</p>${submissionLinks}</div>`:"";
-  const guidance=platform==="linux"?"배포판에 맞는 패키지를 선택하거나 설치 명령을 실행하세요.":platform==="windows"?"Windows의 공식 설치 화면에서 Data Pond를 설치하세요.":"패키지를 열고 macOS 설치 프로그램의 안내를 따라주세요.";
+  const availability=!downloads && !native?`<p class="installation-availability" role="status">${installationCatalog==="loading"?"Loading packages.":installationCatalog==="failed"?"Connecting to the package server.":"Preparing packages for this operating system."}</p>`:"";
+  const guidance=platform==="linux"?"Choose a package for your distribution or run the installation command.":platform==="windows"?"Open the MSIX installer. VS Code and Windows shell installations use the WinGet package.":"Use the installation command for your operating system.";
   const features=[
-    ["folder","파일 탐색 · 마운트","파일을 살펴보고 드라이브로 연결합니다."],
-    ["server","리소스 조사","컴퓨팅·스토리지·네트워크를 자동으로 찾습니다."],
-    ["monitor","원격 접속","기기 화면을 열고 콘솔에서 제어합니다."],
+    ["folder","Files and drives","Browse files and mount them as drives."],
+    ["server","Resource discovery","Find computing, storage and network resources automatically."],
+    ["monitor","Remote access","Open your device screen and control it from the console."],
   ];
-  return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>내 기기의 파일과 리소스를 웹에서 사용하세요.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="설치할 운영체제">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} 컨트롤러</h2><p>${guidance}</p>${native}${shell}<div class="installation-packages">${downloads}</div>${availability}${submission}</div></section>`;
+  return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>Access your device's files and resources from the web.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="Operating system">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} controller</h2><p>${guidance}</p>${native}${shell}<div class="installation-packages">${downloads}</div>${availability}</div></section>`;
 }
 
 async function readInstallationPackages() {
@@ -758,7 +757,7 @@ async function readInstallationPackages() {
     const columns=line.split("\t");
     if(columns.length!==7)throw Error("설치 파일 목록을 확인할 수 없습니다.");
     const [platform,distribution,release,arch,format,,file]=columns;
-    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["msix","msix-submission"]};
+    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["msix","winget"]};
     if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("설치 파일 목록을 확인할 수 없습니다.");
     const key=[platform,distribution,release,arch,format].join("/");
     if(seen.has(key))throw Error("설치 파일 목록을 확인할 수 없습니다.");
